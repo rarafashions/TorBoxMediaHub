@@ -489,6 +489,7 @@
   top: 8px;
   left: 8px;
   display: flex;
+  flex-wrap: wrap;
   gap: 5px;
   z-index: 2;
 }
@@ -522,6 +523,14 @@
 .card__badge--cloud {
   background: rgba(88, 166, 255, 0.9);
   color: #04121f;
+}
+
+.card__badge--subs {
+  background: rgba(35, 40, 48, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: #f1f5f9;
+  letter-spacing: 0.025em;
+  text-transform: none;
 }
 
 /* Progress bar (dasar kartu) */

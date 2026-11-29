@@ -1,6 +1,7 @@
 """Phase 6B foundation: detect English/Indonesian embedded and local sidecar tracks."""
 from __future__ import annotations
 import json
+import logging
 import os
 import re
 import shutil
@@ -11,6 +12,7 @@ from typing import Any, Dict, List, Optional
 
 TARGET_LANGUAGES = ("en", "id")
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+LOGGER = logging.getLogger(__name__)
 
 
 def normalize_language(value: str) -> Optional[str]:
@@ -71,10 +73,17 @@ def scan_embedded_tracks(target: str, timeout: int = 20) -> List[Dict[str, Any]]
            "-print_format", "json", "-show_streams", "-select_streams", "s", target]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        if proc.returncode != 0 or not proc.stdout:
+        if proc.returncode != 0:
+            LOGGER.warning("ffprobe embedded subtitle scan failed (exit=%s)", proc.returncode)
+            return []
+        if not proc.stdout:
             return []
         data = json.loads(proc.stdout)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+    except subprocess.TimeoutExpired:
+        LOGGER.warning("ffprobe embedded subtitle scan timed out")
+        return []
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        LOGGER.warning("ffprobe embedded subtitle scan failed (%s)", type(exc).__name__)
         return []
     found: Dict[str, Dict[str, Any]] = {}
     for stream in data.get("streams") or []:
@@ -88,7 +97,7 @@ def scan_embedded_tracks(target: str, timeout: int = 20) -> List[Dict[str, Any]]
 
 
 def scan_item_subtitles(item: Dict[str, Any], torbox_api_key: str = "") -> List[Dict[str, Any]]:
-    """Scan local sidecars and, when possible, embedded tracks from local media."""
+    """Scan local sidecars or embedded tracks in local and TorBox cloud media."""
     found: Dict[str, Dict[str, Any]] = {}
     if item.get("source_type") == "local":
         path = item.get("file_path") or ""
@@ -97,6 +106,26 @@ def scan_item_subtitles(item: Dict[str, Any], torbox_api_key: str = "") -> List[
         for row in scan_embedded_tracks(path):
             # Prefer an explicit sidecar over embedded track for deterministic external playback.
             found.setdefault(row["language"], row)
+    elif item.get("source_type") == "cloud" and torbox_api_key:
+        try:
+            # Import lazily to avoid a module cycle: subtitle_engine also uses
+            # this scanner for the language-specific fetch path.
+            from subtitle_engine import _get_torbox_temp_stream_url
+
+            stream_url = _get_torbox_temp_stream_url(item, torbox_api_key)
+            if stream_url:
+                for row in scan_embedded_tracks(stream_url):
+                    found[row["language"]] = row
+            else:
+                LOGGER.warning(
+                    "Could not obtain a temporary stream URL for cloud subtitle scan (media_id=%s)",
+                    item.get("id"),
+                )
+        except Exception as exc:
+            LOGGER.warning(
+                "Cloud embedded subtitle scan failed (media_id=%s, error=%s)",
+                item.get("id"), type(exc).__name__,
+            )
     return [found[k] for k in TARGET_LANGUAGES if k in found]
 
 

@@ -2,6 +2,7 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -35,6 +36,15 @@ HTTP_SESSION.mount("http://", _adapter)
 HTTP_SESSION.mount("https://", _adapter)
 
 TORBOX_API_BASE = "https://api.torbox.app/v1/api"
+OPENSUBTITLES_API_BASE = "https://api.opensubtitles.com/api/v1"
+OPENSUBTITLES_USER_AGENT = "TorBoxMediaHub/1.3"
+
+
+class SubtitleProviderError(RuntimeError):
+    """A subtitle provider could not be reached or rejected the request."""
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _detect_lang_from_name(name: str) -> Optional[str]:
@@ -151,10 +161,13 @@ def _extract_subtitle_from_zip(raw_zip: bytes, dest_base_name: str, target_langu
 
 
 def _detect_embedded_subtitle_via_ffprobe(target: str) -> Optional[str]:
-    if not target or not shutil.which("ffprobe"):
+    import platform_support
+
+    ffprobe = platform_support.resolve_executable("ffprobe")
+    if not target or not ffprobe:
         return None
     cmd = [
-        "ffprobe",
+        ffprobe,
         "-v", "quiet",
         "-analyzeduration", "1500000",
         "-probesize", "1500000",
@@ -187,15 +200,19 @@ def _detect_embedded_subtitle_via_ffprobe(target: str) -> Optional[str]:
 
 
 def _get_torbox_temp_stream_url(item: Dict[str, Any], torbox_api_key: str) -> Optional[str]:
-    kind = item.get("torbox_kind") or "torrent"
+    kind = str(item.get("torbox_kind") or "torrent").strip().lower()
     pid = str(item.get("torbox_item_id") or "").strip()
     raw_fid = item.get("torbox_file_id")
     fid = str(raw_fid).strip() if raw_fid is not None and str(raw_fid).strip() != "" else "0"
 
     if not torbox_api_key or not pid:
         return None
-    endpoint = "torrents" if kind == "torrent" else "usenet"
-    id_param = "torrent_id" if kind == "torrent" else "usenet_id"
+    endpoint_map = {
+        "torrent": ("torrents", "torrent_id"),
+        "usenet": ("usenet", "usenet_id"),
+        "webdl": ("webdl", "web_id"),
+    }
+    endpoint, id_param = endpoint_map.get(kind, endpoint_map["torrent"])
     try:
         resp = HTTP_SESSION.get(
             f"{TORBOX_API_BASE}/{endpoint}/requestdl",
@@ -218,20 +235,48 @@ def _get_torbox_temp_stream_url(item: Dict[str, Any], torbox_api_key: str) -> Op
 
 
 def check_embedded_subtitle(item: Dict[str, Any], torbox_api_key: str = "") -> Optional[Tuple[str, str]]:
-    if item.get("source_type") == "local":
-        fp = item.get("file_path")
-        if fp and os.path.isfile(fp):
-            lang = _detect_embedded_subtitle_via_ffprobe(fp)
-            if lang:
-                return f"embedded://{fp}", lang
-    elif item.get("source_type") == "cloud" and torbox_api_key:
-        stream_url = _get_torbox_temp_stream_url(item, torbox_api_key)
-        if stream_url:
-            lang = _detect_embedded_subtitle_via_ffprobe(stream_url)
-            if lang:
-                ukey = item.get("unique_key") or str(item.get("id"))
-                return f"embedded://torbox/{ukey}", lang
-    return None
+    tracks = scan_embedded_subtitle_tracks(item, torbox_api_key)
+    if not tracks:
+        return None
+    track = tracks[0]
+    return str(track["subtitle_path"]), str(track["language"])
+
+
+def scan_embedded_subtitle_tracks(
+    item: Dict[str, Any], torbox_api_key: str = ""
+) -> List[Dict[str, Any]]:
+    """Probe local/cloud media and return only embedded English/Indonesian tracks."""
+    source = item.get("source_type")
+    if source == "local":
+        target = str(item.get("file_path") or "").strip()
+        if not target or not os.path.isfile(target):
+            return []
+        path_prefix = f"embedded://{target}"
+    elif source == "cloud" and torbox_api_key:
+        target = _get_torbox_temp_stream_url(item, torbox_api_key)
+        if not target:
+            return []
+        unique_key = str(item.get("unique_key") or item.get("id") or "cloud")
+        path_prefix = f"embedded://torbox/{unique_key}"
+    else:
+        return []
+
+    try:
+        from dual_subtitle_engine import scan_embedded_tracks
+
+        tracks = scan_embedded_tracks(target)
+    except Exception as exc:
+        LOGGER.warning(
+            "Embedded subtitle probe failed (media_id=%s, error=%s)",
+            item.get("id"), type(exc).__name__,
+        )
+        return []
+    for track in tracks:
+        track["subtitle_path"] = f"{path_prefix}/{track.get('stream_index')}"
+        track["subtitle_source"] = "embedded"
+        track["is_embedded"] = True
+        track["verified"] = True
+    return tracks
 
 
 def find_local_sidecar_subtitle(video_path: Optional[str]) -> Optional[Tuple[str, str]]:
@@ -439,83 +484,329 @@ def _search_subtitlecat_jav(
         return None
 
 
-def _search_opensubtitles_rest(
+def _search_opensubtitles_api(
     query_title: str,
     dest_base_name: str,
     season: Optional[int] = None,
     episode: Optional[int] = None,
     target_language: Optional[str] = None,
+    opensubtitles_api_key: str = "",
+    item: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[str, str]]:
-    if not query_title:
+    language = normalize_subtitle_language(target_language)
+    if language not in ("en", "id"):
         return None
-    language_codes = {"en": "eng", "id": "ind"}
-    requested_codes = [language_codes[target_language]] if target_language in language_codes else ["eng", "ind"]
-    for lang_code in requested_codes:
-        try:
-            parts = [f"https://rest.opensubtitles.org/search/query-{quote_plus(query_title)}"]
-            if season is not None:
-                parts.append(f"season-{int(season)}")
-            if episode is not None:
-                parts.append(f"episode-{int(episode)}")
-            parts.append(f"sublanguageid-{lang_code}")
-            search_url = "/".join(parts)
+    api_key = str(opensubtitles_api_key or "").strip()
+    if not api_key:
+        return None
 
-            resp = HTTP_SESSION.get(
-                search_url,
-                headers={"User-Agent": "TemporaryUserAgent", "Accept": "application/json"},
-                timeout=10,
-            )
-            if resp.status_code != 200:
-                continue
-            rows = resp.json()
-            if not isinstance(rows, list) or not rows:
-                continue
-            # Phase 7.1: rank provider candidates using available metadata and
-            # discard only explicit language/year/season/episode conflicts.
+    media = item or {}
+    is_episode = season is not None or episode is not None
+    params: Dict[str, Any] = {
+        "languages": language,
+        "type": "episode" if is_episode else "movie",
+    }
+    tmdb_id = str(media.get("tmdb_id") or "").strip()
+    if tmdb_id.isdigit():
+        params["parent_tmdb_id" if is_episode else "tmdb_id"] = int(tmdb_id)
+    else:
+        if query_title:
+            params["query"] = str(query_title).strip().lower()
+        if not is_episode and media.get("year"):
             try:
-                from subtitle_match_validator import rank_candidates
-                ranked = rank_candidates(
-                    rows,
-                    title=query_title,
-                    year=None,
-                    season=season,
-                    episode=episode,
-                    language=("en" if lang_code == "eng" else "id"),
-                )
-                if not ranked:
-                    continue
-                best = ranked[0][0]
-            except Exception:
-                # Preserve provider availability if optional diagnostics fail.
-                best = rows[0]
-            dl_link = best.get("SubDownloadLink") or best.get("ZipDownloadLink")
-            if not dl_link:
-                continue
-            dl_resp = HTTP_SESSION.get(dl_link, timeout=12)
-            if dl_resp.status_code != 200:
-                continue
+                params["year"] = int(media["year"])
+            except (TypeError, ValueError):
+                pass
+    if is_episode:
+        if season is not None:
+            params["season_number"] = int(season)
+        if episode is not None:
+            params["episode_number"] = int(episode)
+    if not tmdb_id and not query_title:
+        return None
 
-            raw = dl_resp.content
-            short_lang = "en" if lang_code == "eng" else "id"
-            lang_dest = f"{dest_base_name}_{short_lang}"
-            if dl_link.endswith(".gz"):
-                try:
-                    raw = gzip.decompress(raw)
-                except Exception:
-                    pass
-                saved = _save_subtitle_bytes(raw, lang_dest, ext=".srt")
-                if saved:
-                    return saved, short_lang
-            elif zipfile.is_zipfile(io.BytesIO(raw)):
-                extracted = _extract_subtitle_from_zip(raw, lang_dest, target_language=short_lang)
-                if extracted:
-                    return extracted
-            else:
-                saved = _save_subtitle_bytes(raw, lang_dest, ext=".srt")
-                if saved:
-                    return saved, short_lang
-        except Exception:
+    headers = {
+        "Api-Key": api_key,
+        "User-Agent": OPENSUBTITLES_USER_AGENT,
+        "Accept": "application/json",
+    }
+    try:
+        response = HTTP_SESSION.get(
+            f"{OPENSUBTITLES_API_BASE}/subtitles",
+            headers=headers,
+            params=sorted(params.items()),
+            timeout=(6, 15),
+        )
+    except requests.RequestException as exc:
+        raise SubtitleProviderError("Tidak dapat menghubungi OpenSubtitles.") from exc
+    if response.status_code in (401, 403):
+        raise SubtitleProviderError(
+            f"OpenSubtitles menolak API key atau request (HTTP {response.status_code})."
+        )
+    if response.status_code == 429:
+        raise SubtitleProviderError("Batas request OpenSubtitles tercapai (HTTP 429). Coba lagi nanti.")
+    if response.status_code != 200:
+        raise SubtitleProviderError(f"OpenSubtitles membalas HTTP {response.status_code} saat mencari subtitle.")
+    try:
+        rows = response.json().get("data") or []
+    except (ValueError, AttributeError) as exc:
+        raise SubtitleProviderError("Respons pencarian OpenSubtitles tidak valid.") from exc
+    if not isinstance(rows, list) or not rows:
+        return None
+
+    candidates: List[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
             continue
+        attributes = row.get("attributes") or {}
+        if normalize_subtitle_language(attributes.get("language")) != language:
+            continue
+        files = attributes.get("files") or []
+        if not files:
+            continue
+        files = [f for f in files if isinstance(f, dict) and f.get("file_id") is not None]
+        if not files:
+            continue
+        chosen_file = next(
+            (f for f in files if str(f.get("file_name") or "").lower().endswith(".srt")),
+            files[0],
+        )
+        feature = attributes.get("feature_details") or {}
+        candidates.append({
+            "_file": chosen_file,
+            "_row": row,
+            "SubLanguageID": language,
+            "MovieReleaseName": attributes.get("release") or "",
+            "MovieName": feature.get("title") or feature.get("movie_name") or "",
+            "MovieYear": feature.get("year"),
+            "SeriesSeason": feature.get("season_number") or feature.get("season"),
+            "SeriesEpisode": feature.get("episode_number") or feature.get("episode"),
+        })
+    if not candidates:
+        return None
+
+    try:
+        from subtitle_match_validator import rank_candidates
+
+        ranked = rank_candidates(
+            candidates,
+            title=query_title,
+            year=media.get("year"),
+            season=season,
+            episode=episode,
+            language=language,
+        )
+    except Exception as exc:
+        LOGGER.warning("OpenSubtitles candidate ranking failed (%s)", type(exc).__name__)
+        ranked = [(candidate, {}) for candidate in candidates]
+    if not ranked:
+        return None
+
+    chosen = ranked[0][0]
+    chosen_file = chosen["_file"]
+    try:
+        file_id = int(chosen_file["file_id"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    provider_name = os.path.basename(str(chosen_file.get("file_name") or "subtitle.srt"))
+    try:
+        download_response = HTTP_SESSION.post(
+            f"{OPENSUBTITLES_API_BASE}/download",
+            headers=headers,
+            json={"file_id": file_id, "sub_format": "srt", "file_name": provider_name},
+            timeout=(6, 15),
+        )
+    except requests.RequestException as exc:
+        raise SubtitleProviderError("Tidak dapat meminta tautan unduh ke OpenSubtitles.") from exc
+    if download_response.status_code in (401, 403):
+        raise SubtitleProviderError(
+            f"OpenSubtitles menolak unduhan (HTTP {download_response.status_code})."
+        )
+    if download_response.status_code == 429:
+        raise SubtitleProviderError("Batas unduh OpenSubtitles tercapai (HTTP 429). Coba lagi nanti.")
+    if download_response.status_code != 200:
+        raise SubtitleProviderError(
+            f"OpenSubtitles membalas HTTP {download_response.status_code} saat meminta unduhan."
+        )
+    try:
+        download_link = str(download_response.json().get("link") or "").strip()
+    except (ValueError, AttributeError) as exc:
+        raise SubtitleProviderError("Respons unduhan OpenSubtitles tidak valid.") from exc
+    if not download_link:
+        raise SubtitleProviderError("OpenSubtitles tidak memberikan tautan unduhan.")
+
+    saved = _download_provided_subtitle(
+        download_link,
+        f"{dest_base_name}_{language}",
+        PROVIDED_SUBTITLE_MAX_BYTES,
+    )
+    if not saved:
+        raise SubtitleProviderError("Tautan unduh OpenSubtitles gagal diunduh atau tidak lolos validasi.")
+    return saved, language
+
+
+def _search_subtitledb(
+    query_title: str,
+    dest_base_name: str,
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    target_language: Optional[str] = None,
+    item: Optional[Dict[str, Any]] = None,
+) -> Optional[Tuple[str, str]]:
+    """Look up and download one EN/ID track through SubtitleDB's keyless lookup API."""
+    language = normalize_subtitle_language(target_language)
+    if language not in ("en", "id"):
+        return None
+
+    media = item or {}
+    tmdb_id = str(media.get("tmdb_id") or "").strip()
+    is_episode = season is not None or episode is not None
+    endpoint = ""
+    params: Dict[str, Any] = {"lang": language, "limit": 100, "client": "TorBoxMediaHub"}
+    if tmdb_id.isdigit():
+        media_type = "tv" if is_episode else "movie"
+        endpoint = f"/v1/by-tmdb/{media_type}/{int(tmdb_id)}"
+    elif query_title:
+        endpoint = "/v1/by-title"
+        params["q"] = str(query_title).strip()
+    else:
+        return None
+
+    if is_episode:
+        if season is None or episode is None:
+            return None
+        endpoint += f"/season/{int(season)}/episode/{int(episode)}"
+    lookups = [(endpoint, params)]
+    if tmdb_id.isdigit() and query_title:
+        fallback_endpoint = "/v1/by-title"
+        if is_episode:
+            fallback_endpoint += f"/season/{int(season)}/episode/{int(episode)}"
+        fallback_params = dict(params)
+        fallback_params["q"] = str(query_title).strip()
+        lookups.append((fallback_endpoint, fallback_params))
+
+    title: Dict[str, Any] = {}
+    rows: List[Dict[str, Any]] = []
+    for lookup_endpoint, lookup_params in lookups:
+        try:
+            response = HTTP_SESSION.get(
+                "https://api.thesubtitledb.org" + lookup_endpoint,
+                params=lookup_params,
+                timeout=(6, 18),
+            )
+        except requests.RequestException as exc:
+            LOGGER.warning("SubtitleDB lookup unavailable (%s)", type(exc).__name__)
+            continue
+        if response.status_code in (404, 422):
+            continue
+        if response.status_code != 200:
+            LOGGER.warning("SubtitleDB lookup returned HTTP %s", response.status_code)
+            continue
+        try:
+            payload = response.json()
+            candidate_title = payload.get("title") or {}
+            candidate_rows = ((payload.get("subtitles") or {}).get("items") or [])
+        except (ValueError, AttributeError):
+            LOGGER.warning("SubtitleDB returned an invalid lookup response")
+            continue
+        if candidate_rows:
+            title = candidate_title
+            rows = candidate_rows
+            break
+    if not rows:
+        return None
+
+    candidates: List[Dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_language = normalize_subtitle_language(row.get("language"))
+        ext = "." + str(row.get("format") or "srt").strip().lower().lstrip(".")
+        if row_language != language or ext not in SUBTITLE_EXTS:
+            continue
+        if season is not None and row.get("season") not in (None, season):
+            continue
+        if episode is not None and row.get("episode") not in (None, episode):
+            continue
+        candidate = {
+            "_row": row,
+            "SubLanguageID": language,
+            "MovieReleaseName": row.get("release_name") or "",
+            "MovieName": title.get("name") or query_title,
+            "MovieYear": title.get("year"),
+            "SeriesSeason": row.get("season"),
+            "SeriesEpisode": row.get("episode"),
+        }
+        candidates.append(candidate)
+    if not candidates:
+        return None
+
+    try:
+        from subtitle_match_validator import rank_candidates
+
+        ranked = rank_candidates(
+            candidates,
+            title=query_title or title.get("name") or "",
+            year=media.get("year"),
+            season=season,
+            episode=episode,
+            language=language,
+        )
+    except Exception as exc:
+        LOGGER.warning("SubtitleDB candidate ranking failed (%s)", type(exc).__name__)
+        ranked = [(candidate, {}) for candidate in candidates]
+    if not ranked:
+        return None
+
+    chosen = ranked[0][0]["_row"]
+    download_url = str(chosen.get("download_url") or "").strip()
+    if not download_url or len(download_url) > 2048:
+        return None
+    digest = hashlib.sha256(
+        str(chosen.get("id") or download_url).encode()
+    ).hexdigest()[:12]
+    saved = _download_provided_subtitle(
+        download_url,
+        f"{dest_base_name}_{language}_sdb_{digest}",
+        PROVIDED_SUBTITLE_MAX_BYTES,
+    )
+    if not saved:
+        LOGGER.warning("SubtitleDB subtitle download failed its URL/content checks")
+        return None
+    return saved, language
+
+
+def _search_external_subtitle(
+    query_title: str,
+    dest_base_name: str,
+    *,
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    target_language: str,
+    item: Optional[Dict[str, Any]] = None,
+    opensubtitles_api_key: str = "",
+) -> Optional[Tuple[str, str, str]]:
+    """Try SubtitleDB first, then OpenSubtitles only when a key is configured."""
+    try:
+        result = _search_subtitledb(
+            query_title, dest_base_name, season=season, episode=episode,
+            target_language=target_language, item=item,
+        )
+    except Exception as exc:
+        LOGGER.warning("SubtitleDB provider failed (%s)", type(exc).__name__)
+        result = None
+    if result:
+        return result[0], result[1], "subtitledb"
+
+    if not str(opensubtitles_api_key or "").strip():
+        return None
+    result = _search_opensubtitles_api(
+        query_title, dest_base_name, season=season, episode=episode,
+        target_language=target_language, opensubtitles_api_key=opensubtitles_api_key,
+        item=item,
+    )
+    if result:
+        return result[0], result[1], "opensubtitles"
     return None
 
 
@@ -524,20 +815,24 @@ def fetch_subtitle_for_language(
     language: str,
     torbox_api_key: str = "",
     torbox_sub_index: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
+    opensubtitles_api_key: str = "",
+    available_tracks: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Fetch one explicitly requested language, reusing local/Cloud tracks before providers."""
     language = (language or "").strip().lower()
     if language not in ("en", "id"):
         raise ValueError("Language must be 'en' or 'id'.")
 
-    if item.get("source_type") == "local":
-        from dual_subtitle_engine import scan_item_subtitles
-        for row in scan_item_subtitles(item):
-            if row.get("language") == language:
-                return {"subtitle_path": row["subtitle_path"], "subtitle_lang": language,
-                        "subtitle_source": row.get("subtitle_source", "local"),
-                        "is_embedded": row.get("is_embedded", False),
-                        "stream_index": row.get("stream_index")}
+    from dual_subtitle_engine import scan_item_subtitles
+    tracks = available_tracks if available_tracks is not None else scan_item_subtitles(
+        item, torbox_api_key=torbox_api_key
+    )
+    for row in tracks:
+        if row.get("language") == language:
+            return {"subtitle_path": row["subtitle_path"], "subtitle_lang": language,
+                    "subtitle_source": row.get("subtitle_source", "local"),
+                    "is_embedded": row.get("is_embedded", False),
+                    "stream_index": row.get("stream_index")}
 
     category = item.get("content_category") or "uncategorized"
     if category == "english_adult":
@@ -567,30 +862,24 @@ def fetch_subtitle_for_language(
             if sc_result and sc_result[1] == language:
                 return {"subtitle_path": sc_result[0], "subtitle_lang": language,
                         "subtitle_source": "subtitlecat", "is_embedded": False}
-            # JAV fallback uses the catalog code, not a potentially noisy display title.
-            os_result = _search_opensubtitles_rest(
-                code_id, dest_base, target_language=language
-            )
+            # Prefer the stable catalog code to a potentially noisy JAV display title.
+            title_q = code_id
         else:
-            # Without a catalog code, use the best available title conservatively.
             title_q = item.get("title") or item.get("file_name") or ""
-            os_result = _search_opensubtitles_rest(
-                title_q, dest_base, target_language=language
-            )
     else:
         if season is not None or episode is not None:
             title_q = item.get("series_title") or item.get("title") or item.get("file_name") or ""
         else:
             title_q = item.get("title") or item.get("file_name") or ""
-        os_result = _search_opensubtitles_rest(
-            title_q, dest_base, season=season, episode=episode, target_language=language
-        )
 
-    if os_result:
-        path, detected_language = os_result
-        if detected_language == language:
-            return {"subtitle_path": path, "subtitle_lang": language,
-                    "subtitle_source": "opensubtitles", "is_embedded": False}
+    external_result = _search_external_subtitle(
+        title_q, dest_base, season=season, episode=episode,
+        target_language=language, item=item,
+        opensubtitles_api_key=opensubtitles_api_key,
+    )
+    if external_result and external_result[1] == language:
+        return {"subtitle_path": external_result[0], "subtitle_lang": language,
+                "subtitle_source": external_result[2], "is_embedded": False}
     return None
 
 
@@ -738,6 +1027,7 @@ def fetch_subtitle_for_item(
     item: Dict[str, Any],
     torbox_api_key: str = "",
     torbox_sub_index: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
+    opensubtitles_api_key: str = "",
 ) -> Optional[Dict[str, Any]]:
     digest = hashlib.sha256((item.get("unique_key") or str(item.get("id"))).encode()).hexdigest()[:20]
     dest_base = f"sub_{digest}"
@@ -767,7 +1057,10 @@ def fetch_subtitle_for_item(
     if category == "english_adult":
         return None
 
-    # 5. JAV -> SubtitleCat then OpenSubtitles
+    season = item.get("season_num")
+    episode = item.get("episode_num")
+
+    # 5. JAV -> SubtitleCat, then keyless SubtitleDB, then optional OpenSubtitles
     if category == "jav":
         code_id = item.get("code_id") or ""
         if code_id:
@@ -776,21 +1069,26 @@ def fetch_subtitle_for_item(
                 sc_res = _search_subtitlecat_jav(code_id, dest_base, target_language="id")
             if sc_res:
                 return {"subtitle_path": sc_res[0], "subtitle_lang": sc_res[1], "subtitle_source": "subtitlecat"}
-            os_res = _search_opensubtitles_rest(code_id, dest_base)
-            if os_res:
-                return {"subtitle_path": os_res[0], "subtitle_lang": os_res[1], "subtitle_source": "opensubtitles"}
-        return None
-
-    # 6. Movie / TV Show / Anime / Donghua
-    season = item.get("season_num")
-    episode = item.get("episode_num")
-    if season is not None or episode is not None:
-        title_q = item.get("series_title") or item.get("title") or item.get("file_name") or ""
+            title_q = code_id
+        else:
+            title_q = item.get("title") or item.get("file_name") or ""
     else:
-        title_q = item.get("title") or item.get("file_name") or ""
+        # 6. Movie / TV Show / Anime / Donghua
+        if season is not None or episode is not None:
+            title_q = item.get("series_title") or item.get("title") or item.get("file_name") or ""
+        else:
+            title_q = item.get("title") or item.get("file_name") or ""
 
-    os_res = _search_opensubtitles_rest(title_q, dest_base, season=season, episode=episode)
-    if os_res:
-        return {"subtitle_path": os_res[0], "subtitle_lang": os_res[1], "subtitle_source": "opensubtitles"}
+    external = _search_external_subtitle(
+        title_q, dest_base, season=season, episode=episode, target_language="en",
+        item=item, opensubtitles_api_key=opensubtitles_api_key,
+    )
+    if not external:
+        external = _search_external_subtitle(
+            title_q, dest_base, season=season, episode=episode, target_language="id",
+            item=item, opensubtitles_api_key=opensubtitles_api_key,
+        )
+    if external:
+        return {"subtitle_path": external[0], "subtitle_lang": external[1], "subtitle_source": external[2]}
 
     return None

@@ -64,7 +64,8 @@
       customArgs: "",
       localPaths: "",
       indonesian: true,
-      keyDrafts: { torbox: "", tmdb: "", tpdb: "", nzbgeek: "" },
+      tmdbDraft: "",
+      keyDrafts: { torbox: "", tpdb: "", nzbgeek: "", opensubtitles: "" },
     },
     discover: {
       tab: "mainstream",
@@ -1128,6 +1129,29 @@
 
   /* ------------------------------ Cards --------------------------------- */
 
+  function subtitleLanguagesForItem(item) {
+    const source = Array.isArray(item && item.subtitle_languages)
+      ? item.subtitle_languages
+      : Array.isArray(item && item.subtitle_tracks)
+        ? item.subtitle_tracks.map((track) => track && track.language)
+        : [];
+    const langs = new Set(source.map((lang) => String(lang || "").toLowerCase()).filter((lang) => lang === "en" || lang === "id"));
+    if (!langs.size && item && truthyFlag(item.has_subtitle)) {
+      const lang = String(item.subtitle_lang || "").toLowerCase();
+      if (lang === "en" || lang === "id") langs.add(lang);
+    }
+    return ["en", "id"].filter((lang) => langs.has(lang));
+  }
+
+  function subtitleBadgeText(itemOrEntry) {
+    const entry = itemOrEntry || {};
+    const items = entry.kind === "series" ? (entry.items || entry.episodes || []) : [entry];
+    const langs = new Set();
+    items.forEach((item) => subtitleLanguagesForItem(item).forEach((lang) => langs.add(lang)));
+    const labels = ["en", "id"].filter((lang) => langs.has(lang)).map((lang) => lang === "en" ? "En" : "ID");
+    return `Subs: ${labels.length ? labels.join(" | ") : "None"}`;
+  }
+
   function cardButton(entry, opts) {
     const options = opts || {};
     const isSeries = entry.kind === "series";
@@ -1158,6 +1182,7 @@
     }
 
     const badges = el("div", { class: "card__badges" });
+    badges.append(el("span", { class: "card__badge card__badge--subs", text: subtitleBadgeText(entry) }));
     if (category && category !== "uncategorized") {
       badges.append(el("span", { class: "card__badge card__badge--cat", text: catLabel(category) }));
     }
@@ -2124,7 +2149,7 @@
           episodeLabel(item.episode_num),
           item.year,
           bytesLabel(item.file_size),
-          truthyFlag(item.has_subtitle) ? "SUB" : "",
+          subtitleBadgeText(item),
         ]
           .filter(Boolean)
           .join(" · ");
@@ -3229,13 +3254,6 @@
       hint: "Dipakai untuk sinkronisasi TorBox Cloud dan unduhan.",
     },
     {
-      draft: "tmdb",
-      setting: "tmdb_api_key",
-      flag: "has_tmdb_api_key",
-      label: "TMDb API Key (v3 Auth)",
-      hint: "Sumber metadata film dan serial TV.",
-    },
-    {
       draft: "tpdb",
       setting: "tpdb_api_key",
       flag: "has_tpdb_api_key",
@@ -3248,6 +3266,13 @@
       flag: "has_nzbgeek_api_key",
       label: "NZBGeek API Key (premium)",
       hint: "Indexer NZB berbayar untuk pencarian episode baru. Opsional; tanpa key, pencarian hanya memakai NZB gratis.",
+    },
+    {
+      draft: "opensubtitles",
+      setting: "opensubtitles_api_key",
+      flag: "has_opensubtitles_api_key",
+      label: "OpenSubtitles API Key",
+      hint: "Opsional. Dicoba setelah SubtitleDB bila subtitle EN/ID tidak ditemukan.",
     },
   ];
 
@@ -3271,7 +3296,8 @@
     }
     s.localPaths = Array.isArray(paths) ? paths.join("\n") : "";
     s.indonesian = Boolean((data.subtitle_preferences || {}).indonesian_enabled);
-    s.keyDrafts = { torbox: "", tmdb: "", tpdb: "", nzbgeek: "" };
+    s.tmdbDraft = "";
+    s.keyDrafts = { torbox: "", tpdb: "", nzbgeek: "", opensubtitles: "" };
     s.error = "";
   }
 
@@ -3334,7 +3360,7 @@
   };
 
   function keyFieldStatus(field, rawValue) {
-    const value = String(rawValue || "").trim();
+    const value = String(rawValue || "");
     if (!value) return "";
     const rule = KEY_FORMAT[field.setting];
     if (!rule) return `${value.length} karakter`;
@@ -3410,28 +3436,34 @@
     const input = el("input", {
       class: "input mono",
       type: "text",
-      autocomplete: "off",
+      autocomplete: "new-password",
+      readonly: true,
       autocapitalize: "off",
       autocorrect: "off",
       spellcheck: "false",
-      name: `tbh-key-${field.draft}`,
+      name: `credential-value-${field.draft}`,
       "data-lpignore": "true",
       "data-1p-ignore": "true",
       "data-bwignore": "true",
       value: s.keyDrafts[field.draft] || "",
       placeholder: has ? "Kosongkan untuk mempertahankan key tersimpan" : "Tempel key baru",
+      title: "Menempelkan key akan mengganti seluruh isi kolom.",
       "aria-label": field.label,
     });
+    // Chrome and password managers may ignore autocomplete="off" for fields
+    // labelled as API keys. Keep the field readonly until the user focuses it.
+    input.addEventListener("focus", () => input.removeAttribute("readonly"), { once: true });
     const status = el("p", { class: "settings-key__status" });
     const refreshStatus = () => {
       const note = keyFieldStatus(field, s.keyDrafts[field.draft]);
       status.textContent = note;
       status.classList.toggle("is-warn", Boolean(note) && !note.includes("cocok"));
     };
-    input.addEventListener("input", () => {
+    const updateDraft = () => {
       s.keyDrafts[field.draft] = input.value;
       refreshStatus();
-    });
+    };
+    input.addEventListener("input", updateDraft);
     refreshStatus();
     const testButton = el("button", {
       class: "btn btn--ghost btn--sm",
@@ -3469,6 +3501,100 @@
         testButton
       ),
       field.hint,
+      settingsBadge(has, shown, storedOdd)
+    );
+  }
+
+  function tmdbKeyRow() {
+    const s = state.settings;
+    const cfg = (s.data && s.data.settings) || {};
+    const field = {
+      setting: "tmdb_api_key",
+      flag: "has_tmdb_api_key",
+      label: "TMDb API Key (v3 Auth)",
+    };
+    const has = Boolean(cfg[field.flag]);
+    const mask = String(cfg[field.setting] || "");
+    const length = Number(cfg[`${field.setting}_length`]) || 0;
+    const storedOdd = keyStoredIsOdd(field, has, length, mask);
+    const tail = mask.replace(/[^0-9a-zA-Z]/g, "").slice(-4);
+    const shown = !has
+      ? "Belum diatur"
+      : storedOdd
+        ? `Tersimpan · ${length} karakter · periksa format`
+        : mask.includes("•")
+          ? `Tersimpan · ${length} karakter · akhiran ${tail}`
+          : "Tersimpan";
+
+    // This field is isolated from SECRET_FIELDS and never receives a value from
+    // the settings response. The server only returns a masked key.
+    const input = el("input", {
+      class: "input mono settings-key__tmdb-input",
+      type: "text",
+      autocomplete: "new-password",
+      readonly: true,
+      autocapitalize: "off",
+      autocorrect: "off",
+      spellcheck: "false",
+      name: "tmdb-api-key-draft",
+      "data-lpignore": "true",
+      "data-1p-ignore": "true",
+      "data-bwignore": "true",
+      value: s.tmdbDraft || "",
+      placeholder: has ? "Tempel API key baru; key lama tetap tersimpan" : "Tempel key baru",
+      title: "Kolom draft terpisah dari key tersimpan. Paste mengganti seluruh draft.",
+      "aria-label": "TMDb API Key (draft)",
+    });
+    input.value = s.tmdbDraft || "";
+    input.addEventListener("focus", () => input.removeAttribute("readonly"), { once: true });
+
+    const status = el("p", { class: "settings-key__status" });
+    const refreshStatus = () => {
+      const note = keyFieldStatus(field, s.tmdbDraft);
+      status.textContent = note;
+      status.classList.toggle("is-warn", Boolean(note) && !note.includes("cocok"));
+    };
+    const updateDraft = () => {
+      s.tmdbDraft = input.value;
+      refreshStatus();
+    };
+    input.addEventListener("input", updateDraft);
+
+    const testButton = el("button", {
+      class: "btn btn--ghost btn--sm",
+      type: "button",
+      text: "Uji key",
+      title: "Validasi key ini ke TMDb",
+      onclick: async () => {
+        const draft = String(s.tmdbDraft || "").trim();
+        if (!draft && !has) {
+          toast("Isi key baru dulu untuk diuji.", "warn");
+          return;
+        }
+        testButton.disabled = true;
+        try {
+          const data = await api(
+            "/api/settings/test-key",
+            jsonBody({ setting: field.setting, value: draft })
+          );
+          if (data.valid === true) toast(data.message || "Key valid.", "ok");
+          else if (data.valid === false) toast(data.message || "Key ditolak.", "error");
+          else toast(data.message || "Key belum dapat dipastikan.", "warn");
+        } catch (err) {
+          toast(err.message, "error");
+        } finally {
+          testButton.disabled = false;
+        }
+      },
+    });
+
+    return settingsRow(
+      field.label,
+      el("div", { class: "settings-key" },
+        el("div", { class: "settings-key__field" }, input, status),
+        testButton
+      ),
+      "Sumber metadata film dan serial TV.",
       settingsBadge(has, shown, storedOdd)
     );
   }
@@ -3585,7 +3711,7 @@
     return settingsPanel(
       "API keys",
       "Nilai tersimpan hanya ditampilkan dalam bentuk tersamarkan. Kolom kosong berarti key lama dipertahankan.",
-      SECRET_FIELDS.map(secretRow)
+      [tmdbKeyRow(), ...SECRET_FIELDS.map(secretRow)]
     );
   }
 
@@ -3850,6 +3976,8 @@
       const value = (s.keyDrafts[field.draft] || "").trim();
       if (value) payload[field.setting] = value;
     }
+    const tmdbDraft = String(s.tmdbDraft || "").trim();
+    if (tmdbDraft) payload.tmdb_api_key = tmdbDraft;
 
     s.saving = true;
     render();
@@ -6113,6 +6241,16 @@
             const data = await api(`/api/media/${item.id}/subtitle/${language}`, jsonBody({}));
             item.has_subtitle = 1;
             item.subtitle_lang = language;
+            const subtitleLanguages = new Set(subtitleLanguagesForItem(item));
+            subtitleLanguages.add(language);
+            item.subtitle_languages = ["en", "id"].filter((lang) => subtitleLanguages.has(lang));
+            item.subtitle_tracks = item.subtitle_languages.map((lang) => ({ language: lang }));
+            const subtitleBadge = document.querySelector(".detail__subtitle-badge");
+            if (subtitleBadge) {
+              subtitleBadge.textContent = subtitleBadgeText(item);
+              subtitleBadge.classList.toggle("pill--ok", item.subtitle_languages.length > 0);
+              subtitleBadge.classList.toggle("pill--idle", item.subtitle_languages.length === 0);
+            }
             btn.textContent = data && data.already_available ? `${label} ✓` : `${label} siap`;
             toast(
               data && data.already_available
@@ -6237,7 +6375,7 @@
       el("span", { class: "pill pill--idle", text: catLabel(item.content_category) }),
       el("span", { class: "pill pill--idle", text: item.source_type === "local" ? "Lokal" : "TorBox Cloud" }),
       el("span", { class: "pill pill--" + (isWatched() ? "ok" : "idle"), text: isWatched() ? "Ditonton" : "Belum ditonton" }),
-      el("span", { class: "pill pill--" + (truthyFlag(item.has_subtitle) ? "ok" : "idle"), text: truthyFlag(item.has_subtitle) ? "Subtitle ada" : "Tanpa subtitle" }),
+      el("span", { class: "detail__subtitle-badge pill pill--" + (subtitleLanguagesForItem(item).length ? "ok" : "idle"), text: subtitleBadgeText(item) }),
       el("span", { class: "pill pill--" + (truthyFlag(item.has_poster) ? "ok" : "idle"), text: truthyFlag(item.has_poster) ? "Cover ada" : "Tanpa cover" })
     );
 
@@ -6500,7 +6638,7 @@
       const meta = [
         runtimeLabel(episode.runtime),
         bytesLabel(episode.file_size),
-        truthyFlag(episode.has_subtitle) ? `SUB ${String(episode.subtitle_lang || "").toUpperCase()}` : "",
+        subtitleBadgeText(episode),
       ]
         .filter(Boolean)
         .join(" · ");

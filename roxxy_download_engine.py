@@ -711,7 +711,8 @@ def _roxxy_registration_worker() -> None:
                         try:
                             settings = db.get_settings()
                             subtitle_result = subtitle_engine.fetch_subtitle_for_item(
-                                item, torbox_api_key=settings.get("torbox_api_key") or ""
+                                item, torbox_api_key=settings.get("torbox_api_key") or "",
+                                opensubtitles_api_key=settings.get("opensubtitles_api_key") or "",
                             )
                             if subtitle_result and subtitle_result.get("subtitle_path"):
                                 db.upsert_media_subtitle(

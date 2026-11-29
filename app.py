@@ -41,7 +41,7 @@ from roxxy_module import (
     source_category,
 )
 
-APP_VERSION = "v1.3DU"  # single source of truth; templates render this
+APP_VERSION = "v1.3DU.4"  # single source of truth; templates render this
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(
@@ -609,7 +609,7 @@ class TorboxDownloadMonitor:
                         continue
 
                     try:
-                        _sync_torbox_cloud_worker(auto_enrich=True)
+                        _sync_torbox_cloud_worker(auto_enrich=False)
                         imported_successfully = True
                     except Exception as exc:
                         TASK_MGR.finish(f"Auto-import error: {exc}")
@@ -1883,6 +1883,7 @@ def _batch_subtitle_worker() -> None:
         message=f"Checking subtitles for {total} eligible items; skipped {indo_skipped} Indo/IndonesiaMovies items..."
     )
     torbox_key = (settings.get("torbox_api_key") or "").strip()
+    opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
     processed = found_count = downloaded_count = 0
     cloud_targets = any(item.get("source_type") == "cloud" for item in targets)
     torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key and cloud_targets else None
@@ -1924,10 +1925,12 @@ def _batch_subtitle_worker() -> None:
                         stream_index=local_track.get("stream_index"), verified=True)
                     known[local_track["language"]] = local_track
 
+            known = {r["language"]: r for r in dual_subs.filter_usable_subtitle_tracks(list(known.values()), db.CACHE_DIR)}
             missing = dual_subs.plan_missing_languages(list(known.values()), indonesian_enabled=indonesian_enabled)
             for language in missing:
                 result = sub_eng.fetch_subtitle_for_language(
-                    item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index
+                    item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
+                    opensubtitles_api_key=opensubtitles_key, available_tracks=list(known.values())
                 )
                 if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
                     db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
@@ -2005,6 +2008,10 @@ def _attach_subtitle_track_summaries(items: List[Dict[str, Any]]) -> None:
             if lang in ("en", "id"):
                 tracks = [{"language": lang, "is_embedded": path.startswith("embedded://"),
                            "subtitle_path": path, "verified": True}]
+        tracks = dual_subs.filter_usable_subtitle_tracks(tracks, db.CACHE_DIR)
+        languages = sorted({row.get("language") for row in tracks if row.get("language") in ("en", "id")},
+                           key=lambda value: ("en", "id").index(value))
+        item["subtitle_languages"] = languages
         item["subtitle_tracks"] = [
             {"language": row.get("language"),
              "source": "embedded" if row.get("is_embedded") or str(row.get("subtitle_path") or "").startswith("embedded://") else "external"}
@@ -5571,15 +5578,22 @@ def api_media_subtitle_language(media_id: int, language: str):
     if not item:
         return jsonify({"ok": False, "error": "Media not found."}), 404
 
-    existing = next((x for x in db.get_media_subtitles(media_id) if x.get("language") == language), None)
+    usable_existing = dual_subs.filter_usable_subtitle_tracks(db.get_media_subtitles(media_id), db.CACHE_DIR)
+    existing = next((x for x in usable_existing if x.get("language") == language), None)
     if existing:
         return jsonify({"ok": True, "already_available": True, "subtitle": existing,
                         "item": _public_item(db.get_media_item(media_id))})
 
     settings = db.get_settings()
     torbox_key = (settings.get("torbox_api_key") or "").strip()
+    opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
     try:
-        result = sub_eng.fetch_subtitle_for_language(item, language, torbox_api_key=torbox_key)
+        result = sub_eng.fetch_subtitle_for_language(item, language, torbox_api_key=torbox_key,
+                                                     opensubtitles_api_key=opensubtitles_key)
+    except sub_eng.SubtitleProviderError as exc:
+        app.logger.warning("Subtitle provider lookup unavailable: media_id=%s language=%s (%s)",
+                           media_id, language, str(exc))
+        return jsonify({"ok": False, "error": str(exc)}), 503
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:
@@ -5607,7 +5621,13 @@ def api_media_subtitle_single(media_id: int):
 
     settings = db.get_settings()
     torbox_key = (settings.get("torbox_api_key") or "").strip()
-    res = sub_eng.fetch_subtitle_for_item(item, torbox_api_key=torbox_key)
+    opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    try:
+        res = sub_eng.fetch_subtitle_for_item(item, torbox_api_key=torbox_key,
+                                             opensubtitles_api_key=opensubtitles_key)
+    except sub_eng.SubtitleProviderError as exc:
+        app.logger.warning("Subtitle provider lookup unavailable: media_id=%s (%s)", media_id, str(exc))
+        return jsonify({"ok": False, "error": str(exc)}), 503
     if res and res.get("subtitle_path"):
         db.update_media_subtitle(
             media_id,
@@ -5621,9 +5641,9 @@ def api_media_subtitle_single(media_id: int):
     if cat == "english_adult":
         msg = "Subtitle not found in local sidecar or TorBox Cloud (public movie providers are skipped for English Adult)."
     elif cat == "jav":
-        msg = "Subtitle not found in local sidecar, TorBox Cloud, SubtitleCat, or OpenSubtitles."
+        msg = "Subtitle not found in local sidecar, TorBox Cloud, SubtitleCat, SubtitleDB, or configured OpenSubtitles."
     else:
-        msg = "Subtitle not found in local sidecar, TorBox Cloud, embedded streams, or OpenSubtitles."
+        msg = "Subtitle not found in local sidecar, TorBox Cloud, embedded streams, SubtitleDB, or configured OpenSubtitles."
     return jsonify({"ok": False, "error": msg}), 404
 
 
@@ -6043,6 +6063,22 @@ def _probe_api_key(setting: str, value: str) -> Dict[str, Any]:
             "valid": None,
             "message": f"TMDb membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
         }
+    if setting == "opensubtitles_api_key":
+        try:
+            resp = meta_eng.HTTP_SESSION.get(
+                f"{sub_eng.OPENSUBTITLES_API_BASE}/subtitles",
+                headers={"Api-Key": key, "User-Agent": sub_eng.OPENSUBTITLES_USER_AGENT,
+                         "Accept": "application/json"},
+                params={"query": "the matrix", "languages": "en", "type": "movie"},
+                timeout=12,
+            )
+        except Exception:
+            return {"valid": None, "message": "Tidak dapat menghubungi OpenSubtitles."}
+        if resp.status_code == 200:
+            return {"valid": True, "message": "Key OpenSubtitles valid."}
+        if resp.status_code in (401, 403):
+            return {"valid": False, "message": f"OpenSubtitles menolak API key (HTTP {resp.status_code})."}
+        return {"valid": None, "message": f"OpenSubtitles membalas HTTP {resp.status_code}; key belum dapat dipastikan."}
     return {"valid": None, "message": "Uji key belum didukung untuk provider ini."}
 
 

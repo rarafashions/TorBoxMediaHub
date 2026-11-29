@@ -76,6 +76,7 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "tmdb_api_key": "",
     "tpdb_api_key": "",
     "nzbgeek_api_key": "",
+    "opensubtitles_api_key": "",
     "local_scan_paths": "[]",
     "media_player": "vlc",
     "vlc_path": _DEFAULT_PATHS.get("vlc", ""),
@@ -1245,6 +1246,8 @@ def get_settings() -> Dict[str, str]:
         result["tpdb_api_key"] = os.environ["TPDB_API_KEY"].strip()
     if os.environ.get("NZBGEEK_API_KEY") and not result.get("nzbgeek_api_key"):
         result["nzbgeek_api_key"] = os.environ["NZBGEEK_API_KEY"].strip()
+    if os.environ.get("OPENSUBTITLES_API_KEY") and not result.get("opensubtitles_api_key"):
+        result["opensubtitles_api_key"] = os.environ["OPENSUBTITLES_API_KEY"].strip()
 
     if not (result.get("media_player") or "").strip():
         result["media_player"] = "vlc"
@@ -1259,7 +1262,13 @@ def get_settings() -> Dict[str, str]:
     return result
 
 
-SECRET_SETTING_KEYS = ("torbox_api_key", "tmdb_api_key", "tpdb_api_key", "nzbgeek_api_key")
+SECRET_SETTING_KEYS = (
+    "torbox_api_key",
+    "tmdb_api_key",
+    "tpdb_api_key",
+    "nzbgeek_api_key",
+    "opensubtitles_api_key",
+)
 
 # Manifest URLs carry the addon token in the path. They stay in the database and
 # are read by the server; any payload sent to the browser shows a masked form.

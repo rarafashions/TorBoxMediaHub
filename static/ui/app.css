@@ -2442,6 +2442,14 @@ a.stat-tile:hover {
   min-width: 0;
 }
 
+.settings-key__tmdb-input {
+  min-height: 38px;
+  height: 38px;
+  resize: none;
+  overflow-x: auto;
+  white-space: pre;
+}
+
 @media (max-width: 900px) {
   .topnav__task-label { max-width: 120px; }
 }
