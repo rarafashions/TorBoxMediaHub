@@ -1634,6 +1634,29 @@ def _search_title_candidates(primary: str, extras: Tuple[str, ...] = ()) -> List
     return titles[:4]
 
 
+def _provider_hard_failure(
+    diagnostics: Optional[List[Dict[str, Any]]],
+    provider: str = "tmdb",
+) -> Optional[Dict[str, Any]]:
+    """First auth/rate-limit/transport failure recorded for a provider.
+
+    A provider that could not be reached (invalid key, quota, offline, 5xx) has
+    not "found no match". Callers must not file a movie as English Adult just
+    because the lookup never ran.
+    """
+    for entry in diagnostics or []:
+        if str(entry.get("provider") or "") != provider:
+            continue
+        status = str(entry.get("status") or "")
+        if status in ("request_error", "detail_error"):
+            return {"status": status, "http_status": 0}
+        if status == "http_error" and int(entry.get("http_status") or 0) in (
+            401, 403, 429, 500, 502, 503, 504
+        ):
+            return {"status": status, "http_status": int(entry.get("http_status") or 0)}
+    return None
+
+
 def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[str, Any]:
     # Keep the immutable source filename for product-code parsing, but prefer the
     # user's confirmed normalized title for provider searches.
@@ -1679,6 +1702,20 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
         or item.get("classification_method") == "manual"
         or item.get("classification_status") == "manually_classified"
     )
+    # Rows that were auto-filed as English Adult only because the metadata
+    # provider was unreachable are re-checked as movies. A confident TMDb match
+    # restores them to the movie/TV shelves; real adult scenes (which carry an
+    # ``adult_scene_parser`` source) are never touched by this path.
+    repair_adult_fallback = bool(
+        str(item.get("metadata_source") or "").strip().lower() == "unmatched_adult_fallback"
+        and str(confirmed_category or "") == "english_adult"
+        and not int(item.get("has_metadata") or 0)
+        and not str(item.get("code_id") or "").strip()
+        and not manually_locked
+        # An explicit adult/JAV signal in the name is real evidence; only rows
+        # that had no such signal were filed Adult by the broken fallback.
+        and parsed.get("pre_category") not in ("jav", "english_adult")
+    )
     # Manual classification remains authoritative. Otherwise apply the shared
     # priority: JAV > English Adult > Indo > Anime/Donghua > TV/Movie.
     # A filename-only JAV guess that never matched a validated maker prefix must not
@@ -1709,6 +1746,9 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
             pre_cat = confirmed_category
         else:
             pre_cat = parsed["pre_category"]
+    if repair_adult_fallback:
+        # Look the row up as a movie instead of trusting the fallback category.
+        pre_cat = "general_movie"
     if pre_cat in ("anime", "donghua", "tv_show", "general_movie", "indo_movie") and confirmed_title:
         # Classification is authoritative once saved; filename heuristics must not override it.
         parsed["clean_series_title"] = clean_title
@@ -1933,7 +1973,58 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
             if meta:
                 break
 
+    if meta and repair_adult_fallback:
+        # TMDb finally matched a row that the broken/absent key had pushed into
+        # English Adult. Restore the provider verdict and mark it for audit.
+        meta = dict(meta)
+        meta["content_category"] = str(meta.get("content_category") or "general_movie")
+        meta["is_adult"] = 0
+        meta["metadata_source"] = "provider_match_repair"
+        meta["_lookup"] = {**(meta.get("_lookup") or {}), "repair": True}
+
     if not meta:
+        tmdb_failure = _provider_hard_failure(provider_diagnostics, "tmdb")
+        if tmdb_failure:
+            # The key was rejected, the quota was hit, or the provider was
+            # unreachable. Nothing was learned about this title, so the stored
+            # category must not be rewritten. A row that already sits in English
+            # Adult stays there until a later run can prove otherwise.
+            if repair_adult_fallback:
+                fallback_category = "english_adult"
+                fallback_adult = 1
+                fallback_source = "unmatched_adult_fallback"
+            else:
+                fallback_category = "tv_show" if is_episodic else "general_movie"
+                fallback_adult = 0
+                fallback_source = "tmdb_unavailable"
+            status_code = int(tmdb_failure.get("http_status") or 0)
+            reason = (
+                f"TMDb menolak permintaan (HTTP {status_code})." if status_code
+                else "TMDb tidak dapat dihubungi."
+            )
+            meta = {
+                "title": clean_title,
+                "series_title": clean_title,
+                "year": year_hint,
+                "content_category": fallback_category,
+                "is_adult": fallback_adult,
+                "has_metadata": 0,
+                "metadata_source": fallback_source,
+                "_lookup": {
+                    "provider": "tmdb",
+                    "status": "provider_unavailable",
+                    "http_status": status_code,
+                    "query": search_titles[0] if search_titles else "",
+                    "message": (
+                        f"{reason} Kategori Adult hasil fallback dipertahankan sampai lookup berhasil."
+                        if repair_adult_fallback else
+                        f"{reason} Kategori tidak diubah menjadi Adult; periksa API key di Pengaturan."
+                    ),
+                },
+                "genres": ["Adult"] if fallback_adult else [],
+            }
+            return _finalize(meta)
+
         # A movie-shaped release that neither TMDb nor a JAV/Indo signal knows is
         # kept as English Adult: the General Movie bucket only ever held pirated
         # adult scenes in this library, and no provider will ever supply a poster
@@ -1954,6 +2045,7 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
             "has_metadata": 0,
             "metadata_source": "unmatched_adult_fallback" if unmatched_adult else "filename_parser",
             "_lookup": {"provider": "tmdb" if tmdb_key else "tmdb", "status": "not_found",
+                        "query": search_titles[0] if search_titles else "",
                         "message": (
                             "No TMDb record matched and no Indo/JAV signal was found; filed as English Adult."
                             if unmatched_adult else

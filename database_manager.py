@@ -1304,6 +1304,7 @@ def get_masked_settings() -> Dict[str, Any]:
     for k in SECRET_SETTING_KEYS:
         secret_val = raw.get(k) or ""
         masked[f"has_{k}"] = bool(secret_val.strip())
+        masked[f"{k}_length"] = len((secret_val or "").strip())
         masked[k] = _mask_secret(secret_val)
     for k in MANIFEST_SETTING_KEYS:
         if k in masked:

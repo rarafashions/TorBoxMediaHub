@@ -1086,6 +1086,9 @@
 .toast--ok {
   border-left: 3px solid var(--success);
 }
+.toast--warn {
+  border-left: 3px solid var(--warn);
+}
 
 @keyframes toast-in {
   from {

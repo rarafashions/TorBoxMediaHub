@@ -41,7 +41,7 @@ from roxxy_module import (
     source_category,
 )
 
-APP_VERSION = "v1.3DT"  # single source of truth; templates render this
+APP_VERSION = "v1.3DU"  # single source of truth; templates render this
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(
@@ -3445,6 +3445,29 @@ def api_bootstrap():
 DISCOVERY_CATEGORIES = ("general_movie", "tv_show", "anime", "donghua")
 
 
+def _discover_failure_message(failure: Dict[str, Any]) -> str:
+    """Human-readable reason a Discovery provider returned nothing.
+
+    The UI must never present an auth failure as "no results", because the user
+    then hunts for a catalog problem that is really a rejected API key.
+    """
+    provider = str(failure.get("provider") or "provider").strip()
+    label = {"tmdb": "TMDb", "anilist": "AniList"}.get(provider.lower(), provider)
+    status = int(failure.get("http_status") or 0)
+    if provider.lower() == "tmdb" and status in (401, 403):
+        return (
+            f"TMDb menolak API key (HTTP {status}). "
+            "Periksa Pengaturan > TMDb API Key (v3), lalu simpan ulang."
+        )
+    if status in (401, 403):
+        return f"{label} menolak permintaan (HTTP {status})."
+    if status == 429:
+        return f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa menit."
+    if status:
+        return f"{label} membalas HTTP {status}. Coba lagi nanti."
+    return f"Tidak dapat menghubungi {label}. Periksa koneksi internet."
+
+
 @app.route("/api/discover", methods=["GET"])
 def api_discover():
     """Catalog feeds for the four categories Roxxy has no good feed for.
@@ -3486,12 +3509,19 @@ def api_discover():
     settings = db.get_settings()
     tmdb_key = (settings.get("tmdb_api_key") or "").strip()
     results: List[Dict[str, Any]] = []
+    discover_errors: List[Dict[str, Any]] = []
 
     try:
         # 1. GENERAL MOVIE & TV SHOW (TMDb paginated, capped at 300 items)
         if category in ("general_movie", "tv_show"):
             if not tmdb_key:
-                return jsonify({"ok": False, "error": "TMDb API Key is not configured in Settings."}), 400
+                return jsonify({
+                    "ok": False,
+                    "error": (
+                        "TMDb API Key belum diatur. Buka Pengaturan > TMDb API Key (v3), "
+                        "lalu simpan key dari akun TMDb Anda."
+                    ),
+                }), 400
 
             mtype = "tv" if category == "tv_show" else "movie"
             if query:
@@ -3515,6 +3545,11 @@ def api_discover():
                 page_params = {**base_params, "page": page}
                 r = meta_eng.HTTP_SESSION.get(url, params=page_params, timeout=12)
                 if r.status_code != 200:
+                    discover_errors.append({
+                        "provider": "tmdb",
+                        "endpoint": f"search/{mtype}",
+                        "http_status": int(r.status_code),
+                    })
                     break
                 payload = r.json()
                 rows = payload.get("results") or []
@@ -3593,6 +3628,11 @@ def api_discover():
                     timeout=12,
                 )
                 if r.status_code != 200:
+                    discover_errors.append({
+                        "provider": "anilist",
+                        "endpoint": "graphql",
+                        "http_status": int(r.status_code),
+                    })
                     break
                 page_data = (r.json().get("data") or {}).get("Page") or {}
                 media_list = page_data.get("media") or []
@@ -3629,6 +3669,20 @@ def api_discover():
                     oldest_key = next(iter(_DISCOVER_CACHE))
                     del _DISCOVER_CACHE[oldest_key]
 
+        if not final_results and discover_errors:
+            # A rejected key or an unreachable provider is not an empty catalog.
+            failure = discover_errors[0]
+            return jsonify({
+                "ok": False,
+                "error": _discover_failure_message(failure),
+                "provider": failure.get("provider"),
+                "http_status": failure.get("http_status"),
+                "category": category,
+                "feed": feed,
+                "count": 0,
+                "results": [],
+            })
+
         return jsonify({
             "ok": True,
             "category": category,
@@ -3637,7 +3691,7 @@ def api_discover():
             "results": final_results,
         })
     except Exception as exc:
-        return jsonify({"ok": False, "error": f"Discovery feed error: {exc}"}), 500
+        return jsonify({"ok": False, "error": f"Tidak dapat menghubungi sumber Discovery: {exc}"}), 500
 
 
 _PROXY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -5933,6 +5987,84 @@ def api_playlist_play(playlist_id: int):
         return jsonify({"ok": False, "error": f"Failed to play playlist in {player_label}: {exc}"}), 500
 
 
+def _probe_api_key(setting: str, value: str) -> Dict[str, Any]:
+    """Validate an API key against its provider.
+
+    ``valid`` is True/False only when the provider answered definitively; it is
+    None when the check could not run (offline, unsupported provider, 5xx), so
+    callers can save with a warning instead of blocking an offline user.
+    """
+    key = (value or "").strip()
+    if not key:
+        return {"valid": None, "message": "Key kosong."}
+    if setting == "torbox_api_key":
+        try:
+            resp = meta_eng.HTTP_SESSION.get(
+                f"{TORBOX_API_BASE}/user/me",
+                headers={"Authorization": f"Bearer {key}"},
+                params={"settings": "false"},
+                timeout=12,
+            )
+        except Exception as exc:
+            return {"valid": None, "message": f"Tidak dapat menghubungi TorBox: {exc}"}
+        if resp.status_code == 200:
+            return {"valid": True, "message": "Key TorBox valid."}
+        if resp.status_code in (401, 403):
+            return {
+                "valid": False,
+                "message": f"TorBox menolak API key (HTTP {resp.status_code}).",
+            }
+        return {
+            "valid": None,
+            "message": f"TorBox membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+        }
+    if setting == "tmdb_api_key":
+        if len(key) < 20:
+            return {
+                "valid": False,
+                "message": "Key TMDb terlalu pendek. Gunakan API Key v3 (32 karakter).",
+            }
+        try:
+            resp = meta_eng.HTTP_SESSION.get(
+                "https://api.themoviedb.org/3/authentication",
+                params={"api_key": key},
+                timeout=12,
+            )
+        except Exception as exc:
+            return {"valid": None, "message": f"Tidak dapat menghubungi TMDb: {exc}"}
+        if resp.status_code == 200:
+            return {"valid": True, "message": "Key TMDb valid."}
+        if resp.status_code in (401, 403):
+            return {
+                "valid": False,
+                "message": "TMDb menolak API key (HTTP 401). Gunakan API Key v3 (32 karakter).",
+            }
+        return {
+            "valid": None,
+            "message": f"TMDb membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+        }
+    return {"valid": None, "message": "Uji key belum didukung untuk provider ini."}
+
+
+@app.route("/api/settings/test-key", methods=["POST"])
+def api_settings_test_key():
+    payload = request.get_json(silent=True) or {}
+    setting = str(payload.get("setting") or "").strip()
+    if setting not in db.SECRET_SETTING_KEYS:
+        return jsonify({"ok": False, "error": "Field key tidak dikenal."}), 400
+    value = str(payload.get("value") or "").strip()
+    if not value:
+        value = str(db.get_settings().get(setting) or "").strip()
+    if not value:
+        return jsonify({"ok": True, "valid": None, "message": "Belum ada key untuk diuji."})
+    result = _probe_api_key(setting, value)
+    return jsonify({
+        "ok": True,
+        "valid": result.get("valid"),
+        "message": result.get("message") or "",
+    })
+
+
 @app.route("/api/settings", methods=["GET", "POST"])
 def api_settings():
     if request.method == "GET":
@@ -5948,11 +6080,51 @@ def api_settings():
             "env": _get_environment_info(),
         })
     payload = request.get_json(silent=True) or {}
+    warnings: List[str] = []
+    tmdb_validated = False
+    for setting_key in ("tmdb_api_key", "torbox_api_key"):
+        candidate = str(payload.get(setting_key) or "").strip()
+        if not candidate or "•" in candidate:
+            continue
+        probe = _probe_api_key(setting_key, candidate)
+        if probe.get("valid") is False:
+            return jsonify({
+                "ok": False,
+                "error": probe.get("message") or "API key ditolak provider.",
+                "field": setting_key,
+            }), 400
+        if probe.get("valid") is True and setting_key == "tmdb_api_key":
+            tmdb_validated = True
+        if probe.get("valid") is None and probe.get("message"):
+            warnings.append(str(probe.get("message")))
     saved = db.save_settings(payload)
+    repair_hint = ""
+    if tmdb_validated:
+        try:
+            with db.get_connection() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM media_items "
+                    "WHERE metadata_source = 'unmatched_adult_fallback' "
+                    "AND content_category = 'english_adult' AND has_metadata = 0"
+                ).fetchone()
+            pending = int(row[0]) if row else 0
+            if pending:
+                repair_hint = (
+                    f"{pending} item masih di kategori Adult dari fallback lama. "
+                    "Jalankan Enrich metadata untuk memulihkannya."
+                )
+        except Exception:
+            repair_hint = ""
     subtitle_preferences = db.get_subtitle_preferences()
     if "indonesian_enabled" in payload:
         subtitle_preferences = db.save_subtitle_preferences(bool(payload.get("indonesian_enabled")))
-    return jsonify({"ok": True, "settings": saved, "subtitle_preferences": subtitle_preferences})
+    return jsonify({
+        "ok": True,
+        "settings": saved,
+        "subtitle_preferences": subtitle_preferences,
+        "warnings": warnings,
+        "repair_hint": repair_hint,
+    })
 
 
 @app.route("/api/db/backup", methods=["POST"])

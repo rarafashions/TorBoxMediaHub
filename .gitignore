@@ -8,6 +8,7 @@ playlists/
 backups/
 logs/
 tests/
+docs/*.md
 *.db
 *.db-wal
 *.db-shm

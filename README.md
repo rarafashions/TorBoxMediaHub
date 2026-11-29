@@ -6,7 +6,6 @@
 [![TorBox](https://img.shields.io/badge/TorBox-API%20Ready-00d4ff?logo=icloud&logoColor=white)](https://torbox.app/subscription?referral=d8962fcc-d39e-43f6-9a8a-f565bab5f809)
 [![Players](https://img.shields.io/badge/Players-VLC%20%7C%20MPV%20%7C%20IINA%20%7C%20Android-FF8800?logo=vlcmediaplayer&logoColor=white)](https://www.videolan.org/)
 [![Platform](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20LAN-6366f1)](#installation--platform-guides)
-[![Tests](https://img.shields.io/badge/Tests-568%20Passed-22c55e?logo=pytest&logoColor=white)](#project-architecture)
 [![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/rarafashions)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#license)
 
@@ -29,7 +28,7 @@ Now featuring a sleek **Netflix-inspired UI (`v2` default on `/`)** built with z
 ## 🆕 What's New in `v1.3`
 
 * **Modern Netflix-Style UI (`v2` on `/`):** Completely redesigned 8-view workspace (**Home**, **Discovery**, **Library**, **Series**, **Playlists**, **Downloads**, **Statistics**, and **Settings**) built in pure vanilla JS/CSS with zero build steps—while keeping the classic interface accessible at `/legacy`.
-* **Smart Library State Badges (`IN LIBRARY` & `WAS IN LIBRARY`):** Instantly see which titles are already in your collection (`IN LIBRARY`) and which ones you previously watched and deleted (`WAS IN LIBRARY` tombstone memory) across Discovery and Video Feeds.
+* **Smart Library State Badges (`IN LIBRARY` & `WAS IN LIBRARY`):** Instantly see which titles are already in your collection (`IN LIBRARY`) and which ones you previously downloaded and deleted (`WAS IN LIBRARY`), across Discovery and Video Feeds.
 * **Multi-Source Missing Episode Hunter:** Open any TV Show, Anime, or Donghua season to spot missing episodes and search across **TorBox Cache, TPB, EZTV, Torrentio, Nyaa, NZBIndex, NZBGeek**, and **Video Feeds** in one click—complete with live download progress bars and auto-import.
 * **WebDL & Local Accelerated Downloads (`yt-dlp` / `aria2c`):** Send supported public web video links directly to **TorBox WebDL** or download streams locally using multi-connection `aria2c` / `yt-dlp` with automatic metadata classification and Library registration.
 * **Dual-Language Subtitles (`EN` + `ID`) & Quality Audit:** Fetch and verify English and Indonesian subtitles side-by-side, and run per-item subtitle health audits directly from the detail panel.
@@ -108,7 +107,7 @@ TorBox Media Hub adapts automatically to the operating system and network enviro
 ```text
 TorBoxMediaHub/
 ├── app.py                        # Flask server, REST API, Discovery, Episode Search, Monitor & M3U Builder
-├── database_manager.py           # SQLite WAL management, migrations, secret masking, tombstones & backups
+├── database_manager.py           # SQLite WAL management, migrations, secret masking, library history & backups
 ├── metadata_engine.py            # TMDb/TVMaze/AniList/JAVDb/TPDB clients, poster cache & ffprobe runtime
 ├── classification_engine.py      # Deterministic multi-category classifier & JAV code validator
 ├── indo_keyword_engine.py        # Indonesian signal & dictionary scoring engine
@@ -271,6 +270,7 @@ You can run TorBox Media Hub directly on your Android phone or tablet using **Te
 | `TBH_HOST` | `127.0.0.1` | Set to `0.0.0.0` to allow access from phones, tablets, or smart TVs on your local Wi-Fi/LAN. |
 | `TBH_PORT` | `5050` | Change the web server port (e.g., `8080`). |
 | `TBH_DATA_DIR` | `./` (Project Root) | Custom directory path for `database/`, `cache/`, `playlists/`, `logs/`, and `backups/`. |
+| `TBH_DOWNLOAD_DIR` | `~/Downloads/TorBox Media Hub` | Default folder for the Roxxy local download engine when no folder is chosen in its settings. |
 
 **Example (Expose on LAN & Custom Port):**
 * **Linux / macOS / Android:**
@@ -281,6 +281,49 @@ You can run TorBox Media Hub directly on your Android phone or tablet using **Te
   ```powershell
   $env:TBH_HOST="0.0.0.0"; $env:TBH_PORT="8080"; python app.py
   ```
+
+---
+
+## 🧹 Uninstall, Reset & Move the Folder
+
+TorBox Media Hub is **portable**: it writes nothing to the Windows registry, installs no service, scheduled task, Start Menu shortcut, or firewall rule. Everything it needs lives inside the folder you cloned, so removing that folder removes the app completely.
+
+### Stop the server first
+
+Press `Ctrl+C` in the console window that runs `python app.py`, or:
+
+* **Windows (PowerShell):**
+  ```powershell
+  Get-NetTCPConnection -LocalPort 5050 -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+  ```
+* **Linux / macOS / Android (Termux):**
+  ```bash
+  pkill -f "python.*app.py"
+  ```
+
+Close the **Downloads** view only after the local queue is empty: queued local jobs live in memory and are lost when the process stops.
+
+### Keep your data (optional)
+
+| Path | What it holds |
+| :--- | :--- |
+| `database\` | library, settings, and API keys — **sensitive, store securely** |
+| `cache\posters\` | downloaded posters (can be regenerated) |
+| `playlists\` | exported `.m3u` files |
+| `backups\` | database backups created by the app |
+
+If you set `TBH_DATA_DIR`, those folders live in that directory instead of the project root.
+
+### Remove the app
+
+1. Delete the **entire cloned folder** (not only the `.git` directory).
+2. Optional: clear browser storage for `http://127.0.0.1:5050` if you want the 18+ gate and UI preferences forgotten.
+3. Optional: uninstall the system-wide tools you added for it — Python, Git, FFmpeg, VLC, mpv, yt-dlp, aria2 — with your package manager, e.g. `winget uninstall Gyan.FFmpeg`. These are shared with other apps and are never removed by deleting the folder.
+4. Videos you downloaded into your own media folder are yours and stay where they are.
+
+### Move or reinstall without losing the library
+
+Copy (or move) the whole folder to the new location and keep `database\` with it, then start `python app.py` again. The application is path-independent apart from the local scan folders, player paths, and download folder stored in **Settings** — re-select them if the drive letter changes.
 
 ---
 
@@ -327,7 +370,7 @@ When searching for releases on an existing movie or episode, you can replace a l
 
 * [x] **Zero-Download Rich Catalog & Direct API Streaming (`v1.0`):** Visual poster catalog with on-demand stream URLs and zero local video storage overhead.
 * [x] **Multi-Platform Player Support & Cache Search (`v1.1`):** Auto-detection for Windows, Linux, macOS, and Android Intents, LAN HTTP streaming, and multi-indexer cache checks.
-* [x] **Netflix-Style UI v2, Episode Hunter & Library Tombstones (`v1.3`):** Framework-free 8-view UI (`/`), 8-source missing episode search with live download trays, WebDL + `yt-dlp`/`aria2c` auto-import, dual-language (`EN`/`ID`) subtitles, and `IN LIBRARY` / `WAS IN LIBRARY` tracking.
+* [x] **Netflix-Style UI v2, Episode Hunter & Library History (`v1.3`):** Framework-free 8-view UI (`/`), 8-source missing episode search with live download trays, WebDL + `yt-dlp`/`aria2c` auto-import, dual-language (`EN`/`ID`) subtitles, and `IN LIBRARY` / `WAS IN LIBRARY` tracking.
 * [ ] **Live HTTP M3U Redirect Endpoint (`/stream/<unique_key>`):** Serve permanent local M3U URLs that dynamically redirect to fresh stream links at playback time.
 * [ ] **Docker & Docker Compose Support:** Ready-to-use `Dockerfile` for Unraid, Synology NAS, and home-server deployments.
 

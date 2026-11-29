@@ -344,6 +344,13 @@
       state.task = data.task || state.task;
       state.error = null;
       buildSearchIndex();
+      syncTaskChip();
+      if (state.task && state.task.running) {
+        // Tugas yang sudah berjalan sebelum halaman dibuka tetap dilaporkan
+        // selesai lewat toast, bukan berhenti diam-diam.
+        taskWasRunning = true;
+        startTaskWatch();
+      }
     } catch (err) {
       if (err.name === "AbortError" || controller.signal.aborted) return;
       logError(err);
@@ -406,6 +413,93 @@
       }
     }
     return null;
+  }
+
+  /* --------------------------- Task watcher ----------------------------- */
+
+  /* Satu poller untuk seluruh aplikasi: sebelumnya status tugas hanya dipantau
+     ketika view Unduhan terbuka, sehingga Sinkronisasi/Scan/Enrich selesai tanpa
+     notifikasi dan katalog tetap memakai snapshot lama. */
+  const TASK_LABELS = {
+    sync_torbox: "Sinkronisasi TorBox",
+    scan_local: "Scan folder lokal",
+    batch_enrich: "Enrich metadata",
+    classify_pending: "Klasifikasi ulang",
+    batch_subtitle: "Pencarian subtitle",
+  };
+
+  let taskTimer = null;
+  let taskWasRunning = false;
+
+  function taskLabel(type) {
+    return TASK_LABELS[type] || "Tugas latar";
+  }
+
+  function taskChip() {
+    return document.getElementById("v2-task-chip");
+  }
+
+  function syncTaskChip() {
+    const chip = taskChip();
+    if (!chip) return;
+    const task = state.task;
+    const running = Boolean(task && task.running);
+    chip.hidden = !running;
+    if (!running) return;
+    const label = chip.querySelector("[data-task-label]");
+    const meta = chip.querySelector("[data-task-meta]");
+    if (label) label.textContent = task.message || `${taskLabel(task.task_type)}...`;
+    if (meta) {
+      const total = Number(task.total) || 0;
+      const current = Number(task.current) || 0;
+      meta.textContent = total > 0 ? `${Math.round(pct(current, total))}%` : "...";
+    }
+  }
+
+  function stopTaskWatch() {
+    if (taskTimer) {
+      clearInterval(taskTimer);
+      taskTimer = null;
+    }
+  }
+
+  function startTaskWatch() {
+    if (taskTimer) return;
+    taskTimer = setInterval(pollTaskWatch, 2500);
+  }
+
+  async function pollTaskWatch() {
+    if (document.hidden) return;
+    let data = null;
+    try {
+      data = await api("/api/task/status");
+    } catch (err) {
+      logError(err);
+      return;
+    }
+    const task = (data && data.task) || null;
+    if (!task) return;
+    state.task = task;
+    syncTaskChip();
+    if (task.running) {
+      taskWasRunning = true;
+      return;
+    }
+    stopTaskWatch();
+    if (!taskWasRunning) return;
+    taskWasRunning = false;
+    const failed = /fail|error|gagal/i.test(String(task.message || ""));
+    if (failed) {
+      toast(task.message || "Tugas gagal.", "error");
+    } else {
+      const total = Number(task.total) || 0;
+      const current = Number(task.current) || 0;
+      const count = total > 0 ? ` · ${numberLabel(current)}/${numberLabel(total)}` : "";
+      toast(`${taskLabel(task.task_type)} selesai${count}`, "ok");
+    }
+    state.downloads.lastLoaded = 0;
+    if (state.view === "downloads") loadDownloads({ silent: true });
+    await loadAll({ silent: true });
   }
 
   /* --------------------------- Series helpers ---------------------------- */
@@ -2653,12 +2747,19 @@
   async function runTask(type, label) {
     const task = TASK_ENDPOINTS[type];
     if (!task) return;
+    if (state.task && state.task.running) {
+      toast("Tugas lain masih berjalan. Tunggu sampai selesai.", "warn");
+      return;
+    }
     try {
       const data = await api(task.path, jsonBody({ auto_enrich: false }));
       if (data && data.task) state.task = data.task;
+      taskWasRunning = true;
+      syncTaskChip();
+      startTaskWatch();
       toast(label ? `${label} dimulai` : "Tugas dimulai", "ok");
       state.downloads.lastLoaded = 0;
-      loadDownloads();
+      if (state.view === "downloads") loadDownloads();
     } catch (err) {
       toast(err.message, "error");
     }
@@ -2682,6 +2783,11 @@
     if (task.status === "fulfilled") {
       state.downloads.task = task.value.task || null;
       if (task.value.task) state.task = task.value.task;
+      syncTaskChip();
+      if (state.task && state.task.running) {
+        taskWasRunning = true;
+        startTaskWatch();
+      }
     }
     if (queue.status === "fulfilled") state.downloads.queue = queue.value.jobs || [];
     if (library.status === "fulfilled") state.downloads.library = library.value.tasks || [];
@@ -3211,8 +3317,49 @@
     );
   }
 
-  function settingsBadge(on, text) {
-    return el("span", { class: "settings-badge" + (on ? " is-on" : ""), text });
+  function settingsBadge(on, text, warn) {
+    return el(
+      "span",
+      { class: "settings-badge" + (on ? " is-on" : "") + (warn ? " is-warn" : ""), text }
+    );
+  }
+
+  // Bentuk baku API key per provider. Dipakai untuk memeriksa hasil tempel
+  // sebelum disimpan dan untuk menandai key tersimpan yang bentuknya janggal,
+  // supaya isi field dan badge tidak lagi tampak "berubah sendiri".
+  const KEY_FORMAT = {
+    torbox_api_key: { length: 36, hex: false },
+    tmdb_api_key: { length: 32, hex: true },
+    nzbgeek_api_key: { length: 32, hex: true },
+  };
+
+  function keyFieldStatus(field, rawValue) {
+    const value = String(rawValue || "").trim();
+    if (!value) return "";
+    const rule = KEY_FORMAT[field.setting];
+    if (!rule) return `${value.length} karakter`;
+    const badHex = rule.hex
+      ? Array.from(value).filter((ch) => !/[0-9a-fA-F]/.test(ch)).length
+      : 0;
+    if (value.length === rule.length && !badHex) {
+      return `${value.length} karakter · bentuk key cocok`;
+    }
+    const notes = [];
+    if (value.length !== rule.length) {
+      notes.push(`${value.length} karakter, seharusnya ${rule.length}`);
+    }
+    if (badHex) notes.push(`${badHex} karakter bukan hex`);
+    return `${notes.join(" · ")} · periksa hasil tempel`;
+  }
+
+  function keyStoredIsOdd(field, hasKey, length, mask) {
+    if (!hasKey) return false;
+    const rule = KEY_FORMAT[field.setting];
+    if (!rule) return false;
+    if (length !== rule.length) return true;
+    if (!rule.hex) return false;
+    const tail = String(mask || "").replace(/[^0-9a-zA-Z]/g, "").slice(-4);
+    return !/^[0-9a-fA-F]{4}$/.test(tail);
   }
 
   function settingsRow(label, control, hint, side) {
@@ -3250,20 +3397,80 @@
     const cfg = (s.data && s.data.settings) || {};
     const has = Boolean(cfg[field.flag]);
     const mask = String(cfg[field.setting] || "");
-    const shown = has ? (mask.includes("•") ? `Tersimpan (${mask})` : "Tersimpan") : "Belum diatur";
+    const length = Number(cfg[`${field.setting}_length`]) || 0;
+    const storedOdd = keyStoredIsOdd(field, has, length, mask);
+    const tail = mask.replace(/[^0-9a-zA-Z]/g, "").slice(-4);
+    const shown = has
+      ? (storedOdd
+          ? `Tersimpan · ${length} karakter · periksa format`
+          : (mask.includes("•")
+              ? `Tersimpan · ${length} karakter · akhiran ${tail}`
+              : "Tersimpan"))
+      : "Belum diatur";
     const input = el("input", {
-      class: "input",
-      type: "password",
-      autocomplete: "new-password",
+      class: "input mono",
+      type: "text",
+      autocomplete: "off",
+      autocapitalize: "off",
+      autocorrect: "off",
       spellcheck: "false",
+      name: `tbh-key-${field.draft}`,
+      "data-lpignore": "true",
+      "data-1p-ignore": "true",
+      "data-bwignore": "true",
       value: s.keyDrafts[field.draft] || "",
       placeholder: has ? "Kosongkan untuk mempertahankan key tersimpan" : "Tempel key baru",
       "aria-label": field.label,
     });
+    const status = el("p", { class: "settings-key__status" });
+    const refreshStatus = () => {
+      const note = keyFieldStatus(field, s.keyDrafts[field.draft]);
+      status.textContent = note;
+      status.classList.toggle("is-warn", Boolean(note) && !note.includes("cocok"));
+    };
     input.addEventListener("input", () => {
       s.keyDrafts[field.draft] = input.value;
+      refreshStatus();
     });
-    return settingsRow(field.label, input, field.hint, settingsBadge(has, shown));
+    refreshStatus();
+    const testButton = el("button", {
+      class: "btn btn--ghost btn--sm",
+      type: "button",
+      text: "Uji key",
+      title: "Validasi key ini ke provider",
+      onclick: async () => {
+        const draft = (s.keyDrafts[field.draft] || "").trim();
+        if (!draft && !has) {
+          toast("Isi key baru dulu untuk diuji.", "warn");
+          return;
+        }
+        testButton.disabled = true;
+        try {
+          const data = await api(
+            "/api/settings/test-key",
+            jsonBody({ setting: field.setting, value: draft })
+          );
+          if (data.valid === true) toast(data.message || "Key valid.", "ok");
+          else if (data.valid === false) toast(data.message || "Key ditolak.", "error");
+          else toast(data.message || "Key belum dapat dipastikan.", "warn");
+        } catch (err) {
+          toast(err.message, "error");
+        } finally {
+          testButton.disabled = false;
+        }
+      },
+    });
+    return settingsRow(
+      field.label,
+      el(
+        "div",
+        { class: "settings-key" },
+        el("div", { class: "settings-key__field" }, input, status),
+        testButton
+      ),
+      field.hint,
+      settingsBadge(has, shown, storedOdd)
+    );
   }
 
   function settingsPlayerSection() {
@@ -3617,7 +3824,18 @@
 
   async function saveSettingsView() {
     const s = state.settings;
-    if (s.saving || s.busy || !s.data) return;
+    if (s.saving) {
+      toast("Penyimpanan sedang berjalan. Tunggu sebentar.", "warn");
+      return;
+    }
+    if (s.busy) {
+      toast("Tunggu proses lain selesai sebelum menyimpan.", "warn");
+      return;
+    }
+    if (!s.data) {
+      toast("Pengaturan belum dimuat. Coba lagi.", "error");
+      return;
+    }
     const defaults = s.data.default_paths || {};
     const payload = {
       local_scan_paths: s.localPaths.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
@@ -3636,10 +3854,17 @@
     s.saving = true;
     render();
     try {
-      await api("/api/settings", jsonBody(payload));
+      const saved = await api("/api/settings", jsonBody(payload));
       const fresh = await api("/api/settings");
       applySettingsData(fresh);
-      toast("Pengaturan disimpan", "ok");
+      const warnings = (saved && Array.isArray(saved.warnings) && saved.warnings) || [];
+      if (saved && saved.repair_hint) {
+        toast(saved.repair_hint, "warn");
+      } else if (warnings.length) {
+        toast(warnings[0], "warn");
+      } else {
+        toast("Pengaturan disimpan", "ok");
+      }
     } catch (err) {
       toast(err.message, "error");
     } finally {
@@ -7004,6 +7229,9 @@
       window.addEventListener("scroll", onScroll, { passive: true });
       onScroll();
     }
+
+    const chip = $("#v2-task-chip");
+    if (chip) chip.addEventListener("click", () => setView("downloads"));
 
     for (const btn of document.querySelectorAll("[data-view]")) {
       btn.addEventListener("click", () => setView(btn.dataset.view));

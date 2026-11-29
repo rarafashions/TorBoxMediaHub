@@ -25,7 +25,9 @@ roxxy_bp = Blueprint("roxxy", __name__)
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": "TorBoxMediaHub-Roxxy/1.3", "Accept": "application/json"})
 TIMEOUT = (8, 30)
-DEFAULT_DOWNLOAD_PATH = r"E:\01 Imaulana\01 Isa Maulana\03 Ionos\Movies"
+DEFAULT_DOWNLOAD_PATH = (os.environ.get("TBH_DOWNLOAD_DIR") or "").strip() or os.path.join(
+    os.path.expanduser("~"), "Downloads", "TorBox Media Hub"
+)
 CODE_RE = re.compile(r"\b(?:FC2-PPV-\d{5,8}|[A-Z]{2,6}-\d{2,5})\b", re.I)
 
 

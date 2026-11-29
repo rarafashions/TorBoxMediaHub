@@ -31,7 +31,9 @@ _workers = threading.Semaphore(3)
 _library_worker_started = False
 _library_worker_lock = threading.Lock()
 _registration_worker_started = False
-DEFAULT_PATH = r"E:\01 Imaulana\01 Isa Maulana\03 Ionos\Movies"
+DEFAULT_PATH = (os.environ.get("TBH_DOWNLOAD_DIR") or "").strip() or os.path.join(
+    os.path.expanduser("~"), "Downloads", "TorBox Media Hub"
+)
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m4v", ".mpg", ".mpeg"}
 CONTENT_TYPE_EXTS = {
     "video/mp4": ".mp4",
