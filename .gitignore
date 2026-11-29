@@ -6,8 +6,11 @@ database/
 cache/
 playlists/
 backups/
+logs/
+tests/
 *.db
 *.db-wal
 *.db-shm
 *.m3u
+*.zip
 .env

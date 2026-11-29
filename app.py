@@ -1,5 +1,7 @@
 import hashlib
+import ipaddress
 import json
+import logging.handlers
 import os
 import platform
 import re
@@ -7,23 +9,39 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote, quote_plus, urlparse
+from urllib.parse import quote, quote_plus, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
-from flask import Flask, Response, abort, jsonify, render_template, request, send_file
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_file, url_for
 from requests.exceptions import RequestException, Timeout
+from werkzeug.exceptions import HTTPException
 
 import database_manager as db
+import classification_engine as class_eng
 import metadata_engine as meta_eng
 import subtitle_engine as sub_eng
+import dual_subtitle_engine as dual_subs
+import subtitle_quality_audit as subtitle_audit
+import platform_support as platform_env
+import webdl_resolver as webdl
+import adult_discovery as adult_disc
+import adult_streams
+from roxxy_module import (
+    ROXXY_ALL_SOURCES,
+    ROXXY_SOURCE_CATEGORIES,
+    invalidate_library_index,
+    roxxy_bp,
+    source_category,
+)
 
-APP_VERSION = "v1.1"
+APP_VERSION = "v1.3DT"  # single source of truth; templates render this
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 app = Flask(
@@ -31,480 +49,151 @@ app = Flask(
     template_folder=os.path.join(BASE_DIR, "templates"),
     static_folder=os.path.join(BASE_DIR, "static"),
 )
+app.register_blueprint(roxxy_bp)
+from roxxy_download_engine import attach_provided_subtitles, cache_library_poster, localdl_bp
+import roxxy_download_engine as local_engine
+app.register_blueprint(localdl_bp)
+
+
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+@app.before_request
+def _guard_cross_site_writes():
+    """Reject browser-initiated writes whose Origin/Referer is not this app.
+
+    The server has no login flow, so a page on any site could otherwise POST to
+    127.0.0.1:5050 with the user's browser. Requests without Origin/Referer
+    (curl, scripts, the desktop launcher) are left alone on purpose.
+    """
+    if request.method not in _MUTATING_METHODS:
+        return None
+    site = request.headers.get("Sec-Fetch-Site")
+    if site and site not in {"same-origin", "none"}:
+        return jsonify({"ok": False, "error": "Cross-site request blocked."}), 403
+    source = request.headers.get("Origin") or request.headers.get("Referer") or ""
+    if not source:
+        return None
+    expected = urlparse(request.url_root).netloc.lower()
+    if urlparse(source).netloc.lower() != expected:
+        return jsonify({"ok": False, "error": "Cross-site request blocked."}), 403
+    return None
+
+LOG_DIR = os.path.join(BASE_DIR, "logs")
+LOG_FILE = os.path.join(LOG_DIR, "app.log")
+LOG_MAX_BYTES = 5 * 1024 * 1024
+LOG_BACKUP_COUNT = 4
+
+
+class _ConsoleTee:
+    """Mirror stdout/stderr into the rotating log file, keep console output.
+
+    The server normally runs in a console window, and that window is the only
+    log sink: running it hidden or from another shell loses every traceback.
+    Each write still goes to the original stream, and the same text is also
+    recorded through the ``console`` logger.
+    """
+
+    _local = threading.local()
+    _ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+    def __init__(self, stream: Any, logger_name: str = "console") -> None:
+        self._stream = stream
+        self._logger = logging.getLogger(logger_name)
+
+    def write(self, data: Any) -> int:
+        raw = data
+        if isinstance(data, (bytes, bytearray)):
+            text = bytes(data).decode("utf-8", "replace")
+        else:
+            text = str(data)
+        if not getattr(self._local, "writing", False) and text.strip():
+            self._local.writing = True
+            try:
+                for line in self._ansi.sub("", text).splitlines():
+                    if line.strip():
+                        self._logger.info(line.rstrip("\r\n"))
+            except Exception:
+                pass
+            finally:
+                self._local.writing = False
+        try:
+            # Kirim objek aslinya: click/colorama menulis bytes ke stream.
+            self._stream.write(raw)
+        except Exception:
+            pass
+        return len(raw) if isinstance(raw, (bytes, bytearray)) else len(text)
+
+    def writelines(self, lines: Any) -> None:
+        for line in lines:
+            self.write(line)
+
+    def flush(self) -> None:
+        try:
+            self._stream.flush()
+        except Exception:
+            pass
+
+    def isatty(self) -> bool:
+        return False
+
+    def fileno(self) -> int:
+        return self._stream.fileno()
+
+    @property
+    def encoding(self) -> str:
+        return "utf-8"
+
+
+def _setup_server_logging() -> str:
+    """Attach a rotating file log so restarts stop losing server output."""
+    if getattr(app, "_tbh_file_logging", False):
+        return LOG_FILE
+    os.makedirs(LOG_DIR, exist_ok=True)
+    handler = logging.handlers.RotatingFileHandler(
+        LOG_FILE,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    # Tee pertama, agar stream handler yang dibuat setelah ini menulis ke tee
+    # dan setiap baris tercatat tepat sekali di file.
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and not isinstance(stream, _ConsoleTee):
+            setattr(sys, stream_name, _ConsoleTee(stream))
+    # Werkzeug/Flask menulis ke konsol sendiri; tee yang menyalinnya ke file.
+    # Propagate dimatikan supaya baris yang sama tidak masuk dua kali.
+    for logger in (logging.getLogger("werkzeug"), app.logger):
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        if not logger.handlers:
+            logger.addHandler(logging.StreamHandler())
+    app._tbh_file_logging = True
+    return LOG_FILE
+
 
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".m2ts")
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 TORBOX_API_BASE = "https://api.torbox.app/v1/api"
+# TorBox disurvei hanya selama ada item yang dipantau. Sepuluh detik cukup untuk
+# menampilkan progres tanpa membanjiri API dengan permintaan tiap 5 detik.
+TORBOX_WATCH_POLL_SECONDS = 10
+# Recently imported entries stay readable for the series panel (which dedupes by
+# key) without growing the in-memory monitor forever.
+TORBOX_RECENT_IMPORT_TTL_SECONDS = 900
 M3U_FRESH_TTL_SECONDS = 1800  # 30 minutes cache for freshly generated playlist M3U
 
 DISCOVER_CACHE_TTL = 600  # 10 minutes cache for Discovery feeds
 _DISCOVER_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _DISCOVER_CACHE_LOCK = threading.Lock()
-
-MISSAV_DOMAINS = [
-    "https://missav.ws",
-    "https://missav.ai",
-    "https://missav.live",
-    "https://missav123.com",
-]
-
-JAV_SCRAPE_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-}
-
-JAV_CODE_PATTERN = re.compile(r"\b(FC2-PPV-\d{5,8}|[A-Z]{2,6}-\d{2,5})\b", re.IGNORECASE)
-
-
-def _extract_jav_code_id(text: str) -> str:
-    m = JAV_CODE_PATTERN.search((text or "").upper())
-    return m.group(1).upper() if m else ""
-
-
-def _scrape_missav_multi_page(feed: str = "trending", query: str = "", limit: int = 50) -> List[Dict[str, Any]]:
-    """
-    Mengambil daftar JAV dari MissAV secara multi-halaman (page 1..4) agar bisa mencapai hingga 50 item.
-    """
-    q = (query or "").strip()
-    if feed == "search" and q:
-        base_rel = f"/en/search/{quote_plus(q)}"
-    elif feed == "popular":
-        base_rel = "/en/today-hot"
-    elif feed == "top_rated":
-        base_rel = "/en/monthly-hot"
-    else:
-        base_rel = "/en/release"
-
-    active_base = ""
-    first_html = ""
-    headers = {**JAV_SCRAPE_HEADERS, "Referer": "https://missav.ws/"}
-
-    for domain in MISSAV_DOMAINS:
-        try:
-            resp = meta_eng.HTTP_SESSION.get(f"{domain}{base_rel}", headers=headers, timeout=(6, 12))
-            if resp.status_code == 200 and len(resp.text) > 1500:
-                active_base = domain
-                first_html = resp.text
-                break
-        except Exception:
-            continue
-
-    if not active_base or not first_html:
-        return []
-
-    results: List[Dict[str, Any]] = []
-    seen_keys = set()
-    max_pages = max(2, (limit // 12) + 1)
-
-    for page in range(1, max_pages + 1):
-        if len(results) >= limit:
-            break
-
-        if page == 1:
-            html = first_html
-        else:
-            sep = "&" if "?" in base_rel else "?"
-            page_url = f"{active_base}{base_rel}{sep}page={page}"
-            try:
-                resp = meta_eng.HTTP_SESSION.get(
-                    page_url,
-                    headers={**headers, "Referer": f"{active_base}/"},
-                    timeout=(6, 12),
-                )
-                if resp.status_code != 200 or len(resp.text) <= 1500:
-                    break
-                html = resp.text
-            except Exception:
-                break
-
-        soup = BeautifulSoup(html, "html.parser")
-        cards = soup.select("div.thumbnail, div.group, article")
-        if not cards:
-            break
-
-        added_in_page = 0
-        for card in cards:
-            link_el = card.select_one("a[href*='/en/'], a[href]")
-            img_el = card.select_one("img")
-            if not link_el or not img_el:
-                continue
-
-            href = (link_el.get("href") or "").strip()
-            if not href or any(skip in href for skip in ["/actresses", "/makers", "/genres", "/tags", "/search"]):
-                continue
-
-            poster = (
-                img_el.get("data-src")
-                or img_el.get("data-original")
-                or img_el.get("data-lazy-src")
-                or img_el.get("src")
-                or ""
-            ).strip()
-
-            if not poster or poster.startswith("data:"):
-                continue
-            if poster.startswith("//"):
-                poster = f"https:{poster}"
-            elif poster.startswith("/"):
-                poster = f"{active_base}{poster}"
-
-            raw_title = (
-                img_el.get("alt")
-                or link_el.get("title")
-                or card.get_text(" ", strip=True)
-                or ""
-            ).strip()
-            raw_title = re.sub(r"\s+", " ", raw_title)
-            if not raw_title or len(raw_title) < 3:
-                continue
-
-            code_id = _extract_jav_code_id(f"{href} {raw_title}")
-            dedup_key = code_id or href
-            if dedup_key in seen_keys:
-                continue
-            seen_keys.add(dedup_key)
-
-            clean_title = raw_title
-            if code_id and clean_title.upper().startswith(code_id):
-                clean_title = clean_title[len(code_id):].lstrip(" -:_") or code_id
-
-            results.append(
-                {
-                    "id": f"missav:{dedup_key}",
-                    "title": clean_title,
-                    "code_id": code_id,
-                    "year": None,
-                    "rating": 0.0,
-                    "poster_url": poster,
-                    "overview": f"Source: MissAV ({active_base.replace('https://', '')})",
-                    "category": "jav",
-                    "search_query": code_id or clean_title,
-                }
-            )
-            added_in_page += 1
-            if len(results) >= limit:
-                break
-
-        if added_in_page == 0:
-            break
-
-    return results
-
-
-def _scrape_javdatabase_multi_page(feed: str = "trending", query: str = "", limit: int = 50) -> List[Dict[str, Any]]:
-    """
-    Provider kedua untuk JAV Discovery (JAVDatabase multi-page) sebagai kombinasi dengan MissAV.
-    """
-    q = (query or "").strip()
-    results: List[Dict[str, Any]] = []
-    seen_keys = set()
-    headers = {**JAV_SCRAPE_HEADERS, "Referer": "https://www.javdatabase.com/"}
-    max_pages = max(2, (limit // 15) + 1)
-
-    for page in range(1, max_pages + 1):
-        if len(results) >= limit:
-            break
-
-        if feed == "search" and q:
-            url = (
-                f"https://www.javdatabase.com/?s={quote_plus(q)}"
-                if page == 1
-                else f"https://www.javdatabase.com/page/{page}/?s={quote_plus(q)}"
-            )
-        elif feed == "popular":
-            url = (
-                "https://www.javdatabase.com/movies/?orderby=views"
-                if page == 1
-                else f"https://www.javdatabase.com/movies/page/{page}/?orderby=views"
-            )
-        elif feed == "top_rated":
-            url = (
-                "https://www.javdatabase.com/movies/?orderby=rating"
-                if page == 1
-                else f"https://www.javdatabase.com/movies/page/{page}/?orderby=rating"
-            )
-        else:
-            url = (
-                "https://www.javdatabase.com/movies/"
-                if page == 1
-                else f"https://www.javdatabase.com/movies/page/{page}/"
-            )
-
-        try:
-            resp = meta_eng.HTTP_SESSION.get(url, headers=headers, timeout=(6, 12))
-            if resp.status_code != 200 or len(resp.text) < 1500:
-                break
-        except Exception:
-            break
-
-        soup = BeautifulSoup(resp.text, "html.parser")
-        cards = soup.select("div.card, article, div.movie-item, div.post")
-        if not cards:
-            break
-
-        added_in_page = 0
-        for card in cards:
-            link_el = card.select_one("a[href*='/movies/'], a[title], a[href]")
-            img_el = card.select_one("img")
-            if not link_el or not img_el:
-                continue
-
-            href = (link_el.get("href") or "").strip()
-            if not href or any(skip in href for skip in ["/idols/", "/studios/", "/genres/", "/tags/", "/category/"]):
-                continue
-
-            poster = (
-                img_el.get("data-src")
-                or img_el.get("data-lazy-src")
-                or img_el.get("src")
-                or ""
-            ).strip()
-            if not poster or poster.startswith("data:"):
-                continue
-            if poster.startswith("//"):
-                poster = f"https:{poster}"
-            elif poster.startswith("/"):
-                poster = f"https://www.javdatabase.com{poster}"
-
-            raw_title = (
-                link_el.get("title")
-                or img_el.get("alt")
-                or link_el.get_text(" ", strip=True)
-                or ""
-            ).strip()
-            raw_title = re.sub(r"\s+", " ", raw_title)
-            if not raw_title or len(raw_title) < 3:
-                continue
-
-            code_id = _extract_jav_code_id(f"{href} {raw_title}")
-            dedup_key = code_id or href
-            if dedup_key in seen_keys:
-                continue
-            seen_keys.add(dedup_key)
-
-            clean_title = raw_title
-            if code_id and clean_title.upper().startswith(code_id):
-                clean_title = clean_title[len(code_id):].lstrip(" -:_") or code_id
-
-            results.append(
-                {
-                    "id": f"javdb:{dedup_key}",
-                    "title": clean_title,
-                    "code_id": code_id,
-                    "year": None,
-                    "rating": 0.0,
-                    "poster_url": poster,
-                    "overview": "Source: JAVDatabase",
-                    "category": "jav",
-                    "search_query": code_id or clean_title,
-                }
-            )
-            added_in_page += 1
-            if len(results) >= limit:
-                break
-
-        if added_in_page == 0:
-            break
-
-    return results
-
-
-def fetch_tpdb_scenes(api_key: str, query: str = "", feed: str = "trending", limit: int = 50) -> List[Dict[str, Any]]:
-    """
-    Mengambil data scene dari ThePornDB (TPDB) menggunakan pagination per_page=25,
-    timeout=(8, 22), serta retry otomatis agar terhindar dari ReadTimeoutError pada limit 50.
-    """
-    if not api_key:
-        return []
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Accept": "application/json",
-        "User-Agent": f"TorBoxMediaHub/{APP_VERSION}",
-    }
-
-    per_page = min(limit, 25)
-    max_pages = (limit + per_page - 1) // per_page
-    results: List[Dict[str, Any]] = []
-    seen_ids = set()
-
-    for page in range(1, max_pages + 1):
-        params: Dict[str, Any] = {
-            "per_page": per_page,
-            "page": page,
-        }
-        if query:
-            params["q"] = query
-        elif feed == "popular":
-            params["orderBy"] = "views"
-        elif feed == "top_rated":
-            params["orderBy"] = "rating"
-        else:
-            params["orderBy"] = "date"
-
-        data = None
-        for attempt in range(2):
-            try:
-                resp = requests.get(
-                    "https://api.theporndb.net/scenes",
-                    headers=headers,
-                    params=params,
-                    timeout=(8, 22),
-                )
-                resp.raise_for_status()
-                data = resp.json()
-                break
-            except Timeout:
-                if attempt == 1 and page == 1 and per_page > 15:
-                    params["per_page"] = 15
-                    try:
-                        resp = requests.get(
-                            "https://api.theporndb.net/scenes",
-                            headers=headers,
-                            params=params,
-                            timeout=(8, 25),
-                        )
-                        resp.raise_for_status()
-                        data = resp.json()
-                    except Exception:
-                        pass
-                time.sleep(0.4)
-            except RequestException as exc:
-                print(f"[TPDB] Request error on page {page}: {exc}")
-                break
-
-        if not data or not isinstance(data.get("data"), list):
-            break
-
-        items = data["data"]
-        if not items:
-            break
-
-        for item in items:
-            item_id = item.get("id") or item.get("slug")
-            if item_id and item_id in seen_ids:
-                continue
-            if item_id:
-                seen_ids.add(item_id)
-            results.append(item)
-            if len(results) >= limit:
-                return results
-
-        if len(items) < params["per_page"]:
-            break
-
-    return results[:limit]
-
-
-def fetch_jav_discover(
-    feed: str = "trending",
-    query: str = "",
-    limit: int = 50,
-    tpdb_key: str = "",
-) -> List[Dict[str, Any]]:
-    """
-    Mengombinasikan beberapa provider JAV secara paralel (MissAV multi-page + JAVDatabase multi-page),
-    lalu melengkapi sisa kuota hingga `limit` (50) via TPDB JAV dan Sukebei RSS jika diperlukan.
-    """
-    combined: List[Dict[str, Any]] = []
-    seen_keys = set()
-
-    def _merge_items(batch: List[Dict[str, Any]]) -> None:
-        for item in batch:
-            key = (item.get("code_id") or item.get("title") or "").strip().upper()
-            if not key or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            combined.append(item)
-            if len(combined) >= limit:
-                return
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        fut_missav = pool.submit(_scrape_missav_multi_page, feed, query, limit)
-        fut_javdb = pool.submit(_scrape_javdatabase_multi_page, feed, query, limit)
-
-        missav_items: List[Dict[str, Any]] = []
-        javdb_items: List[Dict[str, Any]] = []
-        try:
-            missav_items = fut_missav.result()
-        except Exception:
-            pass
-        try:
-            javdb_items = fut_javdb.result()
-        except Exception:
-            pass
-
-        _merge_items(missav_items)
-        if len(combined) < limit:
-            _merge_items(javdb_items)
-
-    # Fallback 1: ThePornDB dengan kata kunci JAV jika hasil scraping masih < limit
-    if len(combined) < limit and tpdb_key:
-        tpdb_q = f"JAV {query}".strip() if query else "JAV"
-        remaining = limit - len(combined)
-        scenes = fetch_tpdb_scenes(tpdb_key, query=tpdb_q, feed=feed, limit=remaining)
-        tpdb_mapped: List[Dict[str, Any]] = []
-        for sc in scenes:
-            sc_title = sc.get("title") or ""
-            code_id = _extract_jav_code_id(sc_title)
-            date_str = sc.get("date") or ""
-            year_val = int(date_str[:4]) if len(date_str) >= 4 and date_str[:4].isdigit() else None
-            tpdb_mapped.append(
-                {
-                    "id": f"tpdb-jav:{sc.get('id')}",
-                    "title": sc_title,
-                    "code_id": code_id,
-                    "year": year_val,
-                    "rating": round(float(sc.get("rating") or 0), 1),
-                    "poster_url": sc.get("poster") or sc.get("image") or "",
-                    "overview": (sc.get("description") or "Source: ThePornDB JAV")[:240],
-                    "category": "jav",
-                    "search_query": code_id or sc_title,
-                }
-            )
-        _merge_items(tpdb_mapped)
-
-    # Fallback 2: Nyaa Sukebei RSS jika masih di bawah target limit
-    if len(combined) < limit:
-        remaining = limit - len(combined)
-        q_term = query if query else ("FHD" if feed == "top_rated" else ("Uncensored" if feed == "popular" else ""))
-        rss_url = f"https://sukebei.nyaa.si/?page=rss&c=2_2&q={quote_plus(q_term)}"
-        try:
-            r = meta_eng.HTTP_SESSION.get(rss_url, timeout=10)
-            if r.status_code == 200 and "<item>" in r.text:
-                soup = BeautifulSoup(r.text, "xml")
-                rss_mapped: List[Dict[str, Any]] = []
-                for idx, item in enumerate(soup.find_all("item")[: remaining + 15], start=1):
-                    t_txt = item.title.get_text(strip=True) if item.title else ""
-                    ih_tag = item.find("nyaa:infoHash")
-                    ih = ih_tag.get_text(strip=True) if ih_tag else ""
-                    size_tag = item.find("nyaa:size")
-                    size_txt = size_tag.get_text(strip=True) if size_tag else ""
-                    code_id = _extract_jav_code_id(t_txt)
-                    rss_mapped.append(
-                        {
-                            "id": f"jav:{ih or idx}",
-                            "title": t_txt,
-                            "code_id": code_id,
-                            "year": None,
-                            "rating": 0.0,
-                            "poster_url": "",
-                            "overview": f"Release Size: {size_txt}" if size_txt else "Nyaa Sukebei Release",
-                            "category": "jav",
-                            "search_query": code_id or t_txt[:45],
-                            "direct_hash": ih,
-                        }
-                    )
-                _merge_items(rss_mapped)
-        except Exception:
-            pass
-
-    return combined[:limit]
-
 
 class BackgroundTaskManager:
     def __init__(self) -> None:
@@ -568,6 +257,12 @@ class BackgroundTaskManager:
 
 
 TASK_MGR = BackgroundTaskManager()
+
+# Phase 7.2.1.1: in-memory results for the latest visible-library audit.
+_SUBTITLE_AUDIT_BATCH_LOCK = threading.Lock()
+_SUBTITLE_AUDIT_BATCH_RESULTS: List[Dict[str, Any]] = []
+_SUBTITLE_AUDIT_BATCH_SUMMARY: Dict[str, Any] = {}
+
 
 
 def delete_media_physical(
@@ -666,6 +361,13 @@ def delete_media_physical(
                             json={"usenet_id": int(torbox_item_id) if torbox_item_id.isdigit() else torbox_item_id, "operation": "delete"},
                             timeout=15,
                         )
+                    elif torbox_kind == "webdl":
+                        resp = meta_eng.HTTP_SESSION.post(
+                            f"{TORBOX_API_BASE}/webdl/controlwebdownload",
+                            headers=headers,
+                            json={"webdl_id": int(torbox_item_id) if torbox_item_id.isdigit() else torbox_item_id, "operation": "delete"},
+                            timeout=15,
+                        )
                     else:
                         resp = meta_eng.HTTP_SESSION.post(
                             f"{TORBOX_API_BASE}/torrents/controltorrent",
@@ -681,11 +383,18 @@ def delete_media_physical(
                     report["warnings"].append(f"TorBox delete request error: {exc}")
 
     # 3. Remove from SQLite database (and playlist links)
+    # Record a tombstone first: the catalog badge uses it to show
+    # "WAS IN LIBRARY" once the row itself is gone.
+    report["tombstoned"] = bool(
+        db.add_media_tombstone(item, reason="physical_delete")
+    )
     with db.get_connection() as conn:
         conn.execute("DELETE FROM playlist_items WHERE media_id = ?", (media_id,))
         conn.execute("DELETE FROM media_items WHERE id = ?", (media_id,))
         conn.commit()
 
+    # The catalog badge must flip from IN LIBRARY to WAS IN LIBRARY at once.
+    invalidate_library_index()
     return report
 
 
@@ -709,10 +418,35 @@ class TorboxDownloadMonitor:
         season: int = 1,
         replace_media_id: Optional[int] = None,
         delete_remote_on_replace: bool = True,
+        poster_url: str = "",
+        metadata: Optional[Dict[str, Any]] = None,
+        subtitles: Optional[List[Dict[str, Any]]] = None,
+        expected_filename: str = "",
+        episode: Optional[int] = None,
     ) -> None:
         if not item_id:
             return
         key = f"{kind}:{item_id}"
+        hint_payload: Dict[str, Any] = {}
+        if isinstance(metadata, dict) and metadata:
+            hint_payload["meta"] = metadata
+        if isinstance(subtitles, list) and subtitles:
+            hint_payload["subtitles"] = subtitles
+        if expected_filename:
+            hint_payload["expected_filename"] = expected_filename
+        # Episode search knows exactly which episode the user asked for. Carry
+        # that through the import hint so a single-file download lands on the
+        # right episode even when the release name is ambiguous.
+        if series_title:
+            series_hint: Dict[str, Any] = {"title": series_title}
+            try:
+                if season:
+                    series_hint["season"] = int(season)
+                if episode:
+                    series_hint["episode"] = int(episode)
+            except (TypeError, ValueError):
+                pass
+            hint_payload["series"] = series_hint
         with self._lock:
             self.watched_items[key] = {
                 "key": key,
@@ -721,24 +455,63 @@ class TorboxDownloadMonitor:
                 "title": title or f"{kind} #{item_id}",
                 "series_title": series_title,
                 "category": category,
+                "poster_url": poster_url or "",
                 "season": season,
+                "episode": int(episode) if episode else None,
                 "replace_media_id": int(replace_media_id) if replace_media_id else None,
                 "delete_remote_on_replace": bool(delete_remote_on_replace),
                 "progress": 0.0,
                 "download_state": "queued",
                 "finished": False,
+                "library_stage": "",
+                "library_message": "",
                 "added_at": time.time(),
             }
+            with _TORBOX_IMPORT_HINTS_LOCK:
+                _TORBOX_IMPORT_HINTS[key] = {
+                    "content_category": category if category in db.VALID_CATEGORIES else "uncategorized",
+                    "poster_url": poster_url or "",
+                    "metadata": hint_payload,
+                }
+            try:
+                db.save_torbox_import_hint(kind, str(item_id), category, poster_url, hint_payload)
+            except Exception as hint_exc:
+                print(f"[TorBoxImportHint] Persistence warning: {hint_exc}")
             if not self._thread_started:
                 self._thread_started = True
                 threading.Thread(target=self._loop, daemon=True).start()
 
-    def status(self) -> Dict[str, Any]:
+    def set_library_progress(self, keys: Any, stage: str, message: str) -> None:
+        """Update the import stage shown under a completed cloud download."""
+        wanted = {keys} if isinstance(keys, str) else set(keys or [])
+        if not wanted:
+            return
+        with self._lock:
+            for entry in self.syncing_items:
+                if entry.get("key") in wanted:
+                    entry["library_stage"] = stage
+                    entry["library_message"] = message
+
+    def status(self, consume_imported: bool = True) -> Dict[str, Any]:
+        """Snapshot the monitor.
+
+        ``consume_imported=False`` lets a second surface (the series panel) read
+        the same completion event without stealing it from the Downloads view.
+        Entries are pruned by age so a peek cannot keep them forever.
+        """
+        now = time.time()
         with self._lock:
             active = list(self.watched_items.values())
             syncing = list(self.syncing_items)
-            imported = list(self.recently_imported)
-            self.recently_imported.clear()
+            fresh = [
+                entry
+                for entry in self.recently_imported
+                if now - float(entry.get("imported_at") or 0.0) <= TORBOX_RECENT_IMPORT_TTL_SECONDS
+            ]
+            self.recently_imported = fresh
+            imported = list(fresh)
+            if consume_imported:
+                self.recently_imported = []
         return {
             "active_count": len(active) + len(syncing),
             "active": active,
@@ -748,7 +521,7 @@ class TorboxDownloadMonitor:
 
     def _loop(self) -> None:
         while True:
-            time.sleep(5)
+            time.sleep(TORBOX_WATCH_POLL_SECONDS)
             with self._lock:
                 if not self.watched_items:
                     self._thread_started = False
@@ -763,7 +536,7 @@ class TorboxDownloadMonitor:
             headers = {"Authorization": f"Bearer {api_key}"}
             torbox_state: Dict[str, Dict[str, Any]] = {}
 
-            for kind, ep in (("torrent", "torrents/mylist"), ("usenet", "usenet/mylist")):
+            for kind, ep in (("torrent", "torrents/mylist"), ("usenet", "usenet/mylist"), ("webdl", "webdl/mylist")):
                 if not any(v["kind"] == kind for v in snapshot.values()):
                     continue
                 try:
@@ -789,6 +562,7 @@ class TorboxDownloadMonitor:
                 for key, entry in list(self.watched_items.items()):
                     if time.time() - entry["added_at"] > 21600:
                         del self.watched_items[key]
+                        _forget_import_hints(key)
                         continue
 
                     remote = torbox_state.get(key)
@@ -806,6 +580,8 @@ class TorboxDownloadMonitor:
                     entry["finished"] = is_done
 
                     if is_done:
+                        entry["library_stage"] = "queued"
+                        entry["library_message"] = "Menunggu impor ke Library…"
                         completed_entries.append(dict(entry))
                         del self.watched_items[key]
 
@@ -813,6 +589,7 @@ class TorboxDownloadMonitor:
                     self.syncing_items.extend(completed_entries)
 
             if completed_entries:
+                imported_successfully = False
                 try:
                     for _ in range(60):
                         if not TASK_MGR.running:
@@ -823,41 +600,498 @@ class TorboxDownloadMonitor:
                         "auto_import_torbox",
                         f"Auto-importing {len(completed_entries)} completed TorBox download(s)...",
                     )
-                    if started:
-                        try:
-                            _sync_torbox_cloud_worker(auto_enrich=True)
-                        except Exception as exc:
-                            TASK_MGR.finish(f"Auto-import error: {exc}")
-                    else:
-                        _sync_torbox_cloud_worker(auto_enrich=True)
+                    if not started:
+                        # Never bypass the shared task lock. Re-queue completed items
+                        # so they can be imported after the foreground task finishes.
+                        with self._lock:
+                            for entry in completed_entries:
+                                self.watched_items[entry["key"]] = entry
+                        continue
 
-                    for entry in completed_entries:
-                        rep_id = entry.get("replace_media_id")
-                        if rep_id:
-                            try:
-                                delete_media_physical(
-                                    int(rep_id),
-                                    delete_local=True,
-                                    delete_remote=bool(entry.get("delete_remote_on_replace", True)),
-                                )
-                            except Exception as del_exc:
-                                print(f"[TorboxDownloadMonitor] Replace delete error for #{rep_id}: {del_exc}")
+                    try:
+                        _sync_torbox_cloud_worker(auto_enrich=True)
+                        imported_successfully = True
+                    except Exception as exc:
+                        TASK_MGR.finish(f"Auto-import error: {exc}")
+
+                    if imported_successfully:
+                        for entry in completed_entries:
+                            rep_id = entry.get("replace_media_id")
+                            if rep_id:
+                                try:
+                                    delete_media_physical(
+                                        int(rep_id),
+                                        delete_local=True,
+                                        delete_remote=bool(entry.get("delete_remote_on_replace", True)),
+                                    )
+                                except Exception as del_exc:
+                                    print(f"[TorboxDownloadMonitor] Replace delete error for #{rep_id}: {del_exc}")
                 except Exception as exc:
                     print(f"[TorboxDownloadMonitor] Sync error: {exc}")
                 finally:
-                    with self._lock:
-                        done_keys = {e["key"] for e in completed_entries}
-                        self.syncing_items = [
-                            s for s in self.syncing_items if s["key"] not in done_keys
-                        ]
-                        self.recently_imported.extend(completed_entries)
+                    done_keys = {e["key"] for e in completed_entries}
+                    if imported_successfully:
+                        with self._lock:
+                            self.syncing_items = [
+                                s for s in self.syncing_items if s["key"] not in done_keys
+                            ]
+                            imported_at = time.time()
+                            for imported_entry in completed_entries:
+                                imported_entry["imported_at"] = imported_at
+                            self.recently_imported.extend(completed_entries)
+                        # Hint sudah dipakai impor ini; salinan persisten di DB
+                        # (get_torbox_import_hint) tetap tersedia untuk impor ulang.
+                        _forget_import_hints(done_keys)
+                        # Judul yang baru masuk Library harus langsung tampil
+                        # sebagai IN LIBRARY pada pengecekan badge berikutnya.
+                        invalidate_library_index()
+                    else:
+                        with self._lock:
+                            self.syncing_items = [
+                                s for s in self.syncing_items if s["key"] not in done_keys
+                            ]
+
 
 
 TORBOX_MONITOR = TorboxDownloadMonitor()
+# Phase 8.4.0: preserve Discovery category and poster across WebDL completion/import.
+_TORBOX_IMPORT_HINTS: Dict[str, Dict[str, Any]] = {}
+_TORBOX_IMPORT_HINTS_LOCK = threading.Lock()
+
+
+def _forget_import_hints(keys: Any) -> None:
+    """Buang hint in-memory setelah item selesai diimpor atau kedaluwarsa.
+
+    Salinan persisten di DB (``get_torbox_import_hint``) tetap dipakai saat
+    impor ulang, jadi menghapus entri ini tidak menghilangkan metadata.
+    """
+    wanted = {keys} if isinstance(keys, str) else {k for k in (keys or []) if k}
+    if not wanted:
+        return
+    with _TORBOX_IMPORT_HINTS_LOCK:
+        for key in wanted:
+            _TORBOX_IMPORT_HINTS.pop(key, None)
 
 
 def _is_video_file(filename: str) -> bool:
     return os.path.splitext(filename)[1].lower() in VIDEO_EXTENSIONS
+
+
+_IMPORT_META_TEXT_FIELDS = (
+    "name", "description", "poster", "background", "releaseInfo", "runtime",
+    "studio", "jav_code", "original_name", "director",
+)
+_IMPORT_META_LIST_FIELDS = ("genres", "cast")
+
+
+def _sanitize_import_metadata(raw: Any) -> Dict[str, Any]:
+    """Keep only bounded, known Roxxy meta fields for the import hint."""
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key in _IMPORT_META_TEXT_FIELDS:
+        value = raw.get(key)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            text = str(value).strip()
+            if text:
+                out[key] = text[:5000]
+    try:
+        year = int(raw.get("year") or 0)
+        if 1800 <= year <= 2200:
+            out["year"] = year
+    except (TypeError, ValueError):
+        pass
+    try:
+        rating = float(raw.get("imdbRating") or 0)
+        if 0 < rating <= 10:
+            out["imdbRating"] = rating
+    except (TypeError, ValueError):
+        pass
+    for key in _IMPORT_META_LIST_FIELDS:
+        value = raw.get(key)
+        if isinstance(value, list):
+            items = [str(v).strip()[:200] for v in value if isinstance(v, (str, int, float)) and str(v).strip()]
+            if items:
+                out[key] = items[:20]
+    # The addon a download came from decides its category, so the sanitized
+    # hint must keep the selector; only known values are accepted.
+    source = str(raw.get("_roxxySource") or "").strip().lower()
+    if source in ROXXY_ALL_SOURCES:
+        out["_roxxySource"] = source
+    return out
+
+
+def _sanitize_import_subtitles(raw: Any) -> List[Dict[str, str]]:
+    """Bound subtitle-track hints; URLs are validated again at download time."""
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, str]] = []
+    for entry in raw[:20]:
+        if not isinstance(entry, dict):
+            continue
+        url = str(entry.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")) or len(url) > 2048:
+            continue
+        out.append(
+            {
+                "url": url,
+                "lang": str(
+                    entry.get("lang") or entry.get("language") or entry.get("langName") or ""
+                ).strip()[:32],
+                "name": str(entry.get("name") or "").strip()[:120],
+            }
+        )
+        if len(out) >= 8:
+            break
+    return out
+
+
+def _import_hint_media_payload(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    """Translate a sanitized Roxxy metadata snapshot into media_items fields."""
+    if not metadata:
+        return {}
+    payload: Dict[str, Any] = {}
+    name = str(metadata.get("name") or metadata.get("title") or "").strip()
+    if name:
+        payload["title"] = name[:300]
+    plot = str(metadata.get("description") or "").strip()
+    if plot:
+        payload["plot"] = plot[:5000]
+    original = str(metadata.get("original_name") or "").strip()
+    if original:
+        payload["original_title"] = original[:300]
+    studio = str(metadata.get("studio") or "").strip()
+    if studio:
+        payload["studio"] = studio[:200]
+    try:
+        year = int(metadata.get("year") or 0)
+        if 1800 <= year <= 2200:
+            payload["year"] = year
+    except (TypeError, ValueError):
+        pass
+    runtime_match = re.search(r"(\d{1,4})", str(metadata.get("runtime") or ""))
+    if runtime_match:
+        payload["runtime"] = int(runtime_match.group(1))
+    genres = metadata.get("genres")
+    if isinstance(genres, list) and genres:
+        payload["genres"] = [str(g).strip()[:80] for g in genres if str(g).strip()][:20]
+    try:
+        rating = float(metadata.get("imdbRating") or 0)
+        if 0 < rating <= 10:
+            payload["rating"] = rating
+    except (TypeError, ValueError):
+        pass
+    if payload:
+        payload["has_metadata"] = 1
+        payload["metadata_source"] = "roxxy"
+    return payload
+
+
+def _apply_series_hint(payload: Dict[str, Any], series_hint: Any) -> Dict[str, Any]:
+    """Pin an import to the season/episode the user explicitly requested.
+
+    Only a complete (title, season, episode) triple is applied; season packs
+    keep their per-file parsing. The hint is server-side state, never provider
+    text, so it cannot be spoofed through a release title.
+    """
+    if not isinstance(series_hint, dict):
+        return payload
+    title = str(series_hint.get("title") or "").strip()
+    try:
+        season = int(series_hint.get("season") or 0)
+        episode = int(series_hint.get("episode") or 0)
+    except (TypeError, ValueError):
+        return payload
+    if not title or not (1 <= season <= 200) or not (1 <= episode <= 10000):
+        return payload
+    payload["series_title"] = title[:300]
+    payload["season_num"] = season
+    payload["episode_num"] = episode
+    return payload
+
+
+def _classify_import_hint(
+    metadata: Dict[str, Any],
+    expected_filename: str,
+    parent_name: str = "",
+) -> Dict[str, Any]:
+    """Return the full classifier verdict for a TorBox import.
+
+    The file name and parent folder travel with the import so regional evidence
+    is not lost when the provider title is generic or English.
+    """
+    try:
+        # The JAV code is valid evidence, so include it when Roxxy did not
+        # provide a usable filename for the torrent.
+        code = str(metadata.get("jav_code") or "").strip()
+        filename_hint = expected_filename or code
+        normalized_title = str(metadata.get("name") or "")
+        if code and code.lower() not in normalized_title.lower():
+            normalized_title = f"{normalized_title} {code}".strip()
+        if not normalized_title and not filename_hint:
+            return {}
+        return class_eng.classify_media(
+            filename=filename_hint,
+            parent_name=parent_name or "",
+            normalized_title=normalized_title or None,
+            metadata=metadata,
+        )
+    except Exception:
+        return {}
+
+
+def _resolve_import_category(
+    category: str,
+    hint_metadata: Dict[str, Any],
+    expected_filename: str,
+    parent_name: str = "",
+) -> str:
+    """Prefer a classified hint verdict over the caller-supplied category."""
+    if not hint_metadata:
+        return category
+    verdict = _classify_import_hint(hint_metadata, expected_filename, parent_name)
+    detected = verdict.get("detected_category")
+    if verdict.get("classification_status") == "classified" and detected in db.VALID_CATEGORIES:
+        return detected
+    return category
+
+
+_ADULT_CATEGORIES = {"jav", "english_adult", "indo"}
+_NON_ADULT_CATEGORIES = {"general_movie", "tv_show", "anime", "donghua", "indo_movie"}
+# Categories fixed by the Roxxy addon a download came from. The hint classifier
+# must not override them, otherwise an IndonesiaMovies title could land in Indo
+# and a Donghua episode could become a plain TV show. JAV is not in this set:
+# its Library surface needs a verified production code, so the source alone
+# cannot decide the category (see roxxy_module.ROXXY_SOURCE_CATEGORIES).
+_MANIFEST_LOCKED_CATEGORIES = set(ROXXY_SOURCE_CATEGORIES.values())
+# Non-adult addon categories are sticky in every automatic pass. The adult
+# addons stay refinable: an Indonesian file name may correctly promote an
+# English Adult import to Indo, while a demotion to a non-adult category is
+# already blocked above.
+_STICKY_MANIFEST_CATEGORIES = {"indo_movie", "donghua"}
+# Addons that only publish adult titles. A non-adult verdict for these sources
+# is treated as a classifier miss instead of filing porn as a family title.
+_ADULT_MANIFEST_SOURCES = {"jav"}
+
+
+def _apply_manifest_category_lock(
+    category: str,
+    hint_metadata: Dict[str, Any],
+    expected_filename: str,
+    parent_name: str = "",
+) -> str:
+    """Keep an addon-defined category, otherwise let the hint re-classify.
+
+    English Adult/OnlyFans, IndonesiaMovies and Donghua downloads keep the
+    category their manifest declares, and the manifest wins over a stale client
+    value. JAV is deliberately not provenance-locked: its Library surface needs
+    a verified production code, so a JAV title becomes "jav" only when the
+    classifier extracts one; a non-adult verdict for that adult-only addon is
+    left uncategorized for review. Unknown categories fall back to
+    ``uncategorized``.
+    """
+    category = str(category or "").strip()
+    source = str((hint_metadata or {}).get("_roxxySource") or "").strip().lower()
+    declared = source_category(source)
+    if declared:
+        category = declared
+    elif hint_metadata and category not in _MANIFEST_LOCKED_CATEGORIES:
+        category = _resolve_import_category(
+            category,
+            hint_metadata,
+            expected_filename,
+            parent_name,
+        )
+        if source in _ADULT_MANIFEST_SOURCES and category in _NON_ADULT_CATEGORIES:
+            category = "uncategorized"
+    if category not in db.VALID_CATEGORIES:
+        category = "uncategorized"
+    return category
+
+
+def _guard_adult_reclassification(
+    item: Dict[str, Any],
+    result: Dict[str, Any],
+    source: str = "",
+) -> Dict[str, Any]:
+    """Never strip an adult addon category because weaker evidence appeared later.
+
+    Reclassification runs from stored media fields, which can be thinner than the
+    original provider metadata. An Indo item is never demoted, an adult item is
+    never moved into a non-adult category, and IndonesiaMovies/Donghua titles
+    keep their addon category in every automatic pass. Each of those cases
+    becomes Needs Review while the previous category stays visible; only a
+    manual classification may move them elsewhere. ``source`` is the Roxxy addon
+    the download came from, when it is still known.
+    """
+    old_category = str(item.get("content_category") or "uncategorized")
+    new_category = result.get("detected_category")
+    if result.get("classification_status") != "classified":
+        return result
+    demoted_indo = old_category == "indo" and new_category != "indo"
+    demoted_adult = old_category in _ADULT_CATEGORIES and new_category in _NON_ADULT_CATEGORIES
+    # Download categories defined by a Roxxy manifest are authoritative: a
+    # Donghua episode must not turn into a plain TV show just because the file
+    # name looks episodic.
+    demoted_manifest = (
+        old_category in _STICKY_MANIFEST_CATEGORIES and new_category != old_category
+    )
+    # An adult-only addon never publishes a family title, so a non-adult verdict
+    # for one of its downloads is a classifier miss, not a correction.
+    misclassified_adult_source = (
+        str(source or "").strip().lower() in _ADULT_MANIFEST_SOURCES
+        and new_category in _NON_ADULT_CATEGORIES
+    )
+    if demoted_indo or demoted_adult or demoted_manifest or misclassified_adult_source:
+        guarded = dict(result)
+        guarded["classification_status"] = "needs_review"
+        guarded["detected_category"] = None
+        guarded["warnings"] = list(result.get("warnings") or []) + [
+            "Reclassification suggested a weaker category; the previous addon category was kept for review."
+        ]
+        return guarded
+    return result
+
+
+_EPISODIC_CATEGORIES = {"tv_show", "anime", "donghua"}
+# Categories that came from a provider, a validated code, or a targeted parser.
+# Only rows whose category is a plain filename guess may be re-filed by the batch.
+_WEAK_CATEGORY_SOURCES = {"", "filename_parser", "uncategorized"}
+# A JAV code parsed from a file name still needs verification; codes stored by a
+# provider are the evidence the JAV surface was built on.
+_JAV_FILENAME_ONLY_SOURCES = {"jav_code_parser"}
+
+
+def _row_category_is_evidence_backed(item: Dict[str, Any]) -> bool:
+    """True when the stored category came from provider/parser evidence."""
+    if str(item.get("code_id") or "").strip():
+        return True
+    source = str(item.get("metadata_source") or "").strip().lower()
+    return source not in _WEAK_CATEGORY_SOURCES
+
+
+def _reclassification_category_change_allowed(
+    old_category: str,
+    result: Dict[str, Any],
+    item: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Decide whether a batch verdict may move an existing row's category.
+
+    Every candidate gets its verdict recorded, but a category only moves on
+    provable evidence: stronger adult signals may always re-file a row, and an
+    English Adult download may be promoted to Indo. Rows whose category came
+    from a provider, a validated JAV code, or a targeted parser keep it — a
+    filename-only second opinion must not rewrite provider metadata. For the
+    remaining filename-parsed rows only provisional buckets and the episodic
+    family may move; manifest categories never do.
+    """
+    if result.get("classification_status") != "classified":
+        return False
+    new_category = result.get("detected_category")
+    if not new_category:
+        return False
+    old_category = str(old_category or "uncategorized")
+    if old_category in _STICKY_MANIFEST_CATEGORIES:
+        return False
+    if new_category in _ADULT_CATEGORIES and old_category not in _ADULT_CATEGORIES:
+        return True
+    if old_category == "english_adult" and new_category == "indo":
+        return True
+    if _row_category_is_evidence_backed(item or {}):
+        return False
+    if old_category == "uncategorized" or old_category in _ADULT_CATEGORIES:
+        # Any adult demotion was already turned into Needs Review by the guard.
+        return True
+    if old_category == "general_movie":
+        return new_category in _EPISODIC_CATEGORIES
+    if old_category in _EPISODIC_CATEGORIES:
+        return new_category in _EPISODIC_CATEGORIES
+    return False
+
+
+def _preserve_evidence_backed_category(
+    old_category: str,
+    item: Dict[str, Any],
+    result: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Record a "category kept" verdict when provider evidence disagrees.
+
+    A batch pass only sees the fields stored in ``media_items``, which are
+    thinner than the provider response that produced the original category: a
+    TMDb episode keeps its show category even when its stripped file name no
+    longer proves an episode. Turning those rows into Needs Review would fill the
+    queue with false alarms, so the stored category is recorded as the verdict
+    instead. Adult surfaces, manifest categories, and unprotected buckets are
+    left to the caller's guards, and a verdict that already agrees passes through.
+    """
+    if not _row_category_is_evidence_backed(item):
+        return result
+    old_category = str(old_category or "uncategorized")
+    if (
+        old_category == "uncategorized"
+        or old_category in _ADULT_CATEGORIES
+        or old_category in _STICKY_MANIFEST_CATEGORIES
+    ):
+        return result
+    status = result.get("classification_status")
+    verdict = result.get("detected_category")
+    if status == "classified" and verdict == old_category:
+        return result
+
+    kept = dict(result)
+    kept["classification_status"] = "classified"
+    kept["detected_category"] = old_category
+    kept["classification_method"] = "kept_stored_category"
+    signals = list(result.get("signals") or []) + [f"stored_category:{old_category}"]
+    if status == "classified" and verdict:
+        signals.append(f"classifier_verdict:{verdict}")
+    kept["signals"] = signals
+    if status != "classified":
+        kept["warnings"] = list(result.get("warnings") or []) + [
+            "Classifier tidak dapat memastikan kategori dari field tersimpan; kategori provider dipertahankan."
+        ]
+    return kept
+
+
+def _unmatched_movie_should_be_adult(item: Dict[str, Any]) -> bool:
+    """A filename-only movie that provider enrichment could not match is adult.
+
+    General Movie only ever collected adult scenes after a failed TMDb match; no
+    provider will return a poster for them. This requires that enrichment was
+    actually attempted (``poster_checked_at``) so a freshly imported film is
+    never re-filed before its provider lookup had a chance to succeed.
+    """
+    if str(item.get("content_category") or "") != "general_movie":
+        return False
+    if int(item.get("has_metadata") or 0):
+        return False
+    if str(item.get("code_id") or "").strip():
+        return False
+    source = str(item.get("metadata_source") or "").strip().lower()
+    if source not in {"filename_parser", "unmatched_adult_fallback"}:
+        return False
+    if not str(item.get("poster_checked_at") or "").strip():
+        return False
+    if str(item.get("classification_method") or "") == "indo_keyword_classifier":
+        return False
+    return True
+
+
+def _release_quality_score(name: str) -> int:
+    """Resolution rank parsed from a release name, for ordering duplicate episodes."""
+    text = str(name or "").lower()
+    for pattern, value in (
+        (r"\b(2160p|4k|uhd)\b", 2160),
+        (r"\b(1440p|qhd)\b", 1440),
+        (r"\b(1080p|fhd|fullhd)\b", 1080),
+        (r"\b(720p)\b", 720),
+        (r"\b(576p|540p)\b", 576),
+        (r"\b(480p|sd)\b", 480),
+        (r"\b(360p)\b", 360),
+    ):
+        if re.search(pattern, text):
+            return value
+    return 0
 
 
 def _get_lan_ip() -> str:
@@ -892,7 +1126,9 @@ def _get_environment_info() -> Dict[str, Any]:
         "host": host_bind,
         "port": port_bind,
         "lan_url": f"http://{lan_ip}:{port_bind}",
-        "ffprobe_available": bool(shutil.which("ffprobe")),
+        "ffprobe_available": bool(platform_env.resolve_executable("ffprobe")),
+        "ffmpeg_available": bool(platform_env.resolve_executable("ffmpeg")),
+        "mpv_available": bool(platform_env.resolve_executable("mpv")),
     }
 
 
@@ -994,12 +1230,18 @@ def detect_installed_players() -> List[Dict[str, str]]:
             if w:
                 _add(ptype, label, w)
 
+    # Generic resolver catches PATH, Homebrew, Scoop, Snap and Flatpak locations.
+    for ptype in ("mpv", "vlc"):
+        resolved = platform_env.resolve_executable(ptype)
+        if resolved:
+            _add(ptype, f"{ptype.upper()} (Auto-detected)", resolved)
+
     return found
 
 
 def _request_torbox_stream_url(api_key: str, kind: str, item_id: str, file_id: str) -> Optional[str]:
-    endpoint = "torrents" if kind == "torrent" else "usenet"
-    id_param = "torrent_id" if kind == "torrent" else "usenet_id"
+    endpoint_map = {"torrent": ("torrents", "torrent_id"), "usenet": ("usenet", "usenet_id"), "webdl": ("webdl", "web_id")}
+    endpoint, id_param = endpoint_map.get(str(kind or "torrent").lower(), ("torrents", "torrent_id"))
     resolved_file_id = str(file_id).strip() if file_id is not None and str(file_id).strip() != "" else "0"
     try:
         resp = meta_eng.HTTP_SESSION.get(
@@ -1045,6 +1287,7 @@ def _attach_cloud_stream_for_probe(item: Dict[str, Any], settings: Dict[str, str
 
 
 def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> None:
+    """Import completed video files from TorBox Torrents, Usenet and Web Downloads."""
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
     if not api_key:
@@ -1053,76 +1296,286 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> None:
 
     headers = {"Authorization": f"Bearer {api_key}"}
     discovered: List[Dict[str, Any]] = []
+    source_counts = {"torrent": 0, "usenet": 0, "webdl": 0}
+    errors: List[str] = []
 
-    for kind, ep in (("torrent", "torrents/mylist"), ("usenet", "usenet/mylist")):
-        TASK_MGR.update(message=f"Fetching {kind} list from TorBox Cloud...")
-        try:
-            resp = meta_eng.HTTP_SESSION.get(
-                f"{TORBOX_API_BASE}/{ep}",
-                headers=headers,
-                params={"bypass_cache": "true"},
-                timeout=20,
+    # TorBox mylist endpoints support offset/limit. Fetch every page instead of
+    # silently relying on the default first page (1000 records).
+    sources = (
+        ("torrent", "torrents/mylist"),
+        ("usenet", "usenet/mylist"),
+        ("webdl", "webdl/mylist"),
+    )
+    page_size = 1000
+    max_pages = 100
+
+    for kind, ep in sources:
+        offset = 0
+        page_num = 0
+        while page_num < max_pages:
+            page_num += 1
+            TASK_MGR.update(
+                message=f"Fetching {kind} list from TorBox Cloud (page {page_num})..."
             )
-            if resp.status_code != 200:
-                TASK_MGR.update(log_line=f"Warning {kind}: HTTP {resp.status_code}")
-                continue
-            data_list = resp.json().get("data") or []
-            if isinstance(data_list, dict):
-                data_list = [data_list]
-            for parent in data_list:
-                if not parent.get("download_finished", True) and parent.get("download_present") is False:
-                    continue
-                raw_pid = parent.get("id")
-                pid = str(raw_pid) if raw_pid is not None else ""
-                parent_title = (parent.get("name") or "").strip()
-                for fobj in (parent.get("files") or []):
-                    raw_name = fobj.get("short_name") or os.path.basename(fobj.get("name") or "")
-                    if not raw_name or not _is_video_file(raw_name):
+            try:
+                resp = meta_eng.HTTP_SESSION.get(
+                    f"{TORBOX_API_BASE}/{ep}",
+                    headers=headers,
+                    params={"bypass_cache": "true", "offset": offset, "limit": page_size},
+                    timeout=(8, 30),
+                )
+                if resp.status_code != 200:
+                    detail = ""
+                    try:
+                        payload_err = resp.json()
+                        detail = str(payload_err.get("detail") or payload_err.get("error") or "")
+                    except Exception:
+                        detail = (resp.text or "")[:180]
+                    errors.append(f"{kind}: HTTP {resp.status_code} {detail}".strip())
+                    TASK_MGR.update(log_line=f"Warning {kind}: HTTP {resp.status_code} {detail}".strip())
+                    break
+
+                payload = resp.json()
+                data_list = payload.get("data") if isinstance(payload, dict) else []
+                if isinstance(data_list, dict):
+                    data_list = [data_list]
+                if not isinstance(data_list, list):
+                    errors.append(f"{kind}: unexpected response data format")
+                    TASK_MGR.update(log_line=f"Warning {kind}: unexpected response data format")
+                    break
+
+                for parent in data_list:
+                    if not isinstance(parent, dict):
                         continue
-                    raw_fid = fobj.get("id")
-                    fid = str(raw_fid) if raw_fid is not None else "0"
-                    discovered.append(
-                        {
+                    # Only import files TorBox reports as present and finished.
+                    # Missing flags are tolerated for older/alternate response shapes.
+                    if parent.get("download_present") is False:
+                        continue
+                    if parent.get("download_finished") is False:
+                        continue
+
+                    raw_pid = parent.get("id") or parent.get("web_id") or parent.get("webdl_id")
+                    if raw_pid is None:
+                        continue
+                    pid = str(raw_pid)
+                    parent_title = (parent.get("name") or parent.get("title") or "").strip()
+
+                    files_list = parent.get("files") or []
+                    # Some WebDL responses expose a single file at the top level.
+                    if not files_list and (parent.get("short_name") or parent.get("name")):
+                        files_list = [parent]
+
+                    # The explicit season/episode from the series panel only
+                    # applies when the download is one video. A season pack must
+                    # keep per-file parsing instead of inheriting one episode.
+                    video_files = [
+                        f for f in files_list
+                        if isinstance(f, dict)
+                        and _is_video_file(
+                            f.get("short_name")
+                            or os.path.basename(f.get("name") or f.get("filename") or "")
+                        )
+                    ]
+                    single_video = len(video_files) == 1
+
+                    for fobj in files_list:
+                        if not isinstance(fobj, dict):
+                            continue
+                        raw_name = (
+                            fobj.get("short_name")
+                            or os.path.basename(fobj.get("name") or fobj.get("filename") or "")
+                        )
+                        if not raw_name or not _is_video_file(raw_name):
+                            continue
+                        raw_fid = fobj.get("id")
+                        fid = str(raw_fid) if raw_fid is not None else "0"
+                        try:
+                            fsize = int(fobj.get("size") or fobj.get("size_bytes") or 0)
+                        except (TypeError, ValueError):
+                            fsize = 0
+
+                        with _TORBOX_IMPORT_HINTS_LOCK:
+                            import_hint = dict(_TORBOX_IMPORT_HINTS.get(f"{kind}:{pid}") or {})
+                        if not import_hint:
+                            try:
+                                import_hint = db.get_torbox_import_hint(kind, pid)
+                            except Exception:
+                                import_hint = {}
+                        hint_meta = import_hint.get("metadata") or {}
+                        if not isinstance(hint_meta, dict):
+                            hint_meta = {}
+                        series_hint: Dict[str, Any] = {}
+                        series_meta = hint_meta.get("series") or {}
+                        if single_video and isinstance(series_meta, dict):
+                            hint_title = str(series_meta.get("title") or "").strip()
+                            try:
+                                hint_season = int(series_meta.get("season") or 0)
+                                hint_episode = int(series_meta.get("episode") or 0)
+                            except (TypeError, ValueError):
+                                hint_season = hint_episode = 0
+                            if hint_title and hint_season > 0 and hint_episode > 0:
+                                series_hint = {
+                                    "title": hint_title[:300],
+                                    "season": hint_season,
+                                    "episode": hint_episode,
+                                }
+                        discovered.append({
                             "kind": kind,
                             "item_id": pid,
                             "file_id": fid,
+                            "content_category": import_hint.get("content_category", "uncategorized"),
+                            "poster_url": import_hint.get("poster_url", ""),
+                            "hint_metadata": hint_meta.get("meta") or {},
+                            "hint_subtitles": hint_meta.get("subtitles") or [],
+                            "series_hint": series_hint,
                             "parent_name": parent_title,
                             "file_name": raw_name,
-                            "file_size": int(fobj.get("size") or 0),
-                        }
-                    )
-        except Exception as exc:
-            TASK_MGR.update(log_line=f"Connection error ({kind}): {exc}")
+                            "file_size": fsize,
+                        })
+                        source_counts[kind] += 1
 
-    TASK_MGR.update(total=len(discovered), current=0, message=f"Saving {len(discovered)} items to database...")
+                if len(data_list) < page_size:
+                    break
+                offset += page_size
+            except Exception as exc:
+                errors.append(f"{kind}: {exc}")
+                TASK_MGR.update(log_line=f"Connection error ({kind}): {exc}")
+                break
+
+    TASK_MGR.update(
+        total=len(discovered),
+        current=0,
+        message=f"Saving {len(discovered)} completed video files to database..."
+    )
+    tracked_keys = {
+        f"{entry['kind']}:{entry['item_id']}"
+        for entry in discovered
+        if entry.get("hint_metadata") or entry.get("hint_subtitles") or entry.get("series_hint")
+    }
+    if tracked_keys:
+        TORBOX_MONITOR.set_library_progress(
+            tracked_keys, "importing", "Mengimpor ke Library TorBox Media Hub…"
+        )
     new_or_updated_ids: List[int] = []
-
     with db.get_connection() as conn:
         for idx, entry in enumerate(discovered, start=1):
             ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
-            mid = db.upsert_media_item(
-                {
-                    "unique_key": ukey,
-                    "source_type": "cloud",
-                    "torbox_kind": entry["kind"],
-                    "torbox_item_id": entry["item_id"],
-                    "torbox_file_id": entry["file_id"],
-                    "parent_name": entry["parent_name"],
-                    "file_name": entry["file_name"],
-                    "file_size": entry["file_size"],
-                    "title": entry["file_name"],
-                },
-                conn=conn,
-            )
+            media_payload: Dict[str, Any] = {
+                "unique_key": ukey,
+                "source_type": "cloud",
+                "torbox_kind": entry["kind"],
+                "torbox_item_id": entry["item_id"],
+                "torbox_file_id": entry["file_id"],
+                "parent_name": entry["parent_name"],
+                "file_name": entry["file_name"],
+                "file_size": entry["file_size"],
+                "title": entry["file_name"],
+                "content_category": entry.get("content_category") or "uncategorized",
+                "poster_url": entry.get("poster_url") or None,
+            }
+            hint_fields = _import_hint_media_payload(entry.get("hint_metadata") or {})
+            if hint_fields:
+                media_payload.update(hint_fields)
+            _apply_series_hint(media_payload, entry.get("series_hint"))
+            mid = db.upsert_media_item(media_payload, conn=conn)
             new_or_updated_ids.append(mid)
             if idx % 25 == 0 or idx == len(discovered):
                 TASK_MGR.update(current=idx, message=f"Syncing Cloud ({idx}/{len(discovered)})...")
         conn.commit()
 
-    if auto_enrich and new_or_updated_ids:
-        _enrich_ids_internal(new_or_updated_ids, force=False)
+    # Re-classify imported items with the file name and parent folder available.
+    # The add-time hint only sees the provider title, so this second pass can
+    # recover regional evidence that is stored on the TorBox entry itself.
+    for mid, entry in zip(new_or_updated_ids, discovered):
+        hint_metadata = entry.get("hint_metadata") or {}
+        if not hint_metadata:
+            continue
+        verdict = _classify_import_hint(
+            hint_metadata,
+            entry.get("file_name") or "",
+            entry.get("parent_name") or "",
+        )
+        if verdict.get("classification_status") not in ("classified", "needs_review"):
+            continue
+        verdict = _guard_adult_reclassification(
+            {"content_category": entry.get("content_category") or "uncategorized"},
+            verdict,
+            source=hint_metadata.get("_roxxySource") or "",
+        )
+        try:
+            saved_item = db.save_classification_result(
+                mid,
+                verdict,
+                changed_by="import_auto",
+                note="TorBox import classification",
+            )
+        except PermissionError:
+            continue
+        if saved_item and saved_item.get("content_category"):
+            entry["content_category"] = saved_item["content_category"]
 
-    TASK_MGR.finish(f"TorBox sync completed: {len(discovered)} files processed.")
+    if auto_enrich and new_or_updated_ids:
+        non_indo_ids = [mid for mid, entry in zip(new_or_updated_ids, discovered)
+                        if (entry.get("content_category") or "") != "indo"]
+        if non_indo_ids:
+            _enrich_ids_internal(non_indo_ids, force=False)
+
+    # Apply Roxxy cover + subtitle tracks for downloads started from Video Feeds.
+    provided_targets = [
+        (mid, entry) for mid, entry in zip(new_or_updated_ids, discovered)
+        if entry.get("hint_metadata") or entry.get("hint_subtitles")
+    ]
+    if provided_targets:
+        finalized: Dict[str, str] = {}
+        for mid, entry in provided_targets:
+            key = f"{entry['kind']}:{entry['item_id']}"
+            item = None
+            try:
+                item = db.get_media_item(mid) or {}
+            except Exception:
+                item = {}
+            if entry.get("hint_metadata") and item.get("poster_url"):
+                TORBOX_MONITOR.set_library_progress(key, "cover", "Menyimpan cover Roxxy…")
+                try:
+                    cache_library_poster(mid, item)
+                except Exception as poster_exc:
+                    print(f"[TorBoxImport] Poster warning {key}: {poster_exc}")
+            category = str(item.get("content_category") or entry.get("content_category") or "")
+            subtitle_note = ""
+            if entry.get("hint_subtitles"):
+                if category == "indo":
+                    subtitle_note = "subtitle Indonesia dilewati"
+                else:
+                    TORBOX_MONITOR.set_library_progress(key, "subtitle", "Mengunduh subtitle Roxxy…")
+                    try:
+                        langs = attach_provided_subtitles(mid, item or {}, entry["hint_subtitles"])
+                        subtitle_note = (
+                            "subtitle Roxxy: " + "+".join(sorted(set(langs)))
+                            if langs else "subtitle Roxxy tidak tersedia"
+                        )
+                    except Exception as sub_exc:
+                        print(f"[TorBoxImport] Subtitle warning {key}: {sub_exc}")
+                        subtitle_note = "subtitle gagal diproses"
+            finalized[key] = subtitle_note
+            TORBOX_MONITOR.set_library_progress(
+                key,
+                "completed",
+                "Library terdaftar" + (f"; {subtitle_note}" if subtitle_note else "") + ".",
+            )
+        leftover = tracked_keys - set(finalized)
+        if leftover:
+            TORBOX_MONITOR.set_library_progress(
+                leftover, "completed", "Library terdaftar (tanpa subtitle tambahan)."
+            )
+
+    summary = (
+        f"TorBox sync completed: {len(discovered)} video files processed "
+        f"(Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
+        f"WebDL {source_counts['webdl']})."
+    )
+    if errors:
+        summary += " Warnings: " + " | ".join(errors[:3])
+    TASK_MGR.finish(summary)
 
 
 def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
@@ -1188,6 +1641,124 @@ def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
     TASK_MGR.finish(f"Local scan completed: {len(found_files)} files processed.")
 
 
+def _classify_pending_worker() -> None:
+    """Record a classifier verdict for rows whose category has no stored one.
+
+    Import/enrich paths write ``content_category`` without touching the
+    classification status, which left hundreds of rows permanently "pending".
+    This pass persists the verdict for every candidate and only moves a category
+    when the evidence is provable (see ``_reclassification_category_change_allowed``).
+    """
+    try:
+        candidates = db.get_reclassify_candidates(limit=5000)
+        total = len(candidates)
+        TASK_MGR.update(total=total, current=0, message=f"Reclassifying {total} items...")
+        classified_count = 0
+        review_count = 0
+        skipped_count = 0
+        for idx, item in enumerate(candidates, start=1):
+            try:
+                # media_items stores provider evidence separately; feed it back so
+                # a reclassification does not lose studio/genre signals that the
+                # original import used.
+                metadata = {
+                    "name": item.get("title") or "",
+                    "studio": item.get("studio") or "",
+                    "genres": item.get("genres") or [],
+                    "description": item.get("plot") or "",
+                    "year": item.get("year") or None,
+                }
+                result = class_eng.classify_media(
+                    item.get("file_name") or "",
+                    item.get("parent_name") or "",
+                    normalized_title=item.get("normalized_title") or item.get("title") or None,
+                    metadata=metadata,
+                )
+                old_category = str(item.get("content_category") or "uncategorized")
+                stored_code = str(item.get("code_id") or "").strip()
+                new_category = result.get("detected_category")
+                if old_category == "jav":
+                    keeps_jav = (
+                        result.get("classification_status") == "classified"
+                        and new_category == "jav"
+                    )
+                    if not keeps_jav:
+                        # The batch has no metadata provider, so it can neither
+                        # confirm nor refute a stored code. A code a provider
+                        # already validated is the evidence that put the row on
+                        # the JAV surface; a code parsed from the file name alone
+                        # still needs a human.
+                        code_source = str(item.get("metadata_source") or "").strip().lower()
+                        trusted_code = stored_code and code_source not in _JAV_FILENAME_ONLY_SOURCES
+                        result = dict(result)
+                        if trusted_code:
+                            result["classification_status"] = "classified"
+                            result["detected_category"] = "jav"
+                            result["classification_method"] = "stored_jav_code"
+                            result["signals"] = list(result.get("signals") or []) + [
+                                f"stored_jav_code:{stored_code}"
+                            ]
+                        else:
+                            result["classification_status"] = "needs_review"
+                            result["detected_category"] = None
+                            result["warnings"] = list(result.get("warnings") or []) + [
+                                "JAV tanpa production code terverifikasi; kategori dipertahankan untuk review."
+                            ]
+                result = _guard_adult_reclassification(item, result)
+                if _unmatched_movie_should_be_adult(item) and (
+                    result.get("classification_status") != "classified"
+                    or result.get("detected_category") == "general_movie"
+                ):
+                    # No TMDb match, no JAV code, no Indo signal: the General Movie
+                    # bucket was only holding adult scenes that no provider knows.
+                    result = dict(result)
+                    result["classification_status"] = "classified"
+                    result["detected_category"] = "english_adult"
+                    result["classification_method"] = "unmatched_adult_fallback"
+                    result["signals"] = list(result.get("signals") or []) + [
+                        "no_provider_match", "no_indo_signal",
+                    ]
+                    result["warnings"] = list(result.get("warnings") or []) + [
+                        "Tidak ada match TMDb dan tidak ada sinyal Indo/JAV; dikategorikan English Adult."
+                    ]
+                result = _preserve_evidence_backed_category(old_category, item, result)
+                # Record a verdict for every candidate. The category only moves
+                # when the bucket was provisional or an adult/episodic verdict is
+                # provable; provider-canonical titles are never replaced.
+                saved = db.save_classification_result(
+                    int(item["id"]), result,
+                    changed_by="classifier",
+                    note="Batch reclassification",
+                    apply_category=_reclassification_category_change_allowed(
+                        old_category, result, item
+                    ),
+                    apply_title=not bool(
+                        item.get("has_metadata") or item.get("title_is_manual")
+                    ),
+                )
+                if saved:
+                    if saved.get("classification_status") == "classified":
+                        classified_count += 1
+                    else:
+                        review_count += 1
+                else:
+                    skipped_count += 1
+            except PermissionError:
+                skipped_count += 1
+            except Exception as exc:
+                skipped_count += 1
+                TASK_MGR.update(log_line=f"Classification error for media #{item.get('id')}: {exc}")
+            TASK_MGR.update(
+                current=idx,
+                message=f"Classifying ({idx}/{total}) — classified {classified_count}, review {review_count}...",
+            )
+        TASK_MGR.finish(
+            f"Classification completed: {classified_count} classified, {review_count} needs review, {skipped_count} skipped."
+        )
+    except Exception as exc:
+        TASK_MGR.finish(f"Classification failed: {exc}")
+
+
 def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     settings = db.get_settings()
     items_to_process: List[Dict[str, Any]] = []
@@ -1196,11 +1767,15 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
         item = db.get_media_item(mid)
         if not item:
             continue
+        # IndonesiaMovies metadata comes from Roxxy; missing covers/subtitles are
+        # filled manually on the media card, never by an automatic provider.
+        if not force and (item.get("content_category") or "").lower() == "indo_movie":
+            continue
         if (
             not force
             and item.get("has_metadata") == 1
             and item.get("content_category") != "uncategorized"
-            and item.get("has_poster")
+            and (item.get("has_poster") or int(item.get("poster_is_manual") or 0))
             and int(item.get("runtime") or 0) > 0
         ):
             continue
@@ -1231,11 +1806,26 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                 enriched["unique_key"] = it["unique_key"]
                 enriched["file_name"] = it["file_name"]
                 enriched["_force_meta"] = True
-                db.upsert_media_item(enriched)
+                media_id = db.upsert_media_item(enriched)
+                if enriched.get("poster_status"):
+                    db.update_media_poster_state(
+                        media_id,
+                        poster_url=enriched.get("poster_url"),
+                        local_poster_path=enriched.get("local_poster_path"),
+                        status=enriched.get("poster_status"),
+                        error=enriched.get("poster_error"),
+                        source=enriched.get("poster_source") or enriched.get("metadata_source"),
+                        replace_url=True,
+                    )
                 enriched_count += 1
+                lookup = enriched.get("_lookup") or {}
                 TASK_MGR.update(
                     current=completed,
-                    message=f"Enrich ({completed}/{total}): [{enriched.get('content_category')}] {it['file_name']}",
+                    message=f"Enrich ({completed}/{total}): [{enriched.get('content_category')}] {it['file_name']} — {lookup.get('status', 'processed')}",
+                    log_line=(
+                        f"Metadata lookup {lookup.get('status')} via {lookup.get('provider')}; "
+                        f"query={lookup.get('query') or '-'}; poster={lookup.get('poster_status') or enriched.get('poster_status') or '-'}"
+                    ) if lookup.get("status") not in ("metadata_found",) or enriched.get("poster_status") != "found" else None,
                 )
             else:
                 TASK_MGR.update(
@@ -1257,54 +1847,207 @@ def _batch_enrich_worker(force: bool = False) -> None:
 
 
 def _batch_subtitle_worker() -> None:
-    db.verify_subtitle_files()
-    targets = db.query_media_items(missing_subtitle_only=True)
-    if not targets:
-        TASK_MGR.finish("All media items already have subtitles.")
+    """Language-aware batch retrieval: scan first, fetch only missing targets."""
+    settings = db.get_settings()
+    prefs = db.get_subtitle_preferences()
+    indonesian_enabled = prefs["indonesian_enabled"]
+    all_targets = db.query_media_items(missing_subtitle_only=False)
+    if not all_targets:
+        TASK_MGR.finish("No media items available for subtitle processing.")
         return
 
-    settings = db.get_settings()
-    torbox_key = (settings.get("torbox_api_key") or "").strip()
+    # Indo videos intentionally do not enter any subtitle workflow: no subtitle
+    # inventory scan, FFprobe, provider lookup, or download is performed.
+    # IndonesiaMovies subtitles come from Roxxy; when missing, the user fetches
+    # them manually from the media card instead of an automatic provider.
+    skip_categories = {"indo", "indo_movie"}
+    indo_skipped = sum(
+        1 for item in all_targets
+        if (item.get("content_category") or "").lower() in skip_categories
+    )
+    targets = [
+        item for item in all_targets
+        if (item.get("content_category") or "").lower() not in skip_categories
+    ]
+    if not targets:
+        TASK_MGR.finish(
+            f"Subtitle processing skipped: all {indo_skipped} media items are category Indo/IndonesiaMovies; "
+            "subtitle search is disabled for these categories."
+        )
+        return
 
-    TASK_MGR.update(total=len(targets), current=0, message="Building TorBox Cloud subtitle index...")
-    torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key else {}
-
-    found_count = 0
-    completed = 0
+    db.verify_subtitle_files()
     total = len(targets)
+    TASK_MGR.update(
+        total=total, current=0,
+        message=f"Checking subtitles for {total} eligible items; skipped {indo_skipped} Indo/IndonesiaMovies items..."
+    )
+    torbox_key = (settings.get("torbox_api_key") or "").strip()
+    processed = found_count = downloaded_count = 0
+    cloud_targets = any(item.get("source_type") == "cloud" for item in targets)
+    torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key and cloud_targets else None
 
-    def _sub_worker(it: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[str]]:
+    for item in targets:
+        media_id = int(item["id"])
         try:
-            res = sub_eng.fetch_subtitle_for_item(it, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index)
-            return it, res, None
-        except Exception as e:
-            return it, None, str(e)
+            known = {r["language"]: r for r in db.get_media_subtitles(media_id)}
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(_sub_worker, it) for it in targets]
-        for fut in as_completed(futures):
-            completed += 1
-            it, res, err = fut.result()
-            if res and res.get("subtitle_path"):
-                db.update_media_subtitle(
-                    it["id"],
-                    res["subtitle_path"],
-                    res.get("subtitle_lang") or "en",
-                    res.get("subtitle_source") or "auto",
+            # Phase 7.1 reliability guard: skip already-complete media before
+            # running FFprobe or contacting any subtitle provider.
+            usable_known = {
+                row["language"]: row
+                for row in dual_subs.filter_usable_subtitle_tracks(list(known.values()), db.CACHE_DIR)
+            }
+            missing = dual_subs.plan_missing_languages(
+                list(usable_known.values()), indonesian_enabled=indonesian_enabled
+            )
+            if not missing:
+                status = dual_subs.subtitle_status(
+                    list(usable_known.values()), indonesian_enabled=indonesian_enabled
                 )
+                TASK_MGR.update(
+                    current=processed + 1, total=total,
+                    message=f"Dual subtitles ({processed + 1}/{total}): {item['file_name']} [{status}]",
+                    log_line=f"SKIPPED: {item['file_name']} | required subtitles already available; no scan or fetch needed",
+                )
+                processed += 1
+                continue
+
+            # Scan embedded/sidecar inventory only when at least one required
+            # language is missing. This preserves the Phase 6B.8 discovery path
+            # without repeatedly probing already-complete items.
+            for local_track in dual_subs.scan_item_subtitles(item, torbox_api_key=torbox_key):
+                if local_track["language"] not in known:
+                    db.upsert_media_subtitle(media_id, local_track["language"], local_track["subtitle_path"],
+                        local_track.get("subtitle_source", "local"),
+                        is_embedded=bool(local_track.get("is_embedded")),
+                        stream_index=local_track.get("stream_index"), verified=True)
+                    known[local_track["language"]] = local_track
+
+            missing = dual_subs.plan_missing_languages(list(known.values()), indonesian_enabled=indonesian_enabled)
+            for language in missing:
+                result = sub_eng.fetch_subtitle_for_language(
+                    item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index
+                )
+                if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
+                    db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
+                        result.get("subtitle_source") or "auto",
+                        is_embedded=bool(result.get("is_embedded", False)),
+                        stream_index=result.get("stream_index"), verified=True)
+                    known[language] = result
+                    downloaded_count += 1
+            status = dual_subs.subtitle_status(list(known.values()), indonesian_enabled=indonesian_enabled)
+            if status in ("Ready", "Complete"):
                 found_count += 1
-                TASK_MGR.update(
-                    current=completed,
-                    message=f"Find Subtitles ({completed}/{total}): {it['file_name']}",
-                    log_line=f"OK [{res.get('subtitle_source')}]: {it['file_name']}",
-                )
-            else:
-                TASK_MGR.update(
-                    current=completed,
-                    message=f"Find Subtitles ({completed}/{total}): {it['file_name']}",
-                )
+            TASK_MGR.update(current=processed + 1, total=total,
+                message=f"Dual subtitles ({processed + 1}/{total}): {item['file_name']} [{status}]",
+                log_line=f"{status}: {item['file_name']} | missing searched: {','.join(missing) or 'none'}")
+        except Exception as exc:
+            TASK_MGR.update(current=processed + 1, total=total,
+                message=f"Subtitle error: {item['file_name']}",
+                log_line=f"ERROR: {item['file_name']}: {exc}")
+        processed += 1
 
-    TASK_MGR.finish(f"Subtitle search completed: found {found_count} of {total} items.")
+    stats = db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
+    TASK_MGR.finish(
+        f"Dual-language subtitle scan completed. English-ready: {stats['ready'] + stats['complete']}; "
+        f"Complete: {stats['complete']}; downloaded this run: {downloaded_count}; "
+        f"Indo skipped: {indo_skipped}."
+    )
+
+
+def _get_item_subtitle_tracks(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Read verified dual-language rows, retaining compatibility with legacy media rows."""
+    media_id = item.get("id")
+    rows: List[Dict[str, Any]] = []
+    if media_id is not None:
+        try:
+            rows = db.get_media_subtitles(int(media_id))
+        except Exception:
+            rows = []
+    if not rows:
+        legacy_path = item.get("subtitle_path") or ""
+        legacy_lang = (item.get("subtitle_lang") or "en").lower()
+        if legacy_path and legacy_lang in ("en", "id"):
+            rows = [{"language": legacy_lang, "subtitle_path": legacy_path,
+                     "is_embedded": str(legacy_path).startswith("embedded://"), "verified": True}]
+    for row in rows:
+        if row.get("subtitle_path") and not str(row.get("subtitle_path")).startswith("embedded://"):
+            row["subtitle_path"] = dual_subs.resolve_external_path(row["subtitle_path"], db.CACHE_DIR)
+    return rows
+
+
+def _attach_subtitle_track_summaries(items: List[Dict[str, Any]]) -> None:
+    """Attach compact per-language source labels to media-list API records in one DB query."""
+    if not items:
+        return
+    ids = [int(item["id"]) for item in items if item.get("id") is not None]
+    grouped: Dict[int, List[Dict[str, Any]]] = {media_id: [] for media_id in ids}
+    try:
+        placeholders = ",".join("?" for _ in ids)
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                f"SELECT media_id, language, is_embedded, subtitle_path, verified FROM media_subtitles "
+                f"WHERE media_id IN ({placeholders}) AND verified=1 ORDER BY CASE language WHEN 'en' THEN 0 ELSE 1 END",
+                ids,
+            ).fetchall()
+        for row in rows:
+            grouped.setdefault(int(row["media_id"]), []).append(dict(row))
+    except Exception:
+        # Older databases/legacy records remain renderable without dual-source badges.
+        pass
+
+    for item in items:
+        tracks = grouped.get(int(item["id"]), [])
+        if not tracks and item.get("has_subtitle") and item.get("subtitle_path"):
+            path = item.get("subtitle_path") or ""
+            lang = (item.get("subtitle_lang") or "en").lower()
+            if lang in ("en", "id"):
+                tracks = [{"language": lang, "is_embedded": path.startswith("embedded://"),
+                           "subtitle_path": path, "verified": True}]
+        item["subtitle_tracks"] = [
+            {"language": row.get("language"),
+             "source": "embedded" if row.get("is_embedded") or str(row.get("subtitle_path") or "").startswith("embedded://") else "external"}
+            for row in tracks if row.get("language") in ("en", "id")
+        ]
+
+
+def _resolve_runtime_playlist_path(playlist: Dict[str, Any]) -> str:
+    """Relocate a generated playlist file into the current OS playlist directory if needed."""
+    stored = str(playlist.get("file_path") or "").strip()
+    if stored and os.path.isfile(stored):
+        return stored
+    file_name = str(playlist.get("file_name") or "").strip()
+    if not file_name and stored:
+        file_name = stored.replace("\\", "/").rsplit("/", 1)[-1]
+    if not file_name:
+        file_name = f"playlist_{playlist.get('id', 'unknown')}.m3u"
+    os.makedirs(db.PLAYLIST_DIR, exist_ok=True)
+    runtime_path = os.path.join(db.PLAYLIST_DIR, os.path.basename(file_name))
+    if stored != runtime_path:
+        with db.get_connection() as conn:
+            conn.execute("UPDATE playlists SET file_path=? WHERE id=?", (runtime_path, playlist.get("id")))
+            conn.commit()
+        playlist["file_path"] = runtime_path
+    return runtime_path
+
+
+def _read_m3u_media_entries(file_path: str) -> List[Dict[str, Any]]:
+    """Read media URI/path lines and their stable media IDs from a generated M3U."""
+    entries: List[Dict[str, Any]] = []
+    current_media_id: Optional[int] = None
+    with open(file_path, "r", encoding="utf-8-sig") as handle:
+        for raw in handle:
+            line = raw.strip()
+            if line.startswith("#TBH-MEDIA-ID:"):
+                try:
+                    current_media_id = int(line.split(":", 1)[1])
+                except (TypeError, ValueError):
+                    current_media_id = None
+            elif line and not line.startswith("#"):
+                entries.append({"media_id": current_media_id, "target": line})
+                current_media_id = None
+    return entries
 
 
 def _generate_m3u_content(
@@ -1382,7 +2125,7 @@ def _generate_m3u_content(
     elif progress_cb and total_items > 0:
         progress_cb(total_items, total_items, f"Prepared {total_items} local stream(s).")
 
-    lines = ["#EXTM3U", f"#PLAYLIST:{name}"]
+    lines = ["#EXTM3U", "#TBH-PLAYLIST-VERSION:6B5", f"#PLAYLIST:{name}"]
     skipped_count = 0
 
     for idx, it in enumerate(items):
@@ -1398,13 +2141,17 @@ def _generate_m3u_content(
         elif it.get("season_num") is not None and it.get("episode_num") is not None:
             disp_title = f"{disp_title} - S{int(it['season_num']):02d}E{int(it['episode_num']):02d}"
 
+        lines.append(f"#TBH-MEDIA-ID:{it.get('id', '')}")
         lines.append(f"#EXTINF:{dur},{disp_title}")
-        sp = it.get("subtitle_path") or ""
-        if sp and not sp.startswith("embedded://") and os.path.isfile(sp):
+        subtitle_rows = _get_item_subtitle_tracks(it)
+        vlc_track = dual_subs.vlc_playback_track(subtitle_rows)
+        if vlc_track:
+            language = vlc_track.get("language") or "en"
+            sp = vlc_track.get("subtitle_path") or ""
             if remote_base_url:
-                sub_url = f"{remote_base_url.rstrip('/')}/api/media/{it['id']}/subtitle-file"
+                sub_url = f"{remote_base_url.rstrip('/')}/api/media/{it['id']}/subtitle-file/{language}"
                 lines.append(f"#EXTVLCOPT:sub-file={sub_url}")
-            else:
+            elif sp and os.path.isfile(sp):
                 lines.append(f"#EXTVLCOPT:sub-file={sp}")
         lines.append(target_uri)
 
@@ -1440,6 +2187,10 @@ def _is_m3u_file_fresh(file_path: Optional[str], ttl_seconds: int = M3U_FRESH_TT
     try:
         if os.path.getsize(file_path) < 20:
             return False
+        with open(file_path, "r", encoding="utf-8-sig") as handle:
+            header = handle.read(512)
+        if "#TBH-PLAYLIST-VERSION:6B5" not in header:
+            return False
         age = time.time() - os.path.getmtime(file_path)
         return 0 <= age <= ttl_seconds
     except OSError:
@@ -1472,9 +2223,10 @@ def _resolve_player_binary(settings: Dict[str, str]) -> Tuple[str, str, Optional
     if raw_path and os.path.isfile(raw_path):
         return player_type, display_name, raw_path, extra_args
 
-    which_bin = (shutil.which(raw_path) if raw_path else None) or (
-        shutil.which(player_type) if player_type in ("vlc", "mpv") else None
-    )
+    which_bin = platform_env.resolve_executable(
+        player_type if player_type in ("vlc", "mpv") else raw_path,
+        configured_path=raw_path,
+    ) if raw_path or player_type in ("vlc", "mpv") else None
     if which_bin:
         return player_type, display_name, which_bin, extra_args
 
@@ -1719,7 +2471,7 @@ def _search_universal_torrent_candidates(
     episode: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Universal multi-indexer search across all 6 video categories.
+    Multi-indexer cache search for the four Discovery categories plus library labels.
     """
     candidates: List[Dict[str, Any]] = []
     seen_hashes = set()
@@ -1836,32 +2588,6 @@ def _search_universal_torrent_candidates(
             except Exception:
                 pass
 
-    # C. JAV & ENGLISH ADULT
-    elif category in ("jav", "english_adult"):
-        if clean_q:
-            try:
-                sukebei_url = f"https://sukebei.nyaa.si/?page=rss&c=2_2&q={quote_plus(clean_q)}"
-                r = meta_eng.HTTP_SESSION.get(sukebei_url, timeout=9)
-                if r.status_code == 200 and "<item>" in r.text:
-                    soup = BeautifulSoup(r.text, "xml")
-                    for item in soup.find_all("item")[:15]:
-                        t_txt = item.title.get_text(strip=True) if item.title else ""
-                        ih_tag = item.find("nyaa:infoHash")
-                        ih = ih_tag.get_text(strip=True) if ih_tag else ""
-                        _add(ih, t_txt, "Sukebei")
-            except Exception:
-                pass
-
-            try:
-                r = meta_eng.HTTP_SESSION.get("https://apibay.org/q.php", params={"q": clean_q, "cat": "500"}, timeout=8)
-                if r.status_code == 200 and isinstance(r.json(), list):
-                    for row in r.json()[:12]:
-                        ih = row.get("info_hash") or ""
-                        if ih != "0000000000000000000000000000000000000000":
-                            _add(ih, row.get("name") or "", "TPB-XXX")
-            except Exception:
-                pass
-
     return candidates
 
 
@@ -1914,6 +2640,692 @@ def _search_public_nzb_candidates(
     return candidates
 
 
+_EPISODE_SEARCH_MAX_EPISODES = 24
+_EPISODE_SEARCH_TIMEOUT = 6
+_TVMAZE_TITLE_CACHE: Dict[str, Tuple[float, str]] = {}
+_TVMAZE_TITLE_TTL = 6 * 3600
+
+_SIZE_UNITS = {
+    "b": 1,
+    "kb": 1024,
+    "kib": 1024,
+    "mb": 1024 ** 2,
+    "mib": 1024 ** 2,
+    "gb": 1024 ** 3,
+    "gib": 1024 ** 3,
+    "tb": 1024 ** 4,
+    "tib": 1024 ** 4,
+}
+
+
+def _parse_size_bytes(raw: Any) -> Optional[int]:
+    """Parse "1.4 GB", "700 MiB" or a plain byte count into bytes."""
+    text = str(raw or "").strip().replace(",", ".")
+    if not text:
+        return None
+    if re.fullmatch(r"\d+", text):
+        value = int(text)
+        return value if value > 0 else None
+    match = re.match(r"^([\d.]+)\s*([a-zA-Z]+)$", text)
+    if not match:
+        return None
+    try:
+        number = float(match.group(1))
+    except ValueError:
+        return None
+    unit = _SIZE_UNITS.get(match.group(2).lower())
+    if not unit or number <= 0:
+        return None
+    return int(number * unit)
+
+
+def _release_quality_label(title: str) -> str:
+    score = _release_quality_score(title)
+    return f"{score}p" if score else ""
+
+
+def _episode_release_candidate(
+    kind: str,
+    source: str,
+    title: str,
+    episode: Optional[int] = None,
+    magnet: str = "",
+    nzb_url: str = "",
+    seeders: Any = None,
+    leechers: Any = None,
+    size_bytes: Any = None,
+    indexer: str = "",
+) -> Optional[Dict[str, Any]]:
+    clean_title = " ".join(str(title or "").split())[:300]
+    clean_magnet = str(magnet or "").strip()
+    clean_nzb = str(nzb_url or "").strip()
+    torrent_hash = _extract_infohash_from_magnet(clean_magnet) or ""
+    if kind == "torrent" and not torrent_hash:
+        return None
+    if kind == "usenet":
+        if not clean_nzb:
+            return None
+        torrent_hash = hashlib.md5(clean_title.encode("utf-8")).hexdigest().lower()
+
+    def _count(value: Any) -> Optional[int]:
+        try:
+            number = int(str(value).strip())
+        except (TypeError, ValueError):
+            return None
+        return number if number >= 0 else None
+
+    try:
+        ep_num = int(episode) if episode is not None else None
+    except (TypeError, ValueError):
+        ep_num = None
+    seeds = _count(seeders)
+    leech = _count(leechers)
+    return {
+        "kind": kind,
+        "source": source,
+        "indexer": indexer or source,
+        "title": clean_title,
+        "episode": ep_num,
+        "hash": torrent_hash,
+        "magnet": clean_magnet,
+        "nzb_url": clean_nzb,
+        "seeders": seeds,
+        "leechers": leech,
+        "peers": (seeds or 0) + (leech or 0) if (seeds is not None or leech is not None) else None,
+        "size": _parse_size_bytes(size_bytes),
+        "quality": _release_quality_label(clean_title),
+        "tags": _extract_quality_tags(clean_title),
+        "cached": False,
+    }
+
+
+_SECRET_QUERY_RE = re.compile(r"(?i)\b(apikey|api_key|token|key|pass|password)=([^&\s\"']+)")
+_RELEASE_MARKER_RE = re.compile(
+    r"(?i)\bS\d{1,2}E\d{1,3}\b|\bS\d{1,2}\b|\b(?:season|episode|ep)\s*\d{1,3}\b|\s-\s\d{1,4}\b"
+)
+_RELEASE_ALLOWED_EXTRA = {
+    "the", "a", "an", "of", "and", "season", "complete", "series", "part",
+    "movie", "nf", "nfs", "tv", "hd", "uk", "us", "au", "ca", "uncut", "uncensored",
+}
+
+
+def _release_show_matches(release_title: Any, query_title: Any) -> bool:
+    """Reject indexer hits for a different show whose name merely contains the query.
+
+    TPB/NZB search engines match tokens loosely, so "Dark" also returns
+    "Dark Matter 2024". Compare the show part (before SxxExx) against the query
+    and only allow small, known extras such as years or region tags.
+    """
+    text = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", str(release_title or ""))
+    marker = _RELEASE_MARKER_RE.search(text)
+    show = text[: marker.start()] if marker else text
+    show_tokens = [t for t in re.split(r"[^a-z0-9]+", show.lower()) if t]
+    query_tokens = [t for t in re.split(r"[^a-z0-9]+", str(query_title or "").lower()) if t]
+    if not show_tokens or not query_tokens:
+        return True
+    if not set(show_tokens) & set(query_tokens):
+        return False
+
+    def _allowed(token: str) -> bool:
+        return token in _RELEASE_ALLOWED_EXTRA or token.isdigit()
+
+    return all(_allowed(t) for t in set(show_tokens) - set(query_tokens)) and all(
+        _allowed(t) for t in set(query_tokens) - set(show_tokens)
+    )
+
+
+def _sanitize_error_text(value: Any, limit: int = 200) -> str:
+    """Keep indexer errors useful without leaking API keys or query tokens."""
+    text = str(value or "")
+    text = re.sub(r"https?://[^\s\"']+", lambda m: m.group(0).split("?")[0], text)
+    text = _SECRET_QUERY_RE.sub(lambda m: f"{m.group(1)}=***", text)
+    return " ".join(text.split())[:limit]
+
+
+def _tvmaze_series_title(series_title: str, category: str) -> Tuple[str, str]:
+    """Canonical search title: TVMaze for TV shows, library title otherwise."""
+    clean = (series_title or "").strip()
+    if not clean or category != "tv_show":
+        return clean, "library"
+    key = clean.lower()
+    now = time.time()
+    cached = _TVMAZE_TITLE_CACHE.get(key)
+    if cached and now - cached[0] < _TVMAZE_TITLE_TTL:
+        return cached[1], "tvmaze"
+    try:
+        response = meta_eng.HTTP_SESSION.get(
+            "https://api.tvmaze.com/singlesearch/shows",
+            params={"q": clean},
+            timeout=_EPISODE_SEARCH_TIMEOUT,
+        )
+        if response.status_code == 200:
+            name = str(response.json().get("name") or "").strip()
+            if name:
+                _TVMAZE_TITLE_CACHE[key] = (now, name)
+                return name, "tvmaze"
+    except Exception:
+        pass
+    return clean, "library"
+
+
+def _tpb_episode_candidates(query_title: str, season: int, episode: int) -> List[Dict[str, Any]]:
+    query = f"{query_title} S{int(season):02d}E{int(episode):02d}"
+    response = meta_eng.HTTP_SESSION.get(
+        "https://apibay.org/q.php", params={"q": query, "cat": "205"}, timeout=_EPISODE_SEARCH_TIMEOUT
+    )
+    response.raise_for_status()
+    rows = response.json()
+    if not isinstance(rows, list) or (rows and rows[0].get("name") == "No results returned"):
+        return []
+    out: List[Dict[str, Any]] = []
+    for row in rows[:12]:
+        info_hash = str(row.get("info_hash") or "").strip()
+        if not info_hash or set(info_hash) == {"0"}:
+            continue
+        name = str(row.get("name") or "")
+        if not _release_show_matches(name, query_title):
+            continue
+        _, parsed_ep = meta_eng._extract_season_episode(name)
+        candidate = _episode_release_candidate(
+            "torrent",
+            "TPB",
+            name,
+            episode=parsed_ep,
+            magnet=f"magnet:?xt=urn:btih:{info_hash.lower()}&dn={quote_plus(name)}",
+            seeders=row.get("seeders"),
+            leechers=row.get("leechers"),
+            size_bytes=row.get("size"),
+        )
+        if candidate:
+            out.append(candidate)
+    return out
+
+
+def _nyaa_episode_candidates(query_title: str, season: int, episode: int) -> List[Dict[str, Any]]:
+    queries = [f"{query_title} S{int(season):02d}E{int(episode):02d}", f"{query_title} {int(episode):02d}"]
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for query in queries:
+        try:
+            response = meta_eng.HTTP_SESSION.get(
+                f"https://nyaa.si/?page=rss&q={quote_plus(query)}&c=1_0&f=0",
+                timeout=_EPISODE_SEARCH_TIMEOUT,
+            )
+            if response.status_code != 200 or "<item>" not in response.text:
+                continue
+            soup = BeautifulSoup(response.text, "xml")
+        except Exception:
+            continue
+        for item in soup.find_all("item")[:10]:
+            title_tag = item.find("title")
+            info_tag = item.find("nyaa:infoHash")
+            name = title_tag.get_text(strip=True) if title_tag else ""
+            info_hash = info_tag.get_text(strip=True) if info_tag else ""
+            if not info_hash or info_hash.lower() in seen:
+                continue
+            seen.add(info_hash.lower())
+            _, parsed_ep = meta_eng._extract_season_episode(name)
+            seeders = item.find("nyaa:seeders")
+            leechers = item.find("nyaa:leechers")
+            size = item.find("nyaa:size")
+            candidate = _episode_release_candidate(
+                "torrent",
+                "Nyaa",
+                name,
+                episode=parsed_ep,
+                magnet=f"magnet:?xt=urn:btih:{info_hash.lower()}&dn={quote_plus(name)}",
+                seeders=seeders.get_text(strip=True) if seeders else None,
+                leechers=leechers.get_text(strip=True) if leechers else None,
+                size_bytes=size.get_text(strip=True) if size else None,
+            )
+            if candidate:
+                out.append(candidate)
+        if out:
+            break
+    return out
+
+
+def _eztv_episode_candidates(imdb_id: Optional[str], season: int, episodes: List[int]) -> List[Dict[str, Any]]:
+    if not imdb_id or not str(imdb_id).startswith("tt"):
+        return []
+    wanted = set(int(ep) for ep in episodes)
+    response = meta_eng.HTTP_SESSION.get(
+        f"https://eztvx.to/api/get-torrents?imdb_id={str(imdb_id)[2:]}&limit=100",
+        timeout=_EPISODE_SEARCH_TIMEOUT,
+    )
+    response.raise_for_status()
+    out: List[Dict[str, Any]] = []
+    for torrent in response.json().get("torrents") or []:
+        try:
+            t_season = int(torrent.get("season") or 0)
+            t_episode = int(torrent.get("episode") or 0)
+        except (TypeError, ValueError):
+            continue
+        if t_season != int(season) or t_episode not in wanted:
+            continue
+        name = str(torrent.get("title") or torrent.get("filename") or "")
+        info_hash = str(torrent.get("hash") or "").strip()
+        magnet = str(torrent.get("magnet_url") or "").strip()
+        if not magnet and info_hash:
+            magnet = f"magnet:?xt=urn:btih:{info_hash.lower()}&dn={quote_plus(name)}"
+        try:
+            seeds = int(torrent.get("seeds") or 0)
+            peers = int(torrent.get("peers") or 0)
+        except (TypeError, ValueError):
+            seeds, peers = 0, 0
+        candidate = _episode_release_candidate(
+            "torrent",
+            "EZTV",
+            name,
+            episode=t_episode,
+            magnet=magnet,
+            seeders=seeds,
+            leechers=max(0, peers - seeds),
+            size_bytes=torrent.get("size_bytes"),
+        )
+        if candidate:
+            out.append(candidate)
+    return out
+
+
+def _torrentio_episode_candidates(stremio_id: str, season: int, episode: int) -> List[Dict[str, Any]]:
+    url = f"https://torrentio.strem.fun/stream/series/{stremio_id}:{int(season)}:{int(episode)}.json"
+    response = meta_eng.HTTP_SESSION.get(url, timeout=_EPISODE_SEARCH_TIMEOUT)
+    response.raise_for_status()
+    out: List[Dict[str, Any]] = []
+    for stream in (response.json().get("streams") or [])[:10]:
+        info_hash = str(stream.get("infoHash") or "").strip()
+        if not info_hash:
+            continue
+        detail = str(stream.get("title") or stream.get("name") or "")
+        seeds_match = re.search(r"👤\s*(\d+)", detail)
+        size_match = re.search(r"💾\s*([\d.]+\s*[KMGT]i?B)", detail, re.I)
+        candidate = _episode_release_candidate(
+            "torrent",
+            "Torrentio",
+            detail or f"{stremio_id} S{int(season):02d}E{int(episode):02d}",
+            episode=episode,
+            magnet=f"magnet:?xt=urn:btih:{info_hash.lower()}&dn={quote_plus(detail[:200])}",
+            seeders=seeds_match.group(1) if seeds_match else None,
+            size_bytes=size_match.group(1) if size_match else None,
+        )
+        if candidate:
+            out.append(candidate)
+    return out
+
+
+def _nzbindex_episode_candidates(query_title: str, season: int, episode: int) -> List[Dict[str, Any]]:
+    query = f"{query_title} S{int(season):02d}E{int(episode):02d}"
+    response = meta_eng.HTTP_SESSION.get(
+        f"https://nzbindex.com/rss/?q={quote_plus(query)}&sort=agedesc&max=10",
+        timeout=_EPISODE_SEARCH_TIMEOUT,
+    )
+    if response.status_code != 200 or "<item>" not in response.text:
+        return []
+    soup = BeautifulSoup(response.text, "xml")
+    out: List[Dict[str, Any]] = []
+    for item in soup.find_all("item")[:10]:
+        title_tag = item.find("title")
+        name = title_tag.get_text(strip=True) if title_tag else ""
+        enclosure = item.find("enclosure")
+        link_tag = item.find("link")
+        nzb_url = (
+            str(enclosure.get("url") or "").strip()
+            if enclosure
+            else (link_tag.get_text(strip=True) if link_tag else "")
+        )
+        if not name or not nzb_url:
+            continue
+        if not _release_show_matches(name, query_title):
+            continue
+        size_bytes = str(enclosure.get("length") or "").strip() if enclosure else None
+        for tag in item.find_all(True):
+            local_name = str(tag.name or "").split(":")[-1]
+            attr_name = str(tag.get("name") or "").lower()
+            if local_name == "attr" and attr_name in ("size", "usenetrage", "filesize"):
+                size_bytes = tag.get("value") or size_bytes
+                break
+        _, parsed_ep = meta_eng._extract_season_episode(name)
+        candidate = _episode_release_candidate(
+            "usenet",
+            "NZBIndex",
+            name,
+            episode=parsed_ep,
+            nzb_url=nzb_url,
+            size_bytes=size_bytes,
+        )
+        if candidate:
+            out.append(candidate)
+    return out
+
+
+def _nzbgeek_episode_candidates(
+    query_title: str, season: int, episode: int, api_key: str
+) -> List[Dict[str, Any]]:
+    query = f"{query_title} S{int(season):02d}E{int(episode):02d}"
+    response = meta_eng.HTTP_SESSION.get(
+        "https://api.nzbgeek.info/api",
+        params={"t": "search", "q": query, "apikey": api_key, "o": "json", "limit": "20"},
+        timeout=_EPISODE_SEARCH_TIMEOUT,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    channel = payload.get("channel")
+    items = (channel or {}).get("item") if isinstance(channel, dict) else None
+    if not items:
+        items = payload.get("item") or []
+    if isinstance(items, dict):
+        items = [items]
+    out: List[Dict[str, Any]] = []
+    for item in items[:12]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("title") or "").strip()
+        nzb_url = str(item.get("link") or item.get("guid") or "").strip()
+        size_bytes = item.get("size")
+        for attr in item.get("attr") or []:
+            if isinstance(attr, dict) and str(attr.get("name") or "").lower() in ("size", "usenetrage", "filesize"):
+                size_bytes = attr.get("value") or size_bytes
+        if not name or not nzb_url:
+            continue
+        if not _release_show_matches(name, query_title):
+            continue
+        _, parsed_ep = meta_eng._extract_season_episode(name)
+        candidate = _episode_release_candidate(
+            "usenet",
+            "NZBGeek",
+            name,
+            episode=parsed_ep,
+            nzb_url=nzb_url,
+            size_bytes=size_bytes,
+        )
+        if candidate:
+            out.append(candidate)
+    return out
+
+
+def _check_cached_hashes_chunked(api_key: str, kind: str, hashes: List[str]) -> set:
+    unique = list(dict.fromkeys(h for h in hashes if h))[:200]
+    cached: set = set()
+    for index in range(0, len(unique), 25):
+        cached |= _check_torbox_cached_hashes(api_key, kind, unique[index:index + 25])
+    return cached
+
+
+def _search_episode_release_candidates(
+    series_title: str,
+    category: str,
+    season: int,
+    episodes: List[int],
+    tmdb_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Aggregate cached TorBox, public indexers and Roxxy for missing episodes."""
+    settings = db.get_settings()
+    torbox_api_key = (settings.get("torbox_api_key") or "").strip()
+    nzbgeek_key = (settings.get("nzbgeek_api_key") or "").strip()
+    query_title, title_source = _tvmaze_series_title(series_title, category)
+
+    wanted = sorted({int(ep) for ep in episodes if str(ep).strip().isdigit() and int(ep) > 0})
+    truncated = len(wanted) > _EPISODE_SEARCH_MAX_EPISODES
+    target_eps = wanted[:_EPISODE_SEARCH_MAX_EPISODES]
+
+    imdb_id = _resolve_imdb_id_from_tmdb(
+        int(tmdb_id) if tmdb_id else None,
+        (settings.get("tmdb_api_key") or "").strip(),
+        media_type="tv",
+    ) if tmdb_id else None
+
+    sources: Dict[str, Dict[str, Any]] = {
+        "torbox_cache": {
+            "key": "torbox_cache",
+            "label": "TorBox cache",
+            "kind": "cache",
+            "state": "ok" if torbox_api_key else "unconfigured",
+            "count": 0,
+            "error": "",
+            "note": "" if torbox_api_key else "TorBox API key belum diatur; status cached tidak dapat diperiksa.",
+        },
+        "tpb": {"key": "tpb", "label": "The Pirate Bay (APIBay)", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
+        "eztv": {"key": "eztv", "label": "EZTV", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
+        "torrentio": {"key": "torrentio", "label": "Torrentio", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
+        "nyaa": {"key": "nyaa", "label": "Nyaa", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
+        "nzbindex": {"key": "nzbindex", "label": "NZBIndex (gratis)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
+        "nzbgeek": {
+            "key": "nzbgeek",
+            "label": "NZBGeek (premium)",
+            "kind": "usenet",
+            "state": "ok" if nzbgeek_key else "unconfigured",
+            "count": 0,
+            "error": "",
+            "note": "" if nzbgeek_key else "NZBGeek adalah indexer NZB premium berbayar; tambahkan API key di Pengaturan → API keys.",
+        },
+    }
+    if category in ("anime", "donghua"):
+        sources["roxxy"] = {
+            "key": "roxxy",
+            "label": "Roxxy (Donghua)",
+            "kind": "torrent",
+            "state": "idle",
+            "count": 0,
+            "error": "",
+        }
+    else:
+        sources["roxxy"] = {
+            "key": "roxxy",
+            "label": "Roxxy",
+            "kind": "torrent",
+            "state": "skipped",
+            "count": 0,
+            "error": "",
+            "note": "Roxxy hanya dipakai untuk Anime dan Donghua.",
+        }
+
+    jobs: List[Tuple[str, Any]] = []
+    if category not in ("anime", "donghua"):
+        sources["nyaa"]["state"] = "skipped"
+        sources["nyaa"]["note"] = "Nyaa dipakai untuk Anime dan Donghua."
+    stremio_id = imdb_id or (f"tmdb:{int(tmdb_id)}" if tmdb_id else "")
+    if not stremio_id:
+        sources["torrentio"]["state"] = "skipped"
+        sources["torrentio"]["note"] = "Butuh TMDb/IMDb ID untuk Torrentio."
+    if not imdb_id:
+        sources["eztv"]["state"] = "skipped"
+        sources["eztv"]["note"] = "Butuh IMDb ID untuk EZTV."
+    for episode in target_eps:
+        jobs.append(("tpb", lambda ep=episode: _tpb_episode_candidates(query_title, season, ep)))
+        jobs.append(("nzbindex", lambda ep=episode: _nzbindex_episode_candidates(query_title, season, ep)))
+        if category in ("anime", "donghua"):
+            jobs.append(("nyaa", lambda ep=episode: _nyaa_episode_candidates(query_title, season, ep)))
+        if nzbgeek_key:
+            jobs.append(("nzbgeek", lambda ep=episode: _nzbgeek_episode_candidates(query_title, season, ep, nzbgeek_key)))
+        if stremio_id:
+            jobs.append(("torrentio", lambda ep=episode, sid=stremio_id: _torrentio_episode_candidates(sid, season, ep)))
+    if imdb_id:
+        jobs.append(("eztv", lambda: _eztv_episode_candidates(imdb_id, season, target_eps)))
+
+    candidates: List[Dict[str, Any]] = []
+    roxxy_holder: Dict[str, Any] = {"result": {}}
+    if category in ("anime", "donghua"):
+        from roxxy_module import search_episode_releases
+
+        def _roxxy_job() -> List[Dict[str, Any]]:
+            roxxy_holder["result"] = search_episode_releases(series_title, season, target_eps, source="donghua")
+            return []
+
+        jobs.append(("roxxy", _roxxy_job))
+
+    errors_by_source: Dict[str, str] = {}
+    if jobs:
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            futures = {}
+            for key, job in jobs:
+                futures[pool.submit(job)] = key
+            for future in as_completed(futures):
+                key = futures[future]
+                try:
+                    rows = future.result() or []
+                except Exception as exc:
+                    errors_by_source.setdefault(key, _sanitize_error_text(exc))
+                    continue
+                candidates.extend(rows)
+
+    roxxy_result: Dict[str, Any] = roxxy_holder["result"] or {}
+    if category in ("anime", "donghua"):
+        for candidate in roxxy_result.get("candidates") or []:
+            normalized = _episode_release_candidate(
+                candidate.get("kind") or "torrent",
+                candidate.get("source") or "Roxxy",
+                candidate.get("title") or "",
+                episode=candidate.get("episode"),
+                magnet=candidate.get("magnet") or "",
+                nzb_url=candidate.get("nzb_url") or "",
+                indexer=candidate.get("indexer") or "",
+            )
+            if normalized:
+                candidates.append(normalized)
+        sources["roxxy"].update(
+            state="ok" if roxxy_result.get("ok") else "error",
+            count=len(roxxy_result.get("candidates") or []),
+            error=_sanitize_error_text(roxxy_result.get("error") or "", 300),
+        )
+        direct = int(roxxy_result.get("direct_streams") or 0)
+        if direct:
+            sources["roxxy"]["note"] = f"{direct} stream direct (bukan magnet/NZB) dilewati; buka Roxxy untuk memutar."
+    elif not jobs:
+        sources["roxxy"]["state"] = "skipped"
+
+    source_keys = {
+        "tpb": {"TPB"},
+        "eztv": {"EZTV"},
+        "torrentio": {"Torrentio"},
+        "nyaa": {"Nyaa"},
+        "nzbindex": {"NZBIndex"},
+        "nzbgeek": {"NZBGeek"},
+        "roxxy": {"Roxxy Donghua", "Roxxy (Donghua)"},
+    }
+    for key, status in sources.items():
+        if key in ("torbox_cache", "roxxy"):
+            continue
+        if key == "nzbgeek" and not nzbgeek_key:
+            continue
+        if status["state"] in ("unconfigured", "skipped"):
+            continue
+        found = sum(1 for c in candidates if c.get("source") in source_keys.get(key, set()))
+        if key in errors_by_source:
+            status["state"] = "error"
+            status["error"] = errors_by_source[key]
+        elif found:
+            status["state"] = "ok"
+            status["count"] = found
+        else:
+            status["state"] = "empty"
+
+    # Unique by source/hash/title, keeping the row that first found it.
+    seen: set = set()
+    unique_candidates: List[Dict[str, Any]] = []
+    for candidate in candidates:
+        key = (candidate.get("kind"), candidate.get("hash"), candidate.get("episode"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique_candidates.append(candidate)
+
+    cached_torrents = _check_cached_hashes_chunked(
+        torbox_api_key, "torrent", [c["hash"] for c in unique_candidates if c["kind"] == "torrent" and c.get("hash")]
+    ) if torbox_api_key else set()
+    user_info = _get_torbox_user_info(torbox_api_key) if torbox_api_key else {"is_pro": False, "plan": 0}
+    cached_usenet = (
+        _check_cached_hashes_chunked(
+            torbox_api_key, "usenet", [c["hash"] for c in unique_candidates if c["kind"] == "usenet" and c.get("hash")]
+        )
+        if torbox_api_key and user_info.get("is_pro")
+        else set()
+    )
+    for candidate in unique_candidates:
+        if candidate["kind"] == "torrent":
+            candidate["cached"] = candidate["hash"] in cached_torrents
+        else:
+            # Usenet cache is keyed on the NZB file hash, but indexer results only
+            # give a title. A match means cached; otherwise the state is unknown.
+            candidate["cached"] = True if candidate["hash"] in cached_usenet else None
+    sources["torbox_cache"]["count"] = sum(1 for c in unique_candidates if c["cached"] is True)
+    usenet_unknown = sum(1 for c in unique_candidates if c["kind"] == "usenet" and c["cached"] is None)
+    if usenet_unknown:
+        note = "Status cache NZB tidak dapat dipastikan (TorBox memakai hash file NZB, bukan judul)."
+        existing = sources["torbox_cache"].get("note") or ""
+        sources["torbox_cache"]["note"] = f"{existing} {note}".strip()
+    if torbox_api_key and not user_info.get("is_pro"):
+        sources["torbox_cache"]["note"] = "TorBox Standard: cache Usenet/NZB tidak diperiksa (butuh Pro)."
+
+    unique_candidates.sort(
+        key=lambda c: (
+            0 if c.get("cached") else 1,
+            -(c.get("seeders") or 0),
+            -_release_quality_score(c.get("title") or ""),
+            -(c.get("size") or 0),
+            c.get("title") or "",
+        )
+    )
+
+    buckets: Dict[int, List[Dict[str, Any]]] = {ep: [] for ep in target_eps}
+    packs: List[Dict[str, Any]] = []
+    for candidate in unique_candidates:
+        episode = candidate.get("episode")
+        if episode in buckets:
+            buckets[episode].append(candidate)
+        else:
+            packs.append(candidate)
+
+    episode_rows = [
+        {"episode": ep, "candidates": buckets[ep], "cached_count": sum(1 for c in buckets[ep] if c["cached"])}
+        for ep in target_eps
+    ]
+    if packs:
+        episode_rows.append({
+            "episode": None,
+            "label": "Paket season / tanpa nomor episode",
+            "candidates": packs,
+            "cached_count": sum(1 for c in packs if c["cached"]),
+        })
+
+    notes: List[str] = []
+    if title_source == "tvmaze" and query_title.lower() != series_title.strip().lower():
+        notes.append(f"Judul pencarian memakai nama TVMaze: {query_title}.")
+    if truncated:
+        notes.append(f"Pencarian dibatasi {_EPISODE_SEARCH_MAX_EPISODES} episode per permintaan.")
+    if not nzbgeek_key:
+        notes.append("NZBGeek (premium) belum dikonfigurasi. Indexer NZB gratis sering kosong untuk episode baru; torrent publik juga bisa sepi seed.")
+    if category not in ("anime", "donghua"):
+        notes.append("Roxxy tidak dipakai untuk kategori ini.")
+
+    return {
+        "ok": True,
+        "series_title": series_title,
+        "query_title": query_title,
+        "title_source": title_source,
+        "category": category,
+        "season": int(season),
+        "episodes": episode_rows,
+        "candidates": unique_candidates,
+        "cached_count": sum(1 for c in unique_candidates if c.get("cached")),
+        "total_checked": len(unique_candidates),
+        "torbox": {
+            "configured": bool(torbox_api_key),
+            "is_pro": bool(user_info.get("is_pro")),
+            "plan": user_info.get("plan", 0),
+        },
+        "sources": list(sources.values()),
+        "notes": notes,
+        "truncated": truncated,
+        "roxxy": {
+            "ok": bool(roxxy_result.get("ok")),
+            "catalogs": roxxy_result.get("catalogs", 0),
+            "metas": roxxy_result.get("metas", 0),
+            "error": _sanitize_error_text(roxxy_result.get("error", ""), 300),
+        } if category in ("anime", "donghua") else None,
+    }
+
+
 def _check_torbox_cached_hashes(api_key: str, kind: str, hashes: List[str]) -> set:
     """Queries TorBox /torrents/checkcached or /usenet/checkcached and returns set of cached hashes."""
     cached = set()
@@ -1945,7 +3357,56 @@ def _check_torbox_cached_hashes(api_key: str, kind: str, hashes: List[str]) -> s
 
 @app.route("/")
 def index():
+    """Wajah utama: UI v2. Deep link lama /?discover=1 tetap diarahkan ke UI lama."""
+    if request.args.get("discover"):
+        return redirect(url_for("index_legacy", **request.args))
+    return render_template("home_v2.html", app_version=APP_VERSION)
+
+
+@app.route("/v2")
+def index_v2():
+    """Alias /v2 dipertahankan untuk bookmark dan tautan lama."""
+    return render_template("home_v2.html", app_version=APP_VERSION)
+
+
+@app.route("/legacy")
+def index_legacy():
+    """UI lama: Discovery Hub, kurasi massal, dan antrean Needs Review."""
     return render_template("index.html", app_version=APP_VERSION)
+
+
+def _public_item(item):
+    """Item payload for the browser: signed stream URLs stay server-side."""
+    if not item:
+        return item
+    copy = dict(item)
+    copy.pop("stream_url", None)
+    return copy
+
+
+def _public_items(items):
+    return [_public_item(item) for item in items or []]
+
+
+def _public_playlists(playlists):
+    """Playlist payload for the browser: signed stream URLs stay server-side."""
+    public = []
+    for pl in playlists or []:
+        items = []
+        for it in pl.get("items") or []:
+            item = dict(it)
+            item.pop("stream_url", None)
+            items.append(item)
+        copy = dict(pl)
+        copy["items"] = items
+        public.append(copy)
+    return public
+
+
+def _public_playlist(playlist):
+    if not playlist:
+        return playlist
+    return _public_playlists([playlist])[0]
 
 
 @app.route("/api/bootstrap", methods=["GET"])
@@ -1962,15 +3423,18 @@ def api_bootstrap():
         genre=request.args.get("genre", ""),
         sort_by=request.args.get("sort_by", "newest"),
         playlist_scope=pl_scope,
+        classification_status=request.args.get("classification_status", "all"),
     )
+    _attach_subtitle_track_summaries(items)
     return jsonify(
         {
             "ok": True,
             "version": APP_VERSION,
             "env": _get_environment_info(),
             "stats": db.get_telemetry_stats(),
-            "items": items,
-            "playlists": db.get_all_playlists(),
+            "items": _public_items(items),
+            "playlists": _public_playlists(db.get_all_playlists()),
+            "marks": db.get_media_tombstone_marks(),
             "task": TASK_MGR.status(),
         }
     )
@@ -1978,13 +3442,29 @@ def api_bootstrap():
 
 # ==================== UNIVERSAL DISCOVERY & SEARCH ROUTES ====================
 
+DISCOVERY_CATEGORIES = ("general_movie", "tv_show", "anime", "donghua")
+
+
 @app.route("/api/discover", methods=["GET"])
 def api_discover():
+    """Catalog feeds for the four categories Roxxy has no good feed for.
+
+    JAV, English Adult and Indo discovery/search deliberately live in Roxxy;
+    this endpoint rejects them instead of keeping a second implementation.
+    """
     category = (request.args.get("category") or "general_movie").strip().lower()
+    if category not in DISCOVERY_CATEGORIES:
+        return jsonify({
+            "ok": False,
+            "error": (
+                "Discovery hanya mendukung General Movie, TV Show, Anime, dan Donghua. "
+                "Gunakan Video Feeds untuk JAV, English Adult, dan Indo."
+            ),
+        }), 400
     feed = (request.args.get("feed") or "trending").strip().lower()
     query = (request.args.get("query") or "").strip()
     try:
-        limit = min(max(int(request.args.get("limit") or 50), 1), 100)
+        limit = min(max(int(request.args.get("limit") or 50), 1), 300)
     except ValueError:
         limit = 50
 
@@ -2005,11 +3485,10 @@ def api_discover():
 
     settings = db.get_settings()
     tmdb_key = (settings.get("tmdb_api_key") or "").strip()
-    tpdb_key = (settings.get("tpdb_api_key") or "").strip()
     results: List[Dict[str, Any]] = []
 
     try:
-        # 1. GENERAL MOVIE & TV SHOW (TMDb Paginated up to 50 items)
+        # 1. GENERAL MOVIE & TV SHOW (TMDb paginated, capped at 300 items)
         if category in ("general_movie", "tv_show"):
             if not tmdb_key:
                 return jsonify({"ok": False, "error": "TMDb API Key is not configured in Settings."}), 400
@@ -2073,7 +3552,7 @@ def api_discover():
                 if page >= total_pages:
                     break
 
-        # 2. ANIME & DONGHUA (AniList GraphQL perPage=50)
+        # 2. ANIME & DONGHUA (AniList GraphQL paginated, capped at 300 items)
         elif category in ("anime", "donghua"):
             country_code = "CN" if category == "donghua" else "JP"
             sort_enum = "SEARCH_MATCH" if query else (
@@ -2082,8 +3561,9 @@ def api_discover():
                 )
             )
             gql = """
-            query ($search: String, $country: CountryCode, $sort: [MediaSort], $perPage: Int) {
-              Page(page: 1, perPage: $perPage) {
+            query ($search: String, $country: CountryCode, $sort: [MediaSort], $perPage: Int, $page: Int) {
+              Page(page: $page, perPage: $perPage) {
+                pageInfo { hasNextPage }
                 media(type: ANIME, search: $search, countryOfOrigin: $country, sort: $sort, isAdult: false) {
                   id
                   title { romaji english }
@@ -2096,21 +3576,27 @@ def api_discover():
               }
             }
             """
-            variables: Dict[str, Any] = {
-                "country": country_code,
-                "sort": [sort_enum],
-                "perPage": min(limit, 50),
-            }
-            if query:
-                variables["search"] = query
-            r = meta_eng.HTTP_SESSION.post(
-                "https://graphql.anilist.co",
-                json={"query": gql, "variables": variables},
-                timeout=12,
-            )
-            if r.status_code == 200:
-                media_list = (((r.json().get("data") or {}).get("Page") or {}).get("media") or [])
-                for m in media_list[:limit]:
+            per_page = 50
+            max_pages = (limit + per_page - 1) // per_page
+            for page_no in range(1, max_pages + 1):
+                variables: Dict[str, Any] = {
+                    "country": country_code,
+                    "sort": [sort_enum],
+                    "perPage": per_page,
+                    "page": page_no,
+                }
+                if query:
+                    variables["search"] = query
+                r = meta_eng.HTTP_SESSION.post(
+                    "https://graphql.anilist.co",
+                    json={"query": gql, "variables": variables},
+                    timeout=12,
+                )
+                if r.status_code != 200:
+                    break
+                page_data = (r.json().get("data") or {}).get("Page") or {}
+                media_list = page_data.get("media") or []
+                for m in media_list:
                     t_obj = m.get("title") or {}
                     title_val = t_obj.get("english") or t_obj.get("romaji") or ""
                     score = m.get("averageScore")
@@ -2130,69 +3616,10 @@ def api_discover():
                             "search_query": title_val,
                         }
                     )
-
-        # 3. JAV (Multi-Provider: MissAV + JAVDatabase + TPDB JAV + Sukebei RSS up to 50 items)
-        elif category == "jav":
-            results = fetch_jav_discover(feed=feed, query=query, limit=limit, tpdb_key=tpdb_key)
-
-        # 4. ENGLISH ADULT (ThePornDB Paginated API up to 50 items + Sukebei XXX fallback)
-        elif category == "english_adult":
-            if tpdb_key:
-                scenes = fetch_tpdb_scenes(tpdb_key, query=query, feed=feed, limit=limit)
-                for sc in scenes[:limit]:
-                    sc_title = sc.get("title") or ""
-                    site_name = (sc.get("site") or {}).get("name") or ""
-                    date_str = sc.get("date") or ""
-                    year_val = int(date_str[:4]) if len(date_str) >= 4 and date_str[:4].isdigit() else None
-                    q_str = f"{site_name} {sc_title}".strip() if site_name else sc_title
-                    results.append(
-                        {
-                            "id": f"tpdb:{sc.get('id')}",
-                            "title": f"[{site_name}] {sc_title}" if site_name else sc_title,
-                            "year": year_val,
-                            "rating": round(float(sc.get("rating") or 0), 1),
-                            "poster_url": sc.get("poster") or sc.get("image") or "",
-                            "overview": (sc.get("description") or "")[:240],
-                            "category": "english_adult",
-                            "search_query": q_str,
-                        }
-                    )
-
-            if len(results) < limit:
-                remaining = limit - len(results)
-                seen_adult_titles = {r.get("title", "").lower() for r in results}
-                q_term = query if query else "1080p"
-                rss_url = f"https://sukebei.nyaa.si/?page=rss&c=2_2&q={quote_plus(q_term)}"
-                try:
-                    r = meta_eng.HTTP_SESSION.get(rss_url, timeout=10)
-                    if r.status_code == 200 and "<item>" in r.text:
-                        soup = BeautifulSoup(r.text, "xml")
-                        for idx, item in enumerate(soup.find_all("item")[: remaining + 10], start=1):
-                            t_txt = item.title.get_text(strip=True) if item.title else ""
-                            if not t_txt or t_txt.lower() in seen_adult_titles:
-                                continue
-                            seen_adult_titles.add(t_txt.lower())
-                            ih_tag = item.find("nyaa:infoHash")
-                            ih = ih_tag.get_text(strip=True) if ih_tag else ""
-                            size_tag = item.find("nyaa:size")
-                            size_txt = size_tag.get_text(strip=True) if size_tag else ""
-                            results.append(
-                                {
-                                    "id": f"adult:{ih or idx}",
-                                    "title": t_txt,
-                                    "year": None,
-                                    "rating": 0.0,
-                                    "poster_url": "",
-                                    "overview": f"Release Size: {size_txt}" if size_txt else "Public XXX Release",
-                                    "category": "english_adult",
-                                    "search_query": t_txt[:45],
-                                    "direct_hash": ih,
-                                }
-                            )
-                            if len(results) >= limit:
-                                break
-                except Exception:
-                    pass
+                    if len(results) >= limit:
+                        break
+                if len(results) >= limit or not (page_data.get("pageInfo") or {}).get("hasNextPage"):
+                    break
 
         final_results = results[:limit]
         if final_results:
@@ -2213,19 +3640,52 @@ def api_discover():
         return jsonify({"ok": False, "error": f"Discovery feed error: {exc}"}), 500
 
 
+_PROXY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+_PROXY_MAX_REDIRECTS = 5
+
+
+def _poster_host_allowed(host: str) -> bool:
+    """Optional suffix allowlist via TBH_POSTER_HOST_ALLOWLIST (comma separated).
+
+    Off by default so provider CDN changes cannot silently break every cover.
+    Set it to the provider and CDN suffixes you actually rely on to shrink the
+    proxy from "any public image" to "these hosts only".
+    """
+    configured = (os.environ.get("TBH_POSTER_HOST_ALLOWLIST") or "").strip()
+    if not configured:
+        return True
+    host = (host or "").lower().rstrip(".")
+    if not host:
+        return False
+    for entry in configured.split(","):
+        candidate = entry.strip().lower().lstrip("*.").rstrip(".")
+        if candidate and (host == candidate or host.endswith("." + candidate)):
+            return True
+    return False
+
+
 @app.route("/api/discover/poster-proxy", methods=["GET"])
 def api_discover_poster_proxy():
     """
-    Proxies and caches external discovery cover images (MissAV, Fourhoi, Surrit, DMM, ThePornDB)
-    with valid Referer headers so hotlink-protected covers render cleanly in the browser.
+    Proxies and caches external discovery cover images with valid Referer headers so
+    hotlink-protected covers render cleanly in the browser.
+
+    The Discovery UI now hotlinks TMDb and AniList covers directly, but the endpoint
+    stays registered and hardened for providers whose CDNs block hotlinking.
     """
     raw_url = (request.args.get("url") or "").strip()
     if not raw_url or not raw_url.startswith(("http://", "https://")):
         return abort(400)
 
+    allowed, _reason = meta_eng._poster_url_is_public(raw_url)
+    if not allowed:
+        return abort(403)
+    if not _poster_host_allowed(urlparse(raw_url).hostname or ""):
+        return abort(403)
+
     parsed = urlparse(raw_url)
     host = (parsed.hostname or "").lower()
-    if not host or host in {"localhost", "127.0.0.1", "0.0.0.0"}:
+    if not host:
         return abort(403)
 
     cache_dir = os.path.join(db.CACHE_DIR, "discover_posters")
@@ -2255,30 +3715,73 @@ def api_discover_poster_proxy():
         "Referer": referer,
     }
 
+    current_url = raw_url
+    resp = None
+    # One-shot session: poster hosts vary per cover, so keeping them in the shared
+    # HTTP_SESSION pool only accumulates idle sockets. Covers are cached for a day,
+    # so the extra handshake is negligible.
+    session = requests.Session()
     try:
-        resp = meta_eng.HTTP_SESSION.get(raw_url, headers=headers, timeout=12)
+        for _hop in range(_PROXY_MAX_REDIRECTS + 1):
+            allowed, _reason = meta_eng._poster_url_is_public(current_url)
+            if not allowed:
+                return abort(403)
+            if not _poster_host_allowed(urlparse(current_url).hostname or ""):
+                return abort(403)
+            resp = session.get(
+                current_url, headers=headers, timeout=(6, 12),
+                allow_redirects=False, stream=True,
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = (resp.headers.get("Location") or "").strip()
+                resp.close()
+                resp = None
+                if not location:
+                    return abort(502)
+                # Each hop is re-validated: a public host may redirect to metadata.
+                current_url = urljoin(current_url, location)
+                continue
+            break
+        else:
+            return abort(502)
+
         if resp.status_code != 200:
             return abort(404)
         content_type = (resp.headers.get("Content-Type") or "image/jpeg").lower()
         if "image" not in content_type and "octet-stream" not in content_type:
             return abort(415)
 
-        ext = ".webp" if "webp" in content_type else (".png" if "png" in content_type else ".jpg")
-        out_file = os.path.join(cache_dir, f"{url_hash}{ext}")
-        data = resp.content
+        declared = (resp.headers.get("Content-Length") or "").strip()
+        if declared.isdigit() and int(declared) > _PROXY_IMAGE_MAX_BYTES:
+            return abort(413)
+
+        data, _read_error = meta_eng._read_poster_response(resp, max_bytes=_PROXY_IMAGE_MAX_BYTES)
+        if data is None:
+            return abort(413)
         if len(data) < 256:
             return abort(404)
+
+        ext = ".webp" if "webp" in content_type else (".png" if "png" in content_type else ".jpg")
+        out_file = os.path.join(cache_dir, f"{url_hash}{ext}")
         with open(out_file, "wb") as f:
             f.write(data)
         return send_file(out_file, mimetype=content_type.split(";")[0], max_age=86400)
+    except HTTPException:
+        raise
+    except (RequestException, Timeout):
+        return abort(502)
     except Exception:
         return abort(502)
+    finally:
+        if resp is not None:
+            resp.close()
+        session.close()
 
 
 @app.route("/api/discover/search-cache", methods=["POST"])
 def api_discover_search_cache():
     """
-    Universal TorBox Instant Cache search across all 6 video categories (for new media OR quality upgrades).
+    TorBox Instant Cache search across library categories, for new media or quality upgrades.
     """
     payload = request.get_json(silent=True) or {}
     query = (payload.get("query") or "").strip()
@@ -2432,7 +3935,13 @@ def api_series_episodes_status():
         it for it in all_series_items
         if int(it.get("season_num") or 1) == active_season
     ]
-    season_items.sort(key=lambda x: (int(x.get("episode_num") or 9999), x.get("file_name") or ""))
+    season_items.sort(key=lambda x: (
+        int(x.get("episode_num") or 9999),
+        -_release_quality_score(x.get("file_name") or ""),
+        -(int(x.get("file_size") or 0)),
+        x.get("file_name") or "",
+    ))
+    _attach_subtitle_track_summaries(season_items)
 
     present_ep_nums = sorted({int(it["episode_num"]) for it in season_items if it.get("episode_num") is not None})
     official_total = int(season_info.get("episode_count") or 0)
@@ -2446,10 +3955,11 @@ def api_series_episodes_status():
 
     is_complete = bool(expected_total > 0 and len(missing_episodes) == 0 and len(present_ep_nums) >= expected_total)
     status_message = (
-        f"Anda memiliki full episode Season {active_season} ({len(present_ep_nums)}/{expected_total} Episodes)"
+        f"Season {active_season}: Episode lengkap ({len(present_ep_nums)}/{expected_total})"
         if is_complete
         else (
-            f"Season {active_season}: {len(present_ep_nums)}/{expected_total} Episodes tersedia ({len(missing_episodes)} missing)"
+            f"Season {active_season}: {len(present_ep_nums)}/{expected_total} episode tersedia · "
+            f"{len(missing_episodes)} belum ada"
             if expected_total > 0
             else f"Season {active_season}: {len(season_items)} video tersedia di library"
         )
@@ -2544,6 +4054,85 @@ def api_series_check_torbox_cache():
     )
 
 
+@app.route("/api/series/episode-search", methods=["POST"])
+def api_series_episode_search():
+    """Search TorBox cache, public indexers and Roxxy for missing episodes."""
+    payload = request.get_json(silent=True) or {}
+    series_title = (payload.get("series_title") or "").strip()
+    category = (payload.get("category") or "tv_show").strip().lower()
+    season = payload.get("season")
+    raw_episodes = payload.get("episodes")
+
+    if not series_title:
+        return jsonify({"ok": False, "error": "series_title is required."}), 400
+    if category not in ("tv_show", "anime", "donghua"):
+        return jsonify({"ok": False, "error": "Kategori pencarian hanya untuk Serial TV, Anime, atau Donghua."}), 400
+    try:
+        season_num = int(season or 1)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Season tidak valid."}), 400
+    if season_num < 1:
+        return jsonify({"ok": False, "error": "Season tidak valid."}), 400
+    if not isinstance(raw_episodes, list) or not raw_episodes:
+        return jsonify({"ok": False, "error": "Daftar episode yang dicari kosong."}), 400
+    episodes: List[int] = []
+    for value in raw_episodes:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Nomor episode tidak valid."}), 400
+        if number < 1:
+            return jsonify({"ok": False, "error": "Nomor episode tidak valid."}), 400
+        if number not in episodes:
+            episodes.append(number)
+
+    started = time.time()
+    tmdb_id = payload.get("tmdb_id")
+    try:
+        tmdb_id = int(tmdb_id) if tmdb_id else None
+    except (TypeError, ValueError):
+        tmdb_id = None
+
+    result = _search_episode_release_candidates(series_title, category, season_num, episodes, tmdb_id=tmdb_id)
+    result["elapsed_ms"] = int((time.time() - started) * 1000)
+    return jsonify(result)
+
+
+def _validate_usenet_link(raw_url: str) -> Tuple[bool, str]:
+    """Validate an NZB link before TorBox Usenet fetches it.
+
+    The URL travels to TorBox, not to this process, so this only rejects what
+    can never work or should never be submitted: non-HTTP schemes, embedded
+    credentials, over-long links, and local/private destinations. The Roxxy
+    forwarder itself stays allowed, because a failed decode falls back to it.
+    """
+    text = str(raw_url or "").strip()
+    if not text:
+        return False, "NZB URL wajib diisi."
+    if len(text) > 2048:
+        return False, "NZB URL terlalu panjang (maksimum 2048 karakter)."
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return False, "NZB URL tidak valid."
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, "NZB URL harus memakai http atau https."
+    if not parsed.hostname:
+        return False, "NZB URL tidak memiliki nama host."
+    if parsed.username or parsed.password:
+        return False, "NZB URL yang memuat kredensial tidak diizinkan."
+    host = parsed.hostname.rstrip(".").lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
+        return False, "Host jaringan lokal tidak diizinkan."
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        return False, "Alamat IP privat/reserved tidak diizinkan."
+    return True, ""
+
+
 @app.route("/api/torbox/add-cached", methods=["POST"])
 def api_torbox_add_cached():
     """
@@ -2556,10 +4145,38 @@ def api_torbox_add_cached():
     nzb_url = (payload.get("nzb_url") or "").strip()
     name = (payload.get("title") or "").strip()
     series_title = (payload.get("series_title") or "").strip()
-    category = (payload.get("category") or "").strip()
-    season = int(payload.get("season") or 1)
+    category = (payload.get("category") or "").strip().lower()
+    try:
+        season = int(payload.get("season") or 1)
+    except (TypeError, ValueError):
+        season = 1
+    if season < 1 or season > 200:
+        season = 1
+    try:
+        episode = int(payload.get("episode") or 0)
+    except (TypeError, ValueError):
+        episode = 0
+    if episode <= 0 or episode > 10000:
+        episode = None
     replace_media_id = payload.get("replace_media_id")
     delete_remote_on_replace = bool(payload.get("delete_remote_on_replace", True))
+    hint_metadata = _sanitize_import_metadata(payload.get("metadata"))
+    hint_subtitles = _sanitize_import_subtitles(payload.get("subtitles"))
+    expected_filename = os.path.basename(
+        str(payload.get("expected_filename") or "").strip()
+    )[:200]
+    poster_url = str(
+        payload.get("poster_url") or hint_metadata.get("poster") or ""
+    ).strip()[:2048]
+    # Addon-sourced downloads keep the category their manifest defines
+    # (English Adult/OnlyFans, IndonesiaMovies, Donghua); only unspecific
+    # submissions are re-classified from the hint.
+    category = _apply_manifest_category_lock(
+        category,
+        hint_metadata,
+        expected_filename,
+        str(payload.get("parent_name") or ""),
+    )
 
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
@@ -2569,8 +4186,9 @@ def api_torbox_add_cached():
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
         if kind == "usenet":
-            if not nzb_url:
-                return jsonify({"ok": False, "error": "NZB URL is missing."}), 400
+            safe, url_error = _validate_usenet_link(nzb_url)
+            if not safe:
+                return jsonify({"ok": False, "error": url_error}), 400
             multipart_fields = {
                 "link": (None, nzb_url),
                 "name": (None, name or "Usenet Download"),
@@ -2627,6 +4245,11 @@ def api_torbox_add_cached():
                     season=season,
                     replace_media_id=int(replace_media_id) if replace_media_id else None,
                     delete_remote_on_replace=delete_remote_on_replace,
+                    poster_url=poster_url,
+                    metadata=hint_metadata or None,
+                    subtitles=hint_subtitles or None,
+                    expected_filename=expected_filename,
+                    episode=episode,
                 )
 
             detail_msg = body.get("detail") or f"Added '{name or kind}' to TorBox Cloud!"
@@ -2645,10 +4268,686 @@ def api_torbox_add_cached():
         return jsonify({"ok": False, "error": f"Failed to add to TorBox: {exc}"}), 500
 
 
+_WEB_DL_HOSTERS_TTL = 86400  # 24 hours
+_WEB_DL_HOSTERS_CACHE: Dict[str, Any] = {"names": [], "fetched_at": 0.0, "error": ""}
+_WEB_DL_HOSTERS_LOCK = threading.Lock()
+_WEB_DL_SUBMIT_PER_HOUR = 60
+_WEB_DL_SUBMIT_TIMES: List[float] = []
+_WEB_DL_RECENT_LINKS: Dict[str, float] = {}
+_WEB_DL_SUBMIT_LOCK = threading.Lock()
+_WEB_DL_DEDUPE_SECONDS = 900
+
+
+def _torbox_webdl_hosters(force: bool = False) -> Dict[str, Any]:
+    """Return a 24-hour cached TorBox WebDL hoster list; never raise on API hiccups."""
+    now = time.time()
+    with _WEB_DL_HOSTERS_LOCK:
+        snapshot = dict(_WEB_DL_HOSTERS_CACHE)
+    if not force and snapshot["names"] and now - snapshot["fetched_at"] < _WEB_DL_HOSTERS_TTL:
+        return snapshot
+
+    settings = db.get_settings()
+    api_key = (settings.get("torbox_api_key") or "").strip()
+    if not api_key:
+        snapshot["error"] = "TorBox API Key is not configured."
+        return snapshot
+
+    try:
+        resp = meta_eng.HTTP_SESSION.get(
+            f"{TORBOX_API_BASE}/webdl/hosters",
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+            timeout=25,
+        )
+        body: Any = {}
+        if resp.content:
+            try:
+                body = resp.json()
+            except Exception:
+                body = {}
+        rows = body.get("data") if isinstance(body, dict) else body
+        if isinstance(rows, dict):
+            rows = rows.get("hosters") or []
+        names: List[str] = []
+        for row in rows or []:
+            name = row.get("name") if isinstance(row, dict) else row
+            name = str(name or "").strip()
+            if name:
+                names.append(name)
+        if resp.status_code not in (200, 201):
+            raise RuntimeError(f"HTTP {resp.status_code}")
+
+        fresh = {
+            "names": sorted(set(names), key=str.lower),
+            "fetched_at": now,
+            "error": "" if names else "TorBox returned an empty hoster list.",
+        }
+        with _WEB_DL_HOSTERS_LOCK:
+            _WEB_DL_HOSTERS_CACHE.update(fresh)
+        return fresh
+    except Exception as exc:
+        snapshot["error"] = f"Daftar hoster TorBox gagal dimuat: {exc}"
+        return snapshot
+
+
+def _webdl_submit_guard(url: str) -> Optional[str]:
+    """Enforce 60 successful submissions/hour and reject duplicate links."""
+    now = time.time()
+    cutoff = now - 3600
+    with _WEB_DL_SUBMIT_LOCK:
+        while _WEB_DL_SUBMIT_TIMES and _WEB_DL_SUBMIT_TIMES[0] < cutoff:
+            _WEB_DL_SUBMIT_TIMES.pop(0)
+        if len(_WEB_DL_SUBMIT_TIMES) >= _WEB_DL_SUBMIT_PER_HOUR:
+            return "Batas 60 pengiriman WebDL per jam tercapai. Coba lagi nanti."
+        for old_url, added_at in list(_WEB_DL_RECENT_LINKS.items()):
+            if now - added_at > _WEB_DL_DEDUPE_SECONDS:
+                del _WEB_DL_RECENT_LINKS[old_url]
+        if url in _WEB_DL_RECENT_LINKS:
+            return "Link ini baru saja dikirim ke TorBox. Tunggu sekitar 15 menit sebelum mengulang."
+    return None
+
+
+def _record_webdl_submit(url: str) -> None:
+    now = time.time()
+    with _WEB_DL_SUBMIT_LOCK:
+        _WEB_DL_SUBMIT_TIMES.append(now)
+        _WEB_DL_RECENT_LINKS[url] = now
+        while len(_WEB_DL_RECENT_LINKS) > 200:
+            _WEB_DL_RECENT_LINKS.pop(next(iter(_WEB_DL_RECENT_LINKS)))
+
+
+def _webdl_api_error(detail: Any, status_code: int) -> str:
+    text = str(detail or "").strip()
+    lower = text.lower()
+    if "not supported" in lower:
+        return (
+            "TorBox tidak mendukung link ini sebagai WebDL. Gunakan halaman resmi "
+            "hoster/video, atau unduh lewat Local Engine."
+        )
+    if "paid" in lower and ("plan" in lower or "subscription" in lower):
+        return "WebDL TorBox hanya tersedia untuk plan berbayar."
+    if "100" in lower and "gb" in lower:
+        return "Ukuran download melebihi batas 100 GB per item TorBox WebDL."
+    if "limit" in lower and "download" in lower:
+        return "Batas download TorBox tercapai. Coba lagi nanti atau hapus item lama."
+    return text or f"TorBox API HTTP {status_code}"
+
+
+# --------------------------------------------------------------------------- #
+# English Adult Discovery
+#
+# Deliberately separate from /api/discover: the mainstream guard stays at four
+# categories, and these routes serve provider catalogs that TorBox WebDL can
+# resolve from a public page URL. Nothing here touches roxxy_module.
+# --------------------------------------------------------------------------- #
+
+
+@app.route("/api/adult/providers", methods=["GET"])
+def api_adult_providers():
+    return jsonify(adult_disc.providers_payload())
+
+
+@app.route("/api/adult/feed", methods=["GET"])
+def api_adult_feed():
+    try:
+        payload = adult_disc.feed(
+            provider=request.args.get("provider") or "all",
+            mode=request.args.get("mode") or "popular",
+            page=request.args.get("page") or 1,
+        )
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@app.route("/api/adult/search", methods=["GET"])
+def api_adult_search():
+    try:
+        payload = adult_disc.search(
+            query=request.args.get("q") or "",
+            provider_filter=request.args.get("providers") or "",
+            page=request.args.get("page") or 1,
+        )
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@app.route("/api/adult/link", methods=["POST"])
+def api_adult_link():
+    """Validate a page URL pasted by hand (SpankBang and other blocked sources)."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        return jsonify(adult_disc.link(payload.get("url") or ""))
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+
+
+@app.route("/api/torbox/webdl/info", methods=["GET"])
+def api_torbox_webdl_info():
+    """Expose cached hoster coverage and the provider types Roxxy can submit."""
+    info = _torbox_webdl_hosters()
+    return jsonify(
+        {
+            "ok": True,
+            "hoster_count": len(info["names"]),
+            "hosters": info["names"],
+            "providers": webdl.supported_providers(),
+            "cached_at": int(info["fetched_at"] or 0),
+            "warning": info["error"] or "",
+            "limits": {
+                "submit_per_hour": _WEB_DL_SUBMIT_PER_HOUR,
+                "max_download_gb": 100,
+            },
+        }
+    )
+
+
+@app.route("/api/torbox/webdl/add", methods=["POST"])
+def api_torbox_webdl_add():
+    """Submit a public page/hoster link to TorBox WebDL and auto-monitor it."""
+    body, status = _webdl_submit(request.get_json(silent=True) or {})
+    return jsonify(body), status
+
+
+def _webdl_submit(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    """Submit one WebDL link and start monitoring.
+
+    Shared by the generic hoster route and the English Adult route so both use
+    the same dedupe, hourly limit and error translation.
+    """
+    provider = str(payload.get("provider") or "").strip()
+    provider_id = str(payload.get("provider_id") or payload.get("id") or "").strip()
+    raw_url = str(payload.get("url") or "").strip()
+    title = str(payload.get("title") or "").strip()[:200]
+    series_title = str(payload.get("series_title") or "").strip()[:200]
+    category = str(payload.get("category") or "").strip().lower()
+    try:
+        season = max(1, int(payload.get("season") or 1))
+    except (TypeError, ValueError):
+        season = 1
+    hint_metadata = _sanitize_import_metadata(payload.get("metadata"))
+    hint_subtitles = _sanitize_import_subtitles(payload.get("subtitles"))
+    expected_filename = os.path.basename(
+        str(payload.get("expected_filename") or "").strip()
+    )[:200]
+    poster_url = str(
+        payload.get("poster_url") or hint_metadata.get("poster") or ""
+    ).strip()[:2048]
+    if poster_url and not poster_url.lower().startswith(("http://", "https://")):
+        poster_url = ""
+
+    url = webdl.resolve_page_url(provider, provider_id) if provider else ""
+    if not url:
+        url = raw_url
+    if provider and not url and not raw_url:
+        return (
+            {
+                "ok": False,
+                "error": (
+                    f"Provider '{provider}' belum punya pola URL WebDL yang terverifikasi. "
+                    "Tempel link halaman secara manual."
+                ),
+            },
+            400,
+        )
+
+    safe, url_error = webdl.validate_webdl_url(url)
+    if not safe:
+        return {"ok": False, "error": url_error}, 400
+
+    if not title:
+        title = str(hint_metadata.get("name") or "").strip()[:200]
+    if not title:
+        title = f"WebDL {urlparse(url).hostname or 'link'}"[:200]
+
+    # Addon-sourced downloads keep the category their manifest defines
+    # (English Adult/OnlyFans, IndonesiaMovies, Donghua); only unspecific
+    # submissions are re-classified from the hint.
+    category = _apply_manifest_category_lock(
+        category,
+        hint_metadata,
+        expected_filename,
+        str(payload.get("parent_name") or ""),
+    )
+
+    settings = db.get_settings()
+    api_key = (settings.get("torbox_api_key") or "").strip()
+    if not api_key:
+        return {"ok": False, "error": "TorBox API Key is not configured."}, 400
+
+    guard_error = _webdl_submit_guard(url)
+    if guard_error:
+        return {"ok": False, "error": guard_error}, 429
+
+    try:
+        resp = meta_eng.HTTP_SESSION.post(
+            f"{TORBOX_API_BASE}/webdl/createwebdownload",
+            headers={"Authorization": f"Bearer {api_key}"},
+            files={
+                "link": (None, url),
+                "name": (None, title),
+                "as_queued": (None, "false"),
+                "add_only_if_cached": (None, "false"),
+            },
+            timeout=60,
+        )
+        body: Dict[str, Any] = {}
+        if resp.content:
+            try:
+                body = resp.json()
+            except Exception:
+                body = {"detail": resp.text[:250].strip()}
+
+        if resp.status_code in (200, 201) and body.get("success", True):
+            data_obj = body.get("data") or {}
+            created_id = str(
+                data_obj.get("webdownload_id")
+                or data_obj.get("webdl_id")
+                or data_obj.get("id")
+                or ""
+            )
+            if created_id:
+                TORBOX_MONITOR.track(
+                    kind="webdl",
+                    item_id=created_id,
+                    title=title,
+                    series_title=series_title,
+                    category=category,
+                    season=season,
+                    poster_url=poster_url,
+                    metadata=hint_metadata or None,
+                    subtitles=hint_subtitles or None,
+                    expected_filename=expected_filename,
+                )
+                _record_webdl_submit(url)
+
+            detail_msg = str(body.get("detail") or "").strip() or "Link dikirim ke TorBox WebDL."
+            return {
+                "ok": True,
+                "tracked_id": created_id,
+                "message": f"{detail_msg} — Auto-monitoring aktif.",
+            }, 200
+
+        err_detail = body.get("detail") or body.get("error")
+        return {"ok": False, "error": _webdl_api_error(err_detail, resp.status_code)}, 400
+    except Exception as exc:
+        return {"ok": False, "error": f"Failed to add WebDL to TorBox: {exc}"}, 500
+
+
+@app.route("/api/adult/webdl", methods=["POST"])
+def api_adult_webdl():
+    """Submit an English Adult page URL to TorBox WebDL.
+
+    The catalogue already carries the real page URL; a URL pasted by hand is
+    accepted through the same validation as ``/api/adult/link``. Only the page
+    URL is sent, never a media/stream URL.
+    """
+    payload = request.get_json(silent=True) or {}
+    try:
+        item = adult_disc.link(str(payload.get("url") or "").strip())["item"]
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+
+    title = str(payload.get("title") or "").strip()[:200] or item["title"]
+    metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    metadata = dict(metadata)
+    metadata.setdefault("name", title)
+    poster_url = str(payload.get("poster_url") or "").strip()[:2048]
+    if poster_url:
+        metadata["poster"] = poster_url
+    body, status = _webdl_submit(
+        {
+            "url": item["page_url"],
+            "title": title,
+            "series_title": str(payload.get("series_title") or "").strip()[:200],
+            "category": "english_adult",
+            "metadata": metadata,
+            "poster_url": poster_url,
+        }
+    )
+    body.update({"provider": item["provider"], "page_url": item["page_url"]})
+    return jsonify(body), status
+
+
+_ADULT_DETAIL_TTL_SECONDS = 24 * 3600
+_ADULT_DETAIL_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_ADULT_DETAIL_LOCK = threading.Lock()
+
+
+def _adult_tpdb_metadata(title: str) -> Dict[str, Any]:
+    """TPDB lookup for one adult title, cached for a day; never raises."""
+    cleaned = " ".join(str(title or "").split())[:200]
+    if not cleaned:
+        return {"status": "skipped", "reason": "Judul kosong."}
+    cache_key = cleaned.casefold()
+    now = time.time()
+    with _ADULT_DETAIL_LOCK:
+        cached = _ADULT_DETAIL_CACHE.get(cache_key)
+        if cached and now - cached[0] < _ADULT_DETAIL_TTL_SECONDS:
+            return {**cached[1], "cached": True}
+    api_key = (db.get_settings().get("tpdb_api_key") or "").strip()
+    if not api_key:
+        return {"status": "not_configured", "reason": "TPDB API key belum diisi."}
+    try:
+        meta = meta_eng._fetch_tpdb_metadata(cleaned, api_key)
+    except Exception:
+        meta = None
+    if not meta:
+        result: Dict[str, Any] = {"status": "not_found"}
+    else:
+        result = {
+            "status": "found",
+            "title": meta.get("title") or cleaned,
+            "year": meta.get("year") or 0,
+            "studio": meta.get("studio") or "",
+            "poster_url": meta.get("poster_url") or "",
+            "plot": str(meta.get("plot") or "")[:600],
+            "performers": (meta.get("actresses") or [])[:8],
+            "tags": (meta.get("genres") or [])[:8],
+            "rating": meta.get("rating") or 0.0,
+            "release_date": meta.get("release_date") or "",
+            "runtime": meta.get("runtime") or 0,
+        }
+    with _ADULT_DETAIL_LOCK:
+        _ADULT_DETAIL_CACHE[cache_key] = (now, result)
+        while len(_ADULT_DETAIL_CACHE) > 200:
+            _ADULT_DETAIL_CACHE.pop(next(iter(_ADULT_DETAIL_CACHE)))
+    return result
+
+
+def _adult_library_matches(title: str) -> List[Dict[str, Any]]:
+    """Items in Library that already carry the same adult title (a hint, not a key)."""
+    wanted = " ".join(str(title or "").split()).casefold()
+    if len(wanted) < 4:
+        return []
+    rows = db.query_media_items(search=str(title or "").strip()[:120], category="english_adult")
+    matches: List[Dict[str, Any]] = []
+    for row in rows or []:
+        candidate = " ".join(
+            str(row.get("title") or row.get("file_name") or "").split()
+        ).casefold()
+        if not candidate:
+            continue
+        if candidate == wanted or wanted in candidate:
+            matches.append(
+                {
+                    "id": row.get("id"),
+                    "title": row.get("title") or row.get("file_name"),
+                    "file_name": row.get("file_name") or "",
+                }
+            )
+        if len(matches) >= 5:
+            break
+    return matches
+
+
+def _adult_tombstone_matches(title: str) -> List[Dict[str, Any]]:
+    """Removed Library items with the same adult title ("WAS IN LIBRARY")."""
+    wanted = " ".join(str(title or "").split()).casefold()
+    if len(wanted) < 4:
+        return []
+    rows = db.query_media_tombstones(
+        search=str(title or "").strip()[:120], category="english_adult", limit=20
+    )
+    matches: List[Dict[str, Any]] = []
+    for row in rows or []:
+        candidate = " ".join(
+            str(row.get("title") or row.get("file_name") or "").split()
+        ).casefold()
+        if not candidate:
+            continue
+        if candidate == wanted or wanted in candidate:
+            matches.append(
+                {
+                    "title": row.get("title") or row.get("file_name"),
+                    "file_name": row.get("file_name") or "",
+                    "deleted_at": row.get("deleted_at") or "",
+                }
+            )
+        if len(matches) >= 5:
+            break
+    return matches
+
+
+@app.route("/api/adult/detail", methods=["GET"])
+def api_adult_detail():
+    """Card detail plus optional TPDB metadata and an in-library hint."""
+    provider = request.args.get("provider") or ""
+    provider_id = request.args.get("id") or request.args.get("provider_id") or ""
+    raw_url = (request.args.get("url") or "").strip()
+    try:
+        if raw_url:
+            item = adult_disc.link(raw_url)["item"]
+        else:
+            item = adult_disc.cached_item(provider, provider_id)
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if not item:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Item tidak ada di cache katalog. Buka ulang katalog atau tempel URL halaman.",
+                }
+            ),
+            404,
+        )
+    metadata = (
+        {"status": "skipped", "reason": "Judul masih berupa id."}
+        if item.get("title_is_placeholder")
+        else _adult_tpdb_metadata(item.get("title") or "")
+    )
+    return jsonify(
+        {
+            "ok": True,
+            "item": item,
+            "tpdb": metadata,
+            "in_library": _adult_library_matches(item.get("title") or ""),
+            "was_in_library": _adult_tombstone_matches(item.get("title") or ""),
+        }
+    )
+
+
+@app.route("/api/adult/streams", methods=["POST"])
+def api_adult_streams():
+    """Direct media URLs published by the provider page, for local engines.
+
+    TorBox WebDL never needs this list; it exists so the card modal can offer
+    the same ``yt-dlp``/``aria2c`` routes as the Roxxy download center.
+    """
+    payload = request.get_json(silent=True) or {}
+    raw_url = str(payload.get("url") or "").strip()
+    provider = str(payload.get("provider") or "").strip()
+    provider_id = str(payload.get("id") or payload.get("provider_id") or "").strip()
+    try:
+        if raw_url:
+            item = adult_disc.link(raw_url)["item"]
+        else:
+            item = adult_disc.cached_item(provider, provider_id)
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if not item:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": (
+                        "Item tidak ada di cache katalog. Buka ulang katalog atau "
+                        "tempel URL halaman."
+                    ),
+                }
+            ),
+            404,
+        )
+    try:
+        result = adult_streams.streams_for(
+            item, force=payload.get("force") is True
+        )
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify({"ok": True, "item": item, **result})
+
+
+_ADULT_DOWNLOAD_FIELDS = (
+    "item_id",
+    "kind",
+    "title",
+    "progress",
+    "download_state",
+    "finished",
+    "category",
+    "library_stage",
+    "library_message",
+)
+
+
+def _adult_download_entries(entries: Any, title: str = "") -> List[Dict[str, Any]]:
+    """Adult rows from a monitor snapshot; a title match catches old hints."""
+    wanted = " ".join(str(title or "").split()).casefold()
+    rows: List[Dict[str, Any]] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        category = str(entry.get("category") or "").strip().lower()
+        candidate = " ".join(str(entry.get("title") or "").split()).casefold()
+        by_title = (
+            bool(wanted)
+            and len(wanted) >= 4
+            and (wanted in candidate or candidate in wanted)
+        )
+        if category != "english_adult" and not by_title:
+            continue
+        row = {field: entry.get(field) for field in _ADULT_DOWNLOAD_FIELDS}
+        row["matched"] = "category" if category == "english_adult" else "title"
+        rows.append(row)
+    return rows
+
+
+@app.route("/api/adult/download-status", methods=["GET"])
+def api_adult_download_status():
+    """Progress of English Adult cloud downloads without consuming imports.
+
+    ``consume_imported=False`` keeps the completion event available to the
+    Downloads view while the adult modal observes the same import.
+    """
+    title = (request.args.get("title") or "").strip()
+    snapshot = TORBOX_MONITOR.status(consume_imported=False)
+    active = _adult_download_entries(snapshot.get("active") or [], title)
+    syncing = _adult_download_entries(snapshot.get("syncing") or [], title)
+    imported = _adult_download_entries(snapshot.get("newly_imported") or [], title)
+    return jsonify(
+        {
+            "ok": True,
+            "active": active,
+            "syncing": syncing,
+            "imported": imported,
+            "active_count": len(active) + len(syncing),
+        }
+    )
+
+
+_ADULT_LOCAL_JOB_FIELDS = (
+    "id",
+    "title",
+    "engine",
+    "engine_active",
+    "status",
+    "progress",
+    "message",
+    "created_at",
+    "updated_at",
+    "completed_at",
+    "library_status",
+    "library_message",
+    "library_task_id",
+)
+
+
+@app.route("/api/adult/local-status", methods=["GET"])
+def api_adult_local_status():
+    """Local Roxxy jobs that were started from the English Adult modal.
+
+    The download engine keeps one global job map, so the ``_roxxySource`` marker
+    stored in the metadata snapshot is what separates adult jobs from Roxxy
+    ones. Only display fields leave the engine: URLs, file paths and PIDs stay
+    private.
+    """
+    rows: List[Dict[str, Any]] = []
+    with local_engine._lock:
+        for job in local_engine._jobs.values():
+            meta = job.get("meta_snapshot") or {}
+            if str(meta.get("_roxxySource") or "") != "english_adult":
+                continue
+            rows.append({field: job.get(field) for field in _ADULT_LOCAL_JOB_FIELDS})
+    rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+    return jsonify({"ok": True, "jobs": rows[:20]})
+
+
 @app.route("/api/torbox/watch-status", methods=["GET"])
 def api_torbox_watch_status():
     """Returns progress of monitored TorBox downloads and any newly auto-imported items."""
     return jsonify({"ok": True, **TORBOX_MONITOR.status()})
+
+
+_SERIES_DOWNLOAD_FIELDS = (
+    "key",
+    "kind",
+    "title",
+    "season",
+    "episode",
+    "progress",
+    "download_state",
+    "finished",
+    "library_stage",
+    "library_message",
+    "imported_at",
+)
+
+
+def _filter_series_downloads(entries: List[Dict[str, Any]], title: str, season: Optional[int]) -> List[Dict[str, Any]]:
+    wanted = title.strip().casefold()
+    filtered: List[Dict[str, Any]] = []
+    for entry in entries:
+        if str(entry.get("series_title") or "").strip().casefold() != wanted:
+            continue
+        try:
+            entry_season = int(entry.get("season"))
+        except (TypeError, ValueError):
+            entry_season = None
+        if season is not None and entry_season is not None and entry_season != season:
+            continue
+        filtered.append({field: entry.get(field) for field in _SERIES_DOWNLOAD_FIELDS})
+    return filtered
+
+
+@app.route("/api/series/download-status", methods=["GET"])
+def api_series_download_status():
+    """Progress of downloads started from one series panel.
+
+    Reads the monitor without consuming completion events so the Downloads view
+    and the series panel can both observe the same import.
+    """
+    series_title = (request.args.get("series_title") or "").strip()
+    if not series_title:
+        return jsonify({"ok": False, "error": "series_title wajib diisi."}), 400
+    season_raw = (request.args.get("season") or "").strip()
+    season = int(season_raw) if season_raw.isdigit() else None
+
+    snapshot = TORBOX_MONITOR.status(consume_imported=False)
+    active = _filter_series_downloads(snapshot.get("active") or [], series_title, season)
+    syncing = _filter_series_downloads(snapshot.get("syncing") or [], series_title, season)
+    imported = _filter_series_downloads(snapshot.get("newly_imported") or [], series_title, season)
+    return jsonify(
+        {
+            "ok": True,
+            "series_title": series_title,
+            "season": season,
+            "active": active,
+            "syncing": syncing,
+            "newly_imported": imported,
+            "active_count": len(active) + len(syncing),
+        }
+    )
 
 
 @app.route("/api/players/detect", methods=["GET"])
@@ -2762,6 +5061,140 @@ def api_system_list_fs():
     return jsonify({"ok": True, "current_path": abs_path, "parent_path": parent_path, "entries": entries})
 
 
+
+@app.route("/api/subtitle-quality/audit", methods=["POST"])
+def api_subtitle_quality_audit():
+    """Audit one media item synchronously for the Individual Detail Card."""
+    payload = request.get_json(silent=True) or {}
+    raw_ids = payload.get("media_ids") or []
+    if not isinstance(raw_ids, list) or len(raw_ids) > 1:
+        return jsonify({"ok": False, "error": "Individual audit accepts exactly one media ID."}), 400
+    if not raw_ids:
+        return jsonify({"ok": False, "error": "A media ID is required."}), 400
+    result = _audit_one_media_item(raw_ids[0])
+    if result is None:
+        return jsonify({"ok": False, "error": "Media item not found."}), 404
+    return jsonify({"ok": True, "results": [result], "audited": 1})
+
+
+def _audit_one_media_item(raw_id: Any) -> Optional[Dict[str, Any]]:
+    try:
+        media_id = int(raw_id)
+    except (TypeError, ValueError):
+        return None
+    item = db.get_media_item(media_id)
+    if not item:
+        return None
+    tracks = _get_item_subtitle_tracks(item)
+    track_reports = []
+    for track in tracks:
+        path = str(track.get("subtitle_path") or "")
+        language = str(track.get("language") or "").lower()
+        if track.get("is_embedded") or path.startswith("embedded://"):
+            track_reports.append({"language": language, "source": "embedded", "status": "not_applicable", "issues": ["embedded_track_not_file_audited"]})
+            continue
+        if not path or not os.path.isfile(path):
+            track_reports.append({"language": language, "source": "external", "status": "invalid", "issues": ["subtitle_file_missing"]})
+            continue
+        report = subtitle_audit.audit_subtitle_file(path, expected_language=language)
+        report.pop("path", None)
+        track_reports.append({"language": language, "source": "external", **report})
+
+    external = [r for r in track_reports if r.get("source") == "external"]
+    if not external:
+        overall = "not_applicable" if track_reports else "not_available"
+    elif any(r.get("status") == "invalid" for r in external):
+        overall = "invalid"
+    elif any(r.get("status") in ("warning", "unsupported") for r in external):
+        overall = "warning"
+    else:
+        overall = "healthy"
+    return {
+        "media_id": media_id,
+        "title": item.get("title") or item.get("file_name") or f"Media {media_id}",
+        "status": overall,
+        "tracks": track_reports,
+        "db_has_subtitle": bool(item.get("has_subtitle")),
+        "verified_track_count": len(tracks),
+    }
+
+
+def _subtitle_quality_audit_worker(media_ids: List[int]) -> None:
+    global _SUBTITLE_AUDIT_BATCH_RESULTS, _SUBTITLE_AUDIT_BATCH_SUMMARY
+    results: List[Dict[str, Any]] = []
+    counts = {key: 0 for key in ("healthy", "warning", "invalid", "not_applicable", "not_available")}
+    db_flagged = 0
+    track_backed = 0
+    db_flag_only = 0
+    track_only = 0
+    total = len(media_ids)
+    try:
+        TASK_MGR.update(total=total, current=0, message=f"Subtitle Quality Audit (0/{total})...")
+        for index, media_id in enumerate(media_ids, start=1):
+            result = _audit_one_media_item(media_id)
+            if result is not None:
+                results.append(result)
+                counts[result["status"]] = counts.get(result["status"], 0) + 1
+                has_verified_tracks = result["verified_track_count"] > 0
+                db_flagged += int(result["db_has_subtitle"])
+                track_backed += int(has_verified_tracks)
+                db_flag_only += int(result["db_has_subtitle"] and not has_verified_tracks)
+                track_only += int(has_verified_tracks and not result["db_has_subtitle"])
+            TASK_MGR.update(
+                current=index,
+                total=total,
+                message=f"Subtitle Quality Audit ({index}/{total}): {result['title'] if result else 'Media unavailable'}",
+                log_line=f"{index}/{total} | {result['status'] if result else 'SKIPPED'} | {result['title'] if result else media_id}",
+            )
+        summary = {
+            "counts": counts,
+            "audited": len(results),
+            "db_has_subtitle_count": db_flagged,
+            "verified_track_media_count": track_backed,
+            "db_flag_without_verified_tracks": db_flag_only,
+            "verified_tracks_without_db_flag": track_only,
+        }
+        with _SUBTITLE_AUDIT_BATCH_LOCK:
+            _SUBTITLE_AUDIT_BATCH_RESULTS = results
+            _SUBTITLE_AUDIT_BATCH_SUMMARY = summary
+        TASK_MGR.finish(
+            f"Subtitle Quality Audit completed: {len(results)} media | "
+            f"{counts['healthy']} healthy, {counts['warning']} warning, {counts['invalid']} invalid, "
+            f"{counts['not_applicable']} embedded-only, {counts['not_available']} without subtitle tracks."
+        )
+    except Exception as exc:
+        TASK_MGR.finish(f"Subtitle Quality Audit failed: {exc}")
+
+
+@app.route("/api/subtitle-quality/audit-visible", methods=["POST"])
+def api_subtitle_quality_audit_visible():
+    payload = request.get_json(silent=True) or {}
+    raw_ids = payload.get("media_ids") or []
+    if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 500:
+        return jsonify({"ok": False, "error": "media_ids must contain 1 to 500 IDs."}), 400
+    media_ids = []
+    for value in raw_ids:
+        try:
+            media_ids.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    if not media_ids:
+        return jsonify({"ok": False, "error": "No valid media IDs were supplied."}), 400
+    if not TASK_MGR.start("subtitle_quality_audit", "Starting Subtitle Quality Audit...", total=len(media_ids)):
+        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
+    with _SUBTITLE_AUDIT_BATCH_LOCK:
+        _SUBTITLE_AUDIT_BATCH_RESULTS = []
+        _SUBTITLE_AUDIT_BATCH_SUMMARY = {}
+    threading.Thread(target=_subtitle_quality_audit_worker, args=(media_ids,), daemon=True).start()
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@app.route("/api/subtitle-quality/audit-visible/results", methods=["GET"])
+def api_subtitle_quality_audit_visible_results():
+    with _SUBTITLE_AUDIT_BATCH_LOCK:
+        return jsonify({"ok": True, "results": list(_SUBTITLE_AUDIT_BATCH_RESULTS), "summary": dict(_SUBTITLE_AUDIT_BATCH_SUMMARY)})
+
+
 @app.route("/api/media", methods=["GET"])
 def api_media_list():
     pl_scope = request.args.get("playlist_scope", "unassigned")
@@ -2777,8 +5210,17 @@ def api_media_list():
         genre=request.args.get("genre", ""),
         sort_by=request.args.get("sort_by", "newest"),
         playlist_scope=pl_scope,
+        classification_status=request.args.get("classification_status", "all"),
     )
-    return jsonify({"ok": True, "items": items, "stats": db.get_telemetry_stats()})
+    _attach_subtitle_track_summaries(items)
+    return jsonify(
+        {
+            "ok": True,
+            "items": _public_items(items),
+            "marks": db.get_media_tombstone_marks(),
+            "stats": db.get_telemetry_stats(),
+        }
+    )
 
 
 @app.route("/api/media/<int:media_id>/poster", methods=["GET"])
@@ -2787,9 +5229,101 @@ def api_media_poster(media_id: int):
     if not item:
         return ("", 404)
     lp = item.get("local_poster_path")
-    if lp and os.path.isfile(lp) and os.path.getsize(lp) > 1500:
+    if lp and item.get("has_poster"):
         return send_file(lp, max_age=120)
     return ("", 404)
+
+
+@app.route("/api/media/<int:media_id>/poster/retry", methods=["POST"])
+def api_media_poster_retry(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+
+    poster_url = item.get("poster_url")
+    result = None
+    source = item.get("poster_source") or item.get("metadata_source") or "metadata_provider"
+    if poster_url:
+        result = meta_eng.download_poster_image_result(
+            poster_url, item.get("unique_key") or str(media_id), force_download=True
+        )
+    if not poster_url or (result and result.get("poster_status") != "found" and not item.get("poster_is_manual")):
+        # If the saved URL is stale or missing, refresh provider metadata but persist poster fields only.
+        settings = db.get_settings()
+        probe_ready_item = _attach_cloud_stream_for_probe(item, settings)
+        enriched = meta_eng.enrich_media_item(probe_ready_item, settings)
+        refreshed_url = enriched.get("poster_url")
+        refreshed_result = {
+            "local_poster_path": enriched.get("local_poster_path"),
+            "poster_status": enriched.get("poster_status") or "missing",
+            "poster_error": enriched.get("poster_error"),
+        }
+        if refreshed_result.get("poster_status") == "found" or not result or refreshed_url != poster_url:
+            result = refreshed_result
+            poster_url = refreshed_url
+            source = enriched.get("poster_source") or enriched.get("metadata_source") or "metadata_provider"
+
+    if result.get("poster_status") == "found" and result.get("local_poster_path"):
+        db.update_media_poster_state(
+            media_id, poster_url=poster_url,
+            local_poster_path=result.get("local_poster_path"),
+            status="manual" if item.get("poster_is_manual") else "found",
+            error=None, source=source,
+            allow_manual_overwrite=bool(item.get("poster_is_manual")),
+            replace_url=(poster_url != item.get("poster_url")),
+        )
+    else:
+        db.update_media_poster_state(
+            media_id, poster_url=poster_url,
+            status=result.get("poster_status") or "unreachable",
+            error=result.get("poster_error"), source=source,
+            allow_manual_overwrite=bool(item.get("poster_is_manual")),
+            replace_url=(poster_url != item.get("poster_url")),
+        )
+    updated = db.get_media_item(media_id)
+    return jsonify({"ok": result.get("poster_status") == "found", "result": result, "item": _public_item(updated)})
+
+
+@app.route("/api/media/<int:media_id>/poster/manual", methods=["POST"])
+def api_media_poster_manual(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    poster_url = str(payload.get("poster_url") or "").strip()
+    if not poster_url:
+        return jsonify({"ok": False, "error": "Poster URL is required."}), 400
+    result = meta_eng.download_poster_image_result(
+        poster_url, item.get("unique_key") or str(media_id), force_download=True
+    )
+    if result.get("poster_status") != "found" or not result.get("local_poster_path"):
+        return jsonify({"ok": False, "error": result.get("poster_error") or "Poster could not be validated.", "result": result}), 400
+    db.update_media_poster_state(
+        media_id, poster_url=poster_url,
+        local_poster_path=result["local_poster_path"],
+        status="manual", error=None, source="manual",
+        is_manual=True, allow_manual_overwrite=True,
+    )
+    return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id))})
+
+
+@app.route("/api/media/<int:media_id>/poster/automatic", methods=["POST"])
+def api_media_poster_automatic(media_id: int):
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    if not db.clear_manual_poster_selection(media_id):
+        return jsonify({"ok": False, "error": "Unable to clear manual poster selection."}), 500
+    return api_media_poster_retry(media_id)
+
+
+@app.route("/api/media/<int:media_id>/poster/load-error", methods=["POST"])
+def api_media_poster_load_error(media_id: int):
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    db.update_media_poster_state(
+        media_id, status="load_error", error="Browser failed to render the cached poster.", source="browser"
+    )
+    return jsonify({"ok": True})
 
 
 @app.route("/api/media/<int:media_id>/stream", methods=["GET"])
@@ -2811,9 +5345,35 @@ def api_media_http_subtitle(media_id: int):
     if not item:
         return ("Media not found", 404)
     sp = item.get("subtitle_path") or ""
+    sp = dual_subs.resolve_external_path(sp, db.CACHE_DIR)
     if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
         return ("Subtitle file not available", 404)
     return send_file(sp, mimetype="text/plain; charset=utf-8", as_attachment=False)
+
+
+@app.route("/api/media/<int:media_id>/subtitle-file/<language>", methods=["GET"])
+def api_media_http_subtitle_language(media_id: int, language: str):
+    """Serve one verified external subtitle track by language for compatible players."""
+    language = (language or "").strip().lower()
+    if language not in ("en", "id"):
+        return ("Unsupported subtitle language", 400)
+    item = db.get_media_item(media_id)
+    if not item:
+        return ("Media not found", 404)
+    track = next((row for row in db.get_media_subtitles(media_id)
+                  if row.get("language") == language and row.get("verified")), None)
+    if not track:
+        return ("Subtitle language not available", 404)
+    sp = track.get("subtitle_path") or ""
+    sp = dual_subs.resolve_external_path(sp, db.CACHE_DIR)
+    if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
+        return ("External subtitle file not available", 404)
+    return send_file(sp, mimetype="text/plain; charset=utf-8", as_attachment=False)
+
+
+def _get_playback_subtitle_tracks(item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return verified per-language tracks, including embedded source metadata."""
+    return _get_item_subtitle_tracks(item)
 
 
 @app.route("/api/media/<int:media_id>/remote-m3u", methods=["GET"])
@@ -2832,25 +5392,83 @@ def api_media_remote_m3u(media_id: int):
     )
 
 
+@app.route("/api/media/<int:media_id>/classification/preview", methods=["POST"])
+def api_media_classification_preview(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    normalized_title = (payload.get("normalized_title") or "").strip() or None
+    result = class_eng.classify_media(
+        item.get("file_name") or "",
+        item.get("parent_name") or "",
+        normalized_title=normalized_title,
+    )
+    return jsonify({"ok": True, "result": result, "current_category": item.get("content_category"),
+                    "classification_locked": bool(item.get("classification_locked"))})
+
+
+@app.route("/api/media/<int:media_id>/classification/apply", methods=["POST"])
+def api_media_classification_apply(media_id: int):
+    payload = request.get_json(silent=True) or {}
+    category = (payload.get("category") or "").strip().lower()
+    normalized_title = (payload.get("normalized_title") or "").strip()
+    note = (payload.get("note") or "Manual confirmation from Needs Review workflow").strip()
+    lock = bool(payload.get("lock", True))
+    try:
+        updated = db.apply_manual_classification(
+            media_id, category=category, normalized_title=normalized_title,
+            note=note, lock=lock,
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    if not updated:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    return jsonify({"ok": True, "item": _public_item(updated), "history": db.get_classification_history(media_id, 10),
+                    "stats": db.get_telemetry_stats()})
+
+
+@app.route("/api/media/<int:media_id>/classification/history", methods=["GET"])
+def api_media_classification_history(media_id: int):
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    return jsonify({"ok": True, "history": db.get_classification_history(media_id)})
+
+
 @app.route("/api/media/<int:media_id>/enrich", methods=["POST"])
 def api_media_enrich_single(media_id: int):
     item = db.get_media_item(media_id)
     if not item:
         return jsonify({"ok": False, "error": "Media not found."}), 404
-    lp = item.get("local_poster_path")
-    if lp and os.path.isfile(lp):
-        try:
-            os.remove(lp)
-        except OSError:
-            pass
-    settings = db.get_settings()
-    probe_ready_item = _attach_cloud_stream_for_probe(item, settings)
-    enriched = meta_eng.enrich_media_item(probe_ready_item, settings)
-    enriched["unique_key"] = item["unique_key"]
-    enriched["file_name"] = item["file_name"]
-    enriched["_force_meta"] = True
-    db.upsert_media_item(enriched)
-    return jsonify({"ok": True, "item": db.get_media_item(media_id), "stats": db.get_telemetry_stats()})
+    try:
+        # Keep the current poster until a replacement has been downloaded and validated.
+        settings = db.get_settings()
+        probe_ready_item = _attach_cloud_stream_for_probe(item, settings)
+        enriched = meta_eng.enrich_media_item(probe_ready_item, settings)
+        enriched["unique_key"] = item["unique_key"]
+        enriched["file_name"] = item["file_name"]
+        enriched["_force_meta"] = True
+        db.upsert_media_item(enriched)
+        if enriched.get("poster_status"):
+            db.update_media_poster_state(
+                media_id,
+                poster_url=enriched.get("poster_url"),
+                local_poster_path=enriched.get("local_poster_path"),
+                status=enriched.get("poster_status"),
+                error=enriched.get("poster_error"),
+                source=enriched.get("poster_source") or enriched.get("metadata_source"),
+                replace_url=True,
+            )
+        updated = db.get_media_item(media_id)
+        lookup = enriched.get("_lookup") or {}
+        app.logger.info(
+            "Single-item enrichment media_id=%s provider=%s status=%s query=%s poster_status=%s",
+            media_id, lookup.get("provider"), lookup.get("status"), lookup.get("query"), lookup.get("poster_status")
+        )
+        return jsonify({"ok": True, "item": _public_item(updated), "lookup": lookup, "stats": db.get_telemetry_stats()})
+    except Exception as exc:
+        app.logger.exception("Single-item metadata enrichment failed for media_id=%s", media_id)
+        return jsonify({"ok": False, "error": f"Metadata enrichment failed: {exc}"}), 500
 
 
 @app.route("/api/media/<int:media_id>/manual", methods=["POST"])
@@ -2859,7 +5477,7 @@ def api_media_manual_edit(media_id: int):
     updated = db.update_media_manual(media_id, payload)
     if not updated:
         return jsonify({"ok": False, "error": "Media not found."}), 404
-    return jsonify({"ok": True, "item": updated, "stats": db.get_telemetry_stats()})
+    return jsonify({"ok": True, "item": _public_item(updated), "stats": db.get_telemetry_stats()})
 
 
 @app.route("/api/media/<int:media_id>/delete-physical", methods=["POST"])
@@ -2879,14 +5497,52 @@ def api_media_delete_physical(media_id: int):
 def api_media_watched(media_id: int):
     payload = request.get_json(silent=True) or {}
     db.update_media_watched(media_id, int(payload.get("is_watched", 1)))
-    return jsonify({"ok": True, "item": db.get_media_item(media_id), "stats": db.get_telemetry_stats()})
+    return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
 
 
 @app.route("/api/media/<int:media_id>/rating", methods=["POST"])
 def api_media_rating(media_id: int):
     payload = request.get_json(silent=True) or {}
     db.update_media_rating(media_id, int(payload.get("rating_star", 0)))
-    return jsonify({"ok": True, "item": db.get_media_item(media_id), "stats": db.get_telemetry_stats()})
+    return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
+
+
+@app.route("/api/media/<int:media_id>/subtitle/<language>", methods=["POST"])
+def api_media_subtitle_language(media_id: int, language: str):
+    """Find or download exactly one requested subtitle language."""
+    language = (language or "").lower().strip()
+    if language not in ("en", "id"):
+        return jsonify({"ok": False, "error": "Language must be en or id."}), 400
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+
+    existing = next((x for x in db.get_media_subtitles(media_id) if x.get("language") == language), None)
+    if existing:
+        return jsonify({"ok": True, "already_available": True, "subtitle": existing,
+                        "item": _public_item(db.get_media_item(media_id))})
+
+    settings = db.get_settings()
+    torbox_key = (settings.get("torbox_api_key") or "").strip()
+    try:
+        result = sub_eng.fetch_subtitle_for_language(item, language, torbox_api_key=torbox_key)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        app.logger.exception("Language-specific subtitle lookup failed: media_id=%s language=%s", media_id, language)
+        return jsonify({"ok": False, "error": f"Subtitle lookup failed: {exc}"}), 500
+
+    if not result or not result.get("subtitle_path") or result.get("subtitle_lang") != language:
+        return jsonify({"ok": False, "language": language,
+                        "error": f"No verified {'English' if language == 'en' else 'Indonesian'} subtitle found."}), 404
+
+    db.upsert_media_subtitle(
+        media_id, language, result["subtitle_path"], result.get("subtitle_source") or "auto",
+        is_embedded=bool(result.get("is_embedded", False)),
+        stream_index=result.get("stream_index"), verified=True,
+    )
+    return jsonify({"ok": True, "already_available": False, "subtitle": result,
+                    "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
 
 
 @app.route("/api/media/<int:media_id>/subtitle", methods=["POST"])
@@ -2905,7 +5561,7 @@ def api_media_subtitle_single(media_id: int):
             res.get("subtitle_lang") or "en",
             res.get("subtitle_source") or "auto",
         )
-        return jsonify({"ok": True, "item": db.get_media_item(media_id), "stats": db.get_telemetry_stats()})
+        return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
 
     cat = item.get("content_category") or "uncategorized"
     if cat == "english_adult":
@@ -2949,8 +5605,11 @@ def _launch_items_in_player(items: List[Dict[str, Any]], label_title: str) -> Tu
         if not target:
             return False, "Media stream URL/path is unavailable.", 400
 
-        sp = item.get("subtitle_path") or ""
-        has_ext_sub = bool(sp and not sp.startswith("embedded://") and os.path.isfile(sp))
+        subtitle_tracks = _get_playback_subtitle_tracks(item)
+        # Load only the language missing from embedded tracks; if neither is embedded, load both.
+        primary_external = dual_subs.vlc_playback_track(subtitle_tracks)
+        sp = primary_external.get("subtitle_path") if primary_external else ""
+        has_ext_sub = bool(sp)
 
         if bin_path.startswith("android://"):
             base_url = request.host_url.rstrip("/")
@@ -2959,7 +5618,8 @@ def _launch_items_in_player(items: List[Dict[str, Any]], label_title: str) -> Tu
                 if item.get("source_type") == "local"
                 else target
             )
-            sub_http = f"{base_url}/api/media/{item['id']}/subtitle-file" if has_ext_sub else None
+            sub_http = (f"{base_url}/api/media/{item['id']}/subtitle-file/{primary_external.get('language', 'en')}"
+                        if has_ext_sub and primary_external else None)
             ok, msg = _launch_android_intent(android_target, bin_path, sub_url=sub_http)
             return ok, msg, (200 if ok else 500)
 
@@ -2976,16 +5636,17 @@ def _launch_items_in_player(items: List[Dict[str, Any]], label_title: str) -> Tu
         is_mpc_like = "mpc-hc" in lower_bin or "mpc-be" in lower_bin
         is_pot_like = "potplayer" in lower_bin
 
-        if has_ext_sub:
-            if is_mpv_like:
-                mpv_sub = sp.replace("\\", "/")
-                cmd.extend([f"--sub-file={mpv_sub}", "--sid=1", "--sub-visibility=yes"])
-            elif is_vlc_like:
+        if is_mpv_like:
+            # mpv supports multiple external subtitle tracks; selectable via its subtitle menu/hotkeys.
+            cmd.extend(dual_subs.mpv_subtitle_arguments(subtitle_tracks))
+        elif has_ext_sub:
+            # VLC and common DirectShow players accept one explicit external subtitle on launch.
+            # Prefer English; Indonesian remains available when English is absent. Embedded tracks
+            # in the video remain selectable natively inside these players.
+            if is_vlc_like:
                 cmd.append(f"--sub-file={sp}")
             elif is_mpc_like or is_pot_like:
                 cmd.extend(["/sub", sp])
-        elif is_mpv_like:
-            cmd.append("--sub-auto=fuzzy")
 
         cmd.append(target)
         try:
@@ -3007,7 +5668,15 @@ def _launch_items_in_player(items: List[Dict[str, Any]], label_title: str) -> Tu
             cmd.extend(shlex.split(extra_args, posix=(os.name != "nt")))
         except Exception:
             cmd.extend(extra_args.split())
-    cmd.append(temp_m3u)
+    lower_bin = os.path.basename(bin_path).lower()
+    is_mpv_like = player_type == "mpv" or "mpv" in lower_bin or "iina" in lower_bin or "celluloid" in lower_bin
+    if is_mpv_like:
+        entries = _read_m3u_media_entries(temp_m3u)
+        tracks_by_media = {int(item["id"]): _get_playback_subtitle_tracks(item)
+                           for item in items if item.get("id") is not None}
+        cmd.extend(dual_subs.mpv_playlist_arguments(entries, tracks_by_media))
+    else:
+        cmd.append(temp_m3u)
     try:
         _launch_player_process(cmd)
         return True, f"Playing '{label_title}' ({len(items)} episodes) in {player_label}.", 200
@@ -3039,7 +5708,12 @@ def api_task_sync_torbox():
     payload = request.get_json(silent=True) or {}
     auto_enrich = bool(payload.get("auto_enrich", False))
     if not TASK_MGR.start("sync_torbox", "Starting TorBox Cloud sync..."):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
+        active = TASK_MGR.status()
+        return jsonify({
+            "ok": False,
+            "error": f"Sync not started: background task '{active.get('task_type')}' is still running.",
+            "active_task": active,
+        }), 409
     threading.Thread(target=_sync_torbox_cloud_worker, args=(auto_enrich,), daemon=True).start()
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
@@ -3051,6 +5725,14 @@ def api_task_scan_local():
     if not TASK_MGR.start("scan_local", "Starting local folder scan..."):
         return jsonify({"ok": False, "error": "Another background task is already running."}), 409
     threading.Thread(target=_scan_local_folders_worker, args=(auto_enrich,), daemon=True).start()
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@app.route("/api/tasks/classify-pending", methods=["POST"])
+def api_task_classify_pending():
+    if not TASK_MGR.start("classify_pending", "Starting classification of new uncategorized media..."):
+        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
+    threading.Thread(target=_classify_pending_worker, daemon=True).start()
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -3072,9 +5754,33 @@ def api_task_batch_subtitle():
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
+_TASK_STATS_TTL_SECONDS = 3.0
+_task_stats_cache: Dict[str, Any] = {}
+_task_stats_lock = threading.Lock()
+
+
+def _task_telemetry_stats() -> Dict[str, Any]:
+    """Telemetry counters for the progress banner.
+
+    The banner polls every 1.2 s and get_telemetry_stats() costs ~6.5 ms because it
+    opens a fresh SQLite connection per call. A short cache removes most of that.
+    Scope is this endpoint only: write endpoints still compute their own stats, so
+    their responses never go stale.
+    """
+    now = time.monotonic()
+    with _task_stats_lock:
+        cached = _task_stats_cache.get("value")
+        if cached and now - cached[0] < _TASK_STATS_TTL_SECONDS:
+            return cached[1]
+    stats = db.get_telemetry_stats()
+    with _task_stats_lock:
+        _task_stats_cache["value"] = (now, stats)
+    return stats
+
+
 @app.route("/api/task/status", methods=["GET"])
 def api_task_status():
-    return jsonify({"ok": True, "task": TASK_MGR.status(), "stats": db.get_telemetry_stats()})
+    return jsonify({"ok": True, "task": TASK_MGR.status(), "stats": _task_telemetry_stats()})
 
 
 def _create_playlist_worker(name: str, media_ids: List[int]) -> None:
@@ -3116,7 +5822,7 @@ def _append_playlist_worker(playlist_id: int, media_ids: List[int]) -> None:
 @app.route("/api/playlists", methods=["GET", "POST"])
 def api_playlists():
     if request.method == "GET":
-        return jsonify({"ok": True, "playlists": db.get_all_playlists(), "stats": db.get_telemetry_stats()})
+        return jsonify({"ok": True, "playlists": _public_playlists(db.get_all_playlists()), "stats": db.get_telemetry_stats()})
 
     payload = request.get_json(silent=True) or {}
     name = (payload.get("name") or "").strip()
@@ -3156,13 +5862,13 @@ def api_playlist_remove_item(playlist_id: int, media_id: int):
     pl = db.get_playlist_by_id(playlist_id)
     if pl:
         _generate_m3u_file(pl["name"], pl["items"], existing_file_path=pl["file_path"])
-    return jsonify({"ok": True, "playlist": pl, "playlists": db.get_all_playlists(), "stats": db.get_telemetry_stats()})
+    return jsonify({"ok": True, "playlist": _public_playlist(pl), "playlists": _public_playlists(db.get_all_playlists()), "stats": db.get_telemetry_stats()})
 
 
 @app.route("/api/playlists/<int:playlist_id>", methods=["DELETE"])
 def api_playlist_delete(playlist_id: int):
     db.delete_playlist_record(playlist_id)
-    return jsonify({"ok": True, "playlists": db.get_all_playlists(), "stats": db.get_telemetry_stats()})
+    return jsonify({"ok": True, "playlists": _public_playlists(db.get_all_playlists()), "stats": db.get_telemetry_stats()})
 
 
 @app.route("/api/playlists/<int:playlist_id>/download", methods=["GET"])
@@ -3191,8 +5897,9 @@ def api_playlist_play(playlist_id: int):
     if not bin_path:
         return jsonify({"ok": False, "error": f"{player_label} not found. Configure or Auto-Detect in Settings."}), 400
 
-    if not _is_m3u_file_fresh(pl.get("file_path")):
-        _generate_m3u_file(pl["name"], pl["items"], existing_file_path=pl["file_path"])
+    runtime_playlist_path = _resolve_runtime_playlist_path(pl)
+    if not _is_m3u_file_fresh(runtime_playlist_path):
+        _generate_m3u_file(pl["name"], pl["items"], existing_file_path=runtime_playlist_path)
 
     if bin_path.startswith("android://"):
         base_url = request.host_url.rstrip("/")
@@ -3211,20 +5918,13 @@ def api_playlist_play(playlist_id: int):
     is_mpv_like = player_type == "mpv" or "mpv" in lower_bin or "iina" in lower_bin or "celluloid" in lower_bin
 
     if is_mpv_like:
-        sub_files = []
-        for it in pl.get("items") or []:
-            sp = it.get("subtitle_path") or ""
-            if sp and not sp.startswith("embedded://") and os.path.isfile(sp):
-                sub_files.append(sp.replace("\\", "/"))
-        cmd.extend(["--sub-auto=fuzzy", "--sid=1", "--sub-visibility=yes"])
-        if len(sub_files) == 1:
-            cmd.append(f"--sub-file={sub_files[0]}")
-        elif len(sub_files) > 1:
-            sep = ";" if os.name == "nt" else ":"
-            cmd.append(f"--sub-files={sep.join(sub_files)}")
-        cmd.append(pl["file_path"])
+        entries = _read_m3u_media_entries(runtime_playlist_path)
+        items = pl.get("items") or []
+        tracks_by_media = {int(item["id"]): _get_playback_subtitle_tracks(item)
+                           for item in items if item.get("id") is not None}
+        cmd.extend(dual_subs.mpv_playlist_arguments(entries, tracks_by_media))
     else:
-        cmd.append(pl["file_path"])
+        cmd.append(runtime_playlist_path)
 
     try:
         _launch_player_process(cmd)
@@ -3239,6 +5939,8 @@ def api_settings():
         return jsonify({
             "ok": True,
             "settings": db.get_masked_settings(),
+            "subtitle_preferences": db.get_subtitle_preferences(),
+            "subtitle_language_stats": db.get_subtitle_language_stats(),
             "backups": db.list_db_backups(),
             "default_paths": db.get_default_player_paths(),
             "detected_players": detect_installed_players(),
@@ -3247,7 +5949,10 @@ def api_settings():
         })
     payload = request.get_json(silent=True) or {}
     saved = db.save_settings(payload)
-    return jsonify({"ok": True, "settings": saved})
+    subtitle_preferences = db.get_subtitle_preferences()
+    if "indonesian_enabled" in payload:
+        subtitle_preferences = db.save_subtitle_preferences(bool(payload.get("indonesian_enabled")))
+    return jsonify({"ok": True, "settings": saved, "subtitle_preferences": subtitle_preferences})
 
 
 @app.route("/api/db/backup", methods=["POST"])
@@ -3284,7 +5989,18 @@ def api_db_erase_all():
 
 
 if __name__ == "__main__":
+    log_path = _setup_server_logging()
+    print(f"[INFO] Log file: {log_path}", flush=True)
     db.init_db()
+    from roxxy_download_engine import start_library_task_worker
+    start_library_task_worker()
     host = os.environ.get("TBH_HOST", "127.0.0.1")
     port = int(os.environ.get("TBH_PORT", "5050"))
+    if host not in _LOOPBACK_HOSTS:
+        print(
+            f"[WARN] Listening on {host}:{port}. There is no authentication: any client that can\n"
+            "       reach this port can control downloads, delete files, and read settings.\n"
+            "       Keep it on loopback, or put it behind a reverse proxy that authenticates.\n",
+            flush=True,
+        )
     app.run(host=host, port=port, debug=False, threaded=True)
