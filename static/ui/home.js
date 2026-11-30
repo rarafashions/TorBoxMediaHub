@@ -35,6 +35,7 @@
       watched: "all",
       sub: "all",
       meta: "all",
+      poster: "all",
       review: "all",
       sort: "newest",
       grouped: true,
@@ -73,7 +74,9 @@
       feed: "trending",
       q: "",
       items: [],
+      hasMore: false,
       loading: false,
+      requestId: 0,
       error: "",
       loadedKey: "",
       adultApproved: false,
@@ -90,6 +93,7 @@
       adultHasMore: false,
       adultLoadedKey: "",
     },
+    intelligence: { data: null, loading: false, error: "", loadedAt: 0 },
   };
 
   const CATEGORY_LABEL = {
@@ -133,6 +137,7 @@
     home: "Beranda",
     discover: "Discovery",
     library: "Library",
+    intelligence: "Library Intelligence",
     series: "Serial",
     playlists: "Playlist",
     downloads: "Unduhan",
@@ -697,6 +702,22 @@
       : `/api/media/${id}/poster`;
   }
 
+  function provenanceLabel(source) {
+    const key = String(source || "").trim().toLowerCase();
+    const labels = {
+      roxxy: "Roxxy manifest",
+      tmdb: "TMDb",
+      tvmaze: "TVMaze",
+      anilist: "AniList",
+      theporndb: "ThePornDB",
+      adult_provider: "Adult provider",
+      adult_nzb: "NZB Indexer",
+      manual: "Manual",
+      unmatched_adult_fallback: "Fallback adult",
+    };
+    return labels[key] || (key && key !== "none" ? key.replace(/[_-]+/g, " ") : "");
+  }
+
   function readItem(id) {
     return state.items.find((it) => Number(it.id) === Number(id)) || null;
   }
@@ -723,21 +744,30 @@
       if (!category) continue;
       let bucket = byCategory.get(category);
       if (!bucket) {
-        bucket = { tmdb: new Map(), anilist: new Map(), exact: new Map(), rows: [] };
+        bucket = { tmdb: new Map(), anilist: new Map(), code: new Map(), exact: new Map(), rows: [] };
         byCategory.set(category, bucket);
       }
       const tmdb = String(row.tmdb_id || "").trim();
       if (tmdb) bucket.tmdb.set(tmdb, (bucket.tmdb.get(tmdb) || 0) + 1);
       const anilist = String(row.anilist_id || "").trim();
       if (anilist) bucket.anilist.set(anilist, (bucket.anilist.get(anilist) || 0) + 1);
+      const code = String(row.code_id || row.jav_code || row.movie_code || row.code || "")
+        .trim()
+        .toUpperCase();
+      if (code) bucket.code.set(code, (bucket.code.get(code) || 0) + 1);
       const norm = normalizeMatchText(
         row.title || row.original_title || row.normalized_title || row.series_title || row.file_name
       );
-      if (!norm) continue;
       const year = String(row.year || "").trim();
+      if (!norm && !tmdb && !anilist && !code) continue;
       const key = `${norm}|${year}`;
-      bucket.exact.set(key, (bucket.exact.get(key) || 0) + 1);
-      bucket.rows.push({ norm, year, title: row.title || row.file_name || "" });
+      if (norm) bucket.exact.set(key, (bucket.exact.get(key) || 0) + 1);
+      bucket.rows.push({
+        norm, year, code, tmdb, anilist,
+        deleted_at: row.deleted_at || "",
+        delete_reason: row.delete_reason || "",
+        title: row.title || row.file_name || "",
+      });
     }
     return byCategory;
   }
@@ -762,25 +792,45 @@
 
   function matchDiscoveryBucket(bucket, item) {
     if (!bucket || !item) return { count: 0 };
+    const result = (rows, count = rows.length) => {
+      const latest = rows
+        .filter((row) => row.deleted_at)
+        .sort((a, b) => String(b.deleted_at).localeCompare(String(a.deleted_at)))[0];
+      return {
+        count,
+        deleted_at: latest ? latest.deleted_at : "",
+        delete_reason: latest ? latest.delete_reason : "",
+      };
+    };
 
     // Canonical IDs from TMDb/AniList are the strongest signal.
     const tmdb = String(item.tmdb_id || "").trim();
-    if (tmdb && bucket.tmdb.has(tmdb)) return { count: bucket.tmdb.get(tmdb) };
+    if (tmdb && bucket.tmdb.has(tmdb)) {
+      return result(bucket.rows.filter((row) => row.tmdb === tmdb), bucket.tmdb.get(tmdb));
+    }
     const anilist = String(item.anilist_id || "").trim();
-    if (anilist && bucket.anilist.has(anilist)) return { count: bucket.anilist.get(anilist) };
+    if (anilist && bucket.anilist.has(anilist)) {
+      return result(bucket.rows.filter((row) => row.anilist === anilist), bucket.anilist.get(anilist));
+    }
+    const code = String(item.code_id || item.jav_code || item.movie_code || item.code || "")
+      .trim()
+      .toUpperCase();
+    if (code && bucket.code.has(code)) {
+      return result(bucket.rows.filter((row) => row.code === code), bucket.code.get(code));
+    }
 
     const norm = normalizeMatchText(item.title || item.original_title || "");
     if (!norm) return { count: 0 };
     const year = String(item.year || "").trim();
     const direct = bucket.exact.get(`${norm}|${year}`);
-    if (direct) return { count: direct };
+    if (direct) return result(bucket.rows.filter((row) => row.norm === norm && row.year === year), direct);
 
-    let count = 0;
+    const matchedRows = [];
     const isAdult = String(item.category || "").toLowerCase() === "english_adult";
     for (const row of bucket.rows) {
       if (!row.norm) continue;
       if (row.norm === norm) {
-        if (isAdult || !year || !row.year || row.year === year) count += 1;
+        if (isAdult || !year || !row.year || row.year === year) matchedRows.push(row);
         continue;
       }
       const shorter = norm.length <= row.norm.length ? norm : row.norm;
@@ -791,9 +841,9 @@
       // Mainstream keeps the year guard; the adult hint mirrors the server
       // matcher, which ignores year because provider years are unreliable.
       if (!isAdult && year && row.year && year !== row.year) continue;
-      count += 1;
+      matchedRows.push(row);
     }
-    return { count };
+    return result(matchedRows);
   }
 
   function discoverLibraryMatch(item) {
@@ -822,15 +872,32 @@
     return node;
   }
 
-  function wasLibraryBadgeNode(count, opts) {
+  function libraryHistoryReason(reason) {
+    if (reason === "physical_delete") return "file dihapus";
+    if (reason === "missing_local_file") return "file lokal hilang atau mungkin dipindahkan";
+    if (reason === "record_delete") return "record dihapus dari Library";
+    return "pernah ada di Library";
+  }
+
+  function formatLibraryDate(value) {
+    if (!value) return "";
+    const date = new Date(String(value).replace(" ", "T"));
+    return Number.isNaN(date.getTime())
+      ? String(value)
+      : date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function wasLibraryBadgeNode(count, opts, match) {
     if (!count) return null;
     const options = opts || {};
-    const label = `WAS IN LIBRARY${count > 1 ? ` (${count})` : ""}`;
+    const date = formatLibraryDate(match && match.deleted_at);
+    const label = `WAS IN LIBRARY${count > 1 ? ` (${count})` : ""}${date ? ` · ${date}` : ""}`;
     const node = el("span", {
       class: options.tag ? "tag tag--was tag--lib" : "card__lib-badge card__lib-badge--was",
       html: `${ICON.refresh}<span>${label}</span>`,
     });
-    node.title = `Pernah ada di Library, sudah dihapus${count > 1 ? ` (${count} item)` : ""}`;
+    const reason = libraryHistoryReason(match && match.delete_reason);
+    node.title = `${reason}${date ? ` · ${date}` : ""}${count > 1 ? ` · ${count} item` : ""}`;
     return node;
   }
 
@@ -838,7 +905,7 @@
     const lib = discoverLibraryMatch(item);
     if (lib.count) return libraryBadgeNode(lib.count, opts);
     const was = discoverTombstoneMatch(item);
-    if (was.count) return wasLibraryBadgeNode(was.count, opts);
+    if (was.count) return wasLibraryBadgeNode(was.count, opts, was);
     return null;
   }
 
@@ -865,8 +932,11 @@
     if (f.watched === "unwatched" && truthyFlag(item.is_watched)) return false;
     if (f.sub === "has" && !truthyFlag(item.has_subtitle)) return false;
     if (f.sub === "none" && truthyFlag(item.has_subtitle)) return false;
+    if (f.sub === "missing_eligible" && (truthyFlag(item.has_subtitle) || SUBTITLE_EXEMPT_CATEGORIES.has(item.content_category || "uncategorized"))) return false;
     if (f.meta === "has" && !truthyFlag(item.has_metadata)) return false;
     if (f.meta === "none" && truthyFlag(item.has_metadata)) return false;
+    if (skip !== "poster" && f.poster === "has" && !truthyFlag(item.has_poster)) return false;
+    if (skip !== "poster" && f.poster === "missing" && truthyFlag(item.has_poster)) return false;
     const classification = String(item.classification_status || "");
     if (f.review === "needs_review" && classification !== "needs_review") return false;
     if (f.review === "classified" && classification !== "classified") return false;
@@ -955,6 +1025,7 @@
       f.watched === "all" &&
       f.sub === "all" &&
       f.meta === "all" &&
+      f.poster === "all" &&
       f.review === "all" &&
       f.sort === "newest" &&
       f.grouped === true
@@ -970,6 +1041,7 @@
       watched: "all",
       sub: "all",
       meta: "all",
+      poster: "all",
       review: "all",
       sort: "newest",
       grouped: true,
@@ -988,6 +1060,7 @@
       watched: "all",
       sub: "all",
       meta: "all",
+      poster: "all",
       review: "all",
       sort: "newest",
       grouped: true,
@@ -1250,7 +1323,12 @@
       "div",
       { class: "card__body" },
       el("p", { class: "card__title clamp-2", text: title }),
-      subText ? el("p", { class: "card__sub", text: subText }) : null
+      subText ? el("p", { class: "card__sub", text: subText }) : null,
+      provenanceLabel(item.metadata_source)
+        ? el("p", { class: "card__sub card__sub--provenance", title: `Metadata: ${provenanceLabel(item.metadata_source)}`, text: `Meta: ${provenanceLabel(item.metadata_source)}` })
+        : provenanceLabel(item.poster_source)
+          ? el("p", { class: "card__sub card__sub--provenance", title: `Cover: ${provenanceLabel(item.poster_source)}`, text: `Cover: ${provenanceLabel(item.poster_source)}` })
+          : null
     );
 
     const card = el(
@@ -1828,9 +1906,22 @@
             { value: "all", label: "Semua" },
             { value: "has", label: "Ada subtitle" },
             { value: "none", label: "Tanpa subtitle" },
+            { value: "missing_eligible", label: "Belum ada (dicari)" },
           ],
           state.filters.sub,
           (v) => updateFilters({ sub: v })
+        )
+      ),
+      filterField(
+        "Metadata",
+        selectNode(
+          [
+            { value: "all", label: "Semua" },
+            { value: "has", label: "Ada metadata" },
+            { value: "none", label: "Metadata belum ada" },
+          ],
+          state.filters.meta,
+          (v) => updateFilters({ meta: v })
         )
       ),
       filterField(
@@ -1839,10 +1930,10 @@
           [
             { value: "all", label: "Semua" },
             { value: "has", label: "Ada cover" },
-            { value: "none", label: "Tanpa cover" },
+            { value: "missing", label: "Cover belum ada" },
           ],
-          state.filters.meta,
-          (v) => updateFilters({ meta: v })
+          state.filters.poster,
+          (v) => updateFilters({ poster: v })
         )
       ),
       filterField(
@@ -1890,6 +1981,33 @@
         : null
     );
 
+    const completeness = computedCounts();
+    const completenessPanel = el(
+      "div",
+      { class: "panel", style: "margin:0 var(--gutter) 16px" },
+      el("div", { class: "panel__head" },
+        el("h2", { class: "panel__title", text: "Pusat Kelengkapan Library" }),
+        el("span", { class: "panel__note", style: "margin:0", text: "Pilih angka untuk melihat item yang perlu ditangani." })
+      ),
+      el("div", { class: "panel__body" },
+        el("div", { class: "stat-strip", style: "padding:0" },
+          statTile(numberLabel(completeness.total - completeness.poster), "Tanpa cover", "Buka item dan coba cover ulang", () => {
+            state.q = ""; if ($("#v2-search")) $("#v2-search").value = ""; goLibrary({ poster: "missing" });
+          }),
+          statTile(numberLabel(completeness.total - completeness.meta), "Tanpa metadata", "Buka item atau jalankan Enrich", () => {
+            state.q = ""; if ($("#v2-search")) $("#v2-search").value = ""; goLibrary({ meta: "none" });
+          }),
+          statTile(numberLabel(completeness.subEligibleTotal - completeness.subEligible), "Tanpa subtitle yang dicari", "Konten Indo dan Adult yang dikecualikan tidak dihitung", () => {
+            state.q = ""; if ($("#v2-search")) $("#v2-search").value = ""; goLibrary({ sub: "missing_eligible" });
+          })
+        ),
+        el("div", { class: "detail__actions", style: "margin-top:12px" },
+          el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Enrich metadata yang kurang", onclick: () => runTask("enrich", "Enrich metadata") }),
+          el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Cari subtitle yang kurang", onclick: () => runTask("subtitle", "Fetch subtitles") })
+        )
+      )
+    );
+
     const grid = el("div", { class: "lib-grid" });
     if (!entries.length) {
       grid.append(
@@ -1934,6 +2052,7 @@
         `${numberLabel(totalItems)} item · ${numberLabel(counts.general_movie || 0)} film · ${numberLabel(dfSeriesCount())} serial`,
         actions
       ),
+      completenessPanel,
       chipRowNode,
       scopeChips,
       filters,
@@ -2937,7 +3056,7 @@
             el("span", { class: "row__title", text: item.title || "TorBox item" }),
             el("span", {
               class: "row__sub",
-              text: [item.kind ? item.kind.toUpperCase() : "", item.download_state || "queued"].filter(Boolean).join(" · "),
+              text: [item.source_label, item.category, item.kind ? item.kind.toUpperCase() : "", item.download_state || "queued"].filter(Boolean).join(" · "),
             }),
             el(
               "div",
@@ -2960,7 +3079,7 @@
             el("span", { class: "row__title", text: item.title || "TorBox item" }),
             el("span", {
               class: "row__sub",
-              text: [item.library_stage || "import", item.library_message || "Menyiapkan Library..."].filter(Boolean).join(" · "),
+              text: [item.source_label, item.category, item.library_stage || "import", item.library_message || "Menyiapkan Library..."].filter(Boolean).join(" · "),
             })
           ),
           pill("downloading")
@@ -2976,7 +3095,7 @@
             "span",
             { class: "row__main" },
             el("span", { class: "row__title", text: item.title || "Item baru" }),
-            el("span", { class: "row__sub", text: "Baru diimpor ke Library" })
+            el("span", { class: "row__sub", text: [item.source_label, item.category, item.library_message || "Baru diimpor ke Library"].filter(Boolean).join(" · ") })
           ),
           pill("completed")
         )
@@ -4295,6 +4414,111 @@
     return wrap;
   }
 
+  function loadLibraryIntelligence(force) {
+    const intel = state.intelligence;
+    if (intel.loading || (!force && intel.data && Date.now() - intel.loadedAt < 30000)) return;
+    intel.loading = true;
+    intel.error = "";
+    api("/api/library-intelligence")
+      .then((data) => {
+        intel.data = data;
+        intel.loadedAt = Date.now();
+      })
+      .catch((err) => {
+        intel.error = err.message || "Gagal memuat Library Intelligence.";
+      })
+      .finally(() => {
+        intel.loading = false;
+        if (state.view === "intelligence") render();
+      });
+  }
+
+  function openLibrarySearch(keyword) {
+    const query = String(keyword || "").trim();
+    state.q = query.toLowerCase();
+    state.filters.cat = "all";
+    const input = $("#v2-search");
+    if (input) input.value = query;
+    setView("library");
+  }
+
+  function renderLibraryIntelligence() {
+    const intel = state.intelligence;
+    loadLibraryIntelligence(false);
+    const data = intel.data || {};
+    const actions = [
+      el("button", {
+        class: "btn btn--ghost btn--sm", type: "button",
+        html: `${ICON.refresh}<span>Segarkan</span>`,
+        disabled: intel.loading,
+        onclick: () => loadLibraryIntelligence(true),
+      }),
+      el("button", {
+        class: "btn btn--ghost btn--sm", type: "button", text: "Hapus riwayat",
+        disabled: !(data.searches || []).length,
+        onclick: async () => {
+          if (!window.confirm("Hapus seluruh riwayat pencarian?")) return;
+          try {
+            await api("/api/library-intelligence/searches", { method: "DELETE" });
+            await loadLibraryIntelligence(true);
+            toast("Riwayat pencarian dihapus", "ok");
+          } catch (err) { toast(err.message, "error"); }
+        },
+      }),
+    ];
+    const status = intel.loading && !intel.data
+      ? el("p", { class: "panel__empty", text: "Memuat data Library Intelligence…" })
+      : intel.error
+        ? el("p", { class: "panel__empty", text: intel.error })
+        : null;
+
+    const tags = (data.tags || []).length
+      ? el("div", { class: "toolbar", style: "padding:0;max-height:280px;overflow:auto" },
+          ...(data.tags || []).map((entry) => el("button", {
+            class: "chip", type: "button", title: `Tampilkan ${entry.count} video dengan tag ${entry.tag}`,
+            onclick: () => openLibrarySearch(entry.tag),
+          }, entry.tag, el("span", { class: "chip__count", text: String(entry.count) }))))
+      : el("p", { class: "panel__empty", text: "Belum ada tag genre pada metadata library." });
+
+    const searches = (data.searches || []).length
+      ? el("div", { class: "rowlist" }, ...(data.searches || []).map((entry, index) =>
+          el("button", {
+            class: "row", type: "button", style: "width:100%;text-align:left;cursor:pointer",
+            title: `Dicari ${entry.search_count || 1} kali · sumber ${entry.last_source || "library"}`,
+            onclick: () => openLibrarySearch(entry.keyword),
+          },
+            el("span", { class: "row__main" }, el("span", { class: "row__title", text: `${index + 1}. ${entry.keyword}` }),
+              el("span", { class: "row__sub", text: `${numberLabel(entry.search_count || 1)} pencarian · terakhir dari ${entry.last_source || "library"}` })),
+            el("span", { class: "pill pill--idle", text: numberLabel(entry.search_count || 1) })
+          )))
+      : el("p", { class: "panel__empty", text: "Riwayat akan terisi saat Anda mencari dari Library, Discovery, atau Roxxy." });
+
+    const related = (data.related || []).length
+      ? el("div", { class: "rowlist" }, ...(data.related || []).map((entry) =>
+          el("button", {
+            class: "row", type: "button", style: "width:100%;text-align:left;cursor:pointer",
+            title: `Buka ${entry.title}`,
+            onclick: () => { setView("library"); openDetail(entry.id); },
+          },
+            el("span", { class: "row__main" },
+              el("span", { class: "row__title", text: `${entry.title || entry.series_title || "Tanpa judul"}${entry.year ? ` (${entry.year})` : ""}` }),
+              el("span", { class: "row__sub", text: `${entry.reason || "Video terkait"} · Mirip dengan ${entry.related_to || "koleksi Anda"}` })),
+            el("span", { class: "pill pill--completed", text: catLabel(entry.content_category) })
+          )))
+      : el("p", { class: "panel__empty", text: "Belum cukup metadata untuk membuat rekomendasi terkait." });
+
+    const panel = (title, body, note) => el("div", { class: "panel" },
+      el("div", { class: "panel__head" }, el("h2", { class: "panel__title", text: title })),
+      el("div", { class: "panel__body" }, body, note ? el("p", { class: "panel__note", text: note }) : null));
+    return el("section", { class: "view" },
+      viewHead("Library Intelligence", `${numberLabel(data.total_items || state.items.length)} item · tag, riwayat pencarian, dan rekomendasi`, actions),
+      status,
+      el("div", { class: "stats-wrap" },
+        panel("Daftar Tag", tags, "Pilih tag untuk menampilkan video terkait di Library."),
+        panel("Riwayat Pencarian", searches, "50 kata kunci teratas, digabung berdasarkan kata yang sama."),
+        panel("Related Videos / Movies", related, "Rekomendasi berdasarkan kesamaan genre, pemeran, studio, kategori, dan tahun.")));
+  }
+
   /* ---------------------------- Root render ----------------------------- */
 
   function render() {
@@ -4304,7 +4528,7 @@
       renderSkeleton();
       return;
     }
-    const standalone = state.view === "settings" || state.view === "discover";
+    const standalone = state.view === "settings" || state.view === "discover" || state.view === "intelligence";
     if (state.error && !state.items.length && !standalone) {
       renderError(state.error);
       return;
@@ -4427,6 +4651,8 @@
         onclick: () => {
           d.category = c.id;
           d.loadedKey = "";
+          d.items = [];
+          d.hasMore = false;
           ensureDiscoverFeed(true);
         },
       }))
@@ -4444,6 +4670,8 @@
           d.feed = f.id;
           d.q = "";
           d.loadedKey = "";
+          d.items = [];
+          d.hasMore = false;
           ensureDiscoverFeed(true);
         },
       }))
@@ -4452,20 +4680,57 @@
 
   function adultModeChips() {
     const d = state.discover;
-    const modes = d.adultModes.length ? d.adultModes : [{ id: "popular", label: "Populer" }];
+    const nzbSearch = d.adultProvider === "free_nzb";
+    const modes = nzbSearch
+      ? [{ id: "newest", label: "Terbaru" }, { id: "size", label: "Ukuran Terbesar" }]
+      : (d.adultModes.length ? d.adultModes : [{ id: "popular", label: "Populer" }]);
     return discoverChips(
-      "Urutan katalog adult",
+      nzbSearch ? "Urutan hasil NZB" : "Urutan katalog adult",
       modes.map((m) => ({
         label: m.label,
-        active: !d.adultQ && d.adultMode === m.id,
+        active: (nzbSearch || !d.adultQ) && d.adultMode === m.id,
         onclick: () => {
           d.adultMode = m.id;
-          d.adultQ = "";
+          if (!nzbSearch) d.adultQ = "";
           d.adultLoadedKey = "";
           loadAdultFeed(true);
         },
       }))
     );
+  }
+
+  function discoveryFileSize(item) {
+    const keys = ["file_size", "filesize", "fileSize", "video_size", "videoSize", "size"];
+    for (const key of keys) {
+      const value = item && item[key];
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+      const match = String(value || "").match(/([\d.,]+)\s*(bytes?|[KMGT]i?B)?\b/i);
+      if (!match) continue;
+      const amount = Number(match[1].replace(/,/g, ""));
+      const unit = (match[2] || "").toLowerCase();
+      const power = { "": 0, b: 0, byte: 0, bytes: 0, kb: 1, kib: 1, mb: 2, mib: 2, gb: 3, gib: 3, tb: 4, tib: 4 }[unit];
+      if (Number.isFinite(amount) && power !== undefined && amount > 0) return amount * (1024 ** power);
+    }
+    return 0;
+  }
+
+  function sortAdultItemsByFileSize(items) {
+    return items.map((item, index) => ({ item, index, size: discoveryFileSize(item) }))
+      .sort((a, b) => (b.size - a.size) || (a.size ? 0 : b.size ? 1 : 0) || (a.index - b.index))
+      .map((entry) => entry.item);
+  }
+
+  function discoveryFileSizeLabel(value) {
+    const size = Number(value) || 0;
+    if (size <= 0) return "Ukuran tidak tersedia";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    let amount = size;
+    let unit = 0;
+    while (amount >= 1024 && unit < units.length - 1) {
+      amount /= 1024;
+      unit += 1;
+    }
+    return `${amount.toFixed(unit ? 1 : 0)} ${units[unit]}`;
   }
 
   function discoverStatusNode() {
@@ -4480,7 +4745,7 @@
         cls += " is-error";
       } else {
         text = `${numberLabel(d.adultItems.length)} item · ${
-          d.adultQ ? `pencarian "${d.adultQ}"` : "feed katalog"
+          d.adultQ ? `pencarian "${d.adultQ}"` : d.adultProvider === "free_nzb" ? "pencarian NZB" : "feed katalog"
         }`;
       }
     } else if (d.loading) {
@@ -4544,7 +4809,7 @@
   function ensureDiscoverFeed(force) {
     const d = state.discover;
     const key = `${d.category}|${d.feed}|${d.q}`;
-    if (!force && d.loadedKey === key && d.items.length) {
+    if (!force && d.loadedKey === key) {
       render();
       return;
     }
@@ -4563,13 +4828,18 @@
     if (!d.loadedKey && !d.loading) ensureDiscoverFeed();
   }
 
-  async function loadDiscoverFeed(force) {
+  async function loadDiscoverFeed(force, append = false) {
     const d = state.discover;
-    if (d.loading) return;
+    if (d.loading && append) return;
     const key = `${d.category}|${d.feed}|${d.q}`;
-    if (!force && d.loadedKey === key && d.items.length) {
+    if (!force && !append && d.loadedKey === key) {
       render();
       return;
+    }
+    const requestId = ++d.requestId;
+    if (!append) {
+      d.items = [];
+      d.hasMore = false;
     }
     d.loading = true;
     d.error = "";
@@ -4579,17 +4849,35 @@
         category: d.category,
         feed: d.q ? "search" : d.feed,
         limit: "50",
+        offset: String(append ? d.items.length : 0),
       });
       if (d.q) params.set("query", d.q);
       const data = await api(`/api/discover?${params}`);
-      d.items = Array.isArray(data.results) ? data.results : [];
+      if (requestId !== d.requestId) return;
+      const incoming = Array.isArray(data.results) ? data.results : [];
+      if (append) {
+        const seen = new Set(d.items.map((item) => String(item.id || `${item.title}|${item.year}`)));
+        d.items.push(...incoming.filter((item) => {
+          const id = String(item.id || `${item.title}|${item.year}`);
+          if (seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        }));
+      } else {
+        d.items = incoming;
+      }
+      d.hasMore = Boolean(data.has_more) && incoming.length > 0;
       d.loadedKey = key;
     } catch (err) {
-      d.items = [];
+      if (requestId !== d.requestId) return;
+      if (!append) d.items = [];
       d.error = err.message;
+      if (!append) d.hasMore = false;
     } finally {
-      d.loading = false;
-      render();
+      if (requestId === d.requestId) {
+        d.loading = false;
+        render();
+      }
     }
   }
 
@@ -4733,6 +5021,20 @@
       for (const item of d.items) grid.append(discoverCard(item));
     }
 
+    if (d.hasMore) {
+      grid.append(el(
+        "div",
+        { class: "disc-loadmore" },
+        el("button", {
+          class: "btn btn--ghost",
+          type: "button",
+          text: d.loading ? "Memuat..." : "Muat 50 judul lagi",
+          disabled: d.loading ? true : null,
+          onclick: () => loadDiscoverFeed(false, true),
+        })
+      ));
+    }
+
     return el("div", { class: "discovery" }, searchRow, grid);
   }
 
@@ -4864,17 +5166,43 @@
         })
       );
       const rows = Array.isArray(data.results) ? data.results : [];
+      const providerStates = Array.isArray(data.provider_status) ? data.provider_status : [];
+      const providerStateNote = providerStates.length
+        ? el("p", {
+            class: "search-panel__note disc-stream__note",
+            text: "Status sumber: " + providerStates.map((entry) => {
+              const state = entry.status === "results" ? "ada hasil"
+                : entry.status === "no_results" ? "tidak ada hasil"
+                : entry.status === "unavailable_requires_pro" ? "khusus TorBox Pro"
+                : `gangguan${entry.http_status ? ` HTTP ${entry.http_status}` : ""}`;
+              return `${entry.provider}: ${state}`;
+            }).join(" · "),
+          })
+        : null;
       if (!rows.length) {
-        host.replaceChildren(
-          el("p", { class: "search-panel__note", text: "Tidak ada rilis yang cocok untuk judul ini." })
+        const noRows = el("p", {
+          class: "search-panel__note",
+          text: data.provider_errors && data.provider_errors.length
+            ? `Belum ada rilis. Sebagian sumber tidak merespons: ${data.provider_errors.map((entry) => entry.provider).filter(Boolean).join(", ")}.`
+            : "Tidak ada rilis terkait dari indexer yang tersedia saat ini.",
+        });
+        const notices = (data.provider_notices || []).map((message) =>
+          el("p", { class: "search-panel__note disc-stream__note", text: message })
         );
+        host.replaceChildren(noRows, ...(providerStateNote ? [providerStateNote] : []), ...notices);
         return;
       }
       const summary = el("p", {
         class: "search-panel__note",
-        text: `${numberLabel(data.cached_count || 0)} CACHED / ${numberLabel(rows.length)} rilis ditemukan.`,
+        text: `${numberLabel(data.cached_count || 0)} CACHED / ${numberLabel(rows.length)} rilis ditemukan${rows.some((rel) => rel.cached == null) ? " · sebagian status cache tidak diketahui" : ""}.`,
       });
-      host.replaceChildren(summary, ...rows.map((rel) => discoverReleaseRow(rel, item, opts, modal)));
+      const notices = (data.provider_notices || []).map((message) =>
+        el("p", { class: "search-panel__note disc-stream__note", text: message })
+      );
+      const cacheNotice = data.cache_check_ok === false
+        ? el("p", { class: "search-panel__note disc-stream__note", text: "Status cache TorBox tidak dapat diverifikasi; pilihan akan dikirim sebagai uncached." })
+        : null;
+      host.replaceChildren(summary, ...(providerStateNote ? [providerStateNote] : []), ...notices, ...(cacheNotice ? [cacheNotice] : []), ...rows.map((rel) => discoverReleaseRow(rel, item, opts, modal)).filter(Boolean));
       if (note) note.textContent = "Pilih rilis CACHED untuk impor instan, atau UNCACHED untuk unduh di TorBox lebih dulu.";
     } catch (err) {
       host.replaceChildren(el("p", { class: "search-panel__note", text: `Gagal mencari rilis: ${err.message}` }));
@@ -4887,7 +5215,11 @@
   }
 
   function discoverReleaseRow(rel, item, opts, modal) {
-    const cached = Boolean(rel.cached);
+    const cached = rel.cached === true;
+    const cacheUnknown = rel.cached == null;
+    const cacheLabel = rel.kind === "usenet"
+      ? "NZB"
+      : cached ? "CACHED" : cacheUnknown ? "CACHE UNKNOWN" : "UNCACHED";
     const row = el(
       "div",
       { class: "disc-release" },
@@ -4897,7 +5229,7 @@
         el(
           "div",
           { class: "tagrow" },
-          el("span", { class: "tag " + (cached ? "tag--ok" : "tag--warn"), text: cached ? "CACHED" : "UNCACHED" }),
+          el("span", { class: "tag " + (cached ? "tag--ok" : "tag--warn"), text: cacheLabel }),
           rel.kind ? el("span", { class: "tag", text: String(rel.kind) }) : null,
           rel.source ? el("span", { class: "tag", text: String(rel.source) }) : null
         ),
@@ -4907,11 +5239,25 @@
     const add = el("button", {
       class: "btn " + (cached ? "btn--primary" : "btn--ghost") + " btn--sm",
       type: "button",
-      text: "Tambahkan",
+      text: rel.kind === "usenet" ? "Kirim NZB" : cached ? "Tambah cached" : "Unduh via TorBox",
     });
     add.addEventListener("click", async () => {
       add.disabled = true;
       add.textContent = "Mengirim...";
+      const metadataSource = ["anime", "donghua"].includes(String(item.category || "").toLowerCase())
+        ? "anilist"
+        : "tmdb";
+      const metadata = {
+        name: item.title || "",
+        description: item.overview || "",
+        poster: item.poster_url || "",
+        year: item.year || null,
+        rating: Number(item.rating) || 0,
+        genres: Array.isArray(item.genres) ? item.genres : [],
+        tmdb_id: item.tmdb_id || null,
+        anilist_id: item.anilist_id || null,
+        _metadataSource: metadataSource,
+      };
       try {
         await api(
           "/api/torbox/add-cached",
@@ -4920,6 +5266,9 @@
             series_title: SERIES_CATEGORIES.has(item.category) ? item.title : "",
             category: item.category,
             season: SERIES_CATEGORIES.has(item.category) ? opts.season : 1,
+            poster_url: item.poster_url || "",
+            metadata,
+            cache_mode: cached ? "cached" : "uncached",
             delete_remote_on_replace: true,
           })
         );
@@ -4973,13 +5322,28 @@
       render();
       return;
     }
+    if (["free_nzb", "free_torrent"].includes(d.adultProvider) && !q) {
+      d.adultItems = [];
+      d.adultWarnings = [];
+      d.adultHasMore = false;
+      d.adultError = "";
+      d.adultPage = 1;
+      d.adultLoadedKey = key;
+      render();
+      return;
+    }
     d.adultLoading = true;
     d.adultError = "";
     d.adultPage = page;
     render();
     try {
       let data;
-      if (q) {
+      if (d.adultProvider === "free_nzb") {
+        const params = new URLSearchParams({ q, sort: d.adultMode === "size" ? "size" : "newest" });
+        data = await api(`/api/adult/nzb/search?${params}`);
+      } else if (d.adultProvider === "free_torrent") {
+        data = await api(`/api/adult/nzb/torrents?q=${encodeURIComponent(q)}`);
+      } else if (q) {
         const params = new URLSearchParams({ q, page: String(page) });
         if (d.adultProvider !== "all") params.set("providers", d.adultProvider);
         data = await api(`/api/adult/search?${params}`);
@@ -4992,9 +5356,14 @@
         data = await api(`/api/adult/feed?${params}`);
       }
       const items = Array.isArray(data.items) ? data.items : [];
-      d.adultItems = append ? d.adultItems.concat(items) : items;
-      d.adultWarnings = Array.isArray(data.warnings) ? data.warnings : [];
-      d.adultHasMore = Boolean(data.has_more);
+      const combinedItems = append ? d.adultItems.concat(items) : items;
+      d.adultItems = ["free_nzb", "free_torrent"].includes(d.adultProvider) && d.adultMode !== "size"
+        ? combinedItems
+        : sortAdultItemsByFileSize(combinedItems);
+      d.adultWarnings = ["free_nzb", "free_torrent"].includes(d.adultProvider)
+        ? (Array.isArray(data.providers) ? data.providers.filter((p) => p.status === "error").map((p) => ({ message: `${p.label || p.provider || p.id}: ${p.error || "tidak merespons"}` })) : [])
+        : (Array.isArray(data.warnings) ? data.warnings : []);
+      d.adultHasMore = ["free_nzb", "free_torrent"].includes(d.adultProvider) ? false : Boolean(data.has_more);
       d.adultLoadedKey = key;
     } catch (err) {
       if (!append) {
@@ -5037,9 +5406,12 @@
       const status = ADULT_STATUS_LABEL[p.status] || p.status || "";
       providerOptions.push({ value: p.id, label: `${p.label || p.id}${status ? ` (${status})` : ""}` });
     }
+    providerOptions.push({ value: "free_nzb", label: "NZB Gratis · Usenet TorBox" });
+    providerOptions.push({ value: "free_torrent", label: "Torrent Gratis · TorBox" });
 
     const providerSelect = selectNode(providerOptions, d.adultProvider, (value) => {
       d.adultProvider = value;
+      d.adultMode = ["free_nzb", "free_torrent"].includes(value) ? "newest" : "popular";
       d.adultLoadedKey = "";
       loadAdultFeed(true);
     });
@@ -5048,7 +5420,11 @@
       class: "input",
       type: "search",
       value: d.adultQ,
-      placeholder: "Cari judul di sumber adult...",
+      placeholder: d.adultProvider === "free_nzb"
+        ? "Cari rilis NZB..."
+        : d.adultProvider === "free_torrent"
+          ? "Cari torrent English Adult..."
+          : "Cari judul di sumber adult...",
       "aria-label": "Cari di katalog English Adult",
     });
     input.addEventListener("input", () => {
@@ -5086,7 +5462,7 @@
 
     const warnings = el("div", { class: "disc-warnings" });
     if (d.adultWarnings.length) {
-      for (const warn of d.adultWarnings.slice(0, 3)) {
+      for (const warn of d.adultWarnings.slice(0, 10)) {
         warnings.append(el("p", { class: "search-panel__note", text: warn.message || String(warn) }));
       }
     }
@@ -5108,7 +5484,11 @@
           el("p", {
             text: d.adultError
               ? d.adultError
-              : "Coba sumber lain, mode lain, atau kata kunci yang lebih pendek.",
+              : d.adultProvider === "free_nzb"
+                ? "Masukkan judul atau kode rilis untuk mencari NZB. Feed video tidak tersedia pada sumber ini."
+                : d.adultProvider === "free_torrent"
+                  ? "Masukkan judul atau kode rilis untuk mencari torrent dari beberapa indexer."
+                : "Coba sumber lain, mode lain, atau kata kunci yang lebih pendek.",
           })
         )
       );
@@ -5167,6 +5547,15 @@
     badges.append(
       el("span", { class: "card__badge card__badge--cat", text: item.site_label || item.provider || "Adult" })
     );
+    if (item.kind === "usenet" && item.file_size) {
+      badges.append(el("span", { class: "card__badge", text: discoveryFileSizeLabel(item.file_size) }));
+    }
+    if (item.kind === "torrent") {
+      badges.append(el("span", { class: "card__badge", text: (item.sources || [item.source]).filter(Boolean).join(" + ") || "Torrent" }));
+      if (item.size_bytes) {
+        badges.append(el("span", { class: "card__badge", text: discoveryFileSizeLabel(item.size_bytes) }));
+      }
+    }
     if (item.duration_sec) {
       badges.append(el("span", { class: "card__badge", text: durationLabel(item.duration_sec) }));
     }
@@ -5180,6 +5569,12 @@
     const subParts = [];
     if (Number(item.rating) > 0) subParts.push(`★ ${Number(item.rating).toFixed(1)}`);
     if (item.views) subParts.push(`${numberLabel(item.views)} tayangan`);
+    if (item.kind === "torrent") {
+      subParts.push(`Seeds ${item.seeders == null ? "—" : numberLabel(item.seeders)}`);
+      subParts.push(`Peers ${item.peers == null ? "—" : numberLabel(item.peers)}`);
+      subParts.push(`Leech ${item.leechers == null ? "—" : numberLabel(item.leechers)}`);
+      if (item.size_bytes) subParts.push(discoveryFileSizeLabel(item.size_bytes));
+    }
 
     return el(
       "button",
@@ -5188,7 +5583,11 @@
         type: "button",
         "aria-label": `Buka ${title}`,
         dataset: { index: String(index) },
-        onclick: () => openAdultDiscoverItem(item),
+        onclick: () => item.kind === "usenet"
+          ? openAdultNzbItem(item)
+          : item.kind === "torrent"
+            ? openAdultTorrentItem(item)
+            : openAdultDiscoverItem(item),
       },
       frame,
       el(
@@ -5251,6 +5650,222 @@
     })();
   }
 
+  function openAdultNzbItem(item) {
+    const host = el("div", { class: "disc-detail" });
+    const metadata = {
+      name: item.title || "English Adult NZB",
+      description: `Index sumber: ${item.indexer_label || item.indexer || "NZB Gratis"}`,
+      _metadataSource: "adult_nzb",
+    };
+    const note = el("p", {
+      class: "search-panel__note",
+      text: "NZB akan diambil dari indexer lalu dikirim sebagai file ke TorBox Usenet. TorBox yang menangani proses unduh dan pemrosesan hasilnya.",
+    });
+    const submit = el("button", {
+      class: "btn btn--primary",
+      type: "button",
+      html: `${ICON.download}<span>Kirim NZB ke TorBox</span>`,
+    });
+    const torrentSearch = el("button", {
+      class: "btn btn--ghost",
+      type: "button",
+      html: `${ICON.search}<span>Cari sumber torrent</span>`,
+    });
+    const torrentNote = el("p", {
+      class: "search-panel__note",
+      text: "Cari hash torrent dari SolidTorrents, APIBay, dan Sukebei. Seeds dan leechers mengikuti laporan indexer; peers ditampilkan sebagai jumlah seeds + leechers.",
+    });
+    const torrentResults = el("div", { class: "search-panel" });
+    const modal = openModal({
+      title: item.title || "Hasil NZB",
+      subtitle: [item.indexer_label || "NZB Indexer", discoveryFileSizeLabel(item.file_size), item.published].filter(Boolean).join(" · "),
+      wide: true,
+      body: host,
+    });
+    host.replaceChildren(
+      el("div", { class: "search-panel" },
+        el("p", { class: "search-panel__note", text: "Sumber unduhan: NZB Usenet. Tidak ada unduhan lokal atau WebDL pada hasil ini." }),
+        note,
+        submit,
+        el("hr"),
+        el("h3", { class: "sheet__label", text: "Sumber torrent alternatif" }),
+        torrentNote,
+        torrentSearch,
+        torrentResults
+      )
+    );
+    torrentSearch.addEventListener("click", async () => {
+      torrentSearch.disabled = true;
+      torrentSearch.innerHTML = `${ICON.refresh}<span>Mencari torrent...</span>`;
+      torrentResults.replaceChildren(el("p", { class: "search-panel__note", text: "Mencari di indexer gratis..." }));
+      try {
+        const data = await api(`/api/adult/nzb/torrents?q=${encodeURIComponent(item.title || "")}`);
+        const providers = Array.isArray(data.providers) ? data.providers : [];
+        const statusText = providers.map((entry) => {
+          const label = entry.status === "results" ? `${entry.count} hasil` : entry.status === "no_results" ? "tanpa hasil" : `gangguan${entry.error ? ` (${entry.error})` : ""}`;
+          return `${entry.provider}: ${label}`;
+        }).join(" · ");
+        const rows = Array.isArray(data.items) ? data.items : [];
+        if (!rows.length) {
+          torrentResults.replaceChildren(
+            el("p", { class: "search-panel__note", text: "Tidak ditemukan sumber torrent yang cocok." }),
+            ...(statusText ? [el("p", { class: "search-panel__note", text: statusText })] : [])
+          );
+          return;
+        }
+        const summary = el("p", { class: "search-panel__note", text: `${rows.length} sumber, diurutkan menurut seeds terbanyak lalu rasio seeds/leechers.` });
+        const providerStatus = statusText ? el("p", { class: "search-panel__note", text: statusText }) : null;
+        torrentResults.replaceChildren(summary, ...(providerStatus ? [providerStatus] : []), ...rows.map((torrent) => {
+          const counts = [
+            `Seeds ${torrent.seeders == null ? "—" : numberLabel(torrent.seeders)}`,
+            `Peers ${torrent.peers == null ? "—" : numberLabel(torrent.peers)}`,
+            `Leech ${torrent.leechers == null ? "—" : numberLabel(torrent.leechers)}`,
+            ...(torrent.health_ratio != null ? [`Rasio ${torrent.health_ratio}`] : []),
+          ].join(" · ");
+          const addTorrent = el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Kirim torrent" });
+          const row = el("div", { class: "disc-release" },
+            el("div", { class: "disc-release__main" },
+              el("div", { class: "tagrow" },
+                el("span", { class: "tag", text: Array.isArray(torrent.sources) ? torrent.sources.join(" + ") : torrent.source || "Indexer" }),
+                el("span", { class: "tag", text: counts })
+              ),
+              el("p", { class: "disc-release__title", text: torrent.title || "Torrent" })
+            ),
+            addTorrent
+          );
+          addTorrent.addEventListener("click", async () => {
+            const confirmed = await confirmDialog({
+              title: "Kirim torrent ke TorBox?",
+              message: `TorBox akan mengambil “${torrent.title || item.title}” sebagai torrent uncached. Ketersediaan aktual swarm bisa berbeda dari angka indexer.`,
+              confirmLabel: "Kirim ke TorBox",
+              danger: false,
+            });
+            if (!confirmed) return;
+            addTorrent.disabled = true;
+            addTorrent.textContent = "Mengirim...";
+            try {
+              const torrentMetadata = { ...metadata, name: torrent.title || item.title || "English Adult", description: `Torrent indexer: ${(torrent.sources || [torrent.source]).filter(Boolean).join(", ")}`, _metadataSource: "adult_nzb" };
+              const result = await api("/api/torbox/add-cached", jsonBody({
+                kind: "torrent", cache_mode: "uncached", magnet: torrent.magnet,
+                title: torrent.title || item.title || "English Adult torrent",
+                category: "english_adult", metadata: torrentMetadata,
+              }));
+              toast(result.message || "Torrent dikirim ke TorBox Cloud.", "ok");
+              modal.close();
+            } catch (err) {
+              addTorrent.disabled = false;
+              addTorrent.textContent = "Kirim torrent";
+              toast(`Pengiriman torrent gagal: ${err.message}`, "error");
+            }
+          });
+          return row;
+        }));
+      } catch (err) {
+        torrentResults.replaceChildren(el("p", { class: "search-panel__note", text: `Pencarian torrent gagal: ${err.message}` }));
+      } finally {
+        torrentSearch.disabled = false;
+        torrentSearch.innerHTML = `${ICON.search}<span>Cari sumber torrent</span>`;
+      }
+    });
+    submit.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "Kirim NZB ke TorBox?",
+        message: `TorBox akan memproses rilis “${item.title || "English Adult"}” dari ${item.indexer_label || item.indexer}.`,
+        confirmLabel: "Kirim ke TorBox",
+        danger: false,
+      });
+      if (!ok) return;
+      submit.disabled = true;
+      submit.textContent = "Mengirim NZB...";
+      try {
+        const data = await api("/api/torbox/add-cached", jsonBody({
+          kind: "usenet",
+          cache_mode: "uncached",
+          nzb_indexer: item.indexer,
+          nzb_item_id: item.nzb_item_id,
+          title: item.title || "English Adult NZB",
+          category: "english_adult",
+          metadata,
+        }));
+        note.textContent = data.message || "NZB terkirim ke TorBox Usenet.";
+        toast(data.message || "NZB terkirim ke TorBox.", "ok");
+        modal.close();
+      } catch (err) {
+        note.textContent = `Pengiriman gagal: ${err.message}`;
+        toast(`Pengiriman NZB gagal: ${err.message}`, "error");
+      } finally {
+        submit.disabled = false;
+        submit.innerHTML = `${ICON.download}<span>Kirim NZB ke TorBox</span>`;
+      }
+    });
+  }
+
+  function openAdultTorrentItem(item) {
+    const host = el("div", { class: "disc-detail" });
+    const sources = (item.sources || [item.source]).filter(Boolean).join(" + ") || "Indexer torrent";
+    const metadata = {
+      name: item.title || "English Adult torrent",
+      description: `Torrent indexer: ${sources}`,
+      _metadataSource: "adult_nzb",
+    };
+    const status = el("p", {
+      class: "search-panel__note",
+      text: "Angka swarm berasal dari indexer dan dapat berubah ketika TorBox terhubung ke torrent.",
+    });
+    const send = el("button", {
+      class: "btn btn--primary",
+      type: "button",
+      html: `${ICON.download}<span>Kirim torrent ke TorBox</span>`,
+    });
+    const values = [
+      ...(item.size_bytes ? [`Ukuran: ${discoveryFileSizeLabel(item.size_bytes)}`] : ["Ukuran: tidak tersedia"]),
+      `Seeds: ${item.seeders == null ? "Tidak tersedia" : numberLabel(item.seeders)}`,
+      `Peers: ${item.peers == null ? "Tidak tersedia" : numberLabel(item.peers)}`,
+      `Leech: ${item.leechers == null ? "Tidak tersedia" : numberLabel(item.leechers)}`,
+      ...(item.health_ratio != null ? [`Rasio seeds/leechers: ${item.health_ratio}`] : []),
+    ];
+    const modal = openModal({
+      title: item.title || "Torrent English Adult",
+      subtitle: `${sources} · Torrent uncached`,
+      wide: true,
+      body: host,
+    });
+    host.replaceChildren(
+      el("div", { class: "search-panel" },
+        el("p", { class: "search-panel__note", text: values.join(" · ") }),
+        status,
+        send
+      )
+    );
+    send.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "Kirim torrent ke TorBox?",
+        message: `TorBox akan mengunduh “${item.title || "English Adult"}” sebagai torrent uncached.`,
+        confirmLabel: "Kirim ke TorBox",
+        danger: false,
+      });
+      if (!ok) return;
+      send.disabled = true;
+      send.textContent = "Mengirim torrent...";
+      try {
+        const result = await api("/api/torbox/add-cached", jsonBody({
+          kind: "torrent",
+          cache_mode: "uncached",
+          magnet: item.magnet,
+          title: item.title || "English Adult torrent",
+          category: "english_adult",
+          metadata,
+        }));
+        toast(result.message || "Torrent dikirim ke TorBox Cloud.", "ok");
+        modal.close();
+      } catch (err) {
+        send.disabled = false;
+        send.innerHTML = `${ICON.download}<span>Kirim torrent ke TorBox</span>`;
+        toast(`Pengiriman torrent gagal: ${err.message}`, "error");
+      }
+    });
+  }
+
   function paintAdultDiscoverDetail(host, modal, item, detail, streamData, streamError, ctx) {
     const merged = Object.assign({}, item, (detail && detail.item) || {});
     const page = (streamData && streamData.page_meta) || {};
@@ -5271,7 +5886,7 @@
     const wasCount = wasInLibrary.length || (libraryCount ? 0 : localTombstoneMatch.count);
     const libraryBadge = libraryCount
       ? libraryBadgeNode(libraryCount, { tag: true })
-      : wasLibraryBadgeNode(wasCount, { tag: true });
+      : wasLibraryBadgeNode(wasCount, { tag: true }, wasInLibrary[0] || localTombstoneMatch);
     const tags = [...(Array.isArray(merged.tags) ? merged.tags : []), ...(Array.isArray(tpdb.tags) ? tpdb.tags : [])]
       .map((t) => String(t).trim())
       .filter(Boolean);
@@ -5350,7 +5965,7 @@
               : libraryCount
               ? `Sudah ada di Library (${libraryCount}) berdasarkan kecocokan judul.`
               : wasInLibrary.length || wasCount
-              ? "Pernah ada di Library, sudah dihapus. Unduh lagi untuk memasukkannya kembali."
+              ? `Pernah ada di Library${(wasInLibrary[0] || localTombstoneMatch).deleted_at ? ` sejak ${formatLibraryDate((wasInLibrary[0] || localTombstoneMatch).deleted_at)}` : ""} (${libraryHistoryReason((wasInLibrary[0] || localTombstoneMatch).delete_reason)}). Unduh lagi untuk memasukkannya kembali.`
               : "Belum ada judul serupa di Library kategori English Adult.",
           })
         )
@@ -5500,8 +6115,27 @@
     status.className = "disc-stream__status " + (resolved ? "is-ok" : "is-warn");
     status.textContent = resolved ? "Sumber siap diunduh" : "Pilih sumber secara manual";
 
+    if (analysis.magnet) {
+      try {
+        const cache = await api("/api/roxxy/torbox-cache-check", jsonBody({ magnet: analysis.magnet }));
+        analysis.cache_status = cache.cached === true;
+      } catch (_) {
+        analysis.cache_status = null;
+      }
+    }
+
     const nodes = [el("p", { class: "disc-stream__engine", text: `Rute: ${engine}${metaBits ? ` · ${metaBits}` : ""}` })];
     if (analysis.reason) nodes.push(el("p", { class: "disc-stream__reason", text: analysis.reason }));
+    if (analysis.magnet) {
+      nodes.push(el("p", {
+        class: "search-panel__note",
+        text: analysis.cache_status === true
+          ? "Torrent ter-cache di TorBox."
+          : analysis.cache_status === false
+          ? "Torrent belum ter-cache; opsi uncached akan mengunduhnya melalui TorBox."
+          : "Status cache tidak dapat diperiksa; opsi cached dinonaktifkan.",
+      }));
+    }
     if (analysis.inspect_error) {
       nodes.push(el("p", { class: "search-panel__note", text: analysis.inspect_error }));
     }
@@ -5510,7 +6144,9 @@
     if (options.length) {
       const actions = el("div", { class: "disc-stream__actions" });
       for (const option of options) {
-        const disabled = Boolean(option.disabled);
+        const cachedUnavailable = option.engine === "torbox" && option.kind === "torrent"
+          && option.mode === "cached" && analysis.cache_status !== true;
+        const disabled = Boolean(option.disabled) || cachedUnavailable;
         const button = el("button", {
           class: "btn btn--sm " + (disabled ? "btn--ghost" : option.recommended ? "btn--primary" : "btn--ghost"),
           type: "button",
@@ -5518,7 +6154,9 @@
         });
         if (disabled) {
           button.disabled = true;
-          button.title = option.disabled_reason || "Rute ini belum tersedia.";
+          button.title = cachedUnavailable
+            ? "Torrent belum ter-cache atau status cache tidak tersedia."
+            : option.disabled_reason || "Rute ini belum tersedia.";
         } else {
           button.addEventListener("click", () => {
             if (option.engine === "torbox") {
@@ -5546,6 +6184,7 @@
       kind,
       magnet: kind === "torrent" ? analysis.magnet || "" : "",
       nzb_url: kind === "usenet" ? analysis.nzb_url || stream.url || "" : "",
+      cache_mode: kind === "torrent" && option.mode === "cached" ? "cached" : "uncached",
       title: downloadMeta.name || "English Adult",
       expected_filename:
         analysis.suggested_filename || (stream.behaviorHints && stream.behaviorHints.filename) || "",
@@ -5607,7 +6246,7 @@
 
   function adultDownloadMeta(merged, tpdb, page) {
     const metadata = adultWebdlPayload(merged, tpdb, page).metadata;
-    return Object.assign({ id: String(merged.provider_id || "") }, metadata);
+    return Object.assign({ id: String(merged.provider_id || "") }, metadata, { _metadataSource: "adult_provider" });
   }
 
   function adultWebdlPayload(merged, tpdb, page) {
@@ -5907,7 +6546,7 @@
     const target = item.file_path || item.file_name || "";
     const ok = await confirmDialog({
       title: "Hapus file permanen",
-      message: `Hapus "${item.title || item.file_name}" dari ${where}?\n\nTarget: ${target}\n\nFile/torrent, subtitle, poster cache, entri database, dan keanggotaan playlist akan dihapus. Tindakan ini tidak bisa dibatalkan.`,
+      message: `Hapus "${item.title || item.file_name}" dari ${where}?\n\nTarget: ${target}\n\nFile sumber dan entri Library/playlist akan dihapus. Identitas serta metadata akan disimpan sebagai riwayat agar Discovery dan Roxxy dapat menandai judul ini sebagai pernah diunduh. Tindakan ini tidak bisa dibatalkan.`,
       confirmLabel: "Hapus permanen",
       danger: true,
     });
@@ -6007,6 +6646,7 @@
     playlists: renderPlaylistsView,
     downloads: renderDownloads,
     stats: renderStats,
+    intelligence: renderLibraryIntelligence,
     settings: renderSettings,
   };
 
@@ -6369,6 +7009,90 @@
         })
       : null;
 
+    const timelineList = el("div", { class: "rowlist" }, el("p", { class: "panel__empty", text: "Memuat riwayat proses…" }));
+    const timelinePanel = el("div", { class: "panel", style: "margin-top:14px" },
+      el("div", { class: "panel__head" },
+        el("h2", { class: "panel__title", text: "Riwayat Proses" }),
+        el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Segarkan", onclick: refreshProcessTimeline })
+      ),
+      el("div", { class: "panel__body" }, timelineList)
+    );
+
+    async function retryProcessStage(stage, language) {
+      try {
+        if (stage === "metadata") {
+          await api(`/api/media/${item.id}/enrich`, jsonBody({}));
+          await loadAll({ silent: true });
+        } else if (stage === "cover") {
+          await api(`/api/media/${item.id}/poster/retry`, jsonBody({}));
+        } else if (stage === "subtitle") {
+          if (!language) throw new Error("Bahasa subtitle tidak tercatat; pilih Cari subtitle EN atau ID di atas.");
+          await api(`/api/media/${item.id}/subtitle/${language}`, jsonBody({}));
+          await loadAll({ silent: true });
+        } else if (stage === "classification") {
+          await runTask("classify", "Klasifikasi ulang");
+          return;
+        }
+        await refreshProcessTimeline();
+        toast("Percobaan ulang dijalankan", "ok");
+      } catch (err) { toast(err.message, "error"); }
+    }
+
+    async function refreshProcessTimeline() {
+      try {
+        const data = await api(`/api/media/${item.id}/process-history`);
+        const labels = { download: "File tersedia / unduhan", auto_add: "Auto-add ke Library", metadata: "Metadata", classification: "Klasifikasi", cover: "Cover", subtitle: "Subtitle" };
+        const statusLabels = { completed: "Selesai", classified: "Terklasifikasi", manually_classified: "Manual", needs_review: "Perlu ditinjau", missing: "Belum ada", failed: "Gagal", pending: "Menunggu", processing: "Diproses" };
+        const rows = (data.events || []).slice().reverse().map((event) => {
+          const status = String(event.status || "info").toLowerCase();
+          const tone = ["completed", "classified", "manually_classified"].includes(status) ? "ok" : ["failed"].includes(status) ? "failed" : ["missing", "needs_review"].includes(status) ? "queued" : "idle";
+          let when = "Waktu tidak tercatat";
+          if (event.created_at) {
+            const date = new Date(event.created_at);
+            if (!Number.isNaN(date.getTime())) when = date.toLocaleString("id-ID");
+          }
+          const main = el("span", { class: "row__main" },
+            el("span", { class: "row__title", text: labels[event.stage] || event.stage || "Proses" }),
+            el("span", { class: "row__sub row__title--wrap", text: [event.message, event.source ? `Sumber: ${provenanceLabel(event.source) || event.source}` : "", when].filter(Boolean).join(" · ") })
+          );
+          const children = [main, el("span", { class: `pill pill--${tone}`, text: statusLabels[status] || status })];
+          if (["metadata", "cover", "subtitle", "classification"].includes(event.stage) && ["failed", "missing", "needs_review", "pending"].includes(status)) {
+            if (event.stage === "classification" && status === "needs_review") {
+              children.push(el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Tinjau", onclick: () => openClassificationSheet(item) }));
+            } else if (event.stage === "subtitle" && !["en", "id"].includes(String(event.language || "").toLowerCase())) {
+              children.push(el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Cari EN", onclick: () => retryProcessStage("subtitle", "en") }));
+              children.push(el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Cari ID", onclick: () => retryProcessStage("subtitle", "id") }));
+            } else {
+              children.push(el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Coba lagi", onclick: () => retryProcessStage(event.stage, event.language) }));
+            }
+          }
+          return el("div", { class: "row", style: "flex-wrap:wrap" }, ...children);
+        });
+        timelineList.replaceChildren(...(rows.length ? rows : [el("p", { class: "panel__empty", text: "Belum ada riwayat." })]));
+      } catch (err) {
+        timelineList.replaceChildren(el("p", { class: "panel__empty", text: `Riwayat proses gagal dimuat: ${err.message}` }));
+      }
+    }
+
+    const torboxStatusLine = el("p", { class: "panel__note", text: "Status TorBox belum diperiksa." });
+    const torboxStatusButton = item.source_type === "cloud" && item.torbox_item_id
+      ? el("button", { class: "btn btn--ghost btn--sm", type: "button", text: "Status TorBox", onclick: async (ev) => {
+          const button = ev.currentTarget;
+          button.disabled = true;
+          try {
+            const statusData = await api("/api/torbox/watch-status?consume_imported=0");
+            const key = `${item.torbox_kind || "torrent"}:${item.torbox_item_id}`;
+            const entries = [...(statusData.active || []), ...(statusData.syncing || []), ...(statusData.newly_imported || [])];
+            const match = entries.find((entry) => entry.key === key || (String(entry.kind || "") + ":" + String(entry.item_id || "")) === key);
+            torboxStatusLine.textContent = match
+              ? `${match.library_message || match.download_state || match.library_stage || "Aktif"}${match.progress != null ? ` · ${Number(match.progress).toFixed(1)}%` : ""}`
+              : "Tidak ada tugas aktif di monitor. Item ini tersimpan sebagai sumber TorBox Cloud.";
+          } catch (err) { torboxStatusLine.textContent = `Status TorBox gagal dibaca: ${err.message}`; }
+          finally { button.disabled = false; }
+        } })
+      : null;
+    torboxStatusLine.hidden = !torboxStatusButton;
+
     const badges = el(
       "div",
       { class: "detail__badges" },
@@ -6420,6 +7144,7 @@
                   html: `${ICON.download}<span>M3U LAN</span>`,
                   title: "Unduh M3U remote untuk pemutar di perangkat LAN",
                 }),
+                torboxStatusButton,
                 watchedBtn,
                 buildStars(item)
               )
@@ -6437,6 +7162,8 @@
             posterBtn
           ),
           subtitleAuditHost,
+          timelinePanel,
+          torboxStatusLine,
           chipsHost,
           addHost,
           curationHost,
@@ -6459,6 +7186,8 @@
             ),
             fact("Klasifikasi", item.classification_status || "pending"),
             fact("Kategori", catLabel(item.content_category)),
+            fact("Sumber metadata", provenanceLabel(item.metadata_source) || (item.has_metadata ? "Provider tidak tercatat" : "Belum ada")),
+            fact("Sumber cover", provenanceLabel(item.poster_source) || (item.has_poster ? "Tersedia, sumber tidak tercatat" : "Belum ada")),
             fact("Playlist", item.playlist_names && item.playlist_names.length ? item.playlist_names.join(", ") : null),
             tags.length
               ? el(
@@ -6477,6 +7206,7 @@
     paintPlaylistSection();
     document.body.append(panel);
     document.body.style.overflow = "hidden";
+    refreshProcessTimeline();
 
     if (opts.push !== false) {
       const url = `#media-${item.id}`;
@@ -7126,6 +7856,7 @@
             title: release.title || "",
             series_title: group.title,
             category: group.category || "tv_show",
+            cache_mode: release.kind === "usenet" ? "uncached" : release.cached === true ? "cached" : "uncached",
             season: Number(activeSeason),
             episode: Number(release.episode) || null,
           })
@@ -7383,8 +8114,13 @@
         timer = setTimeout(() => {
           const next = input.value.trim();
           if (next === state.q) return;
+          const searchSource = state.view === "discover" ? "discovery" : "library";
           state.q = next.toLowerCase();
           state.limit = 60;
+          if (next.length >= 2) {
+            api("/api/library-intelligence/searches", jsonBody({ keyword: next, source: searchSource }))
+              .catch((err) => logError(err));
+          }
           if (next && ["home", "downloads", "stats", "playlists"].includes(state.view)) {
             state.view = "library";
             if (location.hash !== "#/library") history.pushState({ view: "library" }, "", "#/library");

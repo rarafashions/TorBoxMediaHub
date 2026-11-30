@@ -20,6 +20,24 @@
     .poster-card:hover { transform: translateY(-6px) scale(1.03); z-index: 10; box-shadow: 0 20px 35px -10px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(56, 189, 248, 0.45); }
     .poster-card img { aspect-ratio: 2/3; object-fit: cover; transition: transform 0.5s ease; }
     .poster-card:hover img { transform: scale(1.06); }
+    @media (max-width: 640px) {
+      #catalog-results { gap: 12px; }
+      .poster-card { min-width: 0; }
+      .roxxy-card-body { min-width: 0; }
+      .roxxy-card-facts { gap: 5px; }
+      .roxxy-card-synopsis { overflow-wrap: anywhere; }
+    }
+    @media (max-width: 380px) {
+      #catalog-results { grid-template-columns: minmax(0, 1fr) !important; gap: 10px; }
+      #catalog-results .poster-card { display: grid !important; grid-template-columns: 104px minmax(0, 1fr); align-items: stretch; }
+      #catalog-results .poster-card > div:first-child { aspect-ratio: auto !important; min-height: 164px; }
+      #catalog-results .poster-card img { position: absolute; inset: 0; width: 100%; height: 100%; aspect-ratio: auto; }
+      #catalog-results .poster-card > div:last-child { min-height: 0 !important; padding: 10px !important; gap: 7px !important; }
+      #catalog-results .roxxy-card-facts span { font-size: 9px; line-height: 1.25; }
+      #catalog-results .roxxy-card-synopsis { -webkit-line-clamp: 3; font-size: 10.5px; }
+      .poster-card:hover { transform: none; }
+      .poster-card:hover img { transform: none; }
+    }
     .hero-vignette {
       background: linear-gradient(90deg, #05070B 0%, rgba(5,7,11,0.88) 38%, rgba(5,7,11,0.25) 100%),
                   linear-gradient(0deg, #05070B 0%, rgba(5,7,11,0.6) 25%, transparent 70%);
@@ -647,23 +665,113 @@ function applyGenreSelection() {
   fetchCatalogPage(true);
 }
 
+function roxxyFileSizeBytes(item) {
+  const hints = item?.behaviorHints || {};
+  const values = [item?.file_size, item?.filesize, item?.fileSize, item?.video_size,
+    item?.videoSize, item?.size, hints.videoSize, hints.fileSize];
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+    const match = String(value || '').match(/([\d.,]+)\s*(bytes?|[KMGT]i?B)?\b/i);
+    if (!match) continue;
+    const amount = Number(match[1].replace(/,/g, ''));
+    const unit = (match[2] || '').toLowerCase();
+    const power = { '': 0, b: 0, byte: 0, bytes: 0, kb: 1, kib: 1, mb: 2, mib: 2, gb: 3, gib: 3, tb: 4, tib: 4 }[unit];
+    if (Number.isFinite(amount) && power !== undefined && amount > 0) return amount * (1024 ** power);
+  }
+  const description = String(item?.description || '');
+  const match = description.match(/(?:file\s*)?size\s*[:：]\s*([\d.,]+\s*(?:bytes?|[KMGT]i?B))/i);
+  if (match) return roxxyFileSizeBytes({ size: match[1] });
+  return 0;
+}
+
+function sortRoxxySearchResults(items) {
+  return items.map((item, index) => ({ item, index, size: roxxyFileSizeBytes(item) }))
+    .sort((a, b) => (b.size - a.size) || (a.index - b.index))
+    .map(entry => entry.item);
+}
+
+function roxxyCardYear(item) {
+  const raw = String(item?.year || item?.releaseInfo || item?.released || '');
+  const match = raw.match(/\b(?:19|20)\d{2}\b/);
+  return match ? match[0] : '';
+}
+
+function roxxyCardRuntime(item) {
+  const raw = String(item?.runtime || item?.duration || '').trim();
+  if (!raw) return '';
+  const minutes = Number(raw);
+  if (Number.isFinite(minutes) && minutes > 0) {
+    if (minutes >= 60) return `${Math.floor(minutes / 60)}j ${minutes % 60 ? `${minutes % 60}m` : ''}`.trim();
+    return `${minutes}m`;
+  }
+  return raw.slice(0, 24);
+}
+
+function roxxyCardSize(item) {
+  const size = roxxyFileSizeBytes(item);
+  if (!size) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let amount = size, unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) { amount /= 1024; unit++; }
+  return `${amount.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+function roxxyCardRating(item) {
+  const value = Number(item?.imdbRating || item?.rating || item?.vote_average || 0);
+  return Number.isFinite(value) && value > 0 ? value.toFixed(1) : '';
+}
+
+function roxxyHistoryDate(value) {
+  if (!value) return '';
+  const date = new Date(String(value).replace(' ', 'T'));
+  return Number.isNaN(date.getTime())
+    ? String(value)
+    : date.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+function roxxyHistoryReason(reason) {
+  if (reason === 'physical_delete') return 'file dihapus';
+  if (reason === 'missing_local_file') return 'file lokal hilang atau mungkin dipindahkan';
+  if (reason === 'record_delete') return 'record dihapus dari Library';
+  return 'pernah ada di Library';
+}
+
 function renderCatalogCards(items, append = false) {
   const offset = append ? (window._roxxyItems || []).length - items.length : 0;
   const cards = items.map((m, n) => {
     const i = offset + n;
     const cat = m._roxxyType && m._roxxyCatalogId ? `${m._roxxyType}:${m._roxxyCatalogId}` : '';
+    const year = roxxyCardYear(m);
+    const runtime = roxxyCardRuntime(m);
+    const rating = roxxyCardRating(m);
+    const size = roxxyCardSize(m);
+    const genres = Array.isArray(m.genres) ? m.genres.filter(Boolean).slice(0, 2).join(' · ') : '';
+    const episodeCount = Array.isArray(m.videos) ? m.videos.length : Number(m.episodes || 0);
+    const facts = [year, runtime, rating ? `★ ${rating}` : '', size, episodeCount > 0 ? `${episodeCount} episode` : ''].filter(Boolean);
+    const synopsis = String(m.description || m.plot || '').trim();
+    const sourceLabel = ROXXY_SOURCE_LABELS[m._roxxySource] || m._roxxySource || '';
+    const history = m.was_library_match || {};
+    const historyDate = roxxyHistoryDate(history.deleted_at);
+    const historyLabel = `WAS IN LIBRARY${historyDate ? ` · ${historyDate}` : ''}`;
+    const historyTitle = `${roxxyHistoryReason(history.delete_reason)}${historyDate ? ` · ${historyDate}` : ''}`;
     return `
-      <button data-catalog="${esc(cat)}" onclick="openMeta(${i})" class="poster-card group relative overflow-hidden rounded-xl border border-white/10 bg-slate-900 text-left focus:outline-none">
-        <div class="relative overflow-hidden bg-slate-800">
-          ${m.poster ? `<img src="${esc(m.poster)}" class="w-full object-cover" loading="lazy">` : '<div class="aspect-[2/3] w-full bg-gradient-to-br from-slate-800 to-slate-950 flex items-center justify-center text-xs text-slate-500">No Poster</div>'}
-          <div class="absolute left-2 top-2 rounded bg-black/75 px-2 py-0.5 text-[10px] font-bold tracking-wide text-sky-300 backdrop-blur-md border border-white/10">${esc(m.jav_code || m.id)}</div>
+      <button data-catalog="${esc(cat)}" onclick="openMeta(${i})" class="poster-card group relative flex flex-col overflow-hidden rounded-xl border border-white/10 bg-slate-900 text-left transition hover:border-sky-400/50 focus:outline-none focus:ring-2 focus:ring-sky-400/70">
+        <div class="relative aspect-[2/3] w-full overflow-hidden bg-slate-800">
+          ${m.poster ? `<img src="${esc(m.poster)}" alt="Poster ${esc(m.name || '')}" class="h-full w-full object-cover" loading="lazy" onerror="this.remove()">` : '<div class="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-slate-800 to-slate-950 text-xs text-slate-500">No Poster</div>'}
+          <div class="absolute left-2 top-2 max-w-[65%] truncate rounded bg-black/75 px-2 py-0.5 text-[10px] font-bold tracking-wide text-sky-300 backdrop-blur-md border border-white/10">${esc(m.jav_code || m.id || 'Video')}</div>
+          ${sourceLabel ? `<div class="absolute left-2 top-9 max-w-[75%] truncate rounded bg-black/65 px-2 py-0.5 text-[9px] font-semibold text-slate-200 backdrop-blur-md">${esc(m._roxxyCatalogName || sourceLabel)}</div>` : ''}
           ${m.in_library
             ? '<div class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-black tracking-wide text-emerald-950 shadow-lg shadow-emerald-500/30">✓ IN LIBRARY</div>'
             : (m.was_in_library
-              ? '<div class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-black tracking-wide text-amber-950 shadow-lg shadow-amber-500/30" title="Pernah ada di Library, sudah dihapus">WAS IN LIBRARY</div>'
+              ? `<div class="absolute right-2 top-2 max-w-[72%] truncate inline-flex items-center gap-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-black tracking-wide text-amber-950 shadow-lg shadow-amber-500/30" title="${esc(historyTitle)}">${esc(historyLabel)}</div>`
               : '')}
-          <div class="absolute inset-0 flex items-center justify-center bg-black/40 opacity-0 transition-opacity duration-300 group-hover:opacity-100"><div class="flex h-12 w-12 items-center justify-center rounded-full bg-sky-500 text-slate-950 shadow-xl">▶</div></div>
-          <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent p-3 pt-10"><div class="line-clamp-2 text-xs font-bold leading-snug text-white group-hover:text-sky-300">${esc(m.name)}</div></div>
+          <div class="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity duration-300 group-hover:opacity-100"><div class="flex h-12 w-12 items-center justify-center rounded-full bg-sky-500 text-slate-950 shadow-xl">▶</div></div>
+          <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent p-3 pt-10"><div class="line-clamp-2 text-sm font-bold leading-snug text-white group-hover:text-sky-300">${esc(m.name || 'Tanpa judul')}</div></div>
+        </div>
+        <div class="roxxy-card-body flex min-h-[92px] flex-1 flex-col gap-2 p-3">
+          ${facts.length ? `<div class="roxxy-card-facts flex flex-wrap gap-1.5">${facts.map(fact => `<span class="rounded-md border ${fact.startsWith('★') ? 'border-amber-400/20 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/[0.04] text-slate-300'} px-1.5 py-0.5 text-[10px] font-semibold">${esc(fact)}</span>`).join('')}</div>` : ''}
+          ${genres ? `<div class="roxxy-card-genres truncate text-[10px] font-medium text-sky-200/80">${esc(genres)}</div>` : ''}
+          ${synopsis ? `<div class="roxxy-card-synopsis line-clamp-2 text-[10px] leading-relaxed text-slate-400">${esc(synopsis)}</div>` : '<div class="mt-auto text-[10px] text-slate-500">Klik untuk melihat metadata dan sumber video</div>'}
         </div>
       </button>`;
   }).join('');
@@ -721,8 +829,8 @@ function appendAllSearchItems(state, fresh) {
   if (!fresh.length || state.requestId !== roxxyCatalogRequest) return;
   const placeholder = $('catalog-results').querySelector('[data-search-placeholder]');
   if (placeholder) placeholder.remove();
-  window._roxxyItems = (window._roxxyItems || []).concat(fresh);
-  renderCatalogCards(fresh, true);
+  window._roxxyItems = sortRoxxySearchResults((window._roxxyItems || []).concat(fresh));
+  renderCatalogCards(window._roxxyItems, false);
   renderCatalogSearchSummary(state);
   applyCatalogSearchFilter();
 }
@@ -883,7 +991,9 @@ async function fetchCatalogPage(reset = false) {
       if (requestId !== roxxyCatalogRequest) return;
       const useReset = reset || hadAllState;
       window._roxxyItems = useReset ? items : (window._roxxyItems || []).concat(items);
-      renderCatalogCards(items, !useReset);
+      const sortSearch = !!query && catalogSupportsSearch(selectedCatalog);
+      if (sortSearch) window._roxxyItems = sortRoxxySearchResults(window._roxxyItems);
+      renderCatalogCards(sortSearch ? window._roxxyItems : items, sortSearch || useReset ? false : true);
       roxxyNextSkip += items.length;
       roxxyHasMore = items.length === ROXXY_PAGE_SIZE;
       $('result-count').textContent = `${window._roxxyItems.length} judul`;
@@ -905,7 +1015,19 @@ async function fetchCatalogPage(reset = false) {
     }
   }
 }
-async function loadCatalog() { return fetchCatalogPage(true); }
+function recordRoxxySearch(keyword) {
+  const clean = String(keyword || '').trim().replace(/\s+/g, ' ');
+  if (clean.length < 2) return;
+  fetch('/api/library-intelligence/searches', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keyword: clean, source: 'roxxy' }),
+  }).catch(() => {});
+}
+async function loadCatalog() {
+  const query = ($('search-query')?.value || '').trim();
+  if (query) recordRoxxySearch(query);
+  return fetchCatalogPage(true);
+}
 async function loadMoreCatalog() { return fetchCatalogPage(false); }
 function roxxyQuery(source) {
   return source ? `?source=${encodeURIComponent(source)}` : '';
@@ -1050,6 +1172,9 @@ function updateDetailHeader() {
       ? 'sudah ada di Library'
       : (selectedEpisode.was_in_library ? 'pernah ada di Library, sudah dihapus' : 'belum ada di Library'),
   ].filter(Boolean);
+  if (selectedEpisode.was_in_library && selectedEpisode.was_library_match?.deleted_at) {
+    parts.push(`${roxxyHistoryReason(selectedEpisode.was_library_match.delete_reason)} ${roxxyHistoryDate(selectedEpisode.was_library_match.deleted_at)}`);
+  }
   $('episode-current').textContent = parts.join(' · ');
   renderEpisodeBadge();
 }
@@ -1062,7 +1187,7 @@ function renderEpisodeBadge() {
   const wasMatch = selectedEpisode?.was_library_match || {};
   badge.textContent = inLibrary
     ? '✓ EPISODE IN LIBRARY'
-    : (wasInLibrary ? 'WAS IN LIBRARY' : 'EPISODE NOT IN LIBRARY');
+    : (wasInLibrary ? `WAS IN LIBRARY${roxxyHistoryDate(wasMatch.deleted_at) ? ` · ${roxxyHistoryDate(wasMatch.deleted_at)}` : ''}` : 'EPISODE NOT IN LIBRARY');
   badge.className = 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide ' + (
     inLibrary
       ? 'bg-emerald-500 text-emerald-950 shadow-lg shadow-emerald-500/30'
@@ -1071,7 +1196,7 @@ function renderEpisodeBadge() {
   badge.title = inLibrary
     ? `Episode ini sudah ada di Library: ${match.title || match.file_name || 'item'}`
     : (wasInLibrary
-      ? `Episode ini pernah ada di Library, sudah dihapus${wasMatch.deleted_at ? ` (${wasMatch.deleted_at})` : ''}`
+      ? `${roxxyHistoryReason(wasMatch.delete_reason)}${wasMatch.deleted_at ? ` (${roxxyHistoryDate(wasMatch.deleted_at)})` : ''}`
       : '');
   badge.setAttribute('aria-label', inLibrary
     ? 'Episode sudah ada di Library'
@@ -1169,7 +1294,9 @@ function renderMeta(m) {
   const wasInLibrary = !inLibrary && !!m.was_in_library;
   const matched = inLibrary ? (m.library_match || null) : null;
   const wasMatched = wasInLibrary ? (m.was_library_match || null) : null;
-  badge.textContent = inLibrary ? '✓ IN LIBRARY' : (wasInLibrary ? 'WAS IN LIBRARY' : 'NOT IN LIBRARY');
+  badge.textContent = inLibrary
+    ? '✓ IN LIBRARY'
+    : (wasInLibrary ? `WAS IN LIBRARY${roxxyHistoryDate(wasMatched?.deleted_at) ? ` · ${roxxyHistoryDate(wasMatched.deleted_at)}` : ''}` : 'NOT IN LIBRARY');
   badge.className = 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide ' + (
     inLibrary
       ? 'bg-emerald-500 text-emerald-950 shadow-lg shadow-emerald-500/30'
@@ -1178,7 +1305,7 @@ function renderMeta(m) {
   badge.title = matched
     ? `Sudah ada di Library: ${matched.title || matched.file_name || 'item'}`
     : (wasMatched
-      ? `Pernah ada di Library, sudah dihapus${wasMatched.deleted_at ? ` (${wasMatched.deleted_at})` : ''}`
+      ? `${roxxyHistoryReason(wasMatched.delete_reason)}${wasMatched.deleted_at ? ` (${roxxyHistoryDate(wasMatched.deleted_at)})` : ''}`
       : '');
   badge.setAttribute('aria-label', inLibrary
     ? 'Video sudah ada di Library'
@@ -1304,6 +1431,7 @@ function labelRoute(s) {
 function renderStreams(streams, subs) {
   window._roxxyStreams = streams;
   window._roxxySubtitles = Array.isArray(subs) ? subs : [];
+  window._roxxyCacheStates = {};
   $('stream-list').innerHTML = streams.map((s, i) => `
     <div class="rounded-xl border border-white/10 bg-white/[0.02] p-4 transition hover:border-sky-500/40 hover:bg-white/[0.04]">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1358,7 +1486,10 @@ function analysisActions(a, i) {
     const recommended = option.recommended ? ' ring-1 ring-sky-400/60' : '';
     if (option.engine === 'torbox' && option.kind === 'torrent') {
       const cached = option.mode === 'cached';
-      return `<button class="rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${cached ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400' : 'bg-slate-700 text-white hover:bg-slate-600'}${recommended}" onclick="sendMagnetToTorBox(${i}, '${option.mode}')">${cached ? '⚡' : '⇪'} ${esc(option.label)}</button>`;
+      const cacheReady = !cached || window._roxxyCacheStates?.[i] === true;
+      const disabled = cacheReady ? '' : ' disabled title="Menunggu verifikasi cache atau torrent belum tercache."';
+      const disabledClass = cacheReady ? '' : ' opacity-40 cursor-not-allowed';
+      return `<button data-cache-mode="${cached ? 'cached' : 'uncached'}"${disabled} class="rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${cached ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400' : 'bg-slate-700 text-white hover:bg-slate-600'}${recommended}${disabledClass}" onclick="sendMagnetToTorBox(${i}, '${option.mode}')">${cached ? '⚡' : '⇪'} ${esc(option.label)}</button>`;
     }
     if (option.engine === 'torbox' && option.kind === 'usenet') {
       return `<button class="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-emerald-400${recommended}" onclick="sendNzbToTorBox(${i})">NZB ke TorBox</button>`;
@@ -1462,7 +1593,7 @@ function confirmIfInLibrary(action) {
   return confirm(`${action}: "${label}" sudah ada di Library. Tetap unduh?`);
 }
 
-const LIBRARY_PROGRESS_STAGES = new Set(['queued', 'validating', 'identified', 'registering']);
+const LIBRARY_PROGRESS_STAGES = new Set(['queued', 'validating', 'identified', 'registering', 'metadata', 'classification', 'cover', 'subtitle']);
 let localActiveCount = 0;
 let torboxActiveCount = 0;
 let libraryResultsStale = false;
@@ -1548,6 +1679,7 @@ function renderRoxxyMainQueue(active, syncing) {
     const importing_ = !!x._importing;
     const pct = importing_ ? 100 : Math.max(0, Math.min(100, Number(x.progress) || 0));
     const title = esc(x.title || `TorBox download ${i + 1}`);
+    const sourceLabel = esc([x.source_label, x.category].filter(Boolean).join(' · '));
     const state = esc(importing_ ? 'import library' : (x.download_state || 'downloading'));
     const barColor = importing_ ? 'bg-emerald-400' : 'bg-amber-400';
     const pctColor = importing_ ? 'text-emerald-400' : 'text-amber-400';
@@ -1564,6 +1696,7 @@ function renderRoxxyMainQueue(active, syncing) {
         <div class="mt-2.5 h-1.5 overflow-hidden rounded-full bg-white/10">
           <div class="h-full rounded-full ${barColor} transition-all duration-300" style="width:${pct}%"></div>
         </div>
+        ${sourceLabel ? `<div class="mt-1 text-[10px] text-slate-500">${sourceLabel}</div>` : ''}
         ${stageLabel}
       </article>`;
   }).join('');
@@ -1573,8 +1706,10 @@ function stageLabelText(stage) {
   const map = {
     queued: 'menunggu giliran impor',
     importing: 'mengimpor ke Library…',
-    cover: 'menyimpan cover Roxxy…',
-    subtitle: 'mengunduh subtitle Roxxy…',
+    metadata: 'menyimpan metadata sumber…',
+    classification: 'mencatat klasifikasi…',
+    cover: 'menyimpan cover sumber…',
+    subtitle: 'memeriksa dan melengkapi subtitle EN/ID…',
     completed: 'terdaftar di Library',
     failed: 'gagal masuk Library',
   };
@@ -1671,7 +1806,7 @@ async function sendMagnetToTorBox(i, mode = 'cached') {
     $('roxxy-torbox-status').textContent = mode === 'cached'
       ? 'Mengirim Magnet cached ke TorBox…'
       : 'Mengirim Torrent (uncached) ke TorBox…';
-    const r = await fetch('/api/torbox/add-cached', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'torrent', magnet: a.magnet, title, expected_filename: expected, poster_url: meta.poster || meta.background || '', metadata: meta, subtitles: window._roxxySubtitles || [], category: roxxyCategory(meta) }) });
+    const r = await fetch('/api/torbox/add-cached', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'torrent', cache_mode: mode, magnet: a.magnet, title, expected_filename: expected, poster_url: meta.poster || meta.background || '', metadata: meta, subtitles: window._roxxySubtitles || [], category: roxxyCategory(meta) }) });
     const j = await r.json();
     if (!r.ok || !j.ok) throw new Error(j.error || j.message || `HTTP ${r.status}`);
     setStatus(j.message || 'Magnet dikirim ke TorBox.');
@@ -1749,12 +1884,23 @@ async function checkTorboxCacheBatch(indices) {
       const box = target(i);
       if (!box) continue;
       const cached = !!results[hash];
+      window._roxxyCacheStates = window._roxxyCacheStates || {};
+      window._roxxyCacheStates[i] = cached;
       box.className = 'mt-1 text-xs font-medium ' + (cached ? 'text-emerald-400' : 'text-amber-400');
       box.textContent = cached ? '✓ Instant Cached di TorBox. Pilih Cached TorBox.' : '⚠ Belum ter-cache. TorBox akan mengunduh torrent terlebih dahulu.';
+      const cachedButton = document.querySelector(`#stream-analysis-${i} button[data-cache-mode="cached"]`);
+      if (cachedButton) {
+        cachedButton.disabled = !cached;
+        cachedButton.title = cached ? '' : 'Torrent belum ter-cache; pilih Torrent ke TorBox.';
+        cachedButton.classList.toggle('opacity-40', !cached);
+        cachedButton.classList.toggle('cursor-not-allowed', !cached);
+      }
     }
   } catch (e) {
     if (generation !== (window._roxxyAnalysisGeneration || 0)) return;
     for (const { i } of pairs) {
+      window._roxxyCacheStates = window._roxxyCacheStates || {};
+      window._roxxyCacheStates[i] = null;
       const box = target(i);
       if (!box) continue;
       box.className = 'mt-1 text-xs text-amber-400';

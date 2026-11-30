@@ -5,7 +5,7 @@ import platform
 import platform_support
 import re
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
 
@@ -500,6 +500,29 @@ def init_db() -> None:
                 FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS library_search_history (
+                keyword_key TEXT PRIMARY KEY,
+                keyword TEXT NOT NULL,
+                search_count INTEGER NOT NULL DEFAULT 1,
+                first_searched_at TEXT NOT NULL,
+                last_searched_at TEXT NOT NULL,
+                last_source TEXT NOT NULL DEFAULT 'library'
+            );
+
+            CREATE TABLE IF NOT EXISTS media_process_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_id INTEGER NOT NULL,
+                stage TEXT NOT NULL,
+                status TEXT NOT NULL,
+                message TEXT NOT NULL DEFAULT '',
+                source TEXT,
+                language TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_process_events_media
+                ON media_process_events(media_id, created_at, id);
+
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -550,6 +573,7 @@ def init_db() -> None:
                 torbox_item_id TEXT,
                 unique_key TEXT,
                 delete_reason TEXT,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
                 deleted_at TEXT NOT NULL
             );
 
@@ -569,6 +593,14 @@ def init_db() -> None:
             conn.execute("ALTER TABLE media_items ADD COLUMN tmdb_id INTEGER;")
         if "anilist_id" not in cols:
             conn.execute("ALTER TABLE media_items ADD COLUMN anilist_id INTEGER;")
+
+        tombstone_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(media_tombstones)").fetchall()
+        }
+        if "metadata_json" not in tombstone_cols:
+            conn.execute(
+                "ALTER TABLE media_tombstones ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
+            )
 
         # Additive, idempotent migration. Existing content_category values are not rewritten.
         migrate_classification_schema(conn)
@@ -868,6 +900,13 @@ def update_media_poster_state(
                 media_id,
             ),
         )
+        poster_event_status = "completed" if status in ("found", "manual") else "failed" if status in ("missing", "invalid_url", "invalid_image", "unreachable", "load_error", "unavailable") else "processing"
+        record_media_process_event(
+            media_id, "cover", poster_event_status,
+            error or (f"Cover {status.replace('_', ' ')}."),
+            source=source or "",
+            conn=conn,
+        )
     return True
 
 
@@ -888,6 +927,103 @@ def _classification_json(value: Any) -> str:
         return json.dumps(value if value is not None else [], ensure_ascii=False)
     except (TypeError, ValueError):
         return "[]"
+
+
+def record_media_process_event(
+    media_id: int,
+    stage: str,
+    status: str,
+    message: str = "",
+    *,
+    source: str = "",
+    language: str = "",
+    conn: Optional[sqlite3.Connection] = None,
+) -> None:
+    """Append a bounded, user-safe event to a media item's processing timeline."""
+    safe_stage = str(stage or "").strip().lower()[:32]
+    safe_status = str(status or "info").strip().lower()[:24]
+    if not safe_stage or not safe_status:
+        return
+    lang = str(language or "").strip().lower()
+    if lang not in ("en", "id"):
+        lang = ""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    try:
+        conn.execute(
+            """INSERT INTO media_process_events
+               (media_id,stage,status,message,source,language,created_at)
+               VALUES(?,?,?,?,?,?,?)""",
+            (int(media_id), safe_stage, safe_status, str(message or "")[:500],
+             str(source or "")[:80] or None, lang or None,
+             datetime.now().isoformat(timespec="seconds")),
+        )
+        if own_conn:
+            conn.commit()
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def get_media_process_history(media_id: int) -> List[Dict[str, Any]]:
+    """Return persisted processing events, with current-state fallback for older items."""
+    with get_connection() as conn:
+        media = conn.execute("SELECT * FROM media_items WHERE id=?", (int(media_id),)).fetchone()
+        if not media:
+            return []
+        item = dict(media)
+        events = [dict(row) for row in conn.execute(
+            "SELECT stage,status,message,source,language,created_at FROM media_process_events WHERE media_id=? ORDER BY created_at,id",
+            (int(media_id),),
+        ).fetchall()]
+        classifications = [dict(row) for row in conn.execute(
+            "SELECT new_category,new_status,classification_method,changed_by,note,created_at "
+            "FROM media_classification_history WHERE media_id=? ORDER BY created_at,id",
+            (int(media_id),),
+        ).fetchall()]
+        subtitles = [dict(row) for row in conn.execute(
+            "SELECT language,subtitle_source,is_embedded,created_at,updated_at "
+            "FROM media_subtitles WHERE media_id=? AND verified=1 ORDER BY created_at",
+            (int(media_id),),
+        ).fetchall()] if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_subtitles'").fetchone() else []
+
+    stages = {event.get("stage") for event in events}
+    created = item.get("created_at") or ""
+    if "download" not in stages:
+        source_type = "TorBox Cloud" if item.get("source_type") == "cloud" else "file lokal"
+        events.append({"stage": "download", "status": "completed", "message": f"Media tersedia dari {source_type}.", "source": item.get("source_type"), "created_at": created})
+    if "auto_add" not in stages:
+        events.append({"stage": "auto_add", "status": "completed", "message": "Item tercatat di Library.", "source": item.get("source_type"), "created_at": created})
+    if not any(e.get("stage") == "metadata" for e in events):
+        has_metadata = bool(item.get("has_metadata"))
+        events.append({"stage": "metadata", "status": "completed" if has_metadata else "missing",
+                       "message": "Metadata tersedia." if has_metadata else "Metadata belum tersedia.",
+                       "source": item.get("metadata_source"), "created_at": ""})
+    if not any(e.get("stage") == "cover" for e in events):
+        cover_status = item.get("poster_status") or ("found" if item.get("local_poster_path") else "missing")
+        events.append({"stage": "cover", "status": "completed" if cover_status in ("found", "manual") else "failed" if cover_status in ("missing", "invalid_url", "invalid_image", "unreachable", "load_error", "unavailable") else "pending",
+                       "message": item.get("poster_error") or ("Cover tersedia." if item.get("has_poster") else "Cover belum tersedia."),
+                       "source": item.get("poster_source") or "", "created_at": item.get("poster_checked_at") or ""})
+    if not classifications and not any(e.get("stage") == "classification" for e in events) and item.get("classification_status"):
+        events.append({"stage": "classification", "status": item.get("classification_status"),
+                       "message": f"Kategori: {item.get('content_category') or 'belum ditentukan'}.",
+                       "source": item.get("classification_method") or "", "created_at": item.get("classification_updated_at") or ""})
+
+    for row in classifications:
+        events.append({"stage": "classification", "status": row.get("new_status") or "completed",
+                       "message": row.get("note") or f"Kategori klasifikasi: {row.get('new_category') or 'perlu tinjauan'}.",
+                       "source": row.get("changed_by") or row.get("classification_method") or "", "created_at": row.get("created_at") or ""})
+    for row in subtitles:
+        if any(e.get("stage") == "subtitle" and e.get("language") == row.get("language") and e.get("status") == "completed" for e in events):
+            continue
+        events.append({"stage": "subtitle", "status": "completed",
+                       "message": f"Subtitle {str(row.get('language') or '').upper()} tersedia" + (" (embedded)." if row.get("is_embedded") else "."),
+                       "source": row.get("subtitle_source") or "", "language": row.get("language"),
+                       "created_at": row.get("updated_at") or row.get("created_at") or created})
+    if not subtitles and not any(e.get("stage") == "subtitle" for e in events) and not item.get("has_subtitle") and item.get("content_category") not in ("indo", "indo_movie", "english_adult"):
+        events.append({"stage": "subtitle", "status": "missing", "message": "Belum ada subtitle EN/ID yang tercatat.", "source": "", "created_at": ""})
+    return sorted(events, key=lambda e: (str(e.get("created_at") or ""), int(e.get("id") or 0)))
 
 
 def save_classification_result(
@@ -1800,6 +1936,13 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 ),
             )
             consolidate_series_groups(conn)
+            if bool(data.get("_force_meta")) or (not int(ex.get("has_metadata") or 0) and int(data.get("has_metadata") or 0)):
+                record_media_process_event(
+                    int(ex["id"]), "metadata",
+                    "completed" if int(data.get("has_metadata") or 0) else "missing",
+                    "Metadata berhasil diperbarui." if int(data.get("has_metadata") or 0) else "Provider tidak menemukan metadata.",
+                    source=data.get("metadata_source") or "", conn=conn,
+                )
             if own_conn:
                 conn.commit()
             return int(ex["id"])
@@ -1871,6 +2014,14 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
             ),
         )
         new_id = int(cur.lastrowid)
+        source_type = data.get("source_type", "cloud")
+        source_label = "TorBox Cloud" if source_type == "cloud" else "file lokal"
+        record_media_process_event(new_id, "download", "completed", f"Media tersedia dari {source_label}.", source=source_type, conn=conn)
+        record_media_process_event(new_id, "auto_add", "completed", "Item ditambahkan ke Library.", source=source_type, conn=conn)
+        if int(data.get("has_metadata") or 0):
+            record_media_process_event(new_id, "metadata", "completed", "Metadata sumber tersimpan saat auto-add.", source=data.get("metadata_source") or "", conn=conn)
+        else:
+            record_media_process_event(new_id, "metadata", "missing", "Metadata belum tersedia saat auto-add.", source=data.get("metadata_source") or "", conn=conn)
         consolidate_series_groups(conn)
         if own_conn:
             conn.commit()
@@ -1887,6 +2038,49 @@ def get_media_item(media_id: int) -> Optional[Dict[str, Any]]:
             return None
         pl_map = _get_media_playlist_map(conn)
     return serialize_row(row, pl_map)
+
+
+def record_library_search(keyword: str, source: str = "library") -> None:
+    clean = " ".join(str(keyword or "").split())[:160]
+    if len(clean) < 2:
+        return
+    key = clean.casefold()
+    now = datetime.now().isoformat(timespec="seconds")
+    source_key = " ".join(str(source or "library").split())[:32] or "library"
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT INTO library_search_history
+               (keyword_key, keyword, search_count, first_searched_at, last_searched_at, last_source)
+               VALUES (?, ?, 1, ?, ?, ?)
+               ON CONFLICT(keyword_key) DO UPDATE SET
+                 keyword=excluded.keyword,
+                 search_count=library_search_history.search_count + 1,
+                 last_searched_at=excluded.last_searched_at,
+                 last_source=excluded.last_source""",
+            (key, clean, now, now, source_key),
+        )
+        conn.commit()
+
+
+def get_library_search_history(limit: int = 50) -> List[Dict[str, Any]]:
+    safe_limit = max(1, min(50, int(limit or 50)))
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT keyword, search_count, first_searched_at, last_searched_at, last_source
+               FROM library_search_history
+               ORDER BY search_count DESC, last_searched_at DESC, keyword COLLATE NOCASE ASC
+               LIMIT ?""",
+            (safe_limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def clear_library_search_history() -> int:
+    with get_connection() as conn:
+        row = conn.execute("SELECT COUNT(*) AS total FROM library_search_history").fetchone()
+        conn.execute("DELETE FROM library_search_history")
+        conn.commit()
+    return int(row["total"] or 0) if row else 0
 
 
 def verify_subtitle_files() -> int:
@@ -2112,6 +2306,12 @@ def update_media_subtitle(media_id: int, sub_path: str, sub_lang: str, sub_sourc
             """,
             (sub_path, sub_lang, sub_source, now, media_id),
         )
+        normalized_lang = str(sub_lang or "en").lower()
+        record_media_process_event(
+            media_id, "subtitle", "completed",
+            f"Subtitle {normalized_lang.upper()} tersedia.", source=sub_source,
+            language=normalized_lang, conn=conn,
+        )
         conn.commit()
 
 
@@ -2225,6 +2425,11 @@ def upsert_media_subtitle(media_id: int, language: str, subtitle_path: str, sour
         conn.execute(
             "UPDATE media_items SET has_subtitle=?,subtitle_path=?,subtitle_lang=?,subtitle_source=?,updated_at=? WHERE id=?",
             (int(bool(langs)), legacy['subtitle_path'] if legacy else None, legacy['language'] if legacy else None, legacy['subtitle_source'] if legacy else 'none', now, media_id),
+        )
+        record_media_process_event(
+            media_id, "subtitle", "completed" if verified else "pending",
+            f"Subtitle {lang.upper()} tersedia" + (" (embedded)." if is_embedded else "."),
+            source=source, language=lang, conn=conn,
         )
         conn.commit()
 
@@ -2469,12 +2674,7 @@ def run_db_maintenance() -> Dict[str, Any]:
     cleared_subs = verify_subtitle_files()
     with get_connection() as conn:
         local_rows = conn.execute(
-            """
-            SELECT id, title, file_name, file_path, code_id, series_title, season_num,
-                   episode_num, year, tmdb_id, anilist_id, content_category, torbox_kind,
-                   torbox_item_id, unique_key
-            FROM media_items WHERE source_type = 'local'
-            """
+            "SELECT * FROM media_items WHERE source_type = 'local'"
         ).fetchall()
         for r in local_rows:
             fp = r["file_path"]
@@ -2636,8 +2836,9 @@ def delete_media_record_and_cache(media_id: int) -> Optional[Dict[str, Any]]:
 # straight back to "NOT IN LIBRARY". A tombstone keeps just enough identity
 # (title, file name, code, series/season/episode) to show "WAS IN LIBRARY"
 # without retaining the stream URL or the media row itself.
-TOMBSTONE_RETENTION_DAYS = 365
-TOMBSTONE_MAX_ROWS = 5000
+# Tombstones are the durable record that a title was previously in the user's
+# library. Keep them indefinitely so Discovery/Roxxy can continue showing that
+# history after the source file is removed.
 
 _TOMBSTONE_VIDEO_SUFFIXES = {
     ".mp4", ".mkv", ".avi", ".mov", ".webm", ".m4v", ".ts", ".wmv",
@@ -2694,13 +2895,26 @@ def _insert_media_tombstone(
     if not identity:
         return 0
     now = datetime.now().isoformat(timespec="seconds")
+    metadata_fields = (
+        "source_type", "original_title", "release_date", "runtime", "studio",
+        "director", "plot", "is_adult", "has_metadata", "metadata_source",
+        "poster_url", "samples_json", "actresses_json", "genres_json", "rating",
+        "rating_star", "is_watched", "has_subtitle", "subtitle_lang",
+        "subtitle_source",
+    )
+    metadata_snapshot = {
+        field: item.get(field)
+        for field in metadata_fields
+        if field in item and item.get(field) is not None
+    }
+    metadata_json = json.dumps(metadata_snapshot, ensure_ascii=False, default=str)
     conn.execute(
         """
         INSERT INTO media_tombstones (
             identity_key, title, file_name, code_id, series_title, season_num,
             episode_num, year, tmdb_id, anilist_id, content_category,
-            torbox_kind, torbox_item_id, unique_key, delete_reason, deleted_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            torbox_kind, torbox_item_id, unique_key, delete_reason, metadata_json, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(identity_key) DO UPDATE SET
             title = excluded.title,
             file_name = excluded.file_name,
@@ -2716,6 +2930,7 @@ def _insert_media_tombstone(
             torbox_item_id = excluded.torbox_item_id,
             unique_key = excluded.unique_key,
             delete_reason = excluded.delete_reason,
+            metadata_json = excluded.metadata_json,
             deleted_at = excluded.deleted_at
         """,
         (
@@ -2734,32 +2949,16 @@ def _insert_media_tombstone(
             str(item.get("torbox_item_id") or "").strip() or None,
             item.get("unique_key"),
             str(reason or "deleted"),
+            metadata_json,
             now,
         ),
     )
     return 1
 
 
-def _prune_media_tombstones(
-    conn: sqlite3.Connection,
-    max_rows: int = TOMBSTONE_MAX_ROWS,
-    max_age_days: int = TOMBSTONE_RETENTION_DAYS,
-) -> int:
-    """Bound the history table by age, then by newest rows."""
-    cutoff = (datetime.now() - timedelta(days=int(max_age_days))).isoformat(timespec="seconds")
-    removed = conn.execute("DELETE FROM media_tombstones WHERE deleted_at < ?", (cutoff,)).rowcount
-    total = conn.execute("SELECT COUNT(*) FROM media_tombstones").fetchone()[0]
-    overflow = int(total or 0) - max(0, int(max_rows))
-    if overflow > 0:
-        removed += conn.execute(
-            """
-            DELETE FROM media_tombstones WHERE id IN (
-                SELECT id FROM media_tombstones ORDER BY id ASC LIMIT ?
-            )
-            """,
-            (overflow,),
-        ).rowcount
-    return removed
+def _prune_media_tombstones(conn: sqlite3.Connection) -> int:
+    """Keep prior-library history indefinitely; return zero for legacy callers."""
+    return 0
 
 
 def add_media_tombstone(item: Dict[str, Any], reason: str = "deleted") -> int:
@@ -2783,18 +2982,15 @@ _TOMBSTONE_PUBLIC_FIELDS = (
 
 def get_media_tombstone_marks(limit: Optional[int] = None) -> List[Dict[str, Any]]:
     """Removed-title marks for the browser catalog matcher (no URLs/secrets)."""
-    cap = TOMBSTONE_MAX_ROWS if limit is None else max(1, min(int(limit), TOMBSTONE_MAX_ROWS))
+    cap = max(1, int(limit)) if limit is not None else None
     try:
         with get_connection() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT {_TOMBSTONE_PUBLIC_FIELDS}
-                FROM media_tombstones
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (cap,),
-            ).fetchall()
+            query = f"SELECT {_TOMBSTONE_PUBLIC_FIELDS} FROM media_tombstones ORDER BY id DESC"
+            if cap is not None:
+                query += " LIMIT ?"
+                rows = conn.execute(query, (cap,)).fetchall()
+            else:
+                rows = conn.execute(query).fetchall()
     except sqlite3.OperationalError:
         return []
     return [dict(r) for r in rows]

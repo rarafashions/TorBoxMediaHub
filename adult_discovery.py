@@ -40,7 +40,7 @@ from urllib.parse import (
 
 import requests
 from bs4 import BeautifulSoup
-from requests.exceptions import RequestException, Timeout
+from requests.exceptions import RequestException, SSLError, Timeout
 
 import adult_providers as providers
 
@@ -76,6 +76,7 @@ _ERROR_MESSAGES = {
     "rate_limited": "{label} membatasi permintaan. Coba lagi dalam beberapa menit.",
     "timeout": "{label} tidak merespons dalam 8 detik.",
     "network": "Koneksi ke {label} gagal.",
+    "ssl_error": "Sertifikat HTTPS {label} tidak dapat diverifikasi. Periksa sertifikat situs atau pemfilteran jaringan; koneksi aman tidak dilanjutkan.",
     "parse_error": "Struktur data {label} berubah; hasil dilewati.",
     "http_error": "{label} mengembalikan HTTP {status}.",
     "too_large": "Respons {label} terlalu besar untuk diproses.",
@@ -272,6 +273,8 @@ def _fetch(url: str, params: Optional[Dict[str, Any]], provider: str, accept: st
             timeout=HTTP_TIMEOUT,
             stream=True,
         )
+    except SSLError:
+        return {"ok": False, "code": "ssl_error"}
     except Timeout:
         return {"ok": False, "code": "timeout"}
     except RequestException:
@@ -388,6 +391,33 @@ def _compact_int(value: Any) -> int:
     suffix = (match.group(2) or "").upper()
     factor = {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}.get(suffix, 1)
     return max(0, int(round(amount * factor)))
+
+
+def _file_size_bytes(value: Any) -> int:
+    """Parse explicit provider file sizes such as ``1.4 GB`` or raw bytes."""
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    match = re.search(r"([\d.,]+)\s*(bytes?|[KMGT]i?B)?\b", str(value), re.I)
+    if not match:
+        return 0
+    try:
+        amount = float(match.group(1).replace(",", ""))
+    except ValueError:
+        return 0
+    unit = (match.group(2) or "").lower()
+    power = {"": 0, "b": 0, "byte": 0, "bytes": 0, "kb": 1, "kib": 1,
+             "mb": 2, "mib": 2, "gb": 3, "gib": 3, "tb": 4, "tib": 4}.get(unit)
+    return max(0, int(amount * (1024 ** power))) if power is not None else 0
+
+
+def _raw_file_size(raw: Dict[str, Any]) -> int:
+    for key in ("file_size", "filesize", "fileSize", "video_size", "videoSize", "size"):
+        size = _file_size_bytes(raw.get(key))
+        if size:
+            return size
+    return 0
 
 
 def _parse_clock(value: Any) -> int:
@@ -643,6 +673,7 @@ def _normalise_eporner(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "title": title[:400],
         "thumb": thumb,
         "duration_sec": _parse_clock(raw.get("length_sec")),
+        "file_size": _raw_file_size(raw),
         "views": max(0, _as_int(raw.get("views"))),
         "rating": _normalise_rating(raw.get("rate"), 5),
         "published": _published(raw.get("added")),
@@ -665,6 +696,7 @@ def _normalise_pornhub(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "title": title[:400],
         "thumb": _safe_thumb(raw.get("default_thumb") or raw.get("thumb")),
         "duration_sec": _parse_clock(raw.get("duration")),
+        "file_size": _raw_file_size(raw),
         "views": max(0, _as_int(raw.get("views"))),
         "rating": _normalise_rating(raw.get("rating"), 100),
         "published": _published(raw.get("publish_date")),
@@ -920,6 +952,7 @@ def _normalise_html_row(provider: str, raw: Dict[str, Any]) -> Optional[Dict[str
         "title": title[:400],
         "thumb": _safe_thumb(raw.get("thumb")),
         "duration_sec": _parse_duration_text(raw.get("duration")),
+        "file_size": _raw_file_size(raw),
         "views": _views_from_text(raw.get("views")),
         "rating": _rating_from_text(raw.get("rating")),
         "published": _published_from_text(raw.get("published")),
@@ -1095,6 +1128,7 @@ def _provider_result(
     result["ms"] = elapsed
 
     if result.get("error"):
+        LOGGER.warning("adult provider %s request failed: %s", provider, result["error"])
         _record_failure(provider, result["error"])
         return result
 

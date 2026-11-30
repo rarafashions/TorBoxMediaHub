@@ -69,6 +69,7 @@
       <!-- NAVIGATION TABS -->
       <nav class="flex items-center gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800">
         <button onclick="switchTab('library')" id="tab-library" class="tab-btn action-lock-btn px-3 py-1.5 rounded-md text-xs font-semibold bg-indigo-600 text-white disabled:opacity-40 disabled:cursor-not-allowed">Library</button>
+        <button onclick="switchTab('intelligence')" id="tab-intelligence" class="tab-btn action-lock-btn px-3 py-1.5 rounded-md text-xs font-semibold text-slate-400 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed">Library Intelligence</button>
         <button onclick="openDiscoveryModal()" id="tab-discover" class="action-lock-btn px-3 py-1.5 rounded-md text-xs font-semibold bg-gradient-to-r from-purple-600/90 to-indigo-600/90 hover:from-purple-500 hover:to-indigo-500 text-white border border-indigo-400/40 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-sm">
           <span>&#128269; Discover &amp; Search</span>
         </button>
@@ -313,6 +314,58 @@
       <div id="empty-state" class="hidden text-center py-16 text-slate-500 text-sm">
         No media matches the current filters.
       </div>
+    </section>
+
+    <!-- ==================== LIBRARY INTELLIGENCE VIEW ==================== -->
+    <section id="view-intelligence" class="hidden space-y-5">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 class="text-lg font-bold text-white">Library Intelligence</h2>
+          <p class="mt-1 text-xs text-slate-400">Jelajahi tag, riwayat pencarian populer, dan video yang berkaitan dari Library.</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="intelligence-total" class="rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-300">Memuat katalog…</span>
+          <button onclick="loadLibraryIntelligence()" class="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800">Segarkan</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-4 xl:col-span-2">
+          <div class="mb-3 flex items-center justify-between gap-3">
+            <div>
+              <h3 class="text-sm font-bold text-white">Daftar Tag</h3>
+              <p class="mt-0.5 text-[11px] text-slate-400">Pilih tag untuk menampilkan semua video terkait di Library.</p>
+            </div>
+            <span id="intelligence-tag-count" class="text-[11px] text-slate-500"></span>
+          </div>
+          <div id="intelligence-tags" class="flex max-h-[420px] flex-wrap content-start gap-2 overflow-y-auto pr-1">
+            <p class="text-xs text-slate-500">Memuat tag…</p>
+          </div>
+        </section>
+
+        <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+          <div class="mb-3 flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-bold text-white">Riwayat Pencarian</h3>
+              <p class="mt-0.5 text-[11px] text-slate-400">50 kata kunci teratas berdasarkan jumlah pencarian.</p>
+            </div>
+            <button onclick="clearLibrarySearchHistory()" class="shrink-0 rounded-md border border-slate-700 px-2 py-1 text-[10px] text-slate-400 hover:border-rose-500/50 hover:text-rose-300">Hapus</button>
+          </div>
+          <div id="intelligence-searches" class="max-h-[420px] space-y-1 overflow-y-auto pr-1">
+            <p class="text-xs text-slate-500">Belum ada riwayat pencarian.</p>
+          </div>
+        </section>
+      </div>
+
+      <section class="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+        <div class="mb-3">
+          <h3 class="text-sm font-bold text-white">Related Videos / Movies</h3>
+          <p class="mt-0.5 text-[11px] text-slate-400">Kecocokan dihitung dari genre, pemeran, studio, kategori, dan tahun yang tersedia.</p>
+        </div>
+        <div id="intelligence-related" class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <p class="text-xs text-slate-500">Mencari video yang berkaitan…</p>
+        </div>
+      </section>
     </section>
 
     <!-- ==================== PLAYLISTS VIEW ==================== -->
@@ -978,6 +1031,8 @@
     let playlistScope = "unassigned";
     let searchTimer = null;
     let mediaRequestSeq = 0;
+    let intelligenceSearchThrottle = new Map();
+    let intelligenceGenreFilter = "";
     let taskPollTimer = null;
     let torboxWatchTimer = null;
     let isTaskRunning = false;
@@ -1009,8 +1064,6 @@
     // Optional client-side filter. Never sent to the Discovery API or applied during feed loading.
     let discHideInLibraryItems = false;
     const DISC_PAGE_SIZE = 50;
-    let discRequestedCount = DISC_PAGE_SIZE;
-    const DISC_SESSION_MAX = 300;
     let discSelectedItem = null;
     let discCacheResults = [];
     let discExistingMatches = [];
@@ -1134,7 +1187,6 @@
     }
 
     function clearDiscoverySearch() {
-      discRequestedCount = DISC_PAGE_SIZE;
       const inp = document.getElementById("disc-search-input");
       if (inp) inp.value = "";
       if (discMode === "search") {
@@ -1152,7 +1204,6 @@
     }
 
     function setDiscoveryCategory(cat) {
-      discRequestedCount = DISC_PAGE_SIZE;
       if (cat === "english_adult" && !ensureAdultGate()) {
         cat = "general_movie";
       }
@@ -1202,7 +1253,6 @@
     }
 
     function setDiscoveryMode(mode) {
-      discRequestedCount = DISC_PAGE_SIZE;
       discMode = mode;
       document.querySelectorAll(".disc-mode-btn").forEach(btn => {
         const isAct = btn.id === `disc-mode-${mode}`;
@@ -1221,9 +1271,9 @@
     }
 
     function executeDiscoverySearch() {
-      discRequestedCount = DISC_PAGE_SIZE;
       const q = document.getElementById("disc-search-input").value.trim();
       if (q) {
+        recordIntelligenceSearch(q, "discovery");
         discMode = "search";
         document.querySelectorAll(".disc-mode-btn").forEach(btn => {
           const isAct = btn.id === "disc-mode-search";
@@ -1266,7 +1316,8 @@
       const loadNote = document.getElementById("disc-load-more-note");
 
       if (!append) {
-        discRequestedCount = DISC_PAGE_SIZE;
+        discItems = [];
+        if (loadWrap) loadWrap.classList.add("hidden");
         empty.classList.add("hidden");
         grid.innerHTML = `
           <div class="col-span-full py-12 text-center text-xs text-slate-300 space-y-2">
@@ -1274,7 +1325,6 @@
             <div>Fetching first ${DISC_PAGE_SIZE} ${discMode.replace("_", " ").toUpperCase()} items for ${discCategory.replace("_", " ")}...</div>
           </div>`;
       } else {
-        if (discRequestedCount >= DISC_SESSION_MAX) return;
         if (loadBtn) { loadBtn.disabled = true; loadBtn.textContent = "Loading..."; }
       }
 
@@ -1283,7 +1333,8 @@
         category: discCategory,
         feed: requestFeed,
         query: query,
-        limit: String(discRequestedCount),
+        limit: String(DISC_PAGE_SIZE),
+        offset: String(append ? discItems.length : 0),
       });
 
       const searchBtn = document.getElementById("disc-search-btn");
@@ -1318,13 +1369,13 @@
           discItems = incoming;
         }
         renderDiscoveryGrid();
-        const canLoadMore = discItems.length < DISC_SESSION_MAX && incoming.length >= discRequestedCount;
+        const canLoadMore = Boolean(data.has_more) && incoming.length > 0;
         if (loadWrap) loadWrap.classList.toggle("hidden", !canLoadMore);
         if (loadBtn) {
           loadBtn.disabled = false;
           loadBtn.textContent = `Load ${DISC_PAGE_SIZE} More`;
         }
-        if (loadNote) loadNote.textContent = `${discItems.length} of up to ${DISC_SESSION_MAX} results loaded. Cached checks run only when you select a title.`;
+        if (loadNote) loadNote.textContent = `${discItems.length} results loaded${canLoadMore ? " · more available from provider" : " · provider results complete"}. Cached checks run only when you select a title.`;
       } catch (e) {
         if (!append) {
           grid.innerHTML = "";
@@ -1343,8 +1394,6 @@
     }
 
     async function loadMoreDiscoveryFeed() {
-      if (discRequestedCount >= DISC_SESSION_MAX) return;
-      discRequestedCount = Math.min(discRequestedCount + DISC_PAGE_SIZE, DISC_SESSION_MAX);
       await loadDiscoveryFeed(true);
     }
 
@@ -1387,10 +1436,11 @@
       const targetYear = String(discItem.year || discItem.release_year || "").trim();
       const targetTmdbId = String(discItem.tmdb_id || discItem.tmdbId || "").trim();
       const targetAnilistId = String(discItem.anilist_id || discItem.anilistId || "").trim();
+      const targetCode = String(discItem.code_id || discItem.jav_code || discItem.movie_code || discItem.code || "").trim().toUpperCase();
       const targetSeason = discItem.season_num ?? discItem.season_number ?? discItem.season ?? null;
       const targetEpisode = discItem.episode_num ?? discItem.episode_number ?? discItem.episode ?? null;
 
-      if (!targetTitle && !targetTmdbId && !targetAnilistId) return [];
+      if (!targetTitle && !targetTmdbId && !targetAnilistId && !targetCode) return [];
 
       return rows.filter(localIt => {
         // Category equality is mandatory for every Discovery category.
@@ -1398,10 +1448,12 @@
 
         const localTmdbId = String(localIt.tmdb_id || "").trim();
         const localAnilistId = String(localIt.anilist_id || "").trim();
+        const localCode = String(localIt.code_id || "").trim().toUpperCase();
 
         // If both sides expose a canonical ID, it must match exactly.
         if (targetTmdbId && localTmdbId) return targetTmdbId === localTmdbId;
         if (targetAnilistId && localAnilistId) return targetAnilistId === localAnilistId;
+        if (targetCode && localCode) return targetCode === localCode;
 
         // TV/Movie/Anime/Donghua: if canonical IDs are unavailable,
         // require exact title + year. Never use search_query or series_title.
@@ -1422,6 +1474,21 @@
         }
         return true;
       });
+    }
+
+    function formatTombstoneDate(value) {
+      if (!value) return "";
+      const date = new Date(String(value).replace(" ", "T"));
+      return Number.isNaN(date.getTime())
+        ? String(value)
+        : date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
+    }
+
+    function tombstoneReason(reason) {
+      if (reason === "physical_delete") return "file dihapus";
+      if (reason === "missing_local_file") return "file lokal hilang atau mungkin dipindahkan";
+      if (reason === "record_delete") return "record dihapus dari Library";
+      return "pernah ada di Library";
     }
 
     function findMatchingLibraryItems(discItem) {
@@ -1488,6 +1555,10 @@
         const posterSrc = getDiscoveryPosterSrc(item);
         const fallbackLabel = escapeHtml(item.title);
         const overviewText = String(item.overview || "").trim();
+        const wasMatch = wasMatches[0] || {};
+        const wasDate = formatTombstoneDate(wasMatch.deleted_at);
+        const wasLabel = `WAS IN LIBRARY${wasMatches.length > 1 ? ` (${wasMatches.length})` : ""}${wasDate ? ` · ${wasDate}` : ""}`;
+        const wasTitle = `${tombstoneReason(wasMatch.delete_reason)}${wasDate ? ` · ${wasDate}` : ""}`;
 
         const posterHtml = posterSrc
           ? `<img
@@ -1520,7 +1591,7 @@
                 </div>
               ` : wasInLib ? `
                 <div class="absolute bottom-2 left-2 right-2">
-                  <span class="px-2 py-0.5 rounded-md bg-amber-500/95 text-amber-950 text-[10px] font-bold shadow" title="Pernah ada di Library, sudah dihapus">&#8634; WAS IN LIBRARY (${wasMatches.length})</span>
+                  <span class="inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-amber-500/95 text-amber-950 text-[10px] font-bold shadow" title="${escapeHtml(wasTitle)}">&#8634; ${escapeHtml(wasLabel)}</span>
                 </div>
               ` : ""}
             </div>
@@ -1646,6 +1717,7 @@
         return;
       }
       adultQuery = q;
+      recordIntelligenceSearch(q, "discovery");
       adultPage = 1;
       loadAdultFeed();
     }
@@ -2045,7 +2117,7 @@ function adultStreamEsc(value) {
         inLibrary
           ? `Sudah ada di Library: ${library.map(it => it.title || it.file_name || it.id).join(" · ")}`
           : (wasInLibrary
-            ? `Pernah ada di Library, sudah dihapus: ${wasLibrary.map(it => it.title || it.file_name).join(" · ")}`
+            ? `Pernah ada di Library: ${wasLibrary.map(it => `${it.title || it.file_name}${it.deleted_at ? ` (${tombstoneReason(it.delete_reason)}, ${formatTombstoneDate(it.deleted_at)})` : ""}`).join(" · ")}`
             : ""),
         wasInLibrary
       );
@@ -2066,7 +2138,7 @@ function adultStreamEsc(value) {
           libEl.textContent = `Sudah ada di Library (${library.length}): ${library.map(it => it.title || it.file_name || it.id).join(" · ")}`;
         } else if (wasInLibrary) {
           libEl.className = "text-[11px] text-amber-300";
-          libEl.textContent = `Pernah ada di Library, sudah dihapus (${wasLibrary.length}): ${wasLibrary.map(it => it.title || it.file_name).join(" · ")}. Unduh lagi untuk memasukkannya kembali.`;
+          libEl.textContent = `Pernah ada di Library (${wasLibrary.length}): ${wasLibrary.map(it => `${it.title || it.file_name}${it.deleted_at ? ` — ${tombstoneReason(it.delete_reason)}, ${formatTombstoneDate(it.deleted_at)}` : ""}`).join(" · ")}. Unduh lagi untuk memasukkannya kembali.`;
         } else {
           libEl.className = "text-[11px] text-slate-400";
           libEl.textContent = "Belum ada judul serupa di Library kategori English Adult.";
@@ -2892,7 +2964,7 @@ function adultStreamEsc(value) {
         `This action will:\n` +
         `1. Permanently delete the physical file/torrent from your ${storageLabel}.\n` +
         `2. Remove any associated local subtitle & poster cache.\n` +
-        `3. Remove this entry from your SQLite database and playlists.\n\n` +
+        `3. Remove this entry from your Library and playlists; keep its identity and metadata in history so Discovery/Roxxy can mark it as previously downloaded.\n\n` +
         `THIS CANNOT BE UNDONE. Are you sure you want to permanently delete this file?`;
 
       if (!confirm(confirmMsg)) return;
@@ -2907,7 +2979,7 @@ function adultStreamEsc(value) {
         });
         const data = await res.json();
         if (data.ok) {
-          let toastText = `Deleted '${data.title || item.file_name}' permanently.`;
+          let toastText = data.message || `Deleted '${data.title || item.file_name}' permanently.`;
           if (data.remote_skipped_reason) {
             toastText += ` (${data.remote_skipped_reason})`;
           }
@@ -3200,7 +3272,7 @@ function adultStreamEsc(value) {
 
     function switchTab(tab) {
       if (isTaskRunning || isActionBusy || isModalBusy) return;
-      ["library", "playlists", "settings"].forEach(t => {
+      ["library", "intelligence", "playlists", "settings"].forEach(t => {
         document.getElementById(`view-${t}`).classList.toggle("hidden", t !== tab);
         const btn = document.getElementById(`tab-${t}`);
         btn.className = t === tab
@@ -3209,6 +3281,127 @@ function adultStreamEsc(value) {
       });
       if (tab === "settings") loadSettings();
       if (tab === "playlists") loadPlaylists();
+      if (tab === "intelligence") loadLibraryIntelligence();
+    }
+
+    function recordIntelligenceSearch(keyword, source = "library") {
+      const clean = String(keyword || "").trim().replace(/\s+/g, " ");
+      if (clean.length < 2) return;
+      const throttleKey = `${source}:${clean.toLocaleLowerCase()}`;
+      const now = Date.now();
+      if (now - (intelligenceSearchThrottle.get(throttleKey) || 0) < 45000) return;
+      intelligenceSearchThrottle.set(throttleKey, now);
+      fetch("/api/library-intelligence/searches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keyword: clean, source }),
+      }).catch(() => {});
+    }
+
+    async function loadLibraryIntelligence() {
+      const total = document.getElementById("intelligence-total");
+      const tagsEl = document.getElementById("intelligence-tags");
+      const searchesEl = document.getElementById("intelligence-searches");
+      const relatedEl = document.getElementById("intelligence-related");
+      if (!total || !tagsEl || !searchesEl || !relatedEl) return;
+      total.textContent = "Memuat katalog…";
+      try {
+        const response = await fetch("/api/library-intelligence");
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        total.textContent = `${Number(data.total_items) || 0} item Library`;
+        const tags = Array.isArray(data.tags) ? data.tags : [];
+        document.getElementById("intelligence-tag-count").textContent = `${tags.length} tag`;
+        tagsEl.innerHTML = tags.length
+          ? tags.map(row => `<button type="button" data-intelligence-tag="${escapeHtml(row.tag)}" class="group inline-flex items-center gap-2 rounded-lg border border-indigo-500/20 bg-indigo-500/[0.07] px-2.5 py-1.5 text-left transition hover:border-indigo-400/60 hover:bg-indigo-500/15"><span class="text-xs font-semibold text-indigo-200 group-hover:text-white">${escapeHtml(row.tag)}</span><span class="rounded-md bg-slate-950/80 px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-slate-400">${Number(row.count) || 0} videos</span></button>`).join("")
+          : '<p class="text-xs text-slate-500">Belum ada tag genre tersimpan di Library.</p>';
+        tagsEl.querySelectorAll("[data-intelligence-tag]").forEach(button => {
+          button.addEventListener("click", () => showIntelligenceTag(button.dataset.intelligenceTag || "", true));
+        });
+
+        const searches = Array.isArray(data.searches) ? data.searches : [];
+        searchesEl.innerHTML = searches.length
+          ? searches.map((row, index) => `<button type="button" data-intelligence-query="${escapeHtml(row.keyword)}" class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.05]"><span class="w-6 text-[10px] font-bold tabular-nums text-slate-500">${index + 1}.</span><span class="min-w-0 flex-1 truncate text-xs font-medium text-slate-200">${escapeHtml(row.keyword)}</span><span class="rounded-md bg-slate-950 px-2 py-0.5 text-[10px] font-bold tabular-nums text-sky-300">${Number(row.search_count) || 0}×</span></button>`).join("")
+          : '<p class="px-2 py-4 text-xs text-slate-500">Belum ada kata kunci. Pencarian Library, Discovery, dan Roxxy akan terkumpul di sini.</p>';
+        searchesEl.querySelectorAll("[data-intelligence-query]").forEach(button => {
+          button.addEventListener("click", () => showIntelligenceTag(button.dataset.intelligenceQuery || ""));
+        });
+
+        const related = Array.isArray(data.related) ? data.related : [];
+        relatedEl.innerHTML = related.length
+          ? related.map(item => {
+              const poster = item.has_poster ? `/api/media/${Number(item.id)}/poster` : (/^https?:\/\//i.test(String(item.poster_url || "")) ? item.poster_url : "");
+              const category = String(item.content_category || "Media").replace(/_/g, " ");
+              return `<button type="button" data-related-media="${Number(item.id)}" class="flex min-w-0 items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/50 p-2 text-left transition hover:border-sky-500/40 hover:bg-slate-950"><div class="h-16 w-11 shrink-0 overflow-hidden rounded-md bg-slate-800">${poster ? `<img src="${escapeHtml(poster)}" alt="" loading="lazy" class="h-full w-full object-cover" onerror="this.remove()">` : '<div class="flex h-full items-center justify-center text-[9px] text-slate-500">No poster</div>'}</div><div class="min-w-0 flex-1"><div class="line-clamp-2 text-xs font-semibold text-slate-100">${escapeHtml(item.title || "Tanpa judul")}</div><div class="mt-1 truncate text-[10px] capitalize text-slate-400">${escapeHtml([category, item.year].filter(Boolean).join(" · "))}</div><div class="mt-1 line-clamp-1 text-[10px] text-sky-300">${escapeHtml(item.reason || "Terkait")}</div><div class="mt-0.5 line-clamp-1 text-[10px] text-slate-500">Mirip: ${escapeHtml(item.related_to || "Library")}</div></div></button>`;
+            }).join("")
+          : '<p class="text-xs text-slate-500">Belum cukup tag, pemeran, atau studio bersama untuk membuat rekomendasi. Enrich metadata pada beberapa item agar relasi lebih akurat.</p>';
+        relatedEl.querySelectorAll("[data-related-media]").forEach(button => {
+          button.addEventListener("click", () => openIntelligenceRelated(Number(button.dataset.relatedMedia)));
+        });
+      } catch (error) {
+        total.textContent = "Gagal memuat";
+        tagsEl.innerHTML = `<p class="text-xs text-rose-300">${escapeHtml(error.message || "Gagal membaca Library Intelligence")}</p>`;
+      }
+    }
+
+    function showIntelligenceTag(keyword, useGenre = false) {
+      const input = document.getElementById("filter-search");
+      if (!input) return;
+      prepareIntelligenceLibrary("all", useGenre ? "" : keyword);
+      intelligenceGenreFilter = useGenre ? keyword : "";
+      switchTab("library");
+      loadMedia();
+      recordIntelligenceSearch(keyword, "library");
+    }
+
+    function prepareIntelligenceLibrary(scope, search = "") {
+      const values = {
+        "filter-search": search,
+        "filter-source": "all",
+        "filter-category": "all",
+        "filter-classification": "all",
+        "filter-meta": "all",
+        "filter-sub": "all",
+        "filter-watched": "all",
+        "filter-sort": "newest",
+        "filter-subtitle-quality": "all",
+      };
+      Object.entries(values).forEach(([id, value]) => {
+        const control = document.getElementById(id);
+        if (control) control.value = value;
+      });
+      activeSeriesTitle = "";
+      activeSeriesSeason = null;
+      seriesExplorerData = null;
+      playlistScope = scope;
+      ["unassigned", "assigned", "all"].forEach(current => {
+        const button = document.getElementById(`scope-${current}`);
+        if (!button) return;
+        button.className = current === scope
+          ? "action-lock-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white transition disabled:opacity-40 disabled:cursor-not-allowed"
+          : "action-lock-btn px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-white transition disabled:opacity-40 disabled:cursor-not-allowed";
+      });
+      clearSelection();
+    }
+
+    async function openIntelligenceRelated(mediaId) {
+      prepareIntelligenceLibrary("all");
+      switchTab("library");
+      await loadMedia();
+      openDetailModal(mediaId);
+    }
+
+    async function clearLibrarySearchHistory() {
+      if (!confirm("Hapus seluruh riwayat kata kunci pencarian?")) return;
+      try {
+        const response = await fetch("/api/library-intelligence/searches", { method: "DELETE" });
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || "Gagal menghapus riwayat.");
+        showToast(`Riwayat ${Number(data.cleared) || 0} kata kunci dihapus.`);
+        await loadLibraryIntelligence();
+      } catch (error) {
+        showToast(error.message || "Gagal menghapus riwayat.", true);
+      }
     }
 
     function setPlaylistScope(scope) {
@@ -3322,7 +3515,7 @@ function adultStreamEsc(value) {
 
     function buildFilterQuery() {
       const params = new URLSearchParams({
-        search: document.getElementById("filter-search").value,
+        search: intelligenceGenreFilter ? "" : document.getElementById("filter-search").value,
         source: document.getElementById("filter-source").value,
         category: document.getElementById("filter-category").value,
         classification_status: document.getElementById("filter-classification").value,
@@ -3331,11 +3524,13 @@ function adultStreamEsc(value) {
         watched_status: document.getElementById("filter-watched").value,
         sort_by: document.getElementById("filter-sort").value,
         playlist_scope: playlistScope,
+        genre: intelligenceGenreFilter,
       });
       return params.toString();
     }
 
     function debouncedLoadMedia() {
+      intelligenceGenreFilter = "";
       clearTimeout(searchTimer);
       searchTimer = setTimeout(() => {
         if (activeSeriesTitle) {
@@ -3431,6 +3626,7 @@ function adultStreamEsc(value) {
         updateStats(data.stats);
         allItems = data.items || [];
         if (Array.isArray(data.marks)) allTombstones = data.marks;
+        recordIntelligenceSearch(document.getElementById("filter-search")?.value || "", "library");
         renderLibraryView();
       } catch (e) {
         if (seq === mediaRequestSeq) console.warn("loadMedia gagal:", e);

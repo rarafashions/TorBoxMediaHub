@@ -13,6 +13,7 @@ import shutil
 import threading
 import subprocess
 import uuid
+import logging
 from datetime import datetime
 from urllib.parse import urlparse, unquote, quote
 from email.message import Message
@@ -25,6 +26,7 @@ import classification_engine
 import subtitle_engine
 
 localdl_bp = Blueprint("roxxy_localdl", __name__)
+logger = logging.getLogger(__name__)
 _lock = threading.RLock()
 _jobs: Dict[str, Dict[str, Any]] = {}
 _workers = threading.Semaphore(3)
@@ -51,7 +53,9 @@ RETRY_LIMIT = 3
 # must not grow for the whole lifetime of the server process.
 LOCAL_JOB_HISTORY_MAX = 50
 _FINISHED_JOB_STATUSES = {"completed", "failed"}
-_LIBRARY_PENDING_STATUSES = {"queued", "validating", "identified", "registering"}
+_LIBRARY_PENDING_STATUSES = {
+    "queued", "validating", "identified", "registering", "metadata", "classification", "cover", "subtitle",
+}
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": "TorBoxMediaHub-Roxxy/1.3", "Accept": "*/*"})
 
@@ -296,9 +300,13 @@ def _engine_command(engine: str, exe: str, target: str, output_dir: str, url: st
 
 
 def _engine_sequence(engine: str) -> List[str]:
-    # aria2c accelerates direct files; yt-dlp is kept as the fallback so a
-    # provider that rejects Range requests still completes the download.
-    return ["aria2c", "yt-dlp"] if engine == "aria2c" else ["yt-dlp"]
+    # Try the selected downloader once, then the other supported downloader.
+    # No third automatic attempt is made after both engines fail.
+    if engine == "aria2c":
+        return ["aria2c", "yt-dlp"]
+    if engine == "yt-dlp":
+        return ["yt-dlp", "aria2c"]
+    return []
 
 
 def _remove_incomplete_output(target: str) -> None:
@@ -459,8 +467,8 @@ def _identify_roxxy_media(task: Dict[str, Any], validation: Dict[str, Any]) -> D
         metadata=metadata,
     )
     source = str(metadata.get("_roxxySource") or "").strip().lower()
-    # One policy definition for every path; JAV is absent on purpose and stays
-    # code-verified (see ROXXY_SOURCE_CATEGORIES in roxxy_module).
+    # Roxxy's selected manifest defines the import category. Generic classifier
+    # signals cannot override a dedicated source category.
     import roxxy_module  # local import: keeps module startup free of a cycle
     forced_category = roxxy_module.source_category(source)
     if forced_category:
@@ -488,7 +496,7 @@ def _identify_roxxy_media(task: Dict[str, Any], validation: Dict[str, Any]) -> D
 
     if duplicate:
         status = "duplicate"
-    elif classification.get("classification_status") == "classified" and not (category == "jav" and not code):
+    elif classification.get("classification_status") == "classified":
         status = "identified"
     else:
         status = "needs_review"
@@ -501,7 +509,7 @@ def _identify_roxxy_media(task: Dict[str, Any], validation: Dict[str, Any]) -> D
         "classification_method": classification.get("classification_method"),
         "confidence": classification.get("category_confidence"),
         "signals": classification.get("signals") or [],
-        "warnings": (classification.get("warnings") or []) + (["JAV category detected but no verified production code was extracted; manual review required."] if category == "jav" and not code else []),
+        "warnings": classification.get("warnings") or [],
         "engine_results": classification.get("engine_results") or [],
         "attributes": classification.get("attributes") or [],
         "code_id": code or None,
@@ -542,8 +550,6 @@ def _register_roxxy_media(task: Dict[str, Any]) -> Dict[str, Any]:
     category = identification.get("category") or "uncategorized"
     if identification.get("classification_status") != "classified":
         raise ValueError("Task belum memiliki hasil klasifikasi D2 yang valid.")
-    if category == "jav" and not identification.get("code_id"):
-        raise ValueError("Kategori JAV tidak memiliki production code terverifikasi.")
     path = os.path.abspath(task.get("file_path") or "")
     if not os.path.isfile(path):
         raise ValueError("File lokal tidak ditemukan saat registrasi Library.")
@@ -651,7 +657,7 @@ def cache_library_poster(media_id: int, media_data: Dict[str, Any]) -> Optional[
             local_poster_path=local_path,
             status=result.get("poster_status") or "found",
             error=result.get("poster_error"),
-            source="roxxy",
+            source=str(media_data.get("metadata_source") or "roxxy"),
             replace_url=False,
         )
         return local_path
@@ -669,7 +675,7 @@ def _roxxy_registration_worker() -> None:
                 continue
             validation = task.get("validation") or {}
             job_id = task.get("download_job_id")
-            _set_job_library(job_id, "registering", "Mendaftarkan ke Library & menyiapkan cover…")
+            _set_job_library(job_id, "metadata", "Menyimpan metadata dan cover Roxxy ke Library…")
             try:
                 registered = _register_roxxy_media(task)
                 d3 = {
@@ -682,6 +688,7 @@ def _roxxy_registration_worker() -> None:
                 validation["d3_registration"] = d3
                 category = registered["category"]
                 item = db.get_media_item(registered["media_id"]) or {}
+                _set_job_library(job_id, "subtitle", "Memeriksa subtitle Roxxy/embedded dan melengkapi EN/ID…")
                 attached_langs: List[str] = []
                 provided_error = None
                 stream_snapshot = task.get("stream") or {}
@@ -835,29 +842,17 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     target = f"{stem} ({n}){ext}"
                     n += 1
             _set(job_id, target_path=target)
-            if resume:
-                # A manual retry may reuse a signed URL that has already expired;
-                # resolve a fresh link for the same stream when possible.
-                try:
-                    with _lock:
-                        meta_snapshot = dict(_jobs.get(job_id, {}).get("meta_snapshot") or {})
-                        stream_snapshot = dict(_jobs.get(job_id, {}).get("stream_snapshot") or {})
-                    refreshed = _refresh_stream_url(meta_snapshot, stream_snapshot)
-                except Exception:
-                    refreshed = ""
-                if refreshed:
-                    url = refreshed
-                    _set(job_id, url=url, message="Tautan CDN diperbarui; melanjutkan download.")
             attempted: List[str] = []
             final_engine = engine
             succeeded = False
-            last_tail = ""
-            last_engine = ""
             plan = _engine_sequence(engine)
+            if not plan:
+                raise RuntimeError("Engine lokal tidak valid; gunakan yt-dlp atau aria2c.")
             for index, current in enumerate(plan):
                 exe = shutil.which(current)
                 if not exe:
                     attempted.append(f"{current}: tidak ditemukan")
+                    logger.warning("Roxxy download %s: %s tidak ditemukan.", job_id, current)
                     _set(job_id, message=f"{current} tidak ditemukan; mencoba engine berikutnya.")
                     continue
                 if index > 0:
@@ -867,44 +862,26 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     _set(job_id, progress=0.0, message=f"{plan[index - 1]} gagal, mencoba {current}.")
                 _set(job_id, engine_active=current)
                 cmd = _engine_command(current, exe, target, output_dir, url)
-                exit_code, tail = _run_download_process(job_id, current, cmd)
-                last_engine = current
+                try:
+                    exit_code, tail = _run_download_process(job_id, current, cmd)
+                except Exception as engine_exc:
+                    exit_code = -1
+                    tail = _sanitize_process_line(str(engine_exc)) or type(engine_exc).__name__
                 if exit_code == 0:
                     final_engine = current
                     succeeded = True
+                    logger.info("Roxxy download %s selesai dengan %s.", job_id, current)
                     break
-                last_tail = tail or last_tail
                 detail = f" — {tail[:90]}" if tail else ""
                 attempted.append(f"{current}: exit {exit_code}{detail}")
+                logger.warning("Roxxy download %s gagal dengan %s (exit %s): %s",
+                               job_id, current, exit_code, tail or "tanpa detail output")
                 _set(job_id, message=(f"{current} gagal (exit {exit_code}){detail}")[:250])
-
-            if not succeeded and _looks_like_expiry_error(last_tail):
-                # Signed CDN links expire while a long download is still running.
-                # Ask Video Feeds for a fresh link and resume once before giving up.
-                try:
-                    with _lock:
-                        meta_snapshot = dict(_jobs.get(job_id, {}).get("meta_snapshot") or {})
-                        stream_snapshot = dict(_jobs.get(job_id, {}).get("stream_snapshot") or {})
-                    refreshed = _refresh_stream_url(meta_snapshot, stream_snapshot)
-                except Exception as refresh_exc:
-                    refreshed = ""
-                    attempted.append(f"refresh tautan: {str(refresh_exc)[:80]}")
-                exe = shutil.which(last_engine) if refreshed else None
-                if refreshed and exe:
-                    _set(job_id, progress=0.0, engine_active=last_engine,
-                         message="Tautan CDN kedaluwarsa; mencoba ulang dengan tautan baru.")
-                    cmd = _engine_command(last_engine, exe, target, output_dir, refreshed)
-                    exit_code, tail = _run_download_process(job_id, last_engine, cmd)
-                    if exit_code == 0:
-                        final_engine = last_engine
-                        succeeded = True
-                    else:
-                        detail = f" — {tail[:90]}" if tail else ""
-                        attempted.append(f"{last_engine} (tautan baru): exit {exit_code}{detail}")
-                        last_tail = tail or last_tail
 
             if not succeeded:
                 last_error = attempted[-1] if attempted else "Tidak ada downloader lokal yang tersedia."
+                logger.error("Roxxy download %s berhenti setelah dua engine: %s",
+                             job_id, "; ".join(attempted) or last_error)
                 raise RuntimeError(("; ".join(attempted) or last_error)[:240])
 
             _set(job_id, status="completed", progress=100.0, message="Download selesai.",

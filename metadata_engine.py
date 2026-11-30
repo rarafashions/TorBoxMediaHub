@@ -966,9 +966,15 @@ def _fetch_tpdb_metadata(
     query_text: str,
     tpdb_api_key: str,
     studio_hint: Optional[str] = None,
+    diagnostics: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
+    diag = diagnostics if diagnostics is not None else []
     clean_q = clean_search_title(query_text)
-    if not tpdb_api_key or not clean_q:
+    if not tpdb_api_key:
+        diag.append({"provider": "theporndb", "status": "skipped", "reason": "api_key_missing"})
+        return None
+    if not clean_q:
+        diag.append({"provider": "theporndb", "status": "skipped", "reason": "empty_query"})
         return None
 
     headers = {
@@ -987,9 +993,16 @@ def _fetch_tpdb_metadata(
                     timeout=10,
                 )
                 if resp.status_code != 200:
+                    diag.append({
+                        "provider": "theporndb",
+                        "endpoint": endpoint,
+                        "status": "http_error",
+                        "http_status": int(resp.status_code),
+                    })
                     continue
                 data = resp.json().get("data") or []
                 if not data:
+                    diag.append({"provider": "theporndb", "endpoint": endpoint, "status": "no_results"})
                     continue
 
                 sc = data[0]
@@ -1006,6 +1019,7 @@ def _fetch_tpdb_metadata(
                     or sc.get("image")
                 )
                 t_val = sc.get("title") or clean_q
+                diag.append({"provider": "theporndb", "endpoint": endpoint, "status": "matched"})
                 return {
                     "title": t_val,
                     "series_title": t_val,
@@ -1023,8 +1037,19 @@ def _fetch_tpdb_metadata(
                     "actresses": performers,
                     "genres": tags[:15] or ["Adult"],
                     "rating": float(sc.get("rating") or 0.0),
+                    "_lookup": {
+                        "provider": "theporndb",
+                        "status": "metadata_found",
+                        "diagnostics": diag,
+                    },
                 }
-            except Exception:
+            except Exception as exc:
+                diag.append({
+                    "provider": "theporndb",
+                    "endpoint": endpoint,
+                    "status": "request_error",
+                    "error": type(exc).__name__,
+                })
                 continue
     return None
 
@@ -1696,6 +1721,13 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
     is_episodic = bool(parsed["is_episodic"] or item.get("content_category") == "tv_show")
     year_hint = item.get("year") or parsed["year"]
     confirmed_category = item.get("content_category")
+    classification_status = str(item.get("classification_status") or "").strip().lower()
+    classification_method = str(item.get("classification_method") or "").strip().lower()
+    # A previous Enrich pass could overwrite the category while leaving the
+    # classifier verdict intact. Restore the category for this unambiguous
+    # verdict before selecting a metadata provider.
+    if classification_status == "classified" and classification_method == "indo_keyword_classifier":
+        confirmed_category = "indo"
     manually_locked = bool(
         int(item.get("classification_locked") or 0)
         or int(item.get("title_is_manual") or 0)
@@ -1716,12 +1748,15 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
         # that had no such signal were filed Adult by the broken fallback.
         and parsed.get("pre_category") not in ("jav", "english_adult")
     )
-    # Manual classification remains authoritative. Otherwise apply the shared
-    # priority: JAV > English Adult > Indo > Anime/Donghua > TV/Movie.
-    # A filename-only JAV guess that never matched a validated maker prefix must not
-    # override a category the classifier/manual flow already saved (rule 2).
+    # Keep a saved category stable during metadata enrichment. Parser guesses are
+    # used only when no category has been assigned; explicit reclassification is
+    # responsible for changing the category.
     has_saved_category = bool(confirmed_category) and confirmed_category != "uncategorized"
     if manually_locked and confirmed_category:
+        pre_cat = confirmed_category
+    elif has_saved_category:
+        # Enrichment may fill metadata, poster, and runtime. Category changes
+        # belong to the explicit classification/review workflow.
         pre_cat = confirmed_category
     elif parsed.get("pre_category") in ("jav", "english_adult") and (
         parsed.get("pre_category") == "english_adult"
@@ -1766,6 +1801,12 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
             parsed["adult_info"]["title"] = clean_title
 
     def _finalize(meta_dict: Dict[str, Any]) -> Dict[str, Any]:
+        if not repair_adult_fallback and confirmed_category and confirmed_category != "uncategorized":
+            # Metadata providers can return a different media type or a title
+            # that conflicts with prior classification. Keep the stored verdict;
+            # the explicit reclassification action is responsible for changes.
+            meta_dict["content_category"] = confirmed_category
+
         # Kunci item episodik agar tidak pernah turun menjadi general_movie
         if is_episodic and meta_dict.get("content_category") in ("general_movie", "uncategorized", None):
             meta_dict["content_category"] = pre_cat if pre_cat in ("anime", "donghua") else "tv_show"
@@ -1870,8 +1911,32 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
     # 2. English Adult
     if pre_cat == "english_adult":
         adult_info = parsed["adult_info"]
-        meta = _fetch_tpdb_metadata(adult_info["title"], tpdb_key, studio_hint=adult_info.get("studio")) if tpdb_key else None
+        meta = _fetch_tpdb_metadata(
+            adult_info["title"],
+            tpdb_key,
+            studio_hint=adult_info.get("studio"),
+            diagnostics=provider_diagnostics,
+        )
         if not meta:
+            failed_attempts = [
+                d for d in provider_diagnostics
+                if d.get("provider") == "theporndb"
+                and d.get("status") in ("http_error", "request_error")
+            ]
+            successful_attempts = [
+                d for d in provider_diagnostics
+                if d.get("provider") == "theporndb"
+                and d.get("status") == "no_results"
+            ]
+            if not tpdb_key:
+                lookup_status = "provider_unavailable"
+                lookup_message = "ThePornDB API key belum diatur."
+            elif failed_attempts and not successful_attempts:
+                lookup_status = "provider_unavailable"
+                lookup_message = "ThePornDB tidak dapat menyelesaikan pencarian; periksa status provider di log."
+            else:
+                lookup_status = "not_found"
+                lookup_message = "ThePornDB tidak menemukan metadata yang cocok."
             meta = {
                 "title": adult_info["title"],
                 "series_title": adult_info["title"],
@@ -1882,7 +1947,12 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
                 "is_adult": 1,
                 "has_metadata": 0,
                 "metadata_source": "adult_scene_parser",
-                "_lookup": {"provider": "theporndb", "status": "not_found", "message": "No adult metadata match was returned."},
+                "_lookup": {
+                    "provider": "theporndb",
+                    "status": lookup_status,
+                    "message": lookup_message,
+                    "diagnostics": provider_diagnostics,
+                },
                 "genres": ["Adult", adult_info["studio"]] if adult_info["studio"] else ["Adult"],
             }
         return _finalize(meta)

@@ -835,9 +835,6 @@ def fetch_subtitle_for_language(
                     "stream_index": row.get("stream_index")}
 
     category = item.get("content_category") or "uncategorized"
-    if category == "english_adult":
-        return None
-
     digest = hashlib.sha256((item.get("unique_key") or str(item.get("id"))).encode()).hexdigest()[:20]
     dest_base = f"sub_{digest}"
 
@@ -852,6 +849,11 @@ def fetch_subtitle_for_language(
         if cloud_result and cloud_result[1] == language:
             return {"subtitle_path": cloud_result[0], "subtitle_lang": language,
                     "subtitle_source": "torbox_cloud", "is_embedded": False}
+
+    # English Adult does not search public subtitle providers, but its local,
+    # embedded and TorBox Cloud subtitle files are still eligible.
+    if category == "english_adult":
+        return None
 
     season = item.get("season_num")
     episode = item.get("episode_num")

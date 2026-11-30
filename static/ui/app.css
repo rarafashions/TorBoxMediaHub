@@ -423,6 +423,11 @@
   flex: none;
 }
 
+.card__lib-badge span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Badge "WAS IN LIBRARY": judul pernah ada, lalu dihapus. */
 .card__lib-badge--was {
   background: rgba(245, 158, 11, 0.94);

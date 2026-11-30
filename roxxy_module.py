@@ -71,15 +71,11 @@ ROXXY_SOURCE_LABELS = {
     "indo_movie": "Indonesia Movies",
     "donghua": "Donghua",
 }
-# Category enforced for downloads that come from a dedicated addon. The
-# IndonesiaMovies addon always lands in "indo_movie"; the adult and Donghua
-# addons reuse the existing categories. JAV is deliberately absent: the JAV
-# Library surface requires a verified production code (D3 refuses a "jav" row
-# without one) and JAV catalogues also publish code-less leaks. A JAV download
-# is therefore filed as "jav" only when the classifier extracts that code;
-# otherwise the Indo/English Adult evidence decides, and a non-adult verdict is
-# left uncategorized for review instead of being filed as a family title.
+# Category enforced for downloads that come from a dedicated addon. Roxxy's
+# catalog selector is trusted provenance, including JAV; a parseable production
+# code is retained when available but does not gate the category or import.
 ROXXY_SOURCE_CATEGORIES = {
+    "jav": "jav",
     "english_adult": "english_adult",
     "onlyfans": "english_adult",
     "indo_movie": "indo_movie",
@@ -126,9 +122,9 @@ def _canonical_source(source: str) -> str:
 def source_category(source: str) -> str:
     """Category a manifest selector declares, including the legacy aliases.
 
-    Returns an empty string for JAV (code-verified instead) and for anything
-    that is not a known selector, so an unknown payload value can never be
-    filed as English Adult by the default in ``_canonical_source``.
+    Returns an empty string for anything that is not a known selector, so an
+    unknown payload value can never be filed as English Adult by the default in
+    ``_canonical_source``.
     """
     value = str(source or "").strip().lower()
     if value not in ROXXY_ALL_SOURCES:
@@ -316,7 +312,8 @@ _LIBRARY_SELECT = (
 )
 # Tombstones keep the identity fields but carry no stream URL or media id.
 _TOMBSTONE_SELECT = (
-    "title, file_name, code_id, series_title, season_num, episode_num, deleted_at"
+    "title, file_name, code_id, series_title, season_num, episode_num, year, tmdb_id, "
+    "anilist_id, content_category, delete_reason, deleted_at"
 )
 # Badge checks happen once per card, so the index is shared for a short window.
 _LIBRARY_INDEX_TTL_SECONDS = 20.0
@@ -508,7 +505,9 @@ def _episode_library_match(
 
 
 _EPISODE_MATCH_FIELDS = ("id", "title", "file_name", "season_num", "episode_num")
-_TOMBSTONE_MATCH_FIELDS = ("title", "file_name", "season_num", "episode_num", "deleted_at")
+_TOMBSTONE_MATCH_FIELDS = (
+    "title", "file_name", "season_num", "episode_num", "deleted_at", "delete_reason"
+)
 
 
 def _annotate_episodes(meta: Dict[str, Any], index: Dict[str, Dict[str, Any]]) -> bool:
@@ -748,6 +747,15 @@ def api_catalog(catalog_type: str, catalog_id: str):
             item["library_state"] = state["state"]
             item["in_library"] = state["state"] == "in_library"
             item["was_in_library"] = state["state"] == "was_in_library"
+            was_match = state["was_match"]
+            item["was_library_match"] = (
+                {
+                    field: was_match.get(field)
+                    for field in ("title", "file_name", "year", "deleted_at", "delete_reason")
+                }
+                if was_match
+                else None
+            )
         return jsonify({"ok": True, "metas": metas, "cacheMaxAge": data.get("cacheMaxAge")})
     except Exception as exc:
         return jsonify({"ok": False, "error": _safe_error(exc)}), 502

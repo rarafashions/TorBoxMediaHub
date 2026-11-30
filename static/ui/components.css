@@ -568,6 +568,10 @@
   color: var(--text-3);
 }
 
+.card__sub--provenance {
+  color: var(--info);
+}
+
 .card:hover .card__title,
 .card:focus-visible .card__title {
   color: var(--text-1);
