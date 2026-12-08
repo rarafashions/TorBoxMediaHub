@@ -1,0 +1,1271 @@
+"""Route handlers for the discovery surface."""
+
+from environment import get_environment_info as _get_environment_info
+from flask import Blueprint, abort, jsonify, request, send_file
+from import_policy import _import_origin_label, _release_quality_score, _sanitize_import_metadata, _sanitize_import_subtitles
+from requests.exceptions import RequestException, Timeout
+from search_providers import _sanitize_error_text, _search_public_nzb_candidates, _search_public_torrent_candidates, _search_universal_torrent_candidates
+from task_state import TASK_MGR
+from torbox_api import TORBOX_API_BASE, _check_torbox_cached_hashes, _get_torbox_user_info
+from torbox_monitor import TORBOX_MONITOR
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, Tuple
+from media_payloads import _public_items
+from urllib.parse import quote_plus, urljoin, urlparse
+from werkzeug.exceptions import HTTPException
+import adult_nzb_discovery as adult_nzb
+import database_manager as db
+import discovery_indexers as disc_idx
+import hashlib
+import metadata_engine as meta_eng
+import os
+import re
+import requests
+import threading
+import time
+
+bp = Blueprint("discovery", __name__)
+
+
+@bp.route("/api/discover/providers", methods=["GET"])
+def api_discover_providers():
+    """Discovery-indexer health and configuration, without any credential."""
+    return jsonify(disc_idx.provider_health_payload())
+
+
+@bp.route("/api/bootstrap", methods=["GET"])
+def api_bootstrap():
+    db.verify_subtitle_files()
+    pl_scope = request.args.get("playlist_scope", "unassigned")
+    try:
+        limit = int(request.args.get("limit") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    if limit > 0:
+        limit = min(limit, 500)
+    else:
+        limit = None
+    try:
+        offset = max(int(request.args.get("offset") or 0), 0)
+    except (TypeError, ValueError):
+        offset = 0
+
+    filters = {
+        "search": request.args.get("search", ""),
+        "source": request.args.get("source", "all"),
+        "meta_status": request.args.get("meta_status", "all"),
+        "sub_status": request.args.get("sub_status", "all"),
+        "category": request.args.get("category", "all"),
+        "watched_status": request.args.get("watched_status", "all"),
+        "genre": request.args.get("genre", ""),
+        "playlist_scope": pl_scope,
+        "classification_status": request.args.get("classification_status", "all"),
+    }
+    items = db.query_media_items(
+        **filters,
+        sort_by=request.args.get("sort_by", "newest"),
+        limit=limit,
+        offset=offset,
+    )
+    _attach_subtitle_track_summaries(items)
+    total = db.count_media_items(**filters) if limit is not None else len(items)
+    has_more = (offset + len(items)) < total
+    return jsonify(
+        {
+            "ok": True,
+            "version": APP_VERSION,
+            "env": _get_environment_info(),
+            "stats": db.get_telemetry_stats(),
+            "items": _public_items(items),
+            "playlists": _public_playlists(db.get_all_playlists()),
+            "marks": db.get_media_tombstone_marks(),
+            "task": TASK_MGR.status(),
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": has_more,
+            "next_offset": (offset + len(items)) if has_more else None,
+        }
+    )
+
+
+@bp.route("/api/discover", methods=["GET"])
+def api_discover():
+    """Catalog feeds for the four categories Roxxy has no good feed for.
+
+    JAV, English Adult and Indo discovery/search deliberately live in Roxxy;
+    this endpoint rejects them instead of keeping a second implementation.
+    """
+    category = (request.args.get("category") or "general_movie").strip().lower()
+    if category not in DISCOVERY_CATEGORIES:
+        return jsonify({
+            "ok": False,
+            "error": (
+                "Discovery hanya mendukung General Movie, TV Show, Anime, dan Donghua. "
+                "Gunakan Video Feeds untuk JAV, English Adult, dan Indo."
+            ),
+        }), 400
+    feed = (request.args.get("feed") or "trending").strip().lower()
+    query = (request.args.get("query") or "").strip()
+    try:
+        limit = min(max(int(request.args.get("limit") or 50), 1), 50)
+    except ValueError:
+        limit = 50
+    try:
+        offset = max(int(request.args.get("offset") or 0), 0)
+    except ValueError:
+        offset = 0
+
+    cache_key = f"{category}:{feed}:{query.lower()}:{limit}:{offset}"
+    now_ts = time.time()
+    with _DISCOVER_CACHE_LOCK:
+        cached_entry = _DISCOVER_CACHE.get(cache_key)
+        if cached_entry and (now_ts - cached_entry[0]) <= DISCOVER_CACHE_TTL:
+            cached_results = cached_entry[1]
+            return jsonify({
+                "ok": True,
+                "category": category,
+                "feed": feed,
+                "count": len(cached_results),
+                "results": cached_results,
+                "offset": offset,
+                "limit": limit,
+                "has_more": cached_entry[2],
+                "cached": True,
+            })
+
+    settings = db.get_settings()
+    tmdb_key = (settings.get("tmdb_api_key") or "").strip()
+    results: List[Dict[str, Any]] = []
+    discover_errors: List[Dict[str, Any]] = []
+    has_more = False
+
+    try:
+        # 1. GENERAL MOVIE & TV SHOW (TMDb paginated in provider-sized batches)
+        if category in ("general_movie", "tv_show"):
+            if not tmdb_key:
+                return jsonify({
+                    "ok": False,
+                    "error": (
+                        "TMDb API Key belum diatur. Buka Pengaturan > TMDb API Key (v3), "
+                        "lalu simpan key dari akun TMDb Anda."
+                    ),
+                }), 400
+
+            mtype = "tv" if category == "tv_show" else "movie"
+            if query:
+                url = f"https://api.themoviedb.org/3/search/{mtype}"
+                base_params: Dict[str, Any] = {"api_key": tmdb_key, "query": query, "include_adult": "false"}
+            elif feed == "popular":
+                url = f"https://api.themoviedb.org/3/{mtype}/popular"
+                base_params = {"api_key": tmdb_key}
+            elif feed == "top_rated":
+                url = f"https://api.themoviedb.org/3/{mtype}/top_rated"
+                base_params = {"api_key": tmdb_key}
+            else:
+                url = f"https://api.themoviedb.org/3/trending/{mtype}/week"
+                base_params = {"api_key": tmdb_key}
+
+            page_size = 20
+            page = offset // page_size + 1
+            skip_on_page = offset % page_size
+            total_pages = page
+            tmdb_page_limit = 500
+            while len(results) < limit and page <= tmdb_page_limit:
+                page_params = {**base_params, "page": page}
+                r = meta_eng.HTTP_SESSION.get(url, params=page_params, timeout=12)
+                if r.status_code != 200:
+                    discover_errors.append({
+                        "provider": "tmdb",
+                        "endpoint": f"search/{mtype}",
+                        "http_status": int(r.status_code),
+                    })
+                    break
+                payload = r.json()
+                rows = payload.get("results") or []
+                # TMDb rejects page numbers above 500, even when total_pages
+                # reports a larger result count.
+                total_pages = min(tmdb_page_limit, max(1, int(payload.get("total_pages") or 1)))
+                if not rows:
+                    break
+
+                page_rows = rows[skip_on_page:]
+                skip_on_page = 0
+                for row_index, row in enumerate(page_rows):
+                    row_id = row.get("id")
+                    title_val = row.get("title") or row.get("name") or ""
+                    date_val = row.get("release_date") or row.get("first_air_date") or ""
+                    year_val = int(date_val[:4]) if len(date_val) >= 4 and date_val[:4].isdigit() else None
+                    poster_path = row.get("poster_path")
+                    results.append(
+                        {
+                            "id": f"tmdb:{row_id}",
+                            "tmdb_id": row_id,
+                            "anilist_id": None,
+                            "title": title_val,
+                            "year": year_val,
+                            "rating": round(float(row.get("vote_average") or 0), 1),
+                            "poster_url": f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else "",
+                            "overview": (row.get("overview") or "")[:240],
+                            "category": category,
+                            "search_query": title_val,
+                        }
+                    )
+                    if len(results) >= limit:
+                        has_more = row_index < len(page_rows) - 1 or page < total_pages
+                        break
+
+                if len(results) >= limit or page >= total_pages:
+                    break
+                page += 1
+
+        # 2. ANIME & DONGHUA (AniList GraphQL provider-sized batches)
+        elif category in ("anime", "donghua"):
+            country_code = "CN" if category == "donghua" else "JP"
+            sort_enum = "SEARCH_MATCH" if query else (
+                "SCORE_DESC" if feed == "top_rated" else (
+                    "POPULARITY_DESC" if feed == "popular" else "TRENDING_DESC"
+                )
+            )
+            gql = """
+            query ($search: String, $country: CountryCode, $sort: [MediaSort], $perPage: Int, $page: Int) {
+              Page(page: $page, perPage: $perPage) {
+                pageInfo { hasNextPage }
+                media(type: ANIME, search: $search, countryOfOrigin: $country, sort: $sort, isAdult: false) {
+                  id
+                  title { romaji english }
+                  seasonYear
+                  averageScore
+                  episodes
+                  description(asHtml: false)
+                  coverImage { large }
+                }
+              }
+            }
+            """
+            per_page = 50
+            page_no = offset // per_page + 1
+            skip_on_page = offset % per_page
+            while len(results) < limit:
+                variables: Dict[str, Any] = {
+                    "country": country_code,
+                    "sort": [sort_enum],
+                    "perPage": per_page,
+                    "page": page_no,
+                }
+                if query:
+                    variables["search"] = query
+                r = meta_eng.HTTP_SESSION.post(
+                    "https://graphql.anilist.co",
+                    json={"query": gql, "variables": variables},
+                    timeout=12,
+                )
+                if r.status_code != 200:
+                    discover_errors.append({
+                        "provider": "anilist",
+                        "endpoint": "graphql",
+                        "http_status": int(r.status_code),
+                    })
+                    break
+                page_data = (r.json().get("data") or {}).get("Page") or {}
+                media_list = page_data.get("media") or []
+                page_rows = media_list[skip_on_page:]
+                skip_on_page = 0
+                has_next_page = bool((page_data.get("pageInfo") or {}).get("hasNextPage"))
+                for row_index, m in enumerate(page_rows):
+                    t_obj = m.get("title") or {}
+                    title_val = t_obj.get("english") or t_obj.get("romaji") or ""
+                    score = m.get("averageScore")
+                    desc_clean = re.sub(r"<[^>]+>", "", m.get("description") or "")[:240]
+                    results.append(
+                        {
+                            "id": f"anilist:{m.get('id')}",
+                            "tmdb_id": None,
+                            "anilist_id": m.get("id"),
+                            "title": title_val,
+                            "year": m.get("seasonYear"),
+                            "rating": round(float(score) / 10.0, 1) if score else 0.0,
+                            "episodes": m.get("episodes"),
+                            "poster_url": (m.get("coverImage") or {}).get("large") or "",
+                            "overview": desc_clean,
+                            "category": category,
+                            "search_query": title_val,
+                        }
+                    )
+                    if len(results) >= limit:
+                        has_more = row_index < len(page_rows) - 1 or has_next_page
+                        break
+                if len(results) >= limit or not has_next_page:
+                    break
+                page_no += 1
+
+        final_results = results[:limit]
+        if discover_errors and final_results:
+            # Keep a continuation button after a transient failure mid-page;
+            # the next request retries from the number of results already shown.
+            has_more = True
+        if not discover_errors:
+            with _DISCOVER_CACHE_LOCK:
+                _DISCOVER_CACHE[cache_key] = (time.time(), final_results, has_more)
+                if len(_DISCOVER_CACHE) > 80:
+                    oldest_key = next(iter(_DISCOVER_CACHE))
+                    del _DISCOVER_CACHE[oldest_key]
+
+        if not final_results and discover_errors:
+            # A rejected key or an unreachable provider is not an empty catalog.
+            failure = discover_errors[0]
+            return jsonify({
+                "ok": False,
+                "error": _discover_failure_message(failure),
+                "provider": failure.get("provider"),
+                "http_status": failure.get("http_status"),
+                "category": category,
+                "feed": feed,
+                "count": 0,
+                "results": [],
+                "offset": offset,
+                "limit": limit,
+                "has_more": False,
+            })
+
+        return jsonify({
+            "ok": True,
+            "category": category,
+            "feed": feed,
+            "count": len(final_results),
+            "results": final_results,
+            "offset": offset,
+            "limit": limit,
+            "has_more": has_more,
+        })
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"Tidak dapat menghubungi sumber Discovery: {exc}"}), 500
+
+
+# --------------------------- TMDb Top 10 home rails ------------------------
+
+TOP10_PROVIDERS: Dict[str, Dict[str, Any]] = {
+    "netflix": {"provider_id": 8, "name": "Netflix"},
+    "prime_video": {"provider_id": 9, "name": "Prime Video"},
+}
+
+TOP10_LIMIT = 10
+TOP10_PROVIDER_TAKE = 5  # five movies + five series keeps both media types visible
+
+_TOP10_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_TOP10_CACHE_LOCK = threading.Lock()
+
+
+def _top10_item(row: Dict[str, Any], mtype: str, provider_key: str = "") -> Dict[str, Any]:
+    """Map one TMDb discover row to the shape Discovery cards already consume."""
+    row_id = row.get("id")
+    date_val = row.get("release_date") or row.get("first_air_date") or ""
+    year_val = int(date_val[:4]) if len(date_val) >= 4 and date_val[:4].isdigit() else None
+    poster_path = row.get("poster_path")
+    title_val = row.get("title") or row.get("name") or ""
+    item = {
+        "id": f"tmdb:{mtype}:{row_id}",
+        "tmdb_id": row_id,
+        "anilist_id": None,
+        "media_type": mtype,
+        "title": title_val,
+        "year": year_val,
+        "rating": round(float(row.get("vote_average") or 0), 1),
+        "poster_url": f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else "",
+        "overview": (row.get("overview") or "")[:240],
+        "category": "tv_show" if mtype == "tv" else "general_movie",
+        "search_query": title_val,
+        "popularity": float(row.get("popularity") or 0),
+    }
+    if provider_key:
+        item["provider"] = provider_key
+        item["provider_name"] = TOP10_PROVIDERS[provider_key]["name"]
+    return item
+
+
+def _top10_fetch(
+    api_key: str,
+    mtype: str,
+    provider_key: str = "",
+    provider_id: int = 0,
+    region: str = "US",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Fetch one TMDb discover page; failures are returned, never disguised as empty."""
+    params: Dict[str, Any] = {
+        "api_key": api_key,
+        "include_adult": "false",
+        "sort_by": "popularity.desc",
+        "vote_count.gte": 25,
+        "page": 1,
+    }
+    if provider_id:
+        params.update({
+            "watch_region": region,
+            "with_watch_providers": str(provider_id),
+            "with_watch_monetization_types": "flatrate",
+        })
+    try:
+        response = meta_eng.HTTP_SESSION.get(
+            f"https://api.themoviedb.org/3/discover/{mtype}",
+            params=params,
+            timeout=12,
+        )
+    except RequestException as exc:
+        return [], [{
+            "provider": "tmdb",
+            "http_status": 0,
+            "endpoint": f"discover/{mtype}",
+            "message": str(exc)[:160],
+        }]
+    if response.status_code != 200:
+        return [], [{
+            "provider": "tmdb",
+            "http_status": int(response.status_code),
+            "endpoint": f"discover/{mtype}",
+        }]
+    try:
+        rows = (response.json() or {}).get("results") or []
+    except ValueError:
+        return [], [{
+            "provider": "tmdb",
+            "http_status": int(response.status_code),
+            "endpoint": f"discover/{mtype}",
+            "message": "JSON tidak valid",
+        }]
+    return [_top10_item(row, mtype, provider_key) for row in rows], []
+
+
+def _top10_general(api_key: str, mtype: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    items, failures = _top10_fetch(api_key, mtype)
+    for entry in items:
+        entry.pop("popularity", None)
+    return items[:TOP10_LIMIT], failures
+
+
+def _top10_provider(
+    api_key: str, provider_key: str, region: str
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    provider = TOP10_PROVIDERS[provider_key]
+    movie_items, movie_failures = _top10_fetch(
+        api_key, "movie", provider_key, provider["provider_id"], region
+    )
+    tv_items, tv_failures = _top10_fetch(
+        api_key, "tv", provider_key, provider["provider_id"], region
+    )
+    # TMDb's movie and TV popularity scales are not directly comparable, so a
+    # straight merge can let one medium fill every slot. Five of each keeps the
+    # rail a genuine movie + series mix, then TMDb popularity orders those ten.
+    picks = movie_items[:TOP10_PROVIDER_TAKE] + tv_items[:TOP10_PROVIDER_TAKE]
+    picks.sort(key=lambda entry: entry.get("popularity") or 0, reverse=True)
+    for entry in picks:
+        entry.pop("popularity", None)
+    return picks[:TOP10_LIMIT], movie_failures + tv_failures
+
+
+def _build_top10_payload(api_key: str, region: str) -> Dict[str, Any]:
+    loaders = {
+        "general_movies": lambda: _top10_general(api_key, "movie"),
+        "tv_shows": lambda: _top10_general(api_key, "tv"),
+        "netflix": lambda: _top10_provider(api_key, "netflix", region),
+        "prime_video": lambda: _top10_provider(api_key, "prime_video", region),
+    }
+    section_order = [
+        ("general_movies", "Top 10 General Movies", "TMDb · film terpopuler", None),
+        ("tv_shows", "Top 10 TV Show", "TMDb · serial terpopuler", None),
+        ("netflix", "Top 10 Netflix", f"Film & serial · region {region}", "netflix"),
+        ("prime_video", "Top 10 Prime Video", f"Film & serial · region {region}", "prime_video"),
+    ]
+
+    results: Dict[str, List[Dict[str, Any]]] = {}
+    failures: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        future_map = {pool.submit(loaders[key]): key for key, _t, _n, _p in section_order}
+        for future in as_completed(future_map):
+            key = future_map[future]
+            try:
+                items, section_failures = future.result()
+            except Exception as exc:  # one bad section must not blank the home page
+                items, section_failures = [], [{
+                    "provider": "tmdb",
+                    "http_status": 0,
+                    "message": str(exc)[:160],
+                }]
+            results[key] = items
+            failures.extend({**failure, "section": key} for failure in section_failures)
+
+    sections = []
+    for key, title, note, provider_key in section_order:
+        provider = TOP10_PROVIDERS[provider_key] if provider_key else None
+        sections.append({
+            "key": key,
+            "title": title,
+            "note": note,
+            "category": "mixed" if provider else ("tv_show" if key == "tv_shows" else "general_movie"),
+            "provider": provider,
+            "items": results.get(key, []),
+        })
+    return {"ok": True, "region": region, "sections": sections, "errors": failures}
+
+
+@bp.route("/api/discover/top10", methods=["GET"])
+def api_discover_top10():
+    """Four TMDb Top 10 rails for the GUI v6 home page.
+
+    The provider rails are popularity-ranked titles that TMDb reports as
+    flatrate-streaming in the requested region. TMDb has no official provider
+    Top 10, so this is explicitly "most popular on that provider", not a
+    Netflix/Prime editorial chart.
+    """
+    region = (request.args.get("region") or "US").strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", region):
+        return jsonify({
+            "ok": False,
+            "error": "Region harus berupa kode negara dua huruf, misalnya US.",
+        }), 400
+
+    cache_key = f"top10:{region}"
+    now_ts = time.time()
+    with _TOP10_CACHE_LOCK:
+        cached_entry = _TOP10_CACHE.get(cache_key)
+        if cached_entry and (now_ts - cached_entry[0]) <= DISCOVER_CACHE_TTL:
+            payload = dict(cached_entry[1])
+            payload["cached"] = True
+            return jsonify(payload)
+
+    settings = db.get_settings()
+    tmdb_key = (settings.get("tmdb_api_key") or "").strip()
+    if not tmdb_key:
+        return jsonify({
+            "ok": False,
+            "error": (
+                "TMDb API Key belum diatur. Buka Pengaturan > TMDb API Key (v3), "
+                "lalu simpan key dari akun TMDb Anda."
+            ),
+        }), 400
+
+    try:
+        payload = _build_top10_payload(tmdb_key, region)
+    except Exception as exc:
+        return jsonify({
+            "ok": False,
+            "error": f"Tidak dapat menghubungi TMDb: {exc}",
+        }), 500
+
+    failures = payload.get("errors") or []
+    if not any(section.get("items") for section in payload.get("sections") or []):
+        message = (
+            _discover_failure_message(failures[0])
+            if failures
+            else "TMDb tidak mengembalikan judul untuk region ini."
+        )
+        return jsonify({
+            "ok": False,
+            "error": message,
+            "region": region,
+            "sections": payload.get("sections") or [],
+        }), 502
+
+    if not failures:
+        with _TOP10_CACHE_LOCK:
+            _TOP10_CACHE[cache_key] = (time.time(), payload)
+            if len(_TOP10_CACHE) > 12:
+                del _TOP10_CACHE[next(iter(_TOP10_CACHE))]
+
+    payload["cached"] = False
+    return jsonify(payload)
+
+
+@bp.route("/api/discover/poster-proxy", methods=["GET"])
+def api_discover_poster_proxy():
+    """
+    Proxies and caches external discovery cover images with valid Referer headers so
+    hotlink-protected covers render cleanly in the browser.
+
+    The Discovery UI now hotlinks TMDb and AniList covers directly, but the endpoint
+    stays registered and hardened for providers whose CDNs block hotlinking.
+    """
+    raw_url = (request.args.get("url") or "").strip()
+    if not raw_url or not raw_url.startswith(("http://", "https://")):
+        return abort(400)
+
+    allowed, _reason = meta_eng._poster_url_is_public(raw_url)
+    if not allowed:
+        return abort(403)
+    if not _poster_host_allowed(urlparse(raw_url).hostname or ""):
+        return abort(403)
+
+    parsed = urlparse(raw_url)
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return abort(403)
+
+    cache_dir = os.path.join(db.CACHE_DIR, "discover_posters")
+    os.makedirs(cache_dir, exist_ok=True)
+    url_hash = hashlib.sha256(raw_url.encode("utf-8")).hexdigest()[:24]
+
+    for ext in (".jpg", ".webp", ".png"):
+        cached_file = os.path.join(cache_dir, f"{url_hash}{ext}")
+        if os.path.isfile(cached_file) and os.path.getsize(cached_file) > 256:
+            mime = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
+            return send_file(cached_file, mimetype=mime, max_age=86400)
+
+    referer = f"{parsed.scheme}://{parsed.netloc}/"
+    if any(k in host for k in ("missav", "fourhoi", "surrit")):
+        referer = "https://missav.ws/"
+    elif "dmm.co.jp" in host:
+        referer = "https://www.dmm.co.jp/"
+    elif "javdatabase" in host:
+        referer = "https://www.javdatabase.com/"
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Referer": referer,
+    }
+
+    current_url = raw_url
+    resp = None
+    # One-shot session: poster hosts vary per cover, so keeping them in the shared
+    # HTTP_SESSION pool only accumulates idle sockets. Covers are cached for a day,
+    # so the extra handshake is negligible.
+    session = requests.Session()
+    try:
+        for _hop in range(_PROXY_MAX_REDIRECTS + 1):
+            allowed, _reason = meta_eng._poster_url_is_public(current_url)
+            if not allowed:
+                return abort(403)
+            if not _poster_host_allowed(urlparse(current_url).hostname or ""):
+                return abort(403)
+            resp = session.get(
+                current_url, headers=headers, timeout=(6, 12),
+                allow_redirects=False, stream=True,
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = (resp.headers.get("Location") or "").strip()
+                resp.close()
+                resp = None
+                if not location:
+                    return abort(502)
+                # Each hop is re-validated: a public host may redirect to metadata.
+                current_url = urljoin(current_url, location)
+                continue
+            break
+        else:
+            return abort(502)
+
+        if resp.status_code != 200:
+            return abort(404)
+        content_type = (resp.headers.get("Content-Type") or "image/jpeg").lower()
+        if "image" not in content_type and "octet-stream" not in content_type:
+            return abort(415)
+
+        declared = (resp.headers.get("Content-Length") or "").strip()
+        if declared.isdigit() and int(declared) > _PROXY_IMAGE_MAX_BYTES:
+            return abort(413)
+
+        data, _read_error = meta_eng._read_poster_response(resp, max_bytes=_PROXY_IMAGE_MAX_BYTES)
+        if data is None:
+            return abort(413)
+        if len(data) < 256:
+            return abort(404)
+
+        ext = ".webp" if "webp" in content_type else (".png" if "png" in content_type else ".jpg")
+        out_file = os.path.join(cache_dir, f"{url_hash}{ext}")
+        with open(out_file, "wb") as f:
+            f.write(data)
+        return send_file(out_file, mimetype=content_type.split(";")[0], max_age=86400)
+    except HTTPException:
+        raise
+    except (RequestException, Timeout):
+        return abort(502)
+    except Exception:
+        return abort(502)
+    finally:
+        if resp is not None:
+            resp.close()
+        session.close()
+
+
+@bp.route("/api/discover/search-cache", methods=["POST"])
+def api_discover_search_cache():
+    """
+    TorBox Instant Cache search across library categories, for new media or quality upgrades.
+    """
+    payload = request.get_json(silent=True) or {}
+    query = (payload.get("query") or "").strip()
+    category = (payload.get("category") or "general_movie").strip()
+    tmdb_id = payload.get("tmdb_id")
+    imdb_id = (payload.get("imdb_id") or "").strip() or None
+    year = payload.get("year")
+    season = payload.get("season")
+    episode = payload.get("episode")
+
+    if not query and not tmdb_id and not imdb_id:
+        return jsonify({"ok": False, "error": "Search query or metadata ID is required."}), 400
+
+    settings = db.get_settings()
+    api_key = (settings.get("torbox_api_key") or "").strip()
+    if not api_key:
+        return jsonify({"ok": False, "error": "TorBox API Key belum diatur di Settings."}), 400
+
+    user_info = _get_torbox_user_info(api_key)
+    is_pro = bool(user_info.get("is_pro"))
+
+    provider_diagnostics: List[Dict[str, Any]] = []
+    torrent_cands = _search_universal_torrent_candidates(
+        query=query,
+        category=category,
+        tmdb_id=int(tmdb_id) if tmdb_id else None,
+        imdb_id=imdb_id,
+        year=int(year) if year else None,
+        season=int(season) if season else None,
+        episode=int(episode) if episode else None,
+        diagnostics=provider_diagnostics,
+    )
+    nzbgeek_key = (settings.get("nzbgeek_api_key") or "").strip()
+    nzb_cands = (
+        _search_public_nzb_candidates(
+            query,
+            season_num=int(season) if season else None,
+            missing_episodes=[int(episode)] if episode else None,
+            diagnostics=provider_diagnostics,
+            category=category,
+            nzbgeek_api_key=nzbgeek_key,
+        )
+        if is_pro and query
+        else []
+    )
+    if query and not is_pro:
+        provider_diagnostics.append({"provider": "NZB (Gratis & Pro)", "status": "unavailable_requires_pro"})
+
+    cache_diagnostics: Dict[str, Any] = {}
+    cached_torrent_hashes = _check_torbox_cached_hashes(
+        api_key, "torrent", [c["hash"] for c in torrent_cands], diagnostics=cache_diagnostics
+    )
+    cache_verified = bool(cache_diagnostics.get("ok") or cached_torrent_hashes)
+
+    results: List[Dict[str, Any]] = []
+    for c in torrent_cands:
+        results.append({
+            **c,
+            "cached": (c["hash"] in cached_torrent_hashes) if cache_verified else None,
+        })
+    for c in nzb_cands:
+        # The MD5 here deduplicates NZB titles; it is not TorBox's NZB file hash,
+        # so it cannot be used to assert cached/uncached status.
+        results.append({**c, "cached": None})
+
+    def _res_score(r: Dict[str, Any]) -> int:
+        t = (r.get("title") or "").lower()
+        if "2160p" in t or "4k" in t:
+            return 0
+        if "1080p" in t or "fhd" in t:
+            return 1
+        if "720p" in t:
+            return 2
+        return 3
+
+    results.sort(
+        key=lambda r: (
+            0 if r["cached"] is True else 1,
+            _res_score(r),
+            -(int(r.get("seeders") or 0)),
+            0 if r["kind"] == "torrent" else 1,
+        )
+    )
+
+    cached_count = sum(1 for r in results if r["cached"])
+    provider_notices: List[str] = []
+    if query and not is_pro:
+        provider_notices.append("Pencarian NZB (NZBIndex, Binsearch, NZBKing, AnimeTosho) hanya tersedia untuk akun TorBox Pro.")
+    for diag in provider_diagnostics:
+        message = str(diag.get("message") or "").strip()
+        if message and message not in provider_notices:
+            provider_notices.append(message)
+        if diag.get("key") == "nzbfinder" and diag.get("http_status") in (401, 403):
+            notice = (
+                "NZBFinder menolak API key. Key NZBFinder hanya berfungsi pada akun premium; "
+                "hasil indexer NZB gratis lain tetap ditampilkan."
+            )
+            if notice not in provider_notices:
+                provider_notices.append(notice)
+    return jsonify(
+        {
+            "ok": True,
+            "is_pro": is_pro,
+            "plan": user_info.get("plan", 0),
+            "cached_count": cached_count,
+            "total_checked": len(results),
+            "cache_check_ok": bool(cache_diagnostics.get("ok")) if torrent_cands else None,
+            "cache_check_http_status": cache_diagnostics.get("http_status"),
+            "provider_errors": [d for d in provider_diagnostics if d.get("status") in ("http_error", "request_error")],
+            "provider_status": provider_diagnostics,
+            "provider_notices": provider_notices,
+            "results": results[:40],
+        }
+    )
+
+
+@bp.route("/api/series/episodes-status", methods=["GET"])
+def api_series_episodes_status():
+    """
+    Computes season structure and completeness status for a TV Show, Anime, or Donghua.
+    """
+    series_title = (request.args.get("series_title") or "").strip()
+    category = (request.args.get("category") or "tv_show").strip()
+    season_arg = (request.args.get("season") or "").strip()
+    force_refresh = request.args.get("refresh") == "1"
+
+    if not series_title:
+        return jsonify({"ok": False, "error": "series_title is required."}), 400
+
+    all_series_items = [
+        it for it in db.query_media_items(category=category, playlist_scope="all")
+        if (it.get("series_title") or "").strip().lower() == series_title.lower()
+    ]
+
+    tmdb_id = next((it.get("tmdb_id") for it in all_series_items if it.get("tmdb_id")), None)
+    anilist_id = next((it.get("anilist_id") for it in all_series_items if it.get("anilist_id")), None)
+
+    cache_key = f"{category}:{series_title.lower()}"
+    cached = None if force_refresh else db.get_cached_series_seasons(cache_key)
+    if cached and cached.get("seasons"):
+        official_seasons = cached["seasons"]
+        ext_id = cached.get("external_id")
+    else:
+        settings = db.get_settings()
+        ext_id, official_seasons = meta_eng.fetch_official_series_seasons(
+            series_title,
+            category=category,
+            tmdb_api_key=settings.get("tmdb_api_key", ""),
+            tmdb_id=tmdb_id,
+            anilist_id=anilist_id,
+        )
+        if official_seasons:
+            db.save_cached_series_seasons(cache_key, category, official_seasons, external_id=ext_id)
+
+    season_map: Dict[int, Dict[str, Any]] = {}
+    for s in official_seasons:
+        sn = int(s.get("season_number") or 1)
+        season_map[sn] = dict(s)
+
+    for it in all_series_items:
+        sn = int(it.get("season_num") or 1)
+        if sn not in season_map:
+            season_map[sn] = {
+                "season_number": sn,
+                "name": f"Season {sn}",
+                "episode_count": 0,
+                "year": it.get("year"),
+                "source": "library",
+            }
+
+    if not season_map:
+        season_map[1] = {"season_number": 1, "name": "Season 1", "episode_count": 0, "year": None, "source": "library"}
+
+    seasons_sorted = [season_map[k] for k in sorted(season_map.keys())]
+    active_season = int(season_arg) if season_arg.isdigit() else seasons_sorted[0]["season_number"]
+    if active_season not in season_map:
+        active_season = seasons_sorted[0]["season_number"]
+
+    season_info = season_map[active_season]
+    season_items = [
+        it for it in all_series_items
+        if int(it.get("season_num") or 1) == active_season
+    ]
+    season_items.sort(key=lambda x: (
+        int(x.get("episode_num") or 9999),
+        -_release_quality_score(x.get("file_name") or ""),
+        -(int(x.get("file_size") or 0)),
+        x.get("file_name") or "",
+    ))
+    _attach_subtitle_track_summaries(season_items)
+
+    present_ep_nums = sorted({int(it["episode_num"]) for it in season_items if it.get("episode_num") is not None})
+    official_total = int(season_info.get("episode_count") or 0)
+    max_present = max(present_ep_nums) if present_ep_nums else 0
+    expected_total = official_total if official_total > 0 else max_present
+
+    missing_episodes: List[int] = []
+    if expected_total > 0:
+        present_set = set(present_ep_nums)
+        missing_episodes = [ep for ep in range(1, expected_total + 1) if ep not in present_set]
+
+    is_complete = bool(expected_total > 0 and len(missing_episodes) == 0 and len(present_ep_nums) >= expected_total)
+    status_message = (
+        f"Season {active_season}: Episode lengkap ({len(present_ep_nums)}/{expected_total})"
+        if is_complete
+        else (
+            f"Season {active_season}: {len(present_ep_nums)}/{expected_total} episode tersedia · "
+            f"{len(missing_episodes)} belum ada"
+            if expected_total > 0
+            else f"Season {active_season}: {len(season_items)} video tersedia di library"
+        )
+    )
+
+    return jsonify(
+        {
+            "ok": True,
+            "series_title": series_title,
+            "category": category,
+            "external_id": ext_id,
+            "tmdb_id": tmdb_id,
+            "anilist_id": anilist_id,
+            "seasons": seasons_sorted,
+            "active_season": active_season,
+            "official_episode_count": official_total,
+            "expected_total": expected_total,
+            "present_episodes": present_ep_nums,
+            "missing_episodes": missing_episodes,
+            "is_complete": is_complete,
+            "status_message": status_message,
+            "items": season_items,
+        }
+    )
+
+
+@bp.route("/api/series/check-torbox-cache", methods=["POST"])
+def api_series_check_torbox_cache():
+    """
+    On-demand TorBox Cache check (Torrents + Pro NZB/Usenet) for missing episodes.
+    """
+    payload = request.get_json(silent=True) or {}
+    series_title = (payload.get("series_title") or "").strip()
+    category = (payload.get("category") or "tv_show").strip()
+    season_num = int(payload.get("season") or 1)
+    missing_episodes = [int(x) for x in (payload.get("missing_episodes") or [])]
+    tmdb_id = payload.get("tmdb_id")
+
+    if not series_title:
+        return jsonify({"ok": False, "error": "series_title is required."}), 400
+
+    settings = db.get_settings()
+    api_key = (settings.get("torbox_api_key") or "").strip()
+    if not api_key:
+        return jsonify({"ok": False, "error": "TorBox API Key belum diatur di Settings."}), 400
+
+    user_info = _get_torbox_user_info(api_key)
+    is_pro = bool(user_info.get("is_pro"))
+
+    torrent_cands = _search_public_torrent_candidates(
+        series_title, season_num, missing_episodes, category, tmdb_id=tmdb_id
+    )
+    nzb_cands = _search_public_nzb_candidates(series_title, season_num, missing_episodes) if is_pro else []
+
+    cached_torrent_hashes = _check_torbox_cached_hashes(
+        api_key, "torrent", [c["hash"] for c in torrent_cands]
+    )
+    cached_nzb_hashes = (
+        _check_torbox_cached_hashes(api_key, "usenet", [c["hash"] for c in nzb_cands])
+        if is_pro and nzb_cands
+        else set()
+    )
+
+    results: List[Dict[str, Any]] = []
+    for c in torrent_cands:
+        is_cached = c["hash"] in cached_torrent_hashes
+        results.append({**c, "cached": is_cached})
+
+    for c in nzb_cands:
+        is_cached = c["hash"] in cached_nzb_hashes
+        results.append({**c, "cached": is_cached})
+
+    missing_set = set(missing_episodes)
+    results.sort(
+        key=lambda r: (
+            0 if r["cached"] else 1,
+            0 if (r.get("episode") in missing_set) else 1,
+            0 if r["kind"] == "torrent" else 1,
+        )
+    )
+
+    cached_count = sum(1 for r in results if r["cached"])
+    return jsonify(
+        {
+            "ok": True,
+            "is_pro": is_pro,
+            "plan": user_info.get("plan", 0),
+            "cached_count": cached_count,
+            "total_checked": len(results),
+            "results": results[:20],
+        }
+    )
+
+
+@bp.route("/api/series/episode-search", methods=["POST"])
+def api_series_episode_search():
+    """Search TorBox cache, public indexers and Roxxy for missing episodes."""
+    payload = request.get_json(silent=True) or {}
+    series_title = (payload.get("series_title") or "").strip()
+    category = (payload.get("category") or "tv_show").strip().lower()
+    season = payload.get("season")
+    raw_episodes = payload.get("episodes")
+
+    if not series_title:
+        return jsonify({"ok": False, "error": "series_title is required."}), 400
+    if category not in ("tv_show", "anime", "donghua"):
+        return jsonify({"ok": False, "error": "Kategori pencarian hanya untuk Serial TV, Anime, atau Donghua."}), 400
+    try:
+        season_num = int(season or 1)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Season tidak valid."}), 400
+    if season_num < 1:
+        return jsonify({"ok": False, "error": "Season tidak valid."}), 400
+    if not isinstance(raw_episodes, list) or not raw_episodes:
+        return jsonify({"ok": False, "error": "Daftar episode yang dicari kosong."}), 400
+    episodes: List[int] = []
+    for value in raw_episodes:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Nomor episode tidak valid."}), 400
+        if number < 1:
+            return jsonify({"ok": False, "error": "Nomor episode tidak valid."}), 400
+        if number not in episodes:
+            episodes.append(number)
+
+    started = time.time()
+    tmdb_id = payload.get("tmdb_id")
+    try:
+        tmdb_id = int(tmdb_id) if tmdb_id else None
+    except (TypeError, ValueError):
+        tmdb_id = None
+
+    result = _search_episode_release_candidates(series_title, category, season_num, episodes, tmdb_id=tmdb_id)
+    result["elapsed_ms"] = int((time.time() - started) * 1000)
+    return jsonify(result)
+
+
+@bp.route("/api/torbox/add-cached", methods=["POST"])
+def api_torbox_add_cached():
+    """
+    Adds a cached or uncached magnet torrent / NZB link directly to TorBox Cloud and monitors completion.
+    Supports optional `replace_media_id` for Quality Upgrade (deletes old physical file after import).
+    """
+    payload = request.get_json(silent=True) or {}
+    kind = (payload.get("kind") or "torrent").strip().lower()
+    cache_mode = str(payload.get("cache_mode") or "uncached").strip().lower()
+    if cache_mode not in ("cached", "uncached"):
+        cache_mode = "uncached"
+    magnet = (payload.get("magnet") or "").strip()
+    nzb_url = (payload.get("nzb_url") or "").strip()
+    name = (payload.get("title") or "").strip()
+    series_title = (payload.get("series_title") or "").strip()
+    category = (payload.get("category") or "").strip().lower()
+    try:
+        season = int(payload.get("season") or 1)
+    except (TypeError, ValueError):
+        season = 1
+    if season < 1 or season > 200:
+        season = 1
+    try:
+        episode = int(payload.get("episode") or 0)
+    except (TypeError, ValueError):
+        episode = 0
+    if episode <= 0 or episode > 10000:
+        episode = None
+    replace_media_id = payload.get("replace_media_id")
+    delete_remote_on_replace = bool(payload.get("delete_remote_on_replace", True))
+    hint_metadata = _sanitize_import_metadata(payload.get("metadata"))
+    hint_subtitles = _sanitize_import_subtitles(payload.get("subtitles"))
+    expected_filename = os.path.basename(
+        str(payload.get("expected_filename") or "").strip()
+    )[:200]
+    poster_url = str(
+        payload.get("poster_url") or hint_metadata.get("poster") or ""
+    ).strip()[:2048]
+    # Addon-sourced downloads keep the category their manifest defines
+    # (English Adult/OnlyFans, IndonesiaMovies, Donghua); only unspecific
+    # submissions are re-classified from the hint.
+    category = _apply_manifest_category_lock(
+        category,
+        hint_metadata,
+        expected_filename,
+        str(payload.get("parent_name") or ""),
+    )
+
+    settings = db.get_settings()
+    api_key = (settings.get("torbox_api_key") or "").strip()
+    if not api_key:
+        return jsonify({"ok": False, "error": "TorBox API Key is not configured."}), 400
+
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        if kind == "usenet":
+            if cache_mode == "cached":
+                return jsonify({"ok": False, "error": "Status cache NZB tidak dapat dipastikan dari hasil indexer; kirim sebagai NZB ke TorBox."}), 409
+            if payload.get("nzb_indexer") or payload.get("nzb_item_id"):
+                import discovery_indexers as disc_idx
+                try:
+                    nzb_filename, nzb_content = adult_nzb.download_nzb(
+                        payload.get("nzb_indexer"), payload.get("nzb_item_id")
+                    )
+                except disc_idx.NzbDownloadError as exc:
+                    app.logger.warning(
+                        "NZB fetch failed for %s: %s", payload.get("nzb_indexer"), type(exc).__name__
+                    )
+                    failure: Dict[str, Any] = {
+                        "ok": False,
+                        "error": str(exc),
+                        "indexer": payload.get("nzb_indexer"),
+                        "retryable": True,
+                    }
+                    if getattr(exc, "premium", False):
+                        failure["premium"] = True
+                        failure["hint"] = "API key NZBFinder hanya berfungsi pada akun premium."
+                    return jsonify(failure), 502
+                except ValueError as exc:
+                    return jsonify({"ok": False, "error": str(exc)}), 400
+                except Exception as exc:
+                    app.logger.warning("NZB fetch failed for %s: %s", payload.get("nzb_indexer"), type(exc).__name__)
+                    return jsonify({
+                        "ok": False,
+                        "error": "File NZB tidak dapat diambil dari indexer. Coba indexer lain atau ulangi beberapa saat lagi.",
+                        "indexer": payload.get("nzb_indexer"),
+                        "retryable": True,
+                    }), 502
+                multipart_fields = {
+                    "file": (nzb_filename, nzb_content, "application/x-nzb"),
+                    "name": (None, name or "Usenet Download"),
+                }
+            else:
+                safe, url_error = _validate_usenet_link(nzb_url)
+                if not safe:
+                    return jsonify({"ok": False, "error": url_error}), 400
+                multipart_fields = {
+                    "link": (None, nzb_url),
+                    "name": (None, name or "Usenet Download"),
+                }
+            resp = meta_eng.HTTP_SESSION.post(
+                f"{TORBOX_API_BASE}/usenet/createusenetdownload",
+                headers=headers,
+                files=multipart_fields,
+                timeout=30,
+            )
+        else:
+            if not magnet:
+                return jsonify({"ok": False, "error": "Magnet link is missing."}), 400
+            if cache_mode == "cached":
+                hash_match = re.search(r"urn:btih:([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})", magnet, re.I)
+                if not hash_match:
+                    return jsonify({"ok": False, "error": "Hash magnet tidak valid; status cache tidak bisa diverifikasi."}), 400
+                cache_status: Dict[str, Any] = {}
+                known_cached = _check_torbox_cached_hashes(
+                    api_key, "torrent", [hash_match.group(1).lower()], diagnostics=cache_status
+                )
+                if not cache_status.get("ok"):
+                    app.logger.warning("Cached torrent submission blocked: cache_check=%s", cache_status.get("reason") or cache_status.get("http_status"))
+                    return jsonify({"ok": False, "error": "Status cache TorBox tidak dapat diverifikasi. Coba lagi atau pilih Torrent uncached."}), 503
+                if hash_match.group(1).lower() not in known_cached:
+                    return jsonify({"ok": False, "error": "Torrent belum tercache di TorBox. Pilih opsi Torrent uncached."}), 409
+            if name and "&dn=" not in magnet.lower():
+                magnet = f"{magnet}&dn={quote_plus(name)}"
+            multipart_fields = {
+                "magnet": (None, magnet),
+                "seed": (None, "1"),
+                "allow_zip": (None, "true"),
+                "add_only_if_cached": (None, "true" if cache_mode == "cached" else "false"),
+            }
+            if name:
+                multipart_fields["name"] = (None, name)
+
+            resp = meta_eng.HTTP_SESSION.post(
+                f"{TORBOX_API_BASE}/torrents/createtorrent",
+                headers=headers,
+                files=multipart_fields,
+                timeout=30,
+            )
+
+        body: Dict[str, Any] = {}
+        if resp.content:
+            try:
+                body = resp.json()
+            except Exception:
+                body = {"detail": resp.text[:250].strip()}
+
+        if resp.status_code in (200, 201) and body.get("success", True):
+            data_obj = body.get("data") or {}
+            created_id = str(
+                data_obj.get("torrent_id")
+                or data_obj.get("usenet_id")
+                or data_obj.get("id")
+                or ""
+            )
+            if created_id:
+                TORBOX_MONITOR.track(
+                    kind=kind,
+                    item_id=created_id,
+                    title=name,
+                    series_title=series_title,
+                    category=category,
+                    season=season,
+                    replace_media_id=int(replace_media_id) if replace_media_id else None,
+                    delete_remote_on_replace=delete_remote_on_replace,
+                    poster_url=poster_url,
+                    metadata=hint_metadata or None,
+                    subtitles=hint_subtitles or None,
+                    expected_filename=expected_filename,
+                    episode=episode,
+                    source_label=_import_origin_label(hint_metadata, category),
+                )
+
+            detail_msg = body.get("detail") or f"Added '{name or kind}' to TorBox Cloud!"
+            upgrade_note = " (Quality Upgrade: versi lama akan dihapus setelah import selesai)" if replace_media_id else ""
+            return jsonify(
+                {
+                    "ok": True,
+                    "tracked_id": created_id,
+                    "message": f"{detail_msg}{upgrade_note} — Auto-monitoring aktif.",
+                }
+            )
+
+        err_detail = body.get("detail") or body.get("error") or f"TorBox API HTTP {resp.status_code}"
+        app.logger.warning(
+            "TorBox add rejected: kind=%s cache_mode=%s http_status=%s error_code=%s reason=%s",
+            kind, cache_mode, int(resp.status_code), _sanitize_error_text(body.get("error") or "", 64),
+            _sanitize_error_text(err_detail, 180),
+        )
+        client_status = int(resp.status_code) if 400 <= int(resp.status_code) < 600 else 502
+        return jsonify({"ok": False, "error": err_detail}), client_status
+    except Exception as exc:
+        return jsonify({"ok": False, "error": f"Failed to add to TorBox: {exc}"}), 500
+
+
+@bp.route("/api/torbox/watch-status", methods=["GET"])
+def api_torbox_watch_status():
+    """Returns progress of monitored TorBox downloads and any newly auto-imported items."""
+    consume_imported = request.args.get("consume_imported", "1").strip() != "0"
+    return jsonify({"ok": True, **TORBOX_MONITOR.status(consume_imported=consume_imported)})
+
+
+@bp.route("/api/series/download-status", methods=["GET"])
+def api_series_download_status():
+    """Progress of downloads started from one series panel.
+
+    Reads the monitor without consuming completion events so the Downloads view
+    and the series panel can both observe the same import.
+    """
+    series_title = (request.args.get("series_title") or "").strip()
+    if not series_title:
+        return jsonify({"ok": False, "error": "series_title wajib diisi."}), 400
+    season_raw = (request.args.get("season") or "").strip()
+    season = int(season_raw) if season_raw.isdigit() else None
+
+    snapshot = TORBOX_MONITOR.status(consume_imported=False)
+    active = _filter_series_downloads(snapshot.get("active") or [], series_title, season)
+    syncing = _filter_series_downloads(snapshot.get("syncing") or [], series_title, season)
+    imported = _filter_series_downloads(snapshot.get("newly_imported") or [], series_title, season)
+    return jsonify(
+        {
+            "ok": True,
+            "series_title": series_title,
+            "season": season,
+            "active": active,
+            "syncing": syncing,
+            "newly_imported": imported,
+            "active_count": len(active) + len(syncing),
+        }
+    )

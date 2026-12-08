@@ -1,0 +1,233 @@
+<!-- View Fragment for http://127.0.0.1:5050/#/yourvideos -->
+<section id="yv-app" class="yv-shell" aria-label="Your Videos Library">
+  <!-- Mobile Drawer Backdrop -->
+  <div id="yv-backdrop" class="yv-backdrop" hidden></div>
+
+  <!-- 1. Left Category & Filter Sidebar (260px fixed desktop / drawer < 1024px) -->
+  <aside id="yv-sidebar" class="yv-sidebar" aria-label="Category and Filter Navigation">
+    <div class="yv-sidebar__header">
+      <div class="yv-sidebar__brand">
+        <h1 class="yv-sidebar__title">Your Videos</h1>
+        <span id="yv-total-badge" class="yv-telemetry-pill yv-telemetry-pill--cyan" aria-live="polite">0</span>
+      </div>
+      <div class="yv-sidebar__actions">
+        <button type="button" id="yv-sync-btn" class="yv-icon-btn" title="Sync TorBox Cloud & Refresh" aria-label="Sync and Refresh Library">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>
+          </svg>
+        </button>
+        <button type="button" id="yv-sidebar-close" class="yv-icon-btn yv-mobile-only" aria-label="Close category sidebar">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Primary Category Navigation -->
+    <nav class="yv-nav" aria-label="Video Categories">
+      <div class="yv-section-label">CATEGORIES</div>
+      <ul id="yv-category-nav" class="yv-nav__list" role="listbox" aria-label="Primary Categories">
+        <li>
+          <button type="button" class="yv-cat-item is-active" data-category="all" aria-selected="true">
+            <span class="yv-cat-item__left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+              <span>All Videos</span>
+            </span>
+            <span class="yv-cat-count" data-cat-count="all">0</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="yv-cat-item" data-category="general_movie" aria-selected="false">
+            <span class="yv-cat-item__left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
+              <span>Movies</span>
+            </span>
+            <span class="yv-cat-count" data-cat-count="general_movie">0</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="yv-cat-item" data-category="tv_show" aria-selected="false">
+            <span class="yv-cat-item__left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="2" y="7" width="20" height="15" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
+              <span>TV Shows</span>
+            </span>
+            <span class="yv-cat-count" data-cat-count="tv_show">0</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="yv-cat-item" data-category="anime" aria-selected="false">
+            <span class="yv-cat-item__left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span>Anime</span>
+            </span>
+            <span class="yv-cat-count" data-cat-count="anime">0</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="yv-cat-item" data-category="donghua" aria-selected="false">
+            <span class="yv-cat-item__left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+              <span>Donghua</span>
+            </span>
+            <span class="yv-cat-count" data-cat-count="donghua">0</span>
+          </button>
+        </li>
+
+        <!-- Hover-Reveal Categories -->
+        <li class="yv-reveal-group">
+          <div class="yv-section-label yv-section-label--reveal">
+            <span>CURATED &amp; 18+</span>
+            <span class="yv-reveal-hint">Hover to reveal</span>
+          </div>
+          <ul class="yv-reveal-list">
+            <li>
+              <button type="button" class="yv-cat-item yv-cat-item--reveal" data-category="indo" aria-selected="false">
+                <span class="yv-cat-item__left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                  <span class="yv-reveal-label">Indonesian</span>
+                </span>
+                <span class="yv-cat-count" data-cat-count="indo">0</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="yv-cat-item yv-cat-item--reveal" data-category="english_adult" aria-selected="false">
+                <span class="yv-cat-item__left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                  <span class="yv-reveal-label">Specialized / 18+</span>
+                </span>
+                <span class="yv-cat-count" data-cat-count="english_adult">0</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="yv-cat-item yv-cat-item--reveal" data-category="JAV" aria-selected="false">
+                <span class="yv-cat-item__left">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  <span class="yv-reveal-label">JAV</span>
+                </span>
+                <span class="yv-cat-count" data-cat-count="JAV">0</span>
+              </button>
+            </li>
+          </ul>
+        </li>
+      </ul>
+    </nav>
+
+    <!-- Telemetry Quick Filters -->
+    <div class="yv-sidebar__filters">
+      <div class="yv-filter-block">
+        <span class="yv-section-label">SOURCE</span>
+        <div class="yv-pill-group" data-filter="source">
+          <button type="button" class="yv-filter-pill is-active" data-value="all">All</button>
+          <button type="button" class="yv-filter-pill" data-value="cloud">Cloud</button>
+          <button type="button" class="yv-filter-pill" data-value="local">Local</button>
+        </div>
+      </div>
+
+      <div class="yv-filter-block">
+        <span class="yv-section-label">RESOLUTION</span>
+        <div class="yv-pill-group" data-filter="quality">
+          <button type="button" class="yv-filter-pill is-active" data-value="all">All</button>
+          <button type="button" class="yv-filter-pill" data-value="4K">4K</button>
+          <button type="button" class="yv-filter-pill" data-value="1080p">1080p</button>
+          <button type="button" class="yv-filter-pill" data-value="720p">720p</button>
+        </div>
+      </div>
+
+      <div class="yv-filter-block">
+        <span class="yv-section-label">PLAYBACK</span>
+        <div class="yv-pill-group" data-filter="watchStatus">
+          <button type="button" class="yv-filter-pill is-active" data-value="all">All</button>
+          <button type="button" class="yv-filter-pill" data-value="in_progress">In Progress</button>
+          <button type="button" class="yv-filter-pill" data-value="unwatched">Unwatched</button>
+          <button type="button" class="yv-filter-pill" data-value="watched">Watched</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 2. Main Scrollable Canvas -->
+  <main class="yv-main">
+    <!-- Top Sticky Utility Bar -->
+    <header class="yv-utility-bar">
+      <div class="yv-utility-bar__row">
+        <button type="button" id="yv-sidebar-open" class="yv-btn yv-btn--glass yv-mobile-only" aria-expanded="false" aria-controls="yv-sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          <span>Categories</span>
+        </button>
+
+        <!-- Real-time Debounced Search Input -->
+        <div class="yv-search">
+          <svg class="yv-search__icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input type="search" id="yv-search-input" class="yv-search__field" placeholder="Search titles, actors, studios, or filenames..." aria-label="Search library">
+          <kbd class="yv-search__kbd" aria-hidden="true">/</kbd>
+        </div>
+
+        <div class="yv-utility-bar__controls">
+          <!-- Bulk Selection Toggle -->
+          <button type="button" id="yv-bulk-toggle" class="yv-btn yv-btn--glass" aria-pressed="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            <span>Select Multiple</span>
+          </button>
+
+          <!-- Sort Dropdown -->
+          <select id="yv-sort-select" class="yv-select" aria-label="Sort videos">
+            <option value="recent">Recently Added</option>
+            <option value="title">Title A–Z</option>
+            <option value="year">Release Year</option>
+            <option value="rating">Highest Rating</option>
+            <option value="size">File Size</option>
+          </select>
+
+          <!-- View Switcher Toggle -->
+          <div class="yv-segmented" role="group" aria-label="Layout View Switcher">
+            <button type="button" class="yv-segmented__btn is-active" data-layout="grid" aria-label="Poster Grid View" aria-pressed="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+            </button>
+            <button type="button" class="yv-segmented__btn" data-layout="list" aria-label="Compact List View" aria-pressed="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Filter Chips Row -->
+      <div id="yv-active-chips" class="yv-active-chips" hidden></div>
+
+      <!-- Bulk Action Toolbar -->
+      <div id="yv-bulk-bar" class="yv-bulk-bar" hidden>
+        <span id="yv-bulk-count" class="yv-bulk-bar__count">0 selected</span>
+        <div class="yv-bulk-bar__actions">
+          <button type="button" id="yv-bulk-watch" class="yv-btn yv-btn--glass">Mark Watched</button>
+          <button type="button" id="yv-bulk-playlist" class="yv-btn yv-btn--glass">+ Add to Playlist</button>
+          <button type="button" id="yv-bulk-clear" class="yv-btn yv-btn--ghost">Cancel</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Prime Video Style Featured / Continue Watching Spotlight Strip -->
+    <section id="yv-spotlight-section" class="yv-spotlight" aria-label="Featured and Continue Watching">
+      <div class="yv-spotlight__header">
+        <h2 id="yv-spotlight-heading" class="yv-spotlight__heading">Continue Watching</h2>
+      </div>
+      <div id="yv-spotlight-track" class="yv-spotlight__track" role="list"></div>
+    </section>
+
+    <!-- Grid Telemetry Status -->
+    <div class="yv-grid-header">
+      <p id="yv-grid-status" class="yv-grid-status" aria-live="polite">Syncing your library...</p>
+    </div>
+
+    <!-- Responsive Poster Card Grid -->
+    <section id="yv-poster-grid" class="yv-poster-grid" role="list" aria-label="Video Library Grid"></section>
+  </main>
+
+  <!-- 3. Slide-Over Detail Drawer / Modal -->
+  <div id="yv-drawer-overlay" class="yv-drawer-overlay" hidden></div>
+  <aside id="yv-detail-drawer" class="yv-drawer" role="dialog" aria-modal="true" aria-labelledby="yv-drawer-title" hidden>
+    <button type="button" id="yv-drawer-close" class="yv-drawer__close" aria-label="Close details">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+    </button>
+    <div id="yv-drawer-body" class="yv-drawer__body"></div>
+  </aside>
+</section>

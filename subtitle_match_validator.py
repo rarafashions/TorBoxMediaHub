@@ -8,9 +8,34 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 _WORD_RE = re.compile(r"[a-z0-9]+", re.I)
+_SOURCE_GROUPS = {
+    "web": {"web", "webdl", "webrip", "amzn", "nf", "dsnp", "hmax", "atvp"},
+    "bluray": {"bluray", "bdrip", "brrip", "remux", "bd"},
+    "hdtv": {"hdtv", "pdtv", "tvrip"},
+    "dvd": {"dvdrip", "dvd", "dvdscr"},
+    "cam": {"cam", "hdcam", "ts", "telesync", "tc"},
+}
+
 
 def _tokens(value: Any) -> set[str]:
     return {x for x in _WORD_RE.findall(str(value or "").lower()) if len(x) > 1}
+
+
+def _extract_source_family(value: Any) -> set[str]:
+    toks = _tokens(str(value or "").replace("web-dl", "webdl"))
+    return {family for family, aliases in _SOURCE_GROUPS.items() if toks & aliases}
+
+
+def _extract_release_group(value: Any) -> str:
+    stem = re.sub(r"\.(?:mkv|mp4|avi|srt|ass|ssa|vtt|sub)$", "", str(value or "").strip(), flags=re.I)
+    m = re.search(r"-([A-Za-z0-9]{2,16})$", stem)
+    if m:
+        grp = m.group(1).lower()
+        if grp not in {"dl", "rip", "x264", "x265", "hevc", "aac", "ac3", "1080p", "720p", "2160p", "480p"}:
+            return grp
+    bracket = re.match(r"^\s*\[([A-Za-z0-9_-]{2,20})\]", stem)
+    return bracket.group(1).lower() if bracket else ""
+
 
 def _int_or_none(value: Any) -> Optional[int]:
     try:
@@ -18,9 +43,11 @@ def _int_or_none(value: Any) -> Optional[int]:
     except (TypeError, ValueError):
         return None
 
+
 def evaluate_candidate(candidate: Dict[str, Any], *, title: str = "", year: Any = None,
                        season: Any = None, episode: Any = None,
-                       language: Optional[str] = None) -> Dict[str, Any]:
+                       language: Optional[str] = None,
+                       release_hint: str = "") -> Dict[str, Any]:
     """Return {accepted, confidence, reasons}; accepted only fails on explicit conflicts."""
     reasons: List[str] = []
     score = 0.50
@@ -64,6 +91,23 @@ def evaluate_candidate(candidate: Dict[str, Any], *, title: str = "", year: Any 
                 return {"accepted": False, "confidence": 0.0, "reasons": [f"{label}_conflict"]}
             score += 0.10
             reasons.append(f"{label}_match")
+
+    if release_hint:
+        cand_release = str(candidate.get("MovieReleaseName") or candidate.get("SubFileName") or "")
+        hint_families = _extract_source_family(release_hint)
+        cand_families = _extract_source_family(cand_release)
+        if hint_families and cand_families:
+            if hint_families & cand_families:
+                score += 0.08
+                reasons.append("release_source_match")
+            elif ("cam" in cand_families) != ("cam" in hint_families):
+                score = max(0.05, score - 0.12)
+                reasons.append("release_source_mismatch")
+        hint_group = _extract_release_group(release_hint)
+        cand_group = _extract_release_group(cand_release)
+        if hint_group and cand_group and hint_group == cand_group:
+            score += 0.07
+            reasons.append("release_group_match")
 
     return {"accepted": True, "confidence": round(min(score, 1.0), 3), "reasons": reasons or ["metadata_sparse"]}
 

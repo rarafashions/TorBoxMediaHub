@@ -28,8 +28,9 @@ NEEDS_REVIEW = "needs_review"
 CLASSIFIED = "classified"
 REVIEW_THRESHOLD = 70
 # Bump when an engine rule or keyword set changes the expected outcome.
-# d2-multicat-5: Indo accepts file/folder evidence, affix variants, two clues.
-CLASSIFIER_VERSION = "d2-multicat-5"
+# d2-multicat-6: Indo uses explicit Indonesian adult vocabulary, field-weighted
+# scoring, nested-phrase dedupe, and direct-field evidence for weak clues.
+CLASSIFIER_VERSION = "d2-multicat-6"
 
 
 def _plain_tokens(value: str) -> str:
@@ -89,11 +90,109 @@ def _has_episode_structure(filename: str, parent_name: str) -> bool:
     ))
 
 
+_GENERIC_LEARN_FOLDERS = {
+    "downloads", "download", "movies", "movie", "films", "film", "series",
+    "tv", "tv shows", "shows", "anime", "donghua", "videos", "video",
+    "torbox", "media", "temp", "tmp", "desktop", "documents", "new folder",
+}
+_MAINSTREAM_GENRE_TOKENS = {
+    "action", "adventure", "animation", "comedy", "crime", "documentary",
+    "drama", "family", "fantasy", "history", "horror", "music", "mystery",
+    "science fiction", "sci-fi", "thriller", "war", "western",
+}
+_GENERIC_GROUP_TAGS = {
+    "1080p", "720p", "2160p", "480p", "4k", "8k", "hevc", "x264", "x265",
+    "h264", "h265", "10bit", "8bit", "webdl", "web-dl", "webrip", "bluray",
+    "bdrip", "dvdrip", "aac", "ac3", "dts", "flac", "hdr", "hdr10",
+    "dual audio", "eng", "ind", "multi", "sub", "subs", "esub", "rec",
+}
+
+
+def extract_learned_rule_candidates(
+    filename: str,
+    parent_name: str = "",
+    normalized_title: Optional[str] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    target_category: Optional[str] = None,
+) -> List[tuple]:
+    """Extract durable local pattern candidates (rule_type, pattern) for learning/matching."""
+    metadata = metadata if isinstance(metadata, dict) else {}
+    fname = (filename or "").strip()
+    parent = (parent_name or "").strip()
+    title_hint = (normalized_title or "").strip()
+    out: List[tuple] = []
+    seen = set()
+
+    def _add(rule_type: str, pattern: str) -> None:
+        clean = re.sub(r"\s+", " ", str(pattern or "").strip().lower())
+        if len(clean) < 2 or (rule_type, clean) in seen:
+            return
+        seen.add((rule_type, clean))
+        out.append((rule_type, clean))
+
+    if parent:
+        parent_norm = re.sub(r"[^a-z0-9]+", " ", parent.lower()).strip()
+        if len(parent_norm) >= 4 and parent_norm not in _GENERIC_LEARN_FOLDERS:
+            _add("parent_folder", parent_norm)
+
+    studio = str(metadata.get("studio") or "").strip()
+    if studio and len(studio) >= 3:
+        studio_norm = re.sub(r"[^a-z0-9]+", " ", studio.lower()).strip()
+        if len(studio_norm) >= 3 and studio_norm not in _GENERIC_LEARN_FOLDERS:
+            _add("studio", studio_norm)
+
+    for text in (fname, title_hint):
+        for bracket in re.findall(r"\[([^\]]{2,32})\]", text):
+            token = re.sub(r"\s+", " ", bracket.strip().lower())
+            if token and token not in _GENERIC_GROUP_TAGS and not re.fullmatch(r"[0-9a-f]{6,10}", token):
+                _add("release_group", token)
+        site_match = re.match(r"^\s*([a-z0-9][a-z0-9-]{2,24})\.(?:\d{2}\.\d{2}\.\d{2}|com|net|org)\b", text, re.I)
+        if site_match:
+            _add("site_prefix", site_match.group(1).lower())
+
+    if target_category in (None, "jav"):
+        combined = f"{fname} {title_hint} {metadata.get('code_id') or ''}"
+        for prefix_m in re.finditer(r"(?<![A-Z0-9])([A-Z]{2,6})[-_]\d{2,6}(?![A-Z0-9])", combined, re.I):
+            pref = prefix_m.group(1).lower()
+            if pref not in {"x264", "x265", "h264", "h265", "web", "ddp", "dts"}:
+                _add("jav_prefix", pref)
+
+    return out
+
+
+def _match_learned_rule(
+    candidates: List[tuple],
+    learned_rules: Optional[List[Dict[str, Any]]],
+) -> Optional[Dict[str, Any]]:
+    if not candidates or not learned_rules:
+        return None
+    rule_map: Dict[tuple, Dict[str, Any]] = {}
+    for row in learned_rules:
+        if not isinstance(row, dict):
+            continue
+        rt = str(row.get("rule_type") or "").strip().lower()
+        pat = str(row.get("pattern") or "").strip().lower()
+        cat = str(row.get("category") or "").strip().lower()
+        if rt and pat and cat in VALID_CATEGORIES:
+            rule_map[(rt, pat)] = row
+    priority = {"jav_prefix": 0, "site_prefix": 1, "studio": 2, "release_group": 3, "parent_folder": 4}
+    matches = []
+    for cand in candidates:
+        matched = rule_map.get(cand)
+        if matched:
+            matches.append((priority.get(cand[0], 9), -int(matched.get("hit_count") or 1), matched))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (item[0], item[1]))
+    return matches[0][2]
+
+
 def classify_media(
     filename: str,
     parent_name: str = "",
     normalized_title: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    learned_rules: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Classify one media item using local filename/folder/provider metadata.
@@ -149,7 +248,7 @@ def classify_media(
     def record(engine: str, result: str) -> None:
         engine_results.append({"engine": engine, "result": result})
 
-    # 1. INDO: first priority. English sexual keywords are not in the Indo dictionary.
+    # 1. INDO: first priority, unless explicit mainstream movie metadata proves non-adult film.
     indo_title_verdict = indo_eng.classify_indo({"title": working_name})
     indo_verdict = indo_eng.classify_indo({
         "title": working_name,
@@ -164,10 +263,36 @@ def classify_media(
         "parent_name": parent_name,
     })
     selected_indo = indo_title_verdict if indo_title_verdict.get("is_indo") else indo_verdict
-    if selected_indo.get("is_indo"):
+    explicit_indo_movie = metadata_type == "indo_movie" or str(metadata.get("category") or "").lower() == "indo_movie"
+    # Explicit adult vocabulary is adult evidence even when TMDb supplied a
+    # mainstream genre for a mislabelled title. Identity-only strong terms keep
+    # the original narrow guard so a mainstream Indonesian film is not demoted.
+    has_strong_indo_adult = bool(selected_indo.get("adult_matches")) or any(
+        term in {"binor", "bini orang", "istri orang", "bokep indo", "bokep indonesia", "video indo"}
+        for term in (selected_indo.get("matched_keywords") or [])
+    )
+    meta_genre_tokens = {g.strip().lower() for g in re.split(r"[\s,/|]+", tags_text) if g.strip()}
+    if "science fiction" in tags_text.lower():
+        meta_genre_tokens.add("science fiction")
+    has_mainstream_genres = bool(meta_genre_tokens & _MAINSTREAM_GENRE_TOKENS)
+    has_adult_tokens = bool(set(re.findall(r"[a-z0-9]+", f"{working_name} {tags_text}".lower())) & meta.ADULT_EXPLICIT_WORDS)
+    mainstream_film_guard = (
+        explicit_indo_movie
+        or (
+            (bool(metadata.get("tmdb_id")) or metadata_type in {"movie", "film", "feature_film"})
+            and has_mainstream_genres
+            and not has_adult_tokens
+            and not has_strong_indo_adult
+        )
+    )
+    if selected_indo.get("is_indo") and not mainstream_film_guard:
         category, confidence, method = "indo", 94, "indo_keyword_classifier"
         signals.extend([f"indo_keyword:{term}" for term in selected_indo.get("matched_keywords", [])])
         record("indo", "passed")
+    elif explicit_indo_movie:
+        category, confidence, method = "indo_movie", 95, "explicit_indo_movie_metadata"
+        signals.append("explicit_indo_movie_metadata")
+        record("indo", "not_matched")
     else:
         record("indo", "not_matched")
 
@@ -313,6 +438,28 @@ def classify_media(
         "amateur", "asian", "homemade", "cheating", "romantic", "verified",
     })
     attributes = (["adult"] + adult_attributes if adult_attributes else []) + descriptive_attributes
+
+    # 9. LEARNED USER RULES (applied when no deterministic engine matched or code is unverified)
+    if learned_rules and (category is None or method == "unverified_code"):
+        rule_candidates = extract_learned_rule_candidates(
+            filename, parent_name, normalized_title=normalized_title, metadata=metadata
+        )
+        matched_rule = _match_learned_rule(rule_candidates, learned_rules)
+        if matched_rule:
+            category = str(matched_rule["category"])
+            confidence = 91
+            method = "learned_user_rule"
+            warnings = [
+                w for w in warnings
+                if "not a validated JAV maker" not in w and "Chinese characters found" not in w
+            ]
+            signals.append(f"learned_rule:{matched_rule['rule_type']}:{matched_rule['pattern']}")
+            if category == "jav":
+                jav_m = re.search(r"(?<![A-Z0-9])([A-Z]{2,6}[-_]\d{2,6})(?![A-Z0-9])", f"{filename} {normalized_title or ''}", re.I)
+                if jav_m:
+                    known_jav_code = jav_m.group(1).upper().replace("_", "-")
+                    normalized = known_jav_code
+            record("learned_user_rule", "passed")
 
     if category is None:
         category, confidence = "uncategorized", 0

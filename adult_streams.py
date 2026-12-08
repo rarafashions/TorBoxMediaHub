@@ -57,6 +57,10 @@ _UNSUPPORTED: Dict[str, str] = {
         "SpankBang memblokir akses otomatis (Cloudflare), jadi sumber stream "
         "tidak dapat diambil. Tempel halaman ke TorBox WebDL atau buka manual."
     ),
+    "beeg": (
+        "Beeg memuat halaman video sebagai aplikasi JavaScript, sehingga URL "
+        "stream lokal tidak dapat dibaca tanpa browser. Gunakan TorBox WebDL."
+    ),
 }
 
 _FETCH_MESSAGES: Dict[str, str] = {
@@ -365,6 +369,24 @@ def page_metadata(markup: Any) -> Dict[str, Any]:
     candidates = [entry for entry in candidates if entry]
     if candidates:
         poster = max(candidates, key=_thumb_rank)
+    if not poster:
+        # Some release pages publish no OpenGraph card at all but still carry
+        # their own poster in the player markup (for example
+        # ``data-videoposter`` on Cherry Pimps).  This is the page's own art,
+        # never a database guess.
+        for selector in ("[data-videoposter]", "[src0_1x]", "img.video_placeholder"):
+            node = soup.select_one(selector)
+            if not node:
+                continue
+            raw = (
+                node.get("data-videoposter")
+                or node.get("src0_1x")
+                or node.get("src")
+                or ""
+            )
+            poster = _poster_url(raw)
+            if poster:
+                break
 
     result: Dict[str, Any] = {}
     if title:
@@ -498,6 +520,12 @@ _ADAPTERS: Dict[str, Callable[[str, str], List[Dict[str, Any]]]] = {
     "xxxymovies": _parse_flashvars,
     "sunporno": _parse_flashvars,
     "pornhub": _parse_pornhub,
+    "redtube": _parse_flashvars,
+    "dr_tuber": _parse_flashvars,
+    "porntrex": _parse_flashvars,
+    "hdzog": _parse_flashvars,
+    "pornhat": _parse_flashvars,
+    "hqporner": _parse_flashvars,
 }
 
 
@@ -620,6 +648,49 @@ def _fetch_error(provider: str, code: Any) -> adult_disc.AdultDiscoveryError:
     label = _LABELS.get(provider, provider.title())
     message = _FETCH_MESSAGES.get(str(code or ""), "Gagal mengambil halaman provider.")
     return adult_disc.AdultDiscoveryError(f"{label}: {message}", 502)
+
+
+def page_metadata_for(item: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
+    """Read the release page's own card (cover, synopsis, duration).
+
+    This is the metadata the *provider* publishes, not a database guess, so it
+    works for custom videos and sites ThePornDB has never indexed.  Failures are
+    reported as a warning, never raised: the caller falls back explicitly.
+    """
+    provider = str(item.get("provider") or "").strip().lower()
+    page_url = _page_url(item)
+    if not provider or not page_url:
+        raise adult_disc.AdultDiscoveryError("Item tidak memiliki halaman provider.", 400)
+    if not adult_providers.url_belongs_to(provider, page_url):
+        raise adult_disc.AdultDiscoveryError(
+            "URL halaman bukan milik sumber tersebut.", 400
+        )
+    key = f"meta:{provider}:{page_url}"
+    if not force:
+        cached = _cache_get(key)
+        if cached is not None:
+            return {**cached, "cached": True}
+
+    page = _fetch_provider_page(page_url, provider)
+    if not page.get("ok"):
+        raise _fetch_error(provider, page.get("code"))
+    meta = page_metadata(page.get("html"))
+    result = {
+        "page_url": page_url,
+        "page_meta": meta,
+        "found": bool(meta),
+        "warnings": []
+        if meta
+        else [
+            {
+                "provider": provider,
+                "code": "page_metadata_missing",
+                "message": "Halaman provider tidak memuat kartu metadata publik.",
+            }
+        ],
+    }
+    _cache_set(key, result)
+    return {**result, "cached": False}
 
 
 def streams_for(item: Dict[str, Any], force: bool = False) -> Dict[str, Any]:

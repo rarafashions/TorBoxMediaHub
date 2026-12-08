@@ -6,6 +6,7 @@ without changing the V1.2 metadata, subtitle, classification or scan engines.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import base64
@@ -22,17 +23,32 @@ from flask import Blueprint, current_app, jsonify, render_template, request
 import database_manager as db
 
 roxxy_bp = Blueprint("roxxy", __name__)
+log = logging.getLogger(__name__)
 HTTP = requests.Session()
 HTTP.headers.update({"User-Agent": "TorBoxMediaHub-Roxxy/1.3", "Accept": "application/json"})
 TIMEOUT = (8, 30)
-DEFAULT_DOWNLOAD_PATH = (os.environ.get("TBH_DOWNLOAD_DIR") or "").strip() or os.path.join(
-    os.path.expanduser("~"), "Downloads", "TorBox Media Hub"
-)
+# The hub occasionally needs longer than the read timeout for a cold stream
+# scrape; its first attempt still finishes server-side and warms the addon
+# cache, so a single retry normally succeeds quickly.
+ROXXY_GET_ATTEMPTS = 2
+ROXXY_RETRY_DELAY = 1.2
+ROXXY_RETRY_ERRORS = (requests.Timeout, requests.ConnectionError)
+DEFAULT_DOWNLOAD_PATH = db.get_default_download_dir()
 CODE_RE = re.compile(r"\b(?:FC2-PPV-\d{5,8}|[A-Z]{2,6}-\d{2,5})\b", re.I)
 
 
 def _settings() -> Dict[str, str]:
     return db.get_settings()
+
+
+def _effective_download_path(settings: Optional[Dict[str, str]] = None) -> str:
+    """Shared destination: new generic setting first, then the legacy Roxxy key."""
+    current = settings if settings is not None else _settings()
+    return (
+        str(current.get("local_download_path") or "").strip()
+        or str(current.get("roxxy_download_path") or "").strip()
+        or DEFAULT_DOWNLOAD_PATH
+    )
 
 
 def _save_private_settings(values: Dict[str, str]) -> None:
@@ -47,6 +63,7 @@ def _save_private_settings(values: Dict[str, str]) -> None:
         "roxxy_manifest_url_indo_movie",
         "roxxy_manifest_url_donghua",
         "roxxy_download_path",
+        "local_download_path",
     }
     with db.get_connection() as conn:
         for key, value in values.items():
@@ -192,18 +209,38 @@ def _roxxy_get(
     source: str = "main",
 ) -> Dict[str, Any]:
     url = _base_url(source) + path.lstrip("/")
-    response = HTTP.get(url, params=params or {}, timeout=TIMEOUT)
-    response.raise_for_status()
-    data = response.json()
-    if not isinstance(data, dict):
-        raise ValueError("Respons Video Feeds bukan objek JSON.")
-    return data
+    for attempt in range(1, ROXXY_GET_ATTEMPTS + 1):
+        try:
+            response = HTTP.get(url, params=params or {}, timeout=TIMEOUT)
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError("Respons Video Feeds bukan objek JSON.")
+            return data
+        except ROXXY_RETRY_ERRORS as exc:
+            if attempt >= ROXXY_GET_ATTEMPTS:
+                # A 502 without a logged cause was impossible to diagnose from
+                # the UI; keep the path and exception type in the application log.
+                log.warning(
+                    "Video Feeds %s gagal setelah %s percobaan: %s: %s",
+                    path, ROXXY_GET_ATTEMPTS, type(exc).__name__, _safe_error(exc),
+                )
+                raise
+            log.info(
+                "Video Feeds %s timeout/koneksi putus (percobaan %s/%s); ulangi.",
+                path, attempt, ROXXY_GET_ATTEMPTS,
+            )
+            time.sleep(ROXXY_RETRY_DELAY)
+    raise RuntimeError("Video Feeds tidak dapat dihubungi.")
 
 
 def _safe_error(exc: Exception) -> str:
     # Do not leak token-bearing manifest URL or signed stream URLs to UI/logs.
     msg = str(exc)
     msg = re.sub(r"https://hub\.roxxy-tech\.com/[^\s]+", "[Video Feeds URL disamarkan]", msg)
+    # ConnectionError sometimes reports only the request path, which still
+    # carries the 40-char manifest token as its first segment.
+    msg = re.sub(r"(?<=/)[A-Za-z0-9_-]{32,}(?=[/?#\s])", "[token]", msg)
     return msg[:300]
 
 
@@ -563,7 +600,12 @@ def _annotate_episodes(meta: Dict[str, Any], index: Dict[str, Dict[str, Any]]) -
 
 @roxxy_bp.get("/roxxy")
 def page():
-    return render_template("roxxy.html", download_path=(_settings().get("roxxy_download_path") or DEFAULT_DOWNLOAD_PATH))
+    return render_template(
+        "roxxy.html",
+        download_path=_effective_download_path(),
+        embed=request.args.get("embed") == "1",
+        visual2=request.args.get("visual") == "2",
+    )
 
 
 @roxxy_bp.get("/api/roxxy/config")
@@ -585,7 +627,7 @@ def api_config():
         "extra_configured": donghua["configured"],
         "extra_manifest_display": donghua["display"],
         "manifests": manifests,
-        "download_path": s.get("roxxy_download_path") or DEFAULT_DOWNLOAD_PATH,
+        "download_path": _effective_download_path(s),
     })
 
 
@@ -594,7 +636,9 @@ def api_save_config():
     payload = request.get_json(silent=True) or {}
     manifest = (payload.get("manifest_url") or "").strip()
     extra = (payload.get("extra_manifest_url") or "").strip()
-    folder = (payload.get("download_path") or DEFAULT_DOWNLOAD_PATH).strip()
+    folder_raw = payload.get("download_path")
+    folder_provided = folder_raw is not None
+    folder = str(folder_raw or "").strip()
     incoming = payload.get("manifests")
     candidates: Dict[str, str] = {}
     if isinstance(incoming, dict):
@@ -613,12 +657,19 @@ def api_save_config():
             _validate_manifest_url(raw)
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
-    if not folder:
+    if folder_provided and not folder:
         return jsonify({"ok": False, "error": "Folder download tidak boleh kosong."}), 400
     # The settings form leaves a token field empty unless it is replaced; an
     # empty value must not wipe an already configured manifest.
     current = _settings()
-    values: Dict[str, str] = {"roxxy_download_path": folder}
+    values: Dict[str, str] = {}
+    folder_changed = False
+    if folder_provided:
+        # Keep the generic Discovery Hub/Roxxy setting and the legacy Roxxy
+        # slot aligned so both old and new pages read the same destination.
+        values["local_download_path"] = folder
+        values["roxxy_download_path"] = folder
+        folder_changed = _effective_download_path(current) != folder
     updated: List[str] = []
     for source, raw in candidates.items():
         values[_MANIFEST_SETTINGS[source]] = raw
@@ -632,7 +683,6 @@ def api_save_config():
     if "donghua" in candidates:
         values["roxxy_extra_manifest_url"] = candidates["donghua"]
     _save_private_settings(values)
-    folder_changed = (current.get("roxxy_download_path") or DEFAULT_DOWNLOAD_PATH).strip() != folder
     changed = len(updated)
     if updated:
         labels = ", ".join(ROXXY_SOURCE_LABELS.get(src, src) for src in updated)
@@ -801,6 +851,7 @@ def api_streams(stream_type: str, stream_id: str):
                 stream["route_hint"] = "torbox_usenet"
             elif ".m3u8" in lower or ".mpd" in lower:
                 stream["route_hint"] = "yt_dlp_candidate"
+                stream["is_hls"] = ".m3u8" in lower
             elif ".mkv" in lower or "hevc" in (stream.get("name") or "").lower():
                 stream["route_hint"] = "aria2_candidate"
             elif lower.startswith(("http://", "https://")):

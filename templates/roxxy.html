@@ -17,9 +17,9 @@
     ::-webkit-scrollbar-thumb:hover { background: #334155; }
     
     .poster-card { transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.35s ease; }
-    .poster-card:hover { transform: translateY(-6px) scale(1.03); z-index: 10; box-shadow: 0 20px 35px -10px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(56, 189, 248, 0.45); }
-    .poster-card img { aspect-ratio: 2/3; object-fit: cover; transition: transform 0.5s ease; }
-    .poster-card:hover img { transform: scale(1.06); }
+    .poster-card:hover, .poster-card:focus-visible { transform: translateY(-6px) scale(1.03); z-index: 10; box-shadow: 0 20px 35px -10px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(56, 189, 248, 0.45); }
+    .poster-card img { aspect-ratio: 2/3; object-fit: cover; opacity: 0; transform: scale(1.03); transition: opacity 0.35s ease, transform 0.5s ease; }
+    .poster-card:hover img, .poster-card:focus-visible img { opacity: 1; transform: scale(1.06); }
     @media (max-width: 640px) {
       #catalog-results { gap: 12px; }
       .poster-card { min-width: 0; }
@@ -42,18 +42,96 @@
       background: linear-gradient(90deg, #05070B 0%, rgba(5,7,11,0.88) 38%, rgba(5,7,11,0.25) 100%),
                   linear-gradient(0deg, #05070B 0%, rgba(5,7,11,0.6) 25%, transparent 70%);
     }
+    body.roxxy-embedded header { position: sticky; top: 0; z-index: 30; background: rgba(7, 11, 19, .94); backdrop-filter: blur(18px); }
+    body.roxxy-embedded header .mx-auto {
+      display: grid !important;
+      grid-template-columns: minmax(0, 3fr) minmax(0, 5fr) minmax(0, 2fr);
+      align-items: center;
+      gap: 16px;
+      max-width: none;
+      padding: 12px clamp(14px, 2vw, 30px);
+    }
+    .roxxy-embed-selects, .roxxy-embed-search-row { display: contents; }
+    body.roxxy-embedded .roxxy-embed-brand { min-width: 0; }
+    body.roxxy-embedded .roxxy-embed-brand__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    body.roxxy-embedded .roxxy-embed-brand h1 { margin: 0; color: #f8fafc; font-size: 25px; line-height: 1.1; font-weight: 900; letter-spacing: -.04em; }
+    body.roxxy-embedded .roxxy-embed-brand p { margin: 5px 0 0; color: #9caec1; font-size: 10px; line-height: 1.35; }
+    body.roxxy-embedded .roxxy-embed-refresh { flex: 0 0 auto; border: 1px solid rgba(255,255,255,.1); border-radius: 9px; padding: 7px 10px; color: #e6f5fb; background: rgba(255,255,255,.07); font-size: 10px; font-weight: 800; }
+    body.roxxy-embedded .roxxy-embed-refresh:hover { border-color: rgba(56,189,248,.45); background: rgba(14,165,233,.2); }
+    body.roxxy-embedded .roxxy-catalog-cell { display: flex; min-width: 0; width: 100% !important; max-width: none !important; flex: none !important; order: initial !important; flex-direction: column; gap: 7px; padding: 0 !important; }
+    body.roxxy-embedded .roxxy-embed-selects { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.2fr) minmax(0,.9fr); gap: 7px; width: 100%; }
+    body.roxxy-embedded .roxxy-embed-selects select { width: 100%; min-width: 0; max-width: none; padding-left: 10px; padding-right: 25px; }
+    body.roxxy-embedded .roxxy-embed-search-row { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
+    body.roxxy-embedded .roxxy-embed-search-row > label { flex: 0 0 auto; font-size: 10px; }
+    body.roxxy-embedded .roxxy-embed-search-row > .relative { flex: 1 1 auto; width: auto; min-width: 0; }
+    body.roxxy-embedded .roxxy-embed-search-row #search-query { min-width: 0; }
+    body.roxxy-embedded .roxxy-catalog-cell #catalog-search-progress { width: 100%; margin: 0; }
+    body.roxxy-embedded .roxxy-status-cell { display: flex; min-width: 0; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 8px; }
+    body.roxxy-embedded .roxxy-status-cell #config-state { display: inline !important; white-space: nowrap; }
+    @media (max-width: 1100px) {
+      body.roxxy-embedded header .mx-auto { grid-template-columns: minmax(0,1fr) minmax(220px,.8fr); }
+      body.roxxy-embedded .roxxy-catalog-cell { grid-column: 1 / -1; grid-row: 2; }
+      body.roxxy-embedded .roxxy-embed-brand { grid-column: 1; grid-row: 1; }
+      body.roxxy-embedded .roxxy-status-cell { grid-column: 2; grid-row: 1; }
+    }
+    @media (max-width: 700px) {
+      body.roxxy-embedded header .mx-auto { grid-template-columns: minmax(0,1fr); gap: 10px; }
+      body.roxxy-embedded .roxxy-embed-brand,
+      body.roxxy-embedded .roxxy-catalog-cell,
+      body.roxxy-embedded .roxxy-status-cell { grid-column: 1; grid-row: auto; }
+      body.roxxy-embedded .roxxy-status-cell { justify-content: flex-start; }
+      body.roxxy-embedded .roxxy-embed-selects { grid-template-columns: repeat(2, minmax(0,1fr)); }
+      body.roxxy-embedded .roxxy-embed-search-row { flex-wrap: wrap; }
+      body.roxxy-embedded .roxxy-embed-search-row > .relative { flex-basis: 100%; }
+    }
+    body.roxxy-embedded .roxxy-embedded-hide-refresh { display: none; }
+    body.roxxy-embedded > main { max-width: none; padding: 18px clamp(14px, 2vw, 30px) 28px; }
+    body.roxxy-embedded > main > div:first-child { margin-bottom: 14px; }
+    body.roxxy-embedded .roxxy-source-badge { border: 1px solid transparent; border-radius: 999px; padding: 2px 8px; font-weight: 800; }
+    body.roxxy-embedded .roxxy-source-badge--film { color: #dff5ff; background: rgba(14, 165, 233, .82); border-color: rgba(56, 189, 248, .4); }
+    body.roxxy-embedded .roxxy-source-badge--adult { color: #fff1f2; background: rgba(220, 38, 38, .85); border-color: rgba(248, 113, 113, .45); }
+    body.roxxy-embedded .roxxy-source-badge--indonesia { color: #431407; background: #fb923c; border-color: rgba(251, 146, 60, .6); }
+    body.roxxy-embedded .roxxy-source-badge--donghua { color: #052e16; background: #4ade80; border-color: rgba(74, 222, 128, .55); }
+    body.roxxy-embedded.roxxy-visual-v2 .roxxy-card-body { min-height: 158px !important; gap: 6px !important; padding: 12px !important; }
+    body.roxxy-embedded.roxxy-visual-v2 .roxxy-card-facts { gap: 4px !important; }
+    body.roxxy-embedded.roxxy-visual-v2 .roxxy-card-genres,
+    body.roxxy-embedded.roxxy-visual-v2 .roxxy-card-synopsis { font-size: 10px; }
+    body.roxxy-embedded.roxxy-visual-v2 .roxxy-card-genres { min-height: 14px; }
+    body.roxxy-embedded.roxxy-visual-v2 .roxxy-card-synopsis { display: -webkit-box; min-height: 48px; max-height: 48px; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+    @media (min-width: 641px) {
+      body.roxxy-embedded.roxxy-visual-v2 #catalog-results { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 22px 18px; }
+    }
+    @media (max-width: 1100px) and (min-width: 701px) {
+      body.roxxy-embedded.roxxy-visual-v2 #catalog-results { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 14px; }
+    }
+    @media (max-width: 700px) and (min-width: 381px) {
+      body.roxxy-embedded.roxxy-visual-v2 #catalog-results { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
+      body.roxxy-embedded.roxxy-visual-v2 .roxxy-card-body { min-height: 146px !important; padding: 9px !important; }
+    }
+    @media (min-width: 1101px) {
+      body.roxxy-embedded.roxxy-visual-v2 #catalog-results { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 22px 24px; }
+    }
   </style>
 </head>
-<body class="min-h-screen bg-[#05070B] text-slate-100 antialiased selection:bg-sky-500 selection:text-white">
+<body class="min-h-screen bg-[#05070B] text-slate-100 antialiased selection:bg-sky-500 selection:text-white{{ ' roxxy-embedded' if embed else '' }}{{ ' roxxy-visual-v2' if visual2 else '' }}">
 
   <!-- TOP NAVIGATION BAR (NETFLIX / PRIME STYLE) -->
   <header class="sticky top-0 z-30 border-b border-white/5 bg-[#05070B]/85 backdrop-blur-2xl transition-all">
     <div class="mx-auto flex max-w-[1920px] flex-wrap items-center justify-between gap-4 px-5 py-3.5 lg:px-8">
       
-      <!-- Brand & Back Link -->
+      <!-- Brand cell: integrated title and manifest refresh in GUI experiment -->
+      {% if embed %}
+      <div class="roxxy-embed-brand">
+        <div class="roxxy-embed-brand__top">
+          <h1>Video Feeds</h1>
+          <button type="button" class="roxxy-embed-refresh" onclick="loadManifest()">↻ Segarkan Katalog</button>
+        </div>
+        <p>Video Feeds, katalog, dan sumber unduhan dalam satu tampilan TorBox Hub</p>
+      </div>
+      {% else %}
       <div class="flex items-center gap-4">
         <a href="/" class="flex items-center gap-1.5 rounded-full bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white">
-          <span>←</span> Media Hub
+          <span>←</span> GUI v6
         </a>
         <div class="h-6 w-px bg-white/10"></div>
         <div class="flex items-center gap-2.5">
@@ -64,9 +142,11 @@
           </div>
         </div>
       </div>
+      {% endif %}
 
       <!-- Integrated Search & Filter Pill -->
-      <div class="order-3 flex w-full flex-wrap items-center gap-2 lg:order-2 lg:w-auto lg:flex-1 lg:max-w-3xl lg:px-6">
+      <div class="roxxy-catalog-cell order-3 flex w-full flex-wrap items-center gap-2 lg:order-2 lg:w-auto lg:flex-1 lg:max-w-3xl lg:px-6">
+        <div class="roxxy-embed-selects">
         <select id="source-select" title="Manifest addon" class="min-w-[132px] rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-semibold text-slate-200 outline-none transition focus:border-sky-500 focus:bg-slate-900">
           <option value="">Load manifest dulu</option>
         </select>
@@ -79,16 +159,24 @@
         <select id="catalog-filter-select" title="Filter hasil per katalog" class="hidden min-w-[150px] max-w-[240px] rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-medium text-slate-200 outline-none transition focus:border-sky-500 focus:bg-slate-900">
           <option value="">Semua katalog</option>
         </select>
+        <select id="sort-select" title="Urutan hasil katalog" class="min-w-[140px] rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-medium text-slate-200 outline-none transition focus:border-sky-500 focus:bg-slate-900">
+          <option value="default">Urutan default</option>
+          <option value="recent">Terbaru</option>
+          <option value="size">Ukuran terbesar</option>
+        </select>
+        </div>
+        <div class="roxxy-embed-search-row">
+        <label class="roxxy-embedded-search-all flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-300 select-none">
+          <input id="search-all-catalogs" type="checkbox" class="h-3.5 w-3.5 accent-sky-500">
+          Cari semua katalog addon ini
+        </label>
         <div class="relative flex-1 min-w-[180px]">
           <input id="search-query" placeholder="Cari kode atau judul..." class="w-full rounded-full border border-white/10 bg-white/5 pl-4 pr-20 py-2 text-xs text-white placeholder-slate-400 outline-none transition focus:border-sky-500 focus:bg-slate-900">
           <button onclick="loadCatalog()" class="absolute right-1 top-1 bottom-1 rounded-full bg-sky-500 px-3.5 text-xs font-bold text-slate-950 transition hover:bg-sky-400">
             Cari
           </button>
         </div>
-        <label class="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-300 select-none">
-          <input id="search-all-catalogs" type="checkbox" class="h-3.5 w-3.5 accent-sky-500">
-          Cari semua katalog addon ini
-        </label>
+        </div>
         <div id="catalog-search-progress" class="hidden basis-full mt-1 rounded-lg border border-white/10 bg-black/40 px-3 py-2">
           <div class="mb-1.5 flex items-center justify-between gap-3 text-[10px]">
             <span id="catalog-search-progress-label" class="text-slate-300">Menyiapkan pencarian…</span>
@@ -98,13 +186,13 @@
             <div id="catalog-search-progress-bar" class="h-full rounded-full bg-sky-400 transition-all duration-300" style="width:0%"></div>
           </div>
         </div>
-        <button onclick="loadManifest()" title="Muat Ulang Manifest" class="rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white">
-          ↻ Catalogs
+        <button onclick="loadManifest()" title="Segarkan katalog dengan memuat ulang manifest" class="roxxy-embedded-hide-refresh rounded-full border border-white/10 bg-white/5 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white">
+          ↻ Segarkan katalog
         </button>
       </div>
 
       <!-- Right Controls: Downloads Drawer Trigger & Settings -->
-      <div class="order-2 flex items-center gap-2.5 lg:order-3">
+      <div class="roxxy-status-cell order-2 flex items-center gap-2.5 lg:order-3">
         <span id="config-state" class="hidden text-xs text-slate-400 xl:inline">Memuat…</span>
         
         <button onclick="openDownloadDrawer()" class="group relative flex items-center gap-2 rounded-full border border-sky-500/30 bg-sky-500/10 px-4 py-2 text-xs font-semibold text-sky-300 transition hover:bg-sky-500 hover:text-slate-950">
@@ -326,12 +414,20 @@
         <div>
           <div class="mb-3 flex items-center justify-between">
             <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-200">Pilihan Sumber Stream</h3>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <button onclick="analyzeAllStreams()" class="rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:bg-white/10 hover:text-white" title="Semua sumber dianalisis otomatis; tombol ini mengulang analisis">Analisis ulang</button>
+              <select id="player-subtitle-select" class="hidden max-w-[150px] rounded-md border border-white/10 bg-black/50 px-2 py-1 text-[10px] font-semibold text-slate-200 outline-none focus:border-sky-500" title="Pilih subtitle untuk pemutar">
+                <option value="">Subtitle otomatis</option>
+              </select>
               <span id="subtitles-list" class="text-[11px] text-slate-400"></span>
             </div>
           </div>
           <div id="stream-list" class="space-y-2.5"></div>
+          <div id="web-player-panel" class="hidden mt-3 rounded-xl border border-sky-500/30 bg-black/60 p-4">
+            <div id="web-player-title" class="mb-2 text-xs font-semibold text-sky-300"></div>
+            <video id="web-player-video" controls playsinline class="max-h-[60vh] w-full rounded-lg bg-black"></video>
+            <p id="web-player-status" class="mt-2 text-[11px] text-slate-400" role="status">Pemutar web memakai stream HTTP langsung; subtitle diproksi server agar aman dan terbaca sebagai WebVTT.</p>
+          </div>
         </div>
       </div>
     </div>
@@ -351,34 +447,64 @@ let selectedSource = 'english_adult';
 let catalogs = [], selectedCatalog = null, selectedMeta = null, selectedEpisode = null;
 const $ = id => document.getElementById(id);
 
+// ---- Persisted Roxxy UI state (source/catalog/genre/query/tab/sort) ----
+const ROXXY_STATE_KEY = 'tbh.roxxy.ui.v1';
+function loadRoxxyUiState() {
+  try {
+    const raw = localStorage.getItem(ROXXY_STATE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) { return {}; }
+}
+const roxxyUiState = loadRoxxyUiState();
+function persistUiState(partial) {
+  try {
+    Object.assign(roxxyUiState, partial || {});
+    localStorage.setItem(ROXXY_STATE_KEY, JSON.stringify(roxxyUiState));
+  } catch (e) { /* storage may be unavailable; state stays in memory */ }
+}
+
 function setStatus(msg) {
   $('status').textContent = msg;
 }
 
 // Drawer & Modal Controls
+function rememberRoxxyFocus() {
+  window._roxxyLastFocus = document.activeElement;
+}
+function restoreRoxxyFocus() {
+  const el = window._roxxyLastFocus;
+  if (el && document.contains(el) && !roxxyTopPanel()) {
+    try { el.focus(); } catch (e) { /* focus target may have been re-rendered */ }
+  }
+}
 function openSettings() {
+  rememberRoxxyFocus();
   $('settings-panel').classList.remove('hidden');
   requestAnimationFrame(() => $('settings-panel').classList.remove('translate-x-full'));
   $('settings-overlay').classList.remove('hidden');
   requestAnimationFrame(() => $('settings-overlay').classList.remove('opacity-0'));
+  setTimeout(() => $('settings-panel').querySelector('input, button')?.focus(), 60);
 }
 function closeSettings() {
   $('settings-panel').classList.add('translate-x-full');
   $('settings-overlay').classList.add('opacity-0');
-  setTimeout(() => { $('settings-panel').classList.add('hidden'); $('settings-overlay').classList.add('hidden'); }, 300);
+  setTimeout(() => { $('settings-panel').classList.add('hidden'); $('settings-overlay').classList.add('hidden'); restoreRoxxyFocus(); }, 300);
 }
 
 function openDownloadDrawer() {
+  rememberRoxxyFocus();
   $('download-center').classList.remove('hidden');
   $('download-center').classList.add('flex');
   requestAnimationFrame(() => $('download-center').classList.remove('translate-x-full'));
   $('download-overlay').classList.remove('hidden');
   requestAnimationFrame(() => $('download-overlay').classList.remove('opacity-0'));
+  setTimeout(() => $('download-center').querySelector('button')?.focus(), 60);
 }
 function closeDownloadDrawer() {
   $('download-center').classList.add('translate-x-full');
   $('download-overlay').classList.add('opacity-0');
-  setTimeout(() => { $('download-center').classList.add('hidden'); $('download-center').classList.remove('flex'); $('download-overlay').classList.add('hidden'); }, 300);
+  setTimeout(() => { $('download-center').classList.add('hidden'); $('download-center').classList.remove('flex'); $('download-overlay').classList.add('hidden'); restoreRoxxyFocus(); }, 300);
 }
 
 function showDownloadTab(which) {
@@ -387,10 +513,17 @@ function showDownloadTab(which) {
   $('torbox-tab-content').classList.toggle('hidden', local);
   $('tab-local').className = 'rounded-lg py-2 text-xs font-bold transition ' + (local ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white');
   $('tab-torbox').className = 'rounded-lg py-2 text-xs font-bold transition ' + (!local ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white');
+  persistUiState({ tab: local ? 'local' : 'torbox' });
 }
 
 function esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 async function api(url) { const r = await fetch(url); const j = await r.json(); if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`); return j; }
+async function apiPost(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  const j = await r.json();
+  if (!r.ok || !j.ok) throw new Error(j.error || j.message || `HTTP ${r.status}`);
+  return j;
+}
 
 async function loadConfig() {
   try {
@@ -464,12 +597,22 @@ async function loadManifest() {
       ...s,
       label: s.label || ROXXY_SOURCE_LABELS[s.key] || s.key,
     }));
-    if (!manifestSources.some(s => s.key === selectedSource && s.configured)) {
+    const savedSource = roxxyUiState.source
+      ? manifestSources.find(s => s.key === roxxyUiState.source && s.configured)
+      : null;
+    if (savedSource) {
+      // Restore the last used source even when the default source is configured.
+      selectedSource = savedSource.key;
+    } else if (!manifestSources.some(s => s.key === selectedSource && s.configured)) {
       const first = manifestSources.find(s => s.configured);
       selectedSource = first ? first.key : (manifestSources[0]?.key || 'english_adult');
     }
     renderSourceOptions();
     populateCatalogOptions();
+    if (roxxyUiState.catalog) {
+      const savedIndex = catalogs.findIndex(c => catalogKey(c) === roxxyUiState.catalog);
+      if (savedIndex >= 0) $('catalog-select').value = String(savedIndex);
+    }
     const errors = Object.entries(j.source_errors || {});
     const configureCount = manifestSources.filter(s => s.configured).length;
     setStatus(
@@ -482,7 +625,10 @@ async function loadManifest() {
 
 function selectSource(value) {
   const next = String(value || '');
-  if (manifestSources.some(s => s.key === next)) selectedSource = next;
+  if (manifestSources.some(s => s.key === next) && next !== selectedSource) {
+    selectedSource = next;
+    persistUiState({ source: next, catalog: '', genre: '' });
+  }
   renderSourceOptions();
   populateCatalogOptions();
   const info = sourceInfo(selectedSource);
@@ -505,6 +651,7 @@ function selectCatalog() {
   const candidate = Number.isInteger(index) && index >= 0 ? catalogs[index] : null;
   const c = candidate && (candidate.source || 'english_adult') === selectedSource ? candidate : null;
   selectedCatalog = c;
+  if (c) persistUiState({ source: c.source || 'english_adult', catalog: catalogKey(c) });
   roxxyCatalogRequest += 1;
   roxxyPageLoading = false;
   roxxyNextSkip = 0;
@@ -517,7 +664,8 @@ function selectCatalog() {
   updateCatalogControls(false);
   const filterSelect = $('catalog-filter-select');
   if (filterSelect) filterSelect.value = '';
-  populateSelectedCatalogGenres(c);
+  populateSelectedCatalogGenres(c, roxxyUiState.genre || '');
+  roxxyUiState.genre = $('genre-select').value || '';
   if (selectedCatalog) loadCatalog();
 }
 $('catalog-select').addEventListener('change', selectCatalog);
@@ -651,12 +799,16 @@ function updateCatalogControls(allMode) {
 // one reloads the catalog with `?genre=` so the addon returns the right items.
 function applyGenreSelection() {
   const raw = $('genre-select').value || '';
+  persistUiState({ genre: raw });
   // Clearing a genre must fetch the unfiltered catalog again, so a real change
   // (including back to "Semua Genre") always reloads from the addon.
   const previous = window._roxxyGenre || '';
   if (!selectedCatalog || raw === previous) return;
   const allBox = $('search-all-catalogs');
-  if (allBox && allBox.checked) allBox.checked = false;
+  if (allBox && allBox.checked) {
+    allBox.checked = false;
+    persistUiState({ searchAll: false });
+  }
   roxxySearchAllState = null;
   updateCatalogControls(false);
   setStatus(raw
@@ -688,6 +840,43 @@ function sortRoxxySearchResults(items) {
   return items.map((item, index) => ({ item, index, size: roxxyFileSizeBytes(item) }))
     .sort((a, b) => (b.size - a.size) || (a.index - b.index))
     .map(entry => entry.item);
+}
+
+function currentRoxxySort() {
+  const value = $('sort-select')?.value || 'default';
+  return ['recent', 'size'].includes(value) ? value : 'default';
+}
+
+function roxxyCardReleaseTs(item) {
+  const raw = String(item?.released || item?.release_date || item?.year || '').trim();
+  if (!raw) return 0;
+  const parsed = Date.parse(raw.replace(' ', 'T'));
+  if (Number.isFinite(parsed)) return parsed;
+  const year = raw.match(/\b(19|20)\d{2}\b/);
+  return year ? Number(year[0]) * 1000 : 0;
+}
+
+function sortRoxxyItemsForDisplay(items) {
+  const list = (items || []).slice();
+  const sort = currentRoxxySort();
+  if (sort === 'size') {
+    return list.sort((a, b) =>
+      (roxxyFileSizeBytes(b) - roxxyFileSizeBytes(a))
+      || (roxxyCardReleaseTs(b) - roxxyCardReleaseTs(a))
+      || String(a.name || '').localeCompare(String(b.name || '')));
+  }
+  if (sort === 'recent') {
+    return list.sort((a, b) =>
+      (roxxyCardReleaseTs(b) - roxxyCardReleaseTs(a))
+      || (roxxyFileSizeBytes(b) - roxxyFileSizeBytes(a)));
+  }
+  return list;
+}
+
+function applySortToRenderedCatalog() {
+  if (!(window._roxxyItems || []).length) return;
+  renderCatalogCards(window._roxxyItems, false);
+  applyCatalogSearchFilter();
 }
 
 function roxxyCardYear(item) {
@@ -732,11 +921,13 @@ function roxxyHistoryDate(value) {
 function roxxyHistoryReason(reason) {
   if (reason === 'physical_delete') return 'file dihapus';
   if (reason === 'missing_local_file') return 'file lokal hilang atau mungkin dipindahkan';
+  if (reason === 'missing_cloud_file') return 'file sudah tidak ada di TorBox Cloud';
   if (reason === 'record_delete') return 'record dihapus dari Library';
   return 'pernah ada di Library';
 }
 
 function renderCatalogCards(items, append = false) {
+  items = append ? (items || []) : sortRoxxyItemsForDisplay(items);
   const offset = append ? (window._roxxyItems || []).length - items.length : 0;
   const cards = items.map((m, n) => {
     const i = offset + n;
@@ -748,30 +939,44 @@ function renderCatalogCards(items, append = false) {
     const genres = Array.isArray(m.genres) ? m.genres.filter(Boolean).slice(0, 2).join(' · ') : '';
     const episodeCount = Array.isArray(m.videos) ? m.videos.length : Number(m.episodes || 0);
     const facts = [year, runtime, rating ? `★ ${rating}` : '', size, episodeCount > 0 ? `${episodeCount} episode` : ''].filter(Boolean);
-    const synopsis = String(m.description || m.plot || '').trim();
-    const sourceLabel = ROXXY_SOURCE_LABELS[m._roxxySource] || m._roxxySource || '';
+    const rawSynopsis = String(m.description || m.plot || '').replace(/\s+/g, ' ').trim();
+    let synopsis = rawSynopsis;
+    if (synopsis.length > 210) {
+      const clipped = synopsis.slice(0, 211);
+      const boundary = clipped.lastIndexOf(' ');
+      synopsis = `${clipped.slice(0, boundary > 136 ? boundary : 210).trimEnd()}…`;
+    }
+    const sourceKey = String(m._roxxySource || '').toLowerCase();
+    const sourceLabel = ROXXY_SOURCE_LABELS[sourceKey] || m._roxxySource || '';
+    const sourceTone = ['jav', 'english_adult', 'onlyfans'].includes(sourceKey)
+      ? 'adult'
+      : sourceKey === 'indo_movie'
+        ? 'indonesia'
+        : sourceKey === 'donghua'
+          ? 'donghua'
+          : 'film';
     const history = m.was_library_match || {};
     const historyDate = roxxyHistoryDate(history.deleted_at);
     const historyLabel = `WAS IN LIBRARY${historyDate ? ` · ${historyDate}` : ''}`;
     const historyTitle = `${roxxyHistoryReason(history.delete_reason)}${historyDate ? ` · ${historyDate}` : ''}`;
+    const visualCardV2 = document.body.classList.contains('roxxy-visual-v2');
     return `
       <button data-catalog="${esc(cat)}" onclick="openMeta(${i})" class="poster-card group relative flex flex-col overflow-hidden rounded-xl border border-white/10 bg-slate-900 text-left transition hover:border-sky-400/50 focus:outline-none focus:ring-2 focus:ring-sky-400/70">
         <div class="relative aspect-[2/3] w-full overflow-hidden bg-slate-800">
           ${m.poster ? `<img src="${esc(m.poster)}" alt="Poster ${esc(m.name || '')}" class="h-full w-full object-cover" loading="lazy" onerror="this.remove()">` : '<div class="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-slate-800 to-slate-950 text-xs text-slate-500">No Poster</div>'}
           <div class="absolute left-2 top-2 max-w-[65%] truncate rounded bg-black/75 px-2 py-0.5 text-[10px] font-bold tracking-wide text-sky-300 backdrop-blur-md border border-white/10">${esc(m.jav_code || m.id || 'Video')}</div>
-          ${sourceLabel ? `<div class="absolute left-2 top-9 max-w-[75%] truncate rounded bg-black/65 px-2 py-0.5 text-[9px] font-semibold text-slate-200 backdrop-blur-md">${esc(m._roxxyCatalogName || sourceLabel)}</div>` : ''}
+          ${sourceLabel ? `<div class="roxxy-source-badge roxxy-source-badge--${sourceTone} absolute left-2 top-9 max-w-[75%] truncate text-[9px] backdrop-blur-md">${esc(m._roxxyCatalogName || sourceLabel)}</div>` : ''}
           ${m.in_library
             ? '<div class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-black tracking-wide text-emerald-950 shadow-lg shadow-emerald-500/30">✓ IN LIBRARY</div>'
             : (m.was_in_library
               ? `<div class="absolute right-2 top-2 max-w-[72%] truncate inline-flex items-center gap-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-black tracking-wide text-amber-950 shadow-lg shadow-amber-500/30" title="${esc(historyTitle)}">${esc(historyLabel)}</div>`
               : '')}
-          <div class="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity duration-300 group-hover:opacity-100"><div class="flex h-12 w-12 items-center justify-center rounded-full bg-sky-500 text-slate-950 shadow-xl">▶</div></div>
+          <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-visible:opacity-100"><div class="flex h-12 w-12 items-center justify-center rounded-full bg-sky-500/90 text-slate-950 shadow-xl">▶</div></div>
           <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent p-3 pt-10"><div class="line-clamp-2 text-sm font-bold leading-snug text-white group-hover:text-sky-300">${esc(m.name || 'Tanpa judul')}</div></div>
         </div>
         <div class="roxxy-card-body flex min-h-[92px] flex-1 flex-col gap-2 p-3">
-          ${facts.length ? `<div class="roxxy-card-facts flex flex-wrap gap-1.5">${facts.map(fact => `<span class="rounded-md border ${fact.startsWith('★') ? 'border-amber-400/20 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/[0.04] text-slate-300'} px-1.5 py-0.5 text-[10px] font-semibold">${esc(fact)}</span>`).join('')}</div>` : ''}
-          ${genres ? `<div class="roxxy-card-genres truncate text-[10px] font-medium text-sky-200/80">${esc(genres)}</div>` : ''}
-          ${synopsis ? `<div class="roxxy-card-synopsis line-clamp-2 text-[10px] leading-relaxed text-slate-400">${esc(synopsis)}</div>` : '<div class="mt-auto text-[10px] text-slate-500">Klik untuk melihat metadata dan sumber video</div>'}
+          ${visualCardV2 ? `<div class="roxxy-card-facts flex min-h-[28px] flex-wrap gap-1.5">${facts.map(fact => `<span class="rounded-md border ${fact.startsWith('★') ? 'border-amber-400/20 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/[0.04] text-slate-300'} px-1.5 py-0.5 text-[10px] font-semibold">${esc(fact)}</span>`).join('')}</div><div class="roxxy-card-genres truncate text-[10px] font-medium text-sky-200/80">${esc(genres || 'Genre belum tersedia')}</div><div class="roxxy-card-synopsis line-clamp-3 text-[10px] leading-relaxed text-slate-400">${esc(synopsis || 'Sinopsis belum tersedia')}</div>` : `${facts.length ? `<div class="roxxy-card-facts flex flex-wrap gap-1.5">${facts.map(fact => `<span class="rounded-md border ${fact.startsWith('★') ? 'border-amber-400/20 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/[0.04] text-slate-300'} px-1.5 py-0.5 text-[10px] font-semibold">${esc(fact)}</span>`).join('')}</div>` : ''}${genres ? `<div class="roxxy-card-genres truncate text-[10px] font-medium text-sky-200/80">${esc(genres)}</div>` : ''}${synopsis ? `<div class="roxxy-card-synopsis line-clamp-2 text-[10px] leading-relaxed text-slate-400">${esc(synopsis)}</div>` : '<div class="mt-auto text-[10px] text-slate-500">Klik untuk melihat metadata dan sumber video</div>'}`}
+          ${sourceLabel && (m.url || m.page_url) ? `<div class="mt-1 flex flex-wrap items-center gap-1"><a href="${esc(m.url || m.page_url)}" target="_blank" rel="nofollow noopener" class="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 hover:border-sky-400/50" onclick="event.stopPropagation()" onkeydown="event.stopPropagation()">Halaman rilis</a>${m.webdl_supported ? `<span class="rounded-md border border-emerald-400/20 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">WebDL</span>` : ''}</div>` : ''}
         </div>
       </button>`;
   }).join('');
@@ -994,6 +1199,7 @@ async function fetchCatalogPage(reset = false) {
       const sortSearch = !!query && catalogSupportsSearch(selectedCatalog);
       if (sortSearch) window._roxxyItems = sortRoxxySearchResults(window._roxxyItems);
       renderCatalogCards(sortSearch ? window._roxxyItems : items, sortSearch || useReset ? false : true);
+      if (!(sortSearch || useReset) && currentRoxxySort() !== 'default') applySortToRenderedCatalog();
       roxxyNextSkip += items.length;
       roxxyHasMore = items.length === ROXXY_PAGE_SIZE;
       $('result-count').textContent = `${window._roxxyItems.length} judul`;
@@ -1025,6 +1231,7 @@ function recordRoxxySearch(keyword) {
 }
 async function loadCatalog() {
   const query = ($('search-query')?.value || '').trim();
+  persistUiState({ query });
   if (query) recordRoxxySearch(query);
   return fetchCatalogPage(true);
 }
@@ -1253,15 +1460,16 @@ function downloadMeta() {
 }
 
 // The server re-derives the category from `_roxxySource` before saving, so this
-// map only makes older payloads explicit. JAV is absent on purpose: a JAV
-// download is filed by its verified production code, not by the addon.
+// map only makes older payloads explicit. Every known selector maps to its
+// category, including JAV: the addon is trusted provenance.
 function roxxyCategory(meta) {
   const source = String(meta?._roxxySource || '').toLowerCase();
-  const map = { english_adult: 'english_adult', onlyfans: 'english_adult', indo_movie: 'indo_movie', donghua: 'donghua' };
+  const map = { jav: 'jav', english_adult: 'english_adult', onlyfans: 'english_adult', indo_movie: 'indo_movie', donghua: 'donghua' };
   return map[source] || '';
 }
 
 function openDetail() {
+  rememberRoxxyFocus();
   $('detail-panel').classList.remove('hidden');
   $('detail-panel').classList.add('flex');
   $('detail-overlay').classList.remove('hidden');
@@ -1270,16 +1478,72 @@ function openDetail() {
     $('detail-card').classList.remove('scale-95', 'opacity-0');
   });
   document.body.classList.add('overflow-hidden');
+  setTimeout(() => $('detail-panel').querySelector('button')?.focus(), 60);
+}
+
+let roxxyHlsInstance = null;
+let roxxyHlsScriptPromise = null;
+
+function roxxyPlaybackKind(result, stream) {
+  if (result?.is_hls === true) return 'hls';
+  if (result?.is_hls === false && !result.hls_unknown) return 'progressive';
+  if (stream?.is_hls === true) return 'hls';
+  const url = String(result?.url || stream?.url || '');
+  if (/\.m3u8(?:[?#]|$)/i.test(url)) return 'hls';
+  if (/\.(?:mp4|m4v|webm|mov|mkv|avi|wmv|flv|mpd)(?:[?#]|$)/i.test(url)) return 'progressive';
+  return /\bhls\b/i.test(String(stream?.name || stream?.title || '')) ? 'hls' : 'unknown';
+}
+
+function ensureRoxxyHls() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (!roxxyHlsScriptPromise) {
+    roxxyHlsScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = '/static/ui/vendor/hls.min.js';
+      script.async = true;
+      script.onload = () => (window.Hls
+        ? resolve(window.Hls)
+        : reject(new Error('Aset hls.js tidak memuat pustaka.')));
+      script.onerror = () => {
+        roxxyHlsScriptPromise = null;
+        reject(new Error('Aset hls.js gagal dimuat.'));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return roxxyHlsScriptPromise;
+}
+
+function stopWebPlayer() {
+  if (roxxyHlsInstance) {
+    try { roxxyHlsInstance.destroy(); } catch (e) { /* ignore */ }
+    roxxyHlsInstance = null;
+  }
+  const video = $('web-player-video');
+  if (video) {
+    try { video.pause(); } catch (e) { /* ignore */ }
+    video.removeAttribute('src');
+    while (video.firstChild) video.removeChild(video.firstChild);
+    try { video.load(); } catch (e) { /* ignore */ }
+  }
+  $('web-player-panel')?.classList.add('hidden');
+  $('web-player-title').textContent = '';
+  const status = $('web-player-status');
+  if (status) {
+    status.textContent = 'Pemutar web memakai stream HTTP langsung; subtitle diproksi server agar aman dan terbaca sebagai WebVTT.';
+  }
 }
 
 function closeDetail() {
   $('detail-overlay').classList.add('opacity-0');
   $('detail-card').classList.add('scale-95', 'opacity-0');
   document.body.classList.remove('overflow-hidden');
+  stopWebPlayer();
   setTimeout(() => {
     $('detail-panel').classList.add('hidden');
     $('detail-panel').classList.remove('flex');
     $('detail-overlay').classList.add('hidden');
+    restoreRoxxyFocus();
   }, 300);
 }
 
@@ -1429,6 +1693,7 @@ function labelRoute(s) {
 }
 
 function renderStreams(streams, subs) {
+  stopWebPlayer();
   window._roxxyStreams = streams;
   window._roxxySubtitles = Array.isArray(subs) ? subs : [];
   window._roxxyCacheStates = {};
@@ -1452,9 +1717,17 @@ function renderStreams(streams, subs) {
         </span>
       </div>
       <div id="stream-analysis-${i}" class="mt-2.5 text-xs text-slate-400"></div>
+      <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
+        ${/^https?:\/\//i.test(String(s.url || ''))
+          ? `<button type="button" onclick="playStream(${i}, 'web')" class="rounded-lg border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] font-bold text-sky-300 transition hover:bg-sky-400 hover:text-slate-950" title="Putar di pemutar web dengan subtitle">▶ Web</button>
+             <button type="button" onclick="playStream(${i}, 'vlc')" class="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-white/10" title="Buka di VLC">VLC</button>
+             <button type="button" onclick="playStream(${i}, 'mpv')" class="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-white/10" title="Buka di MPV">MPV</button>`
+          : '<span class="text-[11px] text-slate-500">Pemutar langsung tidak tersedia untuk sumber ini.</span>'}
+      </div>
     </div>
   `).join('') || '<div class="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-slate-500">Tidak ada stream tersedia untuk judul ini.</div>';
   
+  renderPlayerSubtitleOptions(window._roxxySubtitles);
   $('subtitles-list').textContent = subs.length ? `Subtitle: ${subs.map(x => x.lang || x.langName || 'unknown').join(', ')}` : 'Tanpa subtitle eksternal';
   // Every source is analysed automatically so the user only has to choose a
   // route (yt-dlp, aria2c, cached/uncached TorBox, NZB) instead of pressing one
@@ -1463,6 +1736,158 @@ function renderStreams(streams, subs) {
   window._roxxyAnalysisGeneration = (window._roxxyAnalysisGeneration || 0) + 1;
   window._roxxyAnalyses = {};
   if (streams.length) analyzeAllStreams();
+}
+
+function renderPlayerSubtitleOptions(subs) {
+  const select = $('player-subtitle-select');
+  if (!select) return;
+  const usable = (Array.isArray(subs) ? subs : []).filter(x => x && (x.url || x.vtt_url || x.subtitle_url));
+  const options = ['<option value="">Subtitle otomatis</option>'];
+  const seen = new Set();
+  for (const entry of usable) {
+    const language = String(entry.lang || entry.language || entry.langName || '').trim();
+    if (!language || seen.has(language)) continue;
+    seen.add(language);
+    const label = String(entry.label || entry.name || language).trim();
+    options.push(`<option value="${esc(language)}">${esc(label)}</option>`);
+  }
+  select.innerHTML = options.join('');
+  select.classList.toggle('hidden', usable.length === 0);
+}
+
+function roxxyPlayableSubtitles() {
+  return (window._roxxySubtitles || [])
+    .filter(x => x && (x.url || x.vtt_url || x.subtitle_url))
+    .map(x => ({
+      url: x.url || x.vtt_url || x.subtitle_url,
+      lang: x.lang || x.language || x.langName || x.name || '',
+      label: x.label || x.name || x.lang || x.language || '',
+    }));
+}
+
+async function playStream(index, mode, allowFallback = true) {
+  const stream = (window._roxxyStreams || [])[index];
+  const url = String(stream?.url || '').trim();
+  if (!/^https?:\/\//i.test(url)) {
+    setStatus('Sumber ini bukan URL pemutar langsung; pakai tombol TorBox untuk stream magnet/NZB.');
+    return;
+  }
+  const title = stream?.name || stream?.title || downloadMeta()?.name || 'Video Feeds';
+  try {
+    setStatus(`Menyiapkan pemutar ${String(mode).toUpperCase()}…`);
+    const result = await apiPost('/api/roxxy/player/play', {
+      mode,
+      url,
+      title,
+      subtitles: roxxyPlayableSubtitles(),
+      subtitle_lang: $('player-subtitle-select')?.value || '',
+    });
+    if (mode === 'web') {
+      renderWebPlayer(result, stream);
+      setStatus('Pemutar web siap. Subtitle mengikuti pilihan.');
+    } else {
+      setStatus(result.message || 'Pemutar dibuka.');
+    }
+  } catch (e) {
+    // Keep the standalone page consistent with GUI v6: a missing native
+    // player should fall back to the browser player once.
+    if (mode !== 'web' && allowFallback) {
+      setStatus(`Pemutar ${String(mode).toUpperCase()} gagal (${e.message}). Beralih ke pemutar Web...`);
+      return playStream(index, 'web', false);
+    }
+    setStatus('Pemutar gagal: ' + e.message + ' Gunakan unduhan lokal atau coba sumber lain.');
+  }
+}
+
+function renderWebPlayer(result, stream) {
+  const panel = $('web-player-panel');
+  if (!panel) return;
+  panel.classList.remove('hidden');
+  $('web-player-title').textContent = result.title || stream?.name || 'Pemutar web';
+  const video = $('web-player-video');
+  if (!video) return;
+  if (roxxyHlsInstance) {
+    try { roxxyHlsInstance.destroy(); } catch (e) { /* ignore */ }
+    roxxyHlsInstance = null;
+  }
+  try { video.pause(); } catch (e) { /* ignore */ }
+  video.removeAttribute('src');
+  while (video.firstChild) video.removeChild(video.firstChild);
+  (result.subtitles || []).forEach((track, idx) => {
+    const element = document.createElement('track');
+    element.kind = 'subtitles';
+    element.label = track.label || track.language;
+    element.srclang = track.language;
+    element.src = track.src;
+    if (idx === 0) element.default = true;
+    video.appendChild(element);
+  });
+  const status = $('web-player-status');
+  const kind = roxxyPlaybackKind(result, stream);
+  const hlsPreferred = Boolean(result.url) && (kind === 'hls' || kind === 'unknown');
+  const nativeHls = Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+  const defaultStatus = 'Pemutar web memakai stream HTTP langsung; subtitle diproksi server agar aman dan terbaca sebagai WebVTT.';
+  const playNative = (message) => {
+    if (roxxyHlsInstance) {
+      try { roxxyHlsInstance.destroy(); } catch (e) { /* ignore */ }
+      roxxyHlsInstance = null;
+    }
+    const source = document.createElement('source');
+    source.src = result.url;
+    video.appendChild(source);
+    try { video.load(); } catch (e) { /* ignore */ }
+    const playing = video.play();
+    if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+    if (status) status.textContent = message || defaultStatus;
+  };
+  if (hlsPreferred) {
+    if (status) {
+      status.textContent = kind === 'hls'
+        ? 'Stream HLS terdeteksi; menyiapkan hls.js…'
+        : 'Jenis stream belum pasti; mencoba hls.js lebih dahulu…';
+    }
+    ensureRoxxyHls()
+      .then((Hls) => {
+        if (!Hls || typeof Hls.isSupported !== 'function' || !Hls.isSupported()) {
+          if (kind === 'unknown' || nativeHls) {
+            playNative('hls.js tidak didukung browser; mencoba pemutar asli.');
+            return;
+          }
+          throw new Error('browser ini tidak mendukung Media Source Extensions.');
+        }
+        let manifestParsed = false;
+        let fellBack = false;
+        roxxyHlsInstance = new Hls({ enableWorker: true });
+        roxxyHlsInstance.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data || !data.fatal) return;
+          if (kind === 'unknown' && !manifestParsed && !fellBack) {
+            fellBack = true;
+            playNative('Sumber ini bukan manifest HLS; dialihkan ke pemutar video asli.');
+            return;
+          }
+          if (status) status.textContent = 'HLS gagal diputar di Web. Pakai VLC/MPV atau unduh lewat kartu sumber.';
+          setStatus('HLS gagal diputar di Web. Coba VLC/MPV.');
+        });
+        roxxyHlsInstance.on(Hls.Events.MANIFEST_PARSED, () => {
+          manifestParsed = true;
+          const playing = video.play();
+          if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+        });
+        roxxyHlsInstance.loadSource(result.url);
+        roxxyHlsInstance.attachMedia(video);
+        if (status) status.textContent = 'Stream HLS diputar lewat hls.js.';
+      })
+      .catch((err) => {
+        if (kind === 'unknown') {
+          playNative(`HLS tidak tersedia (${err.message}); dialihkan ke pemutar asli.`);
+          return;
+        }
+        if (status) status.textContent = `HLS tidak dapat diputar di Web: ${err.message} Pakai VLC/MPV atau unduh lokal.`;
+      });
+  } else if (result.url) {
+    playNative('');
+  }
+  panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function analyzeAllStreams() {
@@ -1583,6 +2008,19 @@ async function clearLocalHistory() {
   }
 }
 
+async function cancelLocalJob(id) {
+  if (!confirm('Batalkan download ini? Proses downloader dihentikan.')) return;
+  try {
+    const r = await fetch(`/api/roxxy/local/cancel/${encodeURIComponent(id)}`, { method: 'POST' });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    setStatus('Download dibatalkan.');
+    refreshLocalQueue();
+  } catch (e) {
+    setStatus('Gagal membatalkan download: ' + e.message);
+  }
+}
+
 // Badge IN LIBRARY hanya informasi, jadi unduhan tetap boleh dilanjutkan.
 // Konfirmasi ini mencegah unduhan ulang yang tidak disengaja.
 function confirmIfInLibrary(action) {
@@ -1599,7 +2037,7 @@ let torboxActiveCount = 0;
 let libraryResultsStale = false;
 
 function isLocalJobFinished(job) {
-  return (job.status === 'completed' || job.status === 'failed')
+  return (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled')
     && !LIBRARY_PROGRESS_STAGES.has(String(job.library_status || ''));
 }
 
@@ -1636,8 +2074,8 @@ async function refreshLocalQueue() {
     $('local-queue-list').innerHTML = jobs.map(x => {
       const pct = Math.max(0, Math.min(100, Number(x.progress) || 0));
       const engineLabel = x.engine_active || x.engine || 'downloader';
-      const color = x.status === 'completed' ? 'text-emerald-400' : x.status === 'failed' ? 'text-rose-400' : 'text-sky-400';
-      const barColor = x.status === 'completed' ? 'bg-emerald-400' : x.status === 'failed' ? 'bg-rose-500' : 'bg-sky-400';
+      const color = x.status === 'completed' ? 'text-emerald-400' : x.status === 'failed' ? 'text-rose-400' : (x.status === 'cancelled' ? 'text-slate-400' : 'text-sky-400');
+      const barColor = x.status === 'completed' ? 'bg-emerald-400' : x.status === 'failed' ? 'bg-rose-500' : (x.status === 'cancelled' ? 'bg-slate-500' : 'bg-sky-400');
       const retry = Number(x.attempts) >= 3
         ? '<div class="mt-2 rounded-lg border border-rose-500/20 bg-rose-500/5 px-3 py-1 text-[11px] text-rose-300/70">Batas 3x percobaan ulang tercapai. Pilih ulang dari katalog.</div>'
         : `<button class="mt-2 rounded-lg bg-rose-500/15 px-3 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25" title="Mulai ulang download dengan engine yang sama" onclick="retryJob('${esc(x.id)}')">&#8635; Coba ulang${Number(x.attempts) > 0 ? ` (${esc(x.attempts)}x)` : ''}</button>`;
@@ -1655,7 +2093,10 @@ async function refreshLocalQueue() {
           </div>
           ${x.library_status ? `<div class="mt-1 text-[11px] text-emerald-300">Library: ${esc(x.library_message || x.library_status)}</div>` : ''}
           <div class="mt-0.5 truncate text-[10px] text-slate-500">${esc(x.filename || '')}</div>
-          ${x.status === 'failed' ? retry : ''}
+          <div class="mt-2 flex flex-wrap items-center gap-1.5">
+            ${(x.status === 'queued' || x.status === 'downloading') ? `<button class="rounded-lg bg-rose-500/15 px-3 py-1 text-[11px] font-semibold text-rose-300 transition hover:bg-rose-500/25" title="Hentikan proses downloader" onclick="cancelLocalJob('${esc(x.id)}')">✕ Batal</button>` : ''}
+            ${x.status === 'failed' ? retry : ''}
+          </div>
         </article>`;
     }).join('');
   } catch (e) { $('local-queue-list').textContent = 'Gagal membaca antrean lokal: ' + e.message; }
@@ -1932,12 +2373,138 @@ function queueTorboxCacheCheck(i) {
   }, 300);
 }
 
+// ---- Keyboard navigation, modal focus trap, and persisted filters ----
+function roxxyVisibleCardButtons() {
+  return Array.from(document.querySelectorAll('#catalog-results .poster-card'))
+    .filter(el => !el.classList.contains('hidden') && el.offsetParent !== null);
+}
+
+function roxxyIsTypingTarget(el) {
+  if (!el) return false;
+  const tag = String(el.tagName || '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+}
+
+function roxxyTopPanel() {
+  const detail = $('detail-panel');
+  if (detail && !detail.classList.contains('hidden')) return detail;
+  const settings = $('settings-panel');
+  if (settings && !settings.classList.contains('hidden')) return settings;
+  const drawer = $('download-center');
+  if (drawer && !drawer.classList.contains('hidden')) return drawer;
+  return null;
+}
+
+function roxxyFocusCard(button) {
+  if (!button) return;
+  try { button.focus({ preventScroll: true }); } catch (e) { button.focus(); }
+  button.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+}
+
+function roxxyCardCenter(el) {
+  const rect = el.getBoundingClientRect();
+  return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+}
+
+function roxxyMoveCardFocus(direction) {
+  const buttons = roxxyVisibleCardButtons();
+  if (!buttons.length) return;
+  const currentIndex = buttons.indexOf(document.activeElement);
+  if (currentIndex === -1) {
+    roxxyFocusCard(buttons[direction === 'left' || direction === 'up' ? buttons.length - 1 : 0]);
+    return;
+  }
+  const current = buttons[currentIndex];
+  const center = roxxyCardCenter(current);
+  let best = null;
+  let bestScore = Infinity;
+  for (const button of buttons) {
+    if (button === current) continue;
+    const candidate = roxxyCardCenter(button);
+    const dx = candidate.x - center.x;
+    const dy = candidate.y - center.y;
+    let primary;
+    let secondary;
+    if (direction === 'right') {
+      if (dx <= 4) continue;
+      primary = dx; secondary = Math.abs(dy);
+    } else if (direction === 'left') {
+      if (dx >= -4) continue;
+      primary = -dx; secondary = Math.abs(dy);
+    } else if (direction === 'down') {
+      if (dy <= 4) continue;
+      primary = dy; secondary = Math.abs(dx);
+    } else {
+      if (dy >= -4) continue;
+      primary = -dy; secondary = Math.abs(dx);
+    }
+    const score = primary + secondary * 1.6;
+    if (score < bestScore) { bestScore = score; best = button; }
+  }
+  if (best) roxxyFocusCard(best);
+}
+
+function roxxyTrapModalFocus(e, panel) {
+  const focusables = Array.from(panel.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter(el => el.offsetParent !== null);
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault(); last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault(); first.focus();
+  }
+}
+
+function handleRoxxyKeydown(e) {
+  const panel = roxxyTopPanel();
+  if (e.key === 'Escape') {
+    if (panel === $('detail-panel')) { closeDetail(); return; }
+    if (panel === $('settings-panel')) { closeSettings(); return; }
+    if (panel === $('download-center')) { closeDownloadDrawer(); return; }
+    if (roxxyIsTypingTarget(document.activeElement)) { document.activeElement.blur(); return; }
+    return;
+  }
+  if (panel) {
+    if (e.key === 'Tab') roxxyTrapModalFocus(e, panel);
+    return;
+  }
+  if (roxxyIsTypingTarget(document.activeElement)) return;
+  if (e.key === '/') {
+    e.preventDefault();
+    $('search-query').focus();
+    $('search-query').select();
+    return;
+  }
+  if (e.key === 'Home' || e.key === 'End') {
+    const buttons = roxxyVisibleCardButtons();
+    if (buttons.length) {
+      e.preventDefault();
+      roxxyFocusCard(e.key === 'Home' ? buttons[0] : buttons[buttons.length - 1]);
+    }
+    return;
+  }
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    if (!roxxyVisibleCardButtons().length) return;
+    e.preventDefault();
+    roxxyMoveCardFocus(e.key.replace('Arrow', '').toLowerCase());
+  }
+}
+
 $('search-query').addEventListener('keydown', e => { if (e.key === 'Enter') loadCatalog(); });
+$('search-query').addEventListener('input', () => persistUiState({ query: $('search-query').value }));
 // Catalog-result filters are client-side; a real catalog genre reloads the
 // catalog from the addon with its `genre` extra so the server does the filtering.
 $('genre-select').addEventListener('change', applyGenreSelection);
 $('catalog-filter-select').addEventListener('change', applyCatalogSearchFilter);
+$('sort-select').addEventListener('change', e => {
+  persistUiState({ sort: e.target.value });
+  applySortToRenderedCatalog();
+});
 $('search-all-catalogs').addEventListener('change', e => {
+  persistUiState({ searchAll: e.target.checked });
   // Swap the toolbar controls as soon as the mode changes, not only on "Cari".
   const allMode = e.target.checked && !!$('search-query').value.trim();
   updateCatalogControls(allMode);
@@ -1945,12 +2512,23 @@ $('search-all-catalogs').addEventListener('change', e => {
     $('catalog-filter-select').innerHTML = '<option value="">Semua katalog</option>';
   }
 });
+document.addEventListener('keydown', handleRoxxyKeydown);
+
+// Restore the persisted toolbar/tab state before the first request.
+$('search-query').value = roxxyUiState.query || '';
+$('search-all-catalogs').checked = !!roxxyUiState.searchAll;
+if (['default', 'recent', 'size'].includes(roxxyUiState.sort)) $('sort-select').value = roxxyUiState.sort;
+showDownloadTab(roxxyUiState.tab === 'torbox' ? 'torbox' : 'local');
+
 // Always keep the header badge and TorBox panel fresh, including downloads
 // started before this page was opened. The status route is memory-only.
 setInterval(refreshRoxxyTorboxStatus, 5000);
 refreshRoxxyTorboxStatus();
-loadConfig();
 loadWebdlInfo();
+loadConfig().then(() => {
+  // A returning user gets their last source/catalog/search loaded automatically.
+  if (roxxyUiState.source || roxxyUiState.catalog || roxxyUiState.query) loadManifest();
+});
 </script>
 </body>
 </html>

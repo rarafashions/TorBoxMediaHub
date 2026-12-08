@@ -484,6 +484,32 @@ def _search_subtitlecat_jav(
         return None
 
 
+def _downloaded_subtitle_passes_audit(path: str, expected_language: str) -> bool:
+    """Validate a downloaded subtitle file when present on disk; reject invalid or wrong-language files."""
+    if not path or not os.path.isfile(path):
+        return True
+    try:
+        import subtitle_quality_audit as audit
+        report = audit.audit_subtitle_file(path, expected_language=expected_language)
+    except Exception:
+        return True
+    status = report.get("status")
+    issues = set(report.get("issues") or [])
+    if status == "invalid":
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return False
+    if "probable_language_mismatch" in issues and report.get("language_confidence") in {"medium", "high"}:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return False
+    return True
+
+
 def _search_opensubtitles_api(
     query_title: str,
     dest_base_name: str,
@@ -595,6 +621,7 @@ def _search_opensubtitles_api(
             season=season,
             episode=episode,
             language=language,
+            release_hint=str(media.get("file_name") or ""),
         )
     except Exception as exc:
         LOGGER.warning("OpenSubtitles candidate ranking failed (%s)", type(exc).__name__)
@@ -602,47 +629,47 @@ def _search_opensubtitles_api(
     if not ranked:
         return None
 
-    chosen = ranked[0][0]
-    chosen_file = chosen["_file"]
-    try:
-        file_id = int(chosen_file["file_id"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    provider_name = os.path.basename(str(chosen_file.get("file_name") or "subtitle.srt"))
-    try:
-        download_response = HTTP_SESSION.post(
-            f"{OPENSUBTITLES_API_BASE}/download",
-            headers=headers,
-            json={"file_id": file_id, "sub_format": "srt", "file_name": provider_name},
-            timeout=(6, 15),
-        )
-    except requests.RequestException as exc:
-        raise SubtitleProviderError("Tidak dapat meminta tautan unduh ke OpenSubtitles.") from exc
-    if download_response.status_code in (401, 403):
-        raise SubtitleProviderError(
-            f"OpenSubtitles menolak unduhan (HTTP {download_response.status_code})."
-        )
-    if download_response.status_code == 429:
-        raise SubtitleProviderError("Batas unduh OpenSubtitles tercapai (HTTP 429). Coba lagi nanti.")
-    if download_response.status_code != 200:
-        raise SubtitleProviderError(
-            f"OpenSubtitles membalas HTTP {download_response.status_code} saat meminta unduhan."
-        )
-    try:
-        download_link = str(download_response.json().get("link") or "").strip()
-    except (ValueError, AttributeError) as exc:
-        raise SubtitleProviderError("Respons unduhan OpenSubtitles tidak valid.") from exc
-    if not download_link:
-        raise SubtitleProviderError("OpenSubtitles tidak memberikan tautan unduhan.")
+    for chosen, _verdict in ranked[:3]:
+        chosen_file = chosen["_file"]
+        try:
+            file_id = int(chosen_file["file_id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        provider_name = os.path.basename(str(chosen_file.get("file_name") or "subtitle.srt"))
+        try:
+            download_response = HTTP_SESSION.post(
+                f"{OPENSUBTITLES_API_BASE}/download",
+                headers=headers,
+                json={"file_id": file_id, "sub_format": "srt", "file_name": provider_name},
+                timeout=(6, 15),
+            )
+        except requests.RequestException as exc:
+            raise SubtitleProviderError("Tidak dapat meminta tautan unduh ke OpenSubtitles.") from exc
+        if download_response.status_code in (401, 403):
+            raise SubtitleProviderError(
+                f"OpenSubtitles menolak unduhan (HTTP {download_response.status_code})."
+            )
+        if download_response.status_code == 429:
+            raise SubtitleProviderError("Batas unduh OpenSubtitles tercapai (HTTP 429). Coba lagi nanti.")
+        if download_response.status_code != 200:
+            raise SubtitleProviderError(
+                f"OpenSubtitles membalas HTTP {download_response.status_code} saat meminta unduhan."
+            )
+        try:
+            download_link = str(download_response.json().get("link") or "").strip()
+        except (ValueError, AttributeError) as exc:
+            raise SubtitleProviderError("Respons unduhan OpenSubtitles tidak valid.") from exc
+        if not download_link:
+            continue
 
-    saved = _download_provided_subtitle(
-        download_link,
-        f"{dest_base_name}_{language}",
-        PROVIDED_SUBTITLE_MAX_BYTES,
-    )
-    if not saved:
-        raise SubtitleProviderError("Tautan unduh OpenSubtitles gagal diunduh atau tidak lolos validasi.")
-    return saved, language
+        saved = _download_provided_subtitle(
+            download_link,
+            f"{dest_base_name}_{language}",
+            PROVIDED_SUBTITLE_MAX_BYTES,
+        )
+        if saved and _downloaded_subtitle_passes_audit(saved, language):
+            return saved, language
+    raise SubtitleProviderError("Tautan unduh OpenSubtitles gagal diunduh atau tidak lolos validasi.")
 
 
 def _search_subtitledb(
@@ -751,6 +778,7 @@ def _search_subtitledb(
             season=season,
             episode=episode,
             language=language,
+            release_hint=str(media.get("file_name") or ""),
         )
     except Exception as exc:
         LOGGER.warning("SubtitleDB candidate ranking failed (%s)", type(exc).__name__)
@@ -758,22 +786,23 @@ def _search_subtitledb(
     if not ranked:
         return None
 
-    chosen = ranked[0][0]["_row"]
-    download_url = str(chosen.get("download_url") or "").strip()
-    if not download_url or len(download_url) > 2048:
-        return None
-    digest = hashlib.sha256(
-        str(chosen.get("id") or download_url).encode()
-    ).hexdigest()[:12]
-    saved = _download_provided_subtitle(
-        download_url,
-        f"{dest_base_name}_{language}_sdb_{digest}",
-        PROVIDED_SUBTITLE_MAX_BYTES,
-    )
-    if not saved:
-        LOGGER.warning("SubtitleDB subtitle download failed its URL/content checks")
-        return None
-    return saved, language
+    for candidate_entry, _verdict in ranked[:3]:
+        chosen = candidate_entry["_row"]
+        download_url = str(chosen.get("download_url") or "").strip()
+        if not download_url or len(download_url) > 2048:
+            continue
+        digest = hashlib.sha256(
+            str(chosen.get("id") or download_url).encode()
+        ).hexdigest()[:12]
+        saved = _download_provided_subtitle(
+            download_url,
+            f"{dest_base_name}_{language}_sdb_{digest}",
+            PROVIDED_SUBTITLE_MAX_BYTES,
+        )
+        if saved and _downloaded_subtitle_passes_audit(saved, language):
+            return saved, language
+    LOGGER.warning("SubtitleDB subtitle download failed its URL/content checks")
+    return None
 
 
 def _search_external_subtitle(

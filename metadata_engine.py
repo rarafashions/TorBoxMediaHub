@@ -470,6 +470,8 @@ def parse_release_structure(filename: str, parent_name: str = "") -> Dict[str, A
     # 3. Indo detection follows JAV and English Adult, but precedes Anime/Donghua.
     indo_verdict = indo_eng.classify_indo({
         "title": stem,
+        "filename": filename,
+        "parent_name": parent_name,
         "description": parent_name,
         "original_url": "",
     })
@@ -1159,6 +1161,89 @@ def _build_tmdb_search_candidates(title_query: str, year: Optional[int] = None) 
     return candidates[:6]
 
 
+def _tmdb_cast(credits: Dict[str, Any], limit: int = 8) -> List[Dict[str, Any]]:
+    """Return top-billed cast rows with a public TMDb profile photo when available."""
+    rows = []
+    for row in ((credits or {}).get("cast") or [])[:limit]:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        if not name:
+            continue
+        profile_path = str(row.get("profile_path") or "").strip()
+        rows.append({
+            "name": name[:120],
+            "character": str(row.get("character") or "").strip()[:120],
+            "profile_url": f"https://image.tmdb.org/t/p/w185{profile_path}" if profile_path else "",
+        })
+    return rows
+
+
+def _tmdb_age_rating(detail: Dict[str, Any], endpoint: str) -> Optional[str]:
+    """Return a display certification (e.g. ``R``, ``PG-13``, ``TV-MA``).
+
+    TMDb stores movie certifications under ``release_dates`` and TV ratings
+    under ``content_ratings``; both are lists keyed by ``iso_3166_1``. The US
+    entry is preferred because it is the most consistently populated, with any
+    non-empty entry as fallback.
+    """
+    if endpoint == "tv":
+        results = (detail.get("content_ratings") or {}).get("results") or []
+        value_key = "rating"
+    else:
+        results = (detail.get("release_dates") or {}).get("results") or []
+        value_key = "certification"
+    entries: List[Tuple[str, str]] = []
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        country = str(row.get("iso_3166_1") or "").upper()
+        if endpoint == "tv":
+            raw = str(row.get(value_key) or "")
+        else:
+            raw = next(
+                (
+                    str(rel.get(value_key) or "")
+                    for rel in (row.get("release_dates") or [])
+                    if isinstance(rel, dict) and str(rel.get(value_key) or "").strip()
+                ),
+                "",
+            )
+        raw = raw.strip()
+        if raw and country:
+            entries.append((country, raw))
+    if not entries:
+        return None
+    for country, value in entries:
+        if country == "US":
+            return value[:12]
+    return entries[0][1][:12]
+
+
+def _tmdb_trailer(videos: Any) -> Tuple[str, str]:
+    """Pick the best YouTube trailer key and title from TMDb ``videos``."""
+    best: Optional[Dict[str, Any]] = None
+    for want_type in ("Trailer", "Teaser"):
+        for row in videos or []:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get("site") or "") != "YouTube" or str(row.get("type") or "") != want_type:
+                continue
+            key = str(row.get("key") or "").strip()
+            if not key:
+                continue
+            if best is None or (row.get("official") and not best.get("official")):
+                best = row
+        if best:
+            break
+    if not best:
+        return "", ""
+    key = str(best.get("key")).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", key):
+        return "", ""
+    return key, str(best.get("name") or "").strip()[:160]
+
+
 def _fetch_tmdb_metadata(
     title_query: str,
     tmdb_api_key: str,
@@ -1208,12 +1293,19 @@ def _fetch_tmdb_metadata(
                     c_orig = cand.get("original_name") if ep == "tv" else cand.get("original_title")
                     sim = max(_title_similarity(query, c_name or ""), _title_similarity(query, c_orig or ""))
                     c_rel = (cand.get("first_air_date") if ep == "tv" else cand.get("release_date")) or ""
-                    year_match = bool(year and c_rel[:4].isdigit() and int(c_rel[:4]) == int(year))
+                    cand_year = int(c_rel[:4]) if len(c_rel) >= 4 and c_rel[:4].isdigit() else None
+                    year_diff = abs(cand_year - int(year)) if (year and cand_year) else None
+                    year_match = year_diff == 0
+                    near_year_match = year_diff == 1
                     if year_match:
                         sim += 0.18
+                    elif near_year_match:
+                        sim += 0.08
                     elif year and query_index > 0:
                         # Broad franchise fallbacks must not drift to a different year.
                         continue
+                    elif year_diff is not None and year_diff >= 3:
+                        sim -= 0.18
                     if sim > best_score:
                         best_score = sim
                         best_match = cand
@@ -1230,9 +1322,10 @@ def _fetch_tmdb_metadata(
 
     try:
         tmdb_id = int(best_match["id"])
+        append = "credits,content_ratings,videos" if best_endpoint == "tv" else "credits,release_dates,videos"
         det_resp = HTTP_SESSION.get(
             f"https://api.themoviedb.org/3/{best_endpoint}/{tmdb_id}",
-            params={"api_key": api_key, "append_to_response": "credits"},
+            params={"api_key": api_key, "append_to_response": append},
             timeout=10,
         )
         det = det_resp.json() if det_resp.status_code == 200 else best_match
@@ -1256,15 +1349,21 @@ def _fetch_tmdb_metadata(
             runtime = int(det.get("runtime") or 0)
         companies = [c.get("name") for c in (det.get("production_companies") or []) if c.get("name")]
         director = next((c.get("name") for c in (det.get("credits") or {}).get("crew", []) if c.get("job") == "Director"), None)
-        cast = [c.get("name") for c in ((det.get("credits") or {}).get("cast") or [])[:6] if c.get("name")]
+        cast_rows = _tmdb_cast(det.get("credits") or {})
+        cast = [row["name"] for row in cast_rows]
+        age_rating = _tmdb_age_rating(det, best_endpoint)
+        trailer_key, trailer_name = _tmdb_trailer((det.get("videos") or {}).get("results") or [])
         poster_path = det.get("poster_path") or best_match.get("poster_path")
         poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else None
         resolved_title = (det.get("name") if best_endpoint == "tv" else det.get("title")) or title_query
+        resolved_year = _extract_year(rel_date or "") or year
+        year_aligned = (abs(int(resolved_year) - int(year)) <= 1) if (year and resolved_year) else None
+        confidence = "high" if best_score >= 0.90 else ("medium" if best_score >= 0.72 else "low")
         return {
             "title": resolved_title,
             "series_title": resolved_title,
             "original_title": det.get("original_name") if best_endpoint == "tv" else det.get("original_title"),
-            "year": _extract_year(rel_date or "") or year,
+            "year": resolved_year,
             "release_date": rel_date,
             "runtime": runtime,
             "studio": companies[0] if companies else None,
@@ -1278,9 +1377,21 @@ def _fetch_tmdb_metadata(
             "poster_url": poster_url,
             "actresses": cast,
             "genres": genres,
+            "cast": cast_rows,
+            "age_rating": age_rating,
+            "trailer_key": trailer_key or None,
+            "trailer_name": trailer_name or None,
             "rating": round(float(det.get("vote_average") or 0.0), 1),
-            "_lookup": {"provider": "tmdb", "status": "metadata_found", "query": best_query,
-                        "matched_title": resolved_title, "tmdb_id": tmdb_id},
+            "_lookup": {
+                "provider": "tmdb",
+                "status": "metadata_found",
+                "query": best_query,
+                "matched_title": resolved_title,
+                "tmdb_id": tmdb_id,
+                "match_score": round(best_score, 3),
+                "confidence": confidence,
+                "year_aligned": year_aligned,
+            },
         }
     except Exception as exc:
         if diagnostics is not None:
@@ -1288,7 +1399,11 @@ def _fetch_tmdb_metadata(
         return None
 
 
-def _fetch_anilist_metadata(title_query: str, force_donghua: bool = False) -> Optional[Dict[str, Any]]:
+def _fetch_anilist_metadata(
+    title_query: str,
+    force_donghua: bool = False,
+    year: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
     if not title_query:
         return None
 
@@ -1343,6 +1458,17 @@ def _fetch_anilist_metadata(title_query: str, force_donghua: bool = False) -> Op
                     t_obj = media.get("title") or {}
                     candidates = [t_obj.get("english"), t_obj.get("romaji"), t_obj.get("native")]
                     sim = max((_title_similarity(title_query, c) for c in candidates if c), default=0.0)
+                    season_year = media.get("seasonYear")
+                    year_aligned = None
+                    if year and season_year:
+                        diff = abs(int(season_year) - int(year))
+                        year_aligned = diff <= 1
+                        if diff == 0:
+                            sim += 0.12
+                        elif diff == 1:
+                            sim += 0.05
+                        elif diff >= 3:
+                            sim -= 0.12
                     if sim < 0.65:
                         return None
 
@@ -1682,7 +1808,95 @@ def _provider_hard_failure(
     return None
 
 
-def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[str, Any]:
+# Sources that carry a category decision from Discovery Hub, Roxxy, a provider,
+# or a targeted parser. Once a row has one of these sources (or a saved verdict),
+# enrichment may fill metadata/cover but must not silently re-file the category.
+_ENRICH_AUTHORITATIVE_SOURCES = {
+    "roxxy", "tmdb", "tvmaze", "anilist", "adult_provider", "adult_nzb",
+    "theporndb", "theporndb_jav", "jav_provider", "adult_scene_parser",
+}
+_ENRICH_ADULT_CATEGORIES = {"jav", "english_adult", "indo"}
+
+
+def _enrich_category_is_authoritative(item: Dict[str, Any]) -> bool:
+    """True when an existing category already reflects a source decision.
+
+    Discovery Hub and Roxxy write their verdict at import time. General movies
+    are the only provisional bucket, so they stay refinable when they came from a
+    plain filename guess and have no source behind them.
+    """
+    current = str(item.get("content_category") or "").strip().lower()
+    if int(item.get("classification_locked") or 0):
+        return True
+    if not current or current == "uncategorized":
+        return False
+    source = str(item.get("metadata_source") or "").strip().lower()
+    # The legacy unmatched-adult fallback exists precisely to be repaired once a
+    # real provider match is available.
+    if source == "unmatched_adult_fallback":
+        return False
+    if current != "general_movie":
+        return True
+    status = str(item.get("classification_status") or "").strip().lower()
+    if status in {"classified", "manually_classified", "needs_review"}:
+        return True
+    return source in _ENRICH_AUTHORITATIVE_SOURCES
+
+
+def apply_enrichment_category_guard(
+    item: Dict[str, Any], enriched: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Keep a source-authoritative category while enriching metadata and cover.
+
+    Enrichment is the first-run metadata/cover pass for videos that did not come
+    from Discovery Hub or Roxxy. It may assign the first category to an
+    ``uncategorized``/provisional row, but it must not overwrite a category that
+    already came from Discovery/Roxxy, a provider, a manual lock, or a saved
+    classifier verdict. Indo corrections belong to the explicit Klasifikasi
+    ulang pass, which runs the Indo keyword engine across every source.
+    """
+    if not isinstance(item, dict) or not isinstance(enriched, dict):
+        return enriched
+    current = str(item.get("content_category") or "").strip().lower()
+    incoming = str(enriched.get("content_category") or "").strip().lower()
+    if not current or not incoming or current == incoming:
+        return enriched
+    if not _enrich_category_is_authoritative(item):
+        return enriched
+    guarded = dict(enriched)
+    guarded["content_category"] = current
+    if current not in ("general_movie", "tv_show"):
+        # Rich detail (cast/age/trailer) is scoped to mainstream shelves only.
+        for key in ("cast", "age_rating", "trailer_key", "trailer_name"):
+            guarded.pop(key, None)
+    guarded["is_adult"] = int(
+        item.get("is_adult")
+        if item.get("is_adult") is not None
+        else (1 if current in _ENRICH_ADULT_CATEGORIES else 0)
+    )
+    # The local Indo branch and the legacy unmatched-adult fallback both supply a
+    # replacement category with adult genres. Those belong to the classification
+    # pass, not to a metadata refresh that deliberately kept the source category.
+    re_filed_source = str(guarded.get("metadata_source") or "").strip().lower()
+    if re_filed_source in {"indo_keyword_classifier", "unmatched_adult_fallback"}:
+        guarded["metadata_source"] = item.get("metadata_source") or ""
+        guarded.pop("genres", None)
+    if re_filed_source == "indo_keyword_classifier":
+        lookup = guarded.get("_lookup")
+        if isinstance(lookup, dict):
+            guarded["_lookup"] = {
+                **lookup,
+                "status": "kept",
+                "message": "Kategori sumber dipertahankan; enrich hanya mengisi metadata/cover.",
+            }
+    return guarded
+
+
+def enrich_media_item(
+    item: Dict[str, Any],
+    settings: Dict[str, str],
+    preserve_category: bool = False,
+) -> Dict[str, Any]:
     # Keep the immutable source filename for product-code parsing, but prefer the
     # user's confirmed normalized title for provider searches.
     fname = item.get("file_name") or item.get("title") or ""
@@ -1750,11 +1964,22 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
     )
     # Keep a saved category stable during metadata enrichment. Parser guesses are
     # used only when no category has been assigned; explicit reclassification is
-    # responsible for changing the category.
+    # responsible for changing the category. ``general_movie`` is the one
+    # provisional bucket: the legacy adult fallback and the Indo keyword check
+    # exist precisely to refine it, so it is re-examined on every pass.
     has_saved_category = bool(confirmed_category) and confirmed_category != "uncategorized"
+    provisional_saved = confirmed_category == "general_movie"
     if manually_locked and confirmed_category:
         pre_cat = confirmed_category
-    elif has_saved_category:
+    elif (
+        preserve_category
+        and has_saved_category
+        and _enrich_category_is_authoritative(item)
+    ):
+        # A Discovery/Roxxy/provider category is a source decision. Skip the
+        # Indo shortcut and let this pass fetch metadata/cover for that category.
+        pre_cat = confirmed_category
+    elif has_saved_category and not provisional_saved:
         # Enrichment may fill metadata, poster, and runtime. Category changes
         # belong to the explicit classification/review workflow.
         pre_cat = confirmed_category
@@ -1769,6 +1994,8 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
     else:
         indo_verdict = indo_eng.classify_indo({
             "title": fname,
+            "filename": fname,
+            "parent_name": item.get("parent_name") or "",
             "tags": item.get("genres") or item.get("genres_json") or [],
             "description": " ".join(str(item.get(k) or "") for k in ("parent_name", "title", "series_title", "original_title", "plot")),
             "overview": item.get("plot") or "",
@@ -1801,10 +2028,17 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
             parsed["adult_info"]["title"] = clean_title
 
     def _finalize(meta_dict: Dict[str, Any]) -> Dict[str, Any]:
-        if not repair_adult_fallback and confirmed_category and confirmed_category != "uncategorized":
+        if (
+            not repair_adult_fallback
+            and confirmed_category
+            and confirmed_category not in ("uncategorized", "general_movie")
+        ):
             # Metadata providers can return a different media type or a title
             # that conflicts with prior classification. Keep the stored verdict;
             # the explicit reclassification action is responsible for changes.
+            # ``general_movie`` is provisional: this pass may refine it to Indo
+            # or the legacy adult fallback, so it must not be forced back while
+            # ``is_adult`` keeps the refined verdict.
             meta_dict["content_category"] = confirmed_category
 
         # Kunci item episodik agar tidak pernah turun menjadi general_movie
@@ -1845,6 +2079,21 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
                     probed_min = probe_video_duration_minutes(probe_target)
                     if probed_min > 0:
                         meta_dict["runtime"] = probed_min
+        else:
+            existing_rt = int(item.get("runtime") or 0)
+            provider_rt = int(meta_dict.get("runtime") or 0)
+            if existing_rt > 0 and provider_rt > 0 and not is_episodic:
+                diff_min = abs(existing_rt - provider_rt)
+                ratio = max(existing_rt, provider_rt) / max(1, min(existing_rt, provider_rt))
+                aligned = not (diff_min > 40 and ratio >= 2.0)
+                lookup_obj = meta_dict.get("_lookup")
+                if isinstance(lookup_obj, dict):
+                    lookup_obj["runtime_aligned"] = aligned
+                    if not aligned:
+                        lookup_obj["confidence"] = "low"
+                        lookup_obj["warning"] = (
+                            f"Durasi video ({existing_rt}m) berbeda jauh dari durasi metadata ({provider_rt}m)."
+                        )
 
         if int(item.get("poster_is_manual") or 0):
             meta_dict["poster_url"] = item.get("poster_url")
@@ -1859,6 +2108,13 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
             meta_dict["poster_status"] = poster_result.get("poster_status", "not_checked")
             meta_dict["poster_error"] = poster_result.get("poster_error")
             meta_dict["poster_source"] = meta_dict.get("metadata_source") or "metadata_provider"
+        # Rich detail (cast photos, age rating, trailer) is only rendered for
+        # the two mainstream shelves. Drop it everywhere else so JAV/adult/
+        # anime rows keep their existing compact detail card.
+        if meta_dict.get("content_category") not in ("general_movie", "tv_show"):
+            for key in ("cast", "age_rating", "trailer_key", "trailer_name"):
+                meta_dict.pop(key, None)
+
         lookup = dict(meta_dict.get("_lookup") or {})
         if not lookup:
             lookup = {
@@ -2010,6 +2266,10 @@ def enrich_media_item(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[st
         for query in search_titles:
             meta = _fetch_anilist_metadata(query, force_donghua=(pre_cat == "donghua"))
             if meta:
+                if year_hint and meta.get("year"):
+                    diff = abs(int(meta["year"]) - int(year_hint))
+                    if isinstance(meta.get("_lookup"), dict):
+                        meta["_lookup"]["year_aligned"] = diff <= 1
                 break
         if not meta and tmdb_key:
             for query in search_titles:

@@ -10,6 +10,8 @@ import re
 import json
 import time
 import shutil
+import signal
+import ipaddress
 import threading
 import subprocess
 import uuid
@@ -23,6 +25,7 @@ import requests
 from flask import Blueprint, jsonify, request
 import database_manager as db
 import classification_engine
+import platform_support
 import subtitle_engine
 
 localdl_bp = Blueprint("roxxy_localdl", __name__)
@@ -33,10 +36,23 @@ _workers = threading.Semaphore(3)
 _library_worker_started = False
 _library_worker_lock = threading.Lock()
 _registration_worker_started = False
-DEFAULT_PATH = (os.environ.get("TBH_DOWNLOAD_DIR") or "").strip() or os.path.join(
-    os.path.expanduser("~"), "Downloads", "TorBox Media Hub"
-)
+DEFAULT_PATH = db.get_default_download_dir()
 VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m4v", ".mpg", ".mpeg"}
+# Formats that remux into MP4 without touching the elementary streams.
+_MUX_COPY_EXTS = {".ts", ".m2ts", ".mts", ".mov", ".flv", ".mpg", ".mpeg"}
+# A stream-copy remux keeps these codecs verbatim; anything else is re-encoded
+# because MP4 cannot legally carry it (MPEG-2 video, MP3 in some profiles...).
+_MP4_SAFE_VIDEO = {"h264", "hevc", "h265", "av1", "vp9", "mpeg4"}
+_MP4_SAFE_AUDIO = {"aac", "mp3", "ac3", "eac3", "opus", "flac", "alac"}
+# Still-image codecs: a "video" made only of these is a JPEG slideshow that no
+# player can seek, so it must never be accepted as a finished download.
+_IMAGE_VIDEO_CODECS = {"mjpeg", "mjpegb", "png", "gif", "bmp", "webp", "jpegls", "tiff"}
+_IMAGE_CONTAINERS = {"jpeg_pipe", "image2", "png_pipe", "webp_pipe", "gif"}
+# A converted file shorter than this (when the source length is unknown) is a
+# sign the conversion silently failed; the original is then kept instead.
+_MIN_PLAUSIBLE_DURATION = 1.0
+_HSL_IMAGE_SEGMENT_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
+_MANIFEST_PROBE_BYTES = 8192
 CONTENT_TYPE_EXTS = {
     "video/mp4": ".mp4",
     "video/webm": ".webm",
@@ -52,7 +68,13 @@ RETRY_LIMIT = 3
 # The download drawer keeps a history of finished jobs, but the in-memory map
 # must not grow for the whole lifetime of the server process.
 LOCAL_JOB_HISTORY_MAX = 50
-_FINISHED_JOB_STATUSES = {"completed", "failed"}
+_FINISHED_JOB_STATUSES = {"completed", "failed", "cancelled"}
+
+
+class _JobCancelled(Exception):
+    """Raised internally when the user cancels a queued/downloading job."""
+
+    pass
 _LIBRARY_PENDING_STATUSES = {
     "queued", "validating", "identified", "registering", "metadata", "classification", "cover", "subtitle",
 }
@@ -87,12 +109,58 @@ def _content_disposition_name(value: str) -> str:
     except Exception:
         return ""
 
+# Optional comma-separated allowlist for download hosts. Off by default so a
+# provider CDN change cannot silently break every stream; when set, only these
+# hosts (and their subdomains) may be inspected or downloaded.
+_ROXXY_HOST_ALLOWLIST = tuple(
+    entry.strip().lower().lstrip("*.").rstrip(".")
+    for entry in (os.environ.get("TBH_ROXXY_HOST_ALLOWLIST") or "").split(",")
+    if entry.strip()
+)
+
+
+def _host_is_private(host: str) -> bool:
+    """True when a host is loopback/private/reserved and must never be fetched."""
+    value = (host or "").strip().rstrip(".").lower()
+    if not value:
+        return True
+    if value in {"localhost", "localhost.localdomain"} or value.endswith((".local", ".internal")):
+        return True
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return not address.is_global
+
+
+def _host_allowed(host: str) -> bool:
+    """Apply the optional download allowlist without doing DNS lookups."""
+    value = (host or "").strip().rstrip(".").lower()
+    if not _ROXXY_HOST_ALLOWLIST:
+        return True
+    return any(value == allowed or value.endswith("." + allowed) for allowed in _ROXXY_HOST_ALLOWLIST)
+
+
 def _validate_http_url(url: str) -> str:
-    p = urlparse(str(url or "").strip())
+    """Validate a client-supplied stream URL without performing DNS lookups.
+
+    The download engine fetches this URL server-side, so private/loopback
+    destinations, embedded credentials, and non-HTTP schemes are rejected.
+    """
+    text = str(url or "").strip()
+    if not text:
+        raise ValueError("URL wajib diisi.")
+    if len(text) > 2048:
+        raise ValueError("URL terlalu panjang (maksimum 2048 karakter).")
+    p = urlparse(text)
     if p.scheme not in {"http", "https"} or not p.hostname:
         raise ValueError("URL harus berupa HTTP/HTTPS.")
     if p.username or p.password:
         raise ValueError("URL dengan kredensial tertanam tidak didukung.")
+    if _host_is_private(p.hostname):
+        raise ValueError("URL mengarah ke jaringan lokal/privat yang tidak diizinkan.")
+    if not _host_allowed(p.hostname):
+        raise ValueError("Host URL tidak masuk allowlist unduhan.")
     return p.geturl()
 
 def _download_denied_roots() -> List[str]:
@@ -152,6 +220,26 @@ def _safe_download_dir(raw: Any) -> str:
     return real
 
 
+def resolve_download_path(settings: Optional[Dict[str, str]] = None) -> str:
+    """Return the effective local download folder from server-side settings.
+
+    The browser never supplies this path. Settings are the single source of
+    truth so Discovery Hub, Roxxy, and the legacy Roxxy page all write to the
+    same validated destination.
+    """
+    current = settings if settings is not None else db.get_settings()
+    return (
+        str(current.get("local_download_path") or "").strip()
+        or str(current.get("roxxy_download_path") or "").strip()
+        or DEFAULT_PATH
+    )
+
+
+def resolve_download_dir(settings: Optional[Dict[str, str]] = None) -> str:
+    """Validate and return the effective local download folder."""
+    return _safe_download_dir(resolve_download_path(settings))
+
+
 def _inspect(url: str) -> Dict[str, Any]:
     url = _validate_http_url(url)
     try:
@@ -182,6 +270,13 @@ def _inspect(url: str) -> Dict[str, Any]:
         chosen_ext = name_ext or ext
         if chosen_ext in {".m3u8", ".mpd"} or ctype in {"application/vnd.apple.mpegurl", "application/x-mpegurl", "application/dash+xml"}:
             engine, kind = "yt-dlp", "manifest"
+            if _manifest_is_image_slideshow(url):
+                # A playlist of still images is a photo slideshow, not a video;
+                # downloading it would produce an unplayable file.
+                raise RuntimeError(
+                    "Tautan ini adalah galeri gambar (playlist .m3u8 berisi JPEG), "
+                    "bukan video. Tidak ada berkas media yang dapat diunduh."
+                )
         elif chosen_ext == ".mkv" or "matroska" in ctype or "hevc" in cd_name.lower() or "h265" in cd_name.lower():
             engine, kind = "aria2c", "file"
         elif chosen_ext == ".mp4" or ctype in {"video/mp4", "video/webm", "video/quicktime"}:
@@ -203,6 +298,31 @@ def _set(job_id: str, **changes: Any) -> None:
         if job_id in _jobs:
             _jobs[job_id].update(changes)
             _jobs[job_id]["updated_at"] = datetime.now().isoformat(timespec="seconds")
+
+
+def _is_job_cancelled(job_id: str) -> bool:
+    with _lock:
+        return bool(_jobs.get(job_id, {}).get("cancel_requested"))
+
+
+def _terminate_process(pid: Any) -> None:
+    """Stop a running downloader process tree without blocking the request."""
+    try:
+        value = int(pid)
+    except (TypeError, ValueError):
+        return
+    try:
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(value)],
+                capture_output=True, text=True, timeout=8, creationflags=creationflags,
+            )
+        else:
+            os.kill(value, signal.SIGTERM)
+    except Exception:
+        # The process may already have exited between the flag and this call.
+        pass
 
 
 def _prune_job_history_locked(keep: int = LOCAL_JOB_HISTORY_MAX) -> int:
@@ -264,16 +384,305 @@ def _find_completed_file(output_dir: str, requested_filename: str, engine: str, 
     return max(candidates, key=lambda p: os.path.getmtime(p))
 
 
+def _run_tool(job_id: Any, cmd: List[str], message: str) -> tuple:
+    """Run one ffmpeg/ffprobe command without a console window.
+
+    Returns ``(exit_code, tail_line)``; the tail is sanitized before it is
+    stored on the job card. A short status message is published first so the
+    drawer can show what stage the file is in.
+    """
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    _set(job_id, message=message)
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace",
+            creationflags=creationflags,
+        )
+    except OSError as exc:
+        return -1, str(exc)
+    tail: List[str] = []
+    for line in proc.stdout or []:
+        line = line.strip()
+        if line:
+            tail = (tail + [line])[-4:]
+    code = proc.wait()
+    return code, (tail[-1] if tail else "")
+
+
+def _probe_streams(path: str) -> List[Dict[str, str]]:
+    """Ask ffprobe for the codec names of every stream in the file."""
+    ffprobe = platform_support.resolve_executable("ffprobe")
+    if not ffprobe or not os.path.isfile(path):
+        return []
+    cmd = [
+        ffprobe, "-v", "error", "-show_entries", "stream=codec_type,codec_name",
+        "-of", "json", path,
+    ]
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    try:
+        data = json.loads(out.stdout or "{}")
+    except ValueError:
+        return []
+    return [row for row in (data.get("streams") or []) if isinstance(row, dict)]
+
+
+def _probe_duration(path: str) -> float:
+    """Best-effort duration probe; 0.0 when ffprobe is missing or fails."""
+    ffprobe = platform_support.resolve_executable("ffprobe")
+    if not ffprobe or not os.path.isfile(path):
+        return 0.0
+    cmd = [
+        ffprobe, "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=nw=1:nk=1", path,
+    ]
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return 0.0
+    try:
+        return float(str(out.stdout or "").strip() or 0.0)
+    except ValueError:
+        return 0.0
+
+
+def _probe_media(path: str) -> Optional[Dict[str, Any]]:
+    """Describe a finished file in one ffprobe call.
+
+    Returns ``{"duration", "format", "has_video", "video_codecs", "has_audio"}``
+    or ``None`` when ffprobe is missing, cannot run, or cannot parse the file.
+    ``None`` means "cannot judge" and must never block a download.
+    """
+    ffprobe = platform_support.resolve_executable("ffprobe")
+    if not ffprobe or not os.path.isfile(path):
+        return None
+    cmd = [
+        ffprobe, "-v", "error",
+        "-show_entries", "format=duration,format_name:stream=codec_type,codec_name",
+        "-of", "json", path,
+    ]
+    try:
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if out.returncode != 0:
+        return None
+    try:
+        data = json.loads(out.stdout or "{}")
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or (not data.get("streams") and not data.get("format")):
+        return None
+    fmt = data.get("format") if isinstance(data.get("format"), dict) else {}
+    streams = [row for row in (data.get("streams") or []) if isinstance(row, dict)]
+    videos = [
+        str(row.get("codec_name") or "").lower()
+        for row in streams if str(row.get("codec_type") or "").lower() == "video"
+    ]
+    audios = [row for row in streams if str(row.get("codec_type") or "").lower() == "audio"]
+    try:
+        duration = float(str(fmt.get("duration") or "").strip() or 0.0)
+    except ValueError:
+        duration = 0.0
+    return {
+        "duration": duration,
+        "format": str(fmt.get("format_name") or "").strip().lower(),
+        "has_video": bool(videos),
+        "video_codecs": [codec for codec in videos if codec],
+        "has_audio": bool(audios),
+    }
+
+
+def _is_playable_video(path: str) -> Optional[bool]:
+    """True when the bytes in ``path`` are a real, seekable video file.
+
+    ``False`` means ffprobe answered and the file is not a playable video:
+    a raw JPEG slideshow saved as ``.mp4``, a text manifest, a bare image.
+    ``None`` means ffprobe could not answer, so the caller keeps the previous
+    trust-the-file behaviour instead of guessing.
+    """
+    info = _probe_media(path)
+    if info is None:
+        return None
+    if not info["has_video"]:
+        return False
+    # ``format_name`` lists every alias ffprobe knows, e.g. "mov,mp4,m4a".
+    families = {part.strip() for part in info["format"].split(",") if part.strip()}
+    if families & _IMAGE_CONTAINERS:
+        return False
+    codecs = info["video_codecs"]
+    if codecs and all(codec in _IMAGE_VIDEO_CODECS for codec in codecs):
+        return False
+    return info["duration"] > 0
+
+
+def _manifest_is_image_slideshow(url: str) -> bool:
+    """True when an HLS playlist lists only still images (a JPEG slideshow).
+
+    Some sites publish ``index.m3u8`` whose segments are ``img0.jpeg`` ...;
+    downloading it yields a concatenated JPEG file that no player can open.
+    The playlist prefix is read once (a few KB) so the download is refused
+    before hundreds of megabytes are wasted.
+    """
+    try:
+        resp = HTTP.get(
+            url, headers={"Range": f"bytes=0-{_MANIFEST_PROBE_BYTES - 1}"},
+            stream=True, allow_redirects=True, timeout=(6, 12),
+        )
+    except requests.RequestException:
+        return False
+    try:
+        if resp.status_code >= 400:
+            return False
+        prefix = next(resp.iter_content(_MANIFEST_PROBE_BYTES), b"") or b""
+    except requests.RequestException:
+        return False
+    finally:
+        resp.close()
+    extensions = []
+    for line in prefix.decode("utf-8", "replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        extensions.append(os.path.splitext(urlparse(line).path)[1].lower())
+    # A variant playlist points at .m3u8; a video playlist at .ts/.mp4. Only a
+    # playlist whose every segment is an image is refused.
+    return bool(extensions) and all(ext in _HSL_IMAGE_SEGMENT_EXTS for ext in extensions)
+
+
+def _mp4_copy_compatible(path: str) -> Optional[bool]:
+    """True when every stream is legally remuxable into an MP4 container.
+
+    ``None`` means ffprobe could not answer, so the caller should just try the
+    stream copy and see — ffmpeg itself rejects incompatible codecs quickly.
+    """
+    streams = _probe_streams(path)
+    if not streams:
+        return None
+    for stream in streams:
+        codec = str(stream.get("codec_name") or "").lower()
+        kind = str(stream.get("codec_type") or "").lower()
+        if kind == "video" and codec and codec not in _MP4_SAFE_VIDEO:
+            return False
+        if kind == "audio" and codec and codec not in _MP4_SAFE_AUDIO:
+            return False
+    return True
+
+
+def _remux_to_mp4(job_id: Any, source: str) -> tuple:
+    """Convert one downloaded container file to MP4, preferring stream copy.
+
+    Fast path: ``ffmpeg -c copy -movflags +faststart`` — identical quality,
+    seconds of work. Fallback: re-encode video to H.264/AAC when the source
+    codecs cannot live inside MP4 (MPEG-2 video and friends). The original file
+    is only removed after the MP4 validates (duration > 0); on any failure the
+    original is kept untouched so nothing is lost.
+    """
+    ffmpeg = platform_support.resolve_executable("ffmpeg")
+    if not ffmpeg:
+        return source, "ffmpeg tidak ditemukan; berkas tetap dalam format asli."
+    stem = os.path.splitext(source)[0]
+    target = stem + ".mp4"
+    # A file that already ends in .mp4 cannot be remuxed onto itself, so the
+    # rebuilt container lands beside it and only replaces it once it validates.
+    # This catches a JPEG slideshow or a bare stream that only *looks* like MP4.
+    replace_source = os.path.abspath(target) == os.path.abspath(source)
+    if replace_source:
+        target = stem + ".remux.mp4"
+    creationflags = ["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+    source_duration = _probe_duration(source)
+
+    def _finish(out_path: str, note: str) -> tuple:
+        """Accept ``out_path`` only when it is a plausible video, else keep the source.
+
+        The original file is removed only after the conversion produced a real
+        video whose duration matches the source (or is at least plausible when
+        the source length is unknown).  A truncated re-encode therefore never
+        destroys the only copy of the download.
+        """
+        if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
+            return source, note or "Konversi MP4 gagal; berkas asli tetap dipakai."
+        duration = _probe_duration(out_path)
+        playable = _is_playable_video(out_path)
+        minimum = _MIN_PLAUSIBLE_DURATION
+        if source_duration > 0:
+            # Stream copy preserves length; a re-encode may drop a little.
+            minimum = max(_MIN_PLAUSIBLE_DURATION, source_duration * 0.9)
+        if duration <= 0 or duration < minimum or playable is False:
+            try:
+                if os.path.abspath(out_path) != os.path.abspath(source):
+                    os.remove(out_path)
+            except OSError:
+                pass
+            return source, (
+                note or "Konversi MP4 menghasilkan berkas tidak utuh; berkas asli tetap dipakai."
+            )
+        if replace_source:
+            # Swap the validated container back onto the original name.
+            try:
+                os.remove(source)
+                os.replace(out_path, source)
+            except OSError:
+                return out_path, "MP4 dibuat, tetapi nama asli tidak dapat diganti."
+            return source, note
+        if os.path.abspath(out_path) != os.path.abspath(source):
+            try:
+                os.remove(source)
+            except OSError:
+                return source, "MP4 dibuat, berkas asli tidak dapat dihapus."
+        return out_path, note
+
+    copy_cmd = [
+        ffmpeg, *creationflags, "-i", source,
+        "-map", "0:v:0?", "-map", "0:a:0?",
+        "-c", "copy", "-movflags", "+faststart", target,
+    ]
+    if _mp4_copy_compatible(source) is not False:
+        code, tail = _run_tool(job_id, copy_cmd, "Mengonversi ke MP4 (salin stream)...")
+        if code == 0:
+            return _finish(target, "")
+        logger.info("Roxxy remux stream-copy gagal: exit %s: %s", code, tail[:120])
+
+    encode_cmd = [
+        ffmpeg, *creationflags, "-i", source,
+        "-map", "0:v:0?", "-map", "0:a:0?",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", target,
+    ]
+    code, tail = _run_tool(job_id, encode_cmd, "Mengonversi ke MP4 (re-encode)...")
+    if code == 0:
+        return _finish(target, "")
+    logger.warning("Roxxy konversi MP4 gagal: exit %s: %s", code, tail[:120])
+    return _finish(target, "Konversi MP4 gagal; berkas asli tetap dipakai.")
+
+
 def _ytdlp_command(exe: str, target: str, url: str) -> List[str]:
     template = os.path.splitext(target)[0] + ".%(ext)s"
-    return [
+    cmd = [
         exe, "--newline", "--no-playlist", "--continue", "--part",
         "--concurrent-fragments", str(YTDLP_FRAGMENT_CONCURRENCY),
         "--fragment-retries", "10", "--retries", "10", "--retry-sleep", "2",
         "--socket-timeout", "20", "--throttled-rate", "100K",
-        "--progress-template", "download:%(progress._percent_str)s",
-        "-o", template, url,
     ]
+    if platform_support.resolve_executable("ffmpeg"):
+        # HLS/DASH is muxed straight into MP4 so a manifest never lands as a
+        # raw transport stream in the Library. Without ffmpeg these flags would
+        # make yt-dlp fail, so they are only added when the binary exists.
+        cmd += ["--merge-output-format", "mp4", "--remux-video", "mp4"]
+    cmd += ["--progress-template", "download:%(progress._percent_str)s", "-o", template, url]
+    return cmd
 
 
 def _aria2c_command(exe: str, output_dir: str, filename: str, url: str) -> List[str]:
@@ -829,6 +1238,9 @@ def start_library_task_worker() -> None:
 def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
              resume: bool = False, target_path: str | None = None) -> None:
     with _workers:
+        if _is_job_cancelled(job_id):
+            _set(job_id, status="cancelled", message="Download dibatalkan sebelum dimulai.", pid=None)
+            return
         _set(job_id, status="downloading", message="Downloader dimulai.")
         try:
             os.makedirs(output_dir, exist_ok=True)
@@ -842,13 +1254,30 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     target = f"{stem} ({n}){ext}"
                     n += 1
             _set(job_id, target_path=target)
+            if resume:
+                # A manual retry may reuse a signed URL that has already
+                # expired; resolve a fresh link for the same stream.
+                try:
+                    with _lock:
+                        meta_snapshot = dict(_jobs.get(job_id, {}).get("meta_snapshot") or {})
+                        stream_snapshot = dict(_jobs.get(job_id, {}).get("stream_snapshot") or {})
+                    refreshed = _refresh_stream_url(meta_snapshot, stream_snapshot)
+                except Exception:
+                    refreshed = ""
+                if refreshed:
+                    url = refreshed
+                    _set(job_id, url=url, message="Tautan CDN diperbarui; melanjutkan download.")
             attempted: List[str] = []
             final_engine = engine
             succeeded = False
+            last_tail = ""
+            last_engine = ""
             plan = _engine_sequence(engine)
             if not plan:
                 raise RuntimeError("Engine lokal tidak valid; gunakan yt-dlp atau aria2c.")
             for index, current in enumerate(plan):
+                if _is_job_cancelled(job_id):
+                    raise _JobCancelled()
                 exe = shutil.which(current)
                 if not exe:
                     attempted.append(f"{current}: tidak ditemukan")
@@ -861,22 +1290,60 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     _remove_incomplete_output(target)
                     _set(job_id, progress=0.0, message=f"{plan[index - 1]} gagal, mencoba {current}.")
                 _set(job_id, engine_active=current)
+                last_engine = current
                 cmd = _engine_command(current, exe, target, output_dir, url)
                 try:
                     exit_code, tail = _run_download_process(job_id, current, cmd)
                 except Exception as engine_exc:
                     exit_code = -1
                     tail = _sanitize_process_line(str(engine_exc)) or type(engine_exc).__name__
+                if _is_job_cancelled(job_id):
+                    raise _JobCancelled()
                 if exit_code == 0:
                     final_engine = current
                     succeeded = True
                     logger.info("Roxxy download %s selesai dengan %s.", job_id, current)
                     break
+                last_tail = tail or last_tail
                 detail = f" — {tail[:90]}" if tail else ""
                 attempted.append(f"{current}: exit {exit_code}{detail}")
                 logger.warning("Roxxy download %s gagal dengan %s (exit %s): %s",
                                job_id, current, exit_code, tail or "tanpa detail output")
                 _set(job_id, message=(f"{current} gagal (exit {exit_code}){detail}")[:250])
+
+            if not succeeded and _looks_like_expiry_error(last_tail):
+                # Signed CDN links expire while a long download is still
+                # running. Ask Video Feeds for a fresh link and retry once
+                # with the last engine before giving up.
+                try:
+                    with _lock:
+                        meta_snapshot = dict(_jobs.get(job_id, {}).get("meta_snapshot") or {})
+                        stream_snapshot = dict(_jobs.get(job_id, {}).get("stream_snapshot") or {})
+                    refreshed = _refresh_stream_url(meta_snapshot, stream_snapshot)
+                except Exception as refresh_exc:
+                    refreshed = ""
+                    attempted.append(f"refresh tautan: {str(refresh_exc)[:80]}")
+                retry_exe = shutil.which(last_engine) if refreshed else None
+                if refreshed and retry_exe:
+                    _remove_incomplete_output(target)
+                    _set(job_id, progress=0.0, engine_active=last_engine,
+                         message="Tautan CDN kedaluwarsa; mencoba ulang dengan tautan baru.")
+                    cmd = _engine_command(last_engine, retry_exe, target, output_dir, refreshed)
+                    try:
+                        exit_code, tail = _run_download_process(job_id, last_engine, cmd)
+                    except Exception as engine_exc:
+                        exit_code = -1
+                        tail = _sanitize_process_line(str(engine_exc)) or type(engine_exc).__name__
+                    if exit_code == 0:
+                        final_engine = last_engine
+                        succeeded = True
+                        logger.info("Roxxy download %s selesai dengan tautan baru.", job_id)
+                    else:
+                        detail = f" — {tail[:90]}" if tail else ""
+                        attempted.append(f"{last_engine} (tautan baru): exit {exit_code}{detail}")
+
+            if _is_job_cancelled(job_id):
+                raise _JobCancelled()
 
             if not succeeded:
                 last_error = attempted[-1] if attempted else "Tidak ada downloader lokal yang tersedia."
@@ -893,6 +1360,47 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                 float(completed_job.get("started_ts") or 0)
             )
             if final_path:
+                # The extension is not proof: a JPEG slideshow ``index.m3u8``
+                # downloaded by yt-dlp lands as ``index.mp4`` while its bytes
+                # are still raw JPEG. Probe the result, and rebuild the
+                # container whenever it is not a playable video or is still a
+                # non-MP4 container the job asked to convert.
+                if _is_job_cancelled(job_id):
+                    raise _JobCancelled()
+                extension = os.path.splitext(final_path)[1].lower()
+                playable = _is_playable_video(final_path)
+                if playable is False:
+                    _set(job_id, message="Berkas hasil bukan video yang dapat diputar; mencoba memperbaiki...")
+                    try:
+                        fixed, fix_note = _remux_to_mp4(job_id, final_path)
+                    except Exception as remux_exc:  # conversion must never kill a finished download
+                        fixed, fix_note = final_path, f"Konversi MP4 gagal: {str(remux_exc)[:120]}"
+                    if fixed == final_path and _is_playable_video(fixed) is False:
+                        raise RuntimeError(
+                            "Berkas hasil bukan video yang dapat diputar (playlist gambar atau "
+                            "stream rusak). Unduhan ditolak agar Library tetap bersih. "
+                            + (fix_note or "")
+                        )
+                    final_path, extension = fixed, os.path.splitext(fixed)[1].lower()
+                # A raw transport stream (or other non-MP4 container) is
+                # remuxed to MP4 before Library registration. The conversion
+                # runs only when the job asked for it or the engine produced a
+                # .ts, and the original stays on disk whenever it fails.
+                convert = bool(completed_job.get("convert_mp4")
+                               or extension in _MUX_COPY_EXTS)
+                if convert and extension != ".mp4":
+                    if _is_job_cancelled(job_id):
+                        raise _JobCancelled()
+                    try:
+                        remuxed, remux_note = _remux_to_mp4(job_id, final_path)
+                    except Exception as remux_exc:  # conversion must never kill a finished download
+                        remuxed, remux_note = final_path, f"Konversi MP4 gagal: {str(remux_exc)[:120]}"
+                    if remuxed != final_path:
+                        logger.info("Roxxy download %s dikonversi ke MP4: %s", job_id, os.path.basename(remuxed))
+                        final_path = remuxed
+                        _set(job_id, message="Download selesai; berkas dikonversi ke MP4.")
+                    elif remux_note:
+                        _set(job_id, message=f"Download selesai. {remux_note}")
                 task_id = db.enqueue_roxxy_library_task(
                     job_id, final_path,
                     completed_job.get("meta_snapshot") or {},
@@ -903,6 +1411,11 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
             else:
                 _set(job_id, library_status="failed",
                      message="Download selesai, tetapi file hasil tidak ditemukan untuk validasi Library.")
+        except _JobCancelled:
+            _set(job_id, status="cancelled", progress=0.0,
+                 message="Download dibatalkan pengguna.", pid=None,
+                 completed_at=datetime.now().isoformat(timespec="seconds"))
+            logger.info("Roxxy download %s dibatalkan pengguna.", job_id)
         except Exception as exc:
             _set(job_id, status="failed", message=str(exc)[:250])
         finally:
@@ -935,7 +1448,9 @@ def api_local_start():
             if requested_engine in {"yt-dlp", "aria2c"}
             else info["engine"]
         )
-        outdir = _safe_download_dir(data.get("download_path") or DEFAULT_PATH)
+        # Folder tujuan hanya berasal dari setting server yang tervalidasi.
+        # Payload lama masih boleh membawa download_path, tetapi diabaikan.
+        outdir = resolve_download_dir()
         supplied_name = info.get("filename")
         if supplied_name:
             filename = _safe_filename(supplied_name)
@@ -944,6 +1459,11 @@ def api_local_start():
             if not ext:
                 ext = ".mp4" if engine_name == "yt-dlp" else ".bin"
             filename = _fallback_name({**data, "name": stream.get("name"), "meta": data.get("meta")}, ext)
+        # Explicit MP4 conversion (default on): a .ts download is remuxed to
+        # MP4 before Library registration. `convert_mp4: false` keeps the raw
+        # container for callers that want the original bytes.
+        convert_mp4 = data.get("convert_mp4")
+        convert_mp4 = True if convert_mp4 is None else bool(convert_mp4)
         job_id = uuid.uuid4().hex[:12]
         stream_snapshot = dict(stream)
         provided_subs = data.get("subtitles")
@@ -958,7 +1478,8 @@ def api_local_start():
                # Kept in memory only for retry; never serialised to the UI.
                "url": info["url"], "started_ts": time.time(),
                "meta_snapshot": data.get("meta") or {},
-               "stream_snapshot": stream_snapshot}
+               "stream_snapshot": stream_snapshot,
+               "convert_mp4": convert_mp4}
         with _lock:
             _jobs[job_id] = job
             _prune_job_history_locked()
@@ -1005,6 +1526,8 @@ def api_local_queue():
         job.pop("meta_snapshot", None)
         job.pop("stream_snapshot", None)
         job.pop("target_path", None)
+        job.pop("cancel_requested", None)
+        job.pop("convert_mp4", None)
     return jsonify({"ok": True, "jobs": jobs})
 
 @localdl_bp.post("/api/roxxy/local/clear")
@@ -1054,4 +1577,33 @@ def api_local_retry(job_id: str):
         args=(job_id, old.get("engine"), url, outdir, old.get("filename"), True, old.get("target_path")),
         daemon=True,
     ).start()
+    return jsonify({"ok": True, "job": snapshot})
+
+
+@localdl_bp.post("/api/roxxy/local/cancel/<job_id>")
+def api_local_cancel(job_id: str):
+    """Batalkan job queued/downloading dan hentikan proses downloadernya.
+
+    Job yang sudah selesai (termasuk validasi Library) tidak boleh dibatalkan.
+    """
+    with _lock:
+        job = _jobs.get(job_id)
+        if not job:
+            return jsonify({"ok": False, "error": "Job download tidak ditemukan."}), 404
+        if job.get("status") in _FINISHED_JOB_STATUSES:
+            return jsonify({"ok": False, "error": "Job download sudah selesai."}), 400
+        pid = job.get("pid")
+        job.update(
+            status="cancelled",
+            message="Download dibatalkan pengguna.",
+            cancel_requested=True,
+            pid=None,
+            completed_at=datetime.now().isoformat(timespec="seconds"),
+            updated_at=datetime.now().isoformat(timespec="seconds"),
+        )
+        snapshot = {
+            k: v for k, v in job.items()
+            if k not in {"output_dir", "pid", "url", "started_ts", "meta_snapshot", "stream_snapshot", "target_path", "cancel_requested"}
+        }
+    _terminate_process(pid)
     return jsonify({"ok": True, "job": snapshot})

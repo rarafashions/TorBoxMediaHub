@@ -1,0 +1,1083 @@
+"""Route handlers for the adult surface."""
+
+from flask import Blueprint, jsonify, request
+from torbox_monitor import TORBOX_MONITOR
+from typing import Any, Dict, List
+import threading
+import time
+import adult_availability
+import adult_catalog
+import adult_discovery as adult_disc
+import adult_feeds
+import adult_indo_finder as adult_indo
+import adult_local_sources
+import adult_nzb_discovery as adult_nzb
+import adult_registry
+import adult_site_search
+import adult_streams
+import adult_torrent_discovery as adult_torrent
+import database_manager as db
+import indo_media
+import indo_play
+import indo_sites
+import link_resolver
+import roxxy_download_engine as local_engine
+import smart_engine
+import webdl_service
+
+bp = Blueprint("adult", __name__)
+
+# Manual availability search is expensive (public indexers + TorBox cache
+# check), so cap it per client.  A local single-user app rarely reaches this;
+# the limit mainly stops a script or an accidental click loop.
+MANUAL_RATE_LIMIT = 12
+MANUAL_RATE_WINDOW = 60.0
+_manual_rate: Dict[str, List[float]] = {}
+_manual_rate_lock = threading.Lock()
+
+# A page probe spawns yt-dlp and fetches a provider page.  It is much more
+# expensive than reading the catalog, so it gets its own smaller quota.
+LOCAL_SOURCE_RATE_LIMIT = 10
+LOCAL_SOURCE_RATE_WINDOW = 60.0
+_local_source_rate: Dict[str, List[float]] = {}
+_local_source_rate_lock = threading.Lock()
+
+
+def _reset_manual_rate_limit() -> None:
+    with _manual_rate_lock:
+        _manual_rate.clear()
+
+
+def _manual_rate_allowed(client_id: str) -> bool:
+    now = time.monotonic()
+    with _manual_rate_lock:
+        hits = [
+            stamp
+            for stamp in _manual_rate.get(client_id, [])
+            if now - stamp < MANUAL_RATE_WINDOW
+        ]
+        if len(hits) >= MANUAL_RATE_LIMIT:
+            _manual_rate[client_id] = hits
+            return False
+        hits.append(now)
+        _manual_rate[client_id] = hits
+        if len(_manual_rate) > 128:
+            stale = [
+                key
+                for key, stamps in _manual_rate.items()
+                if not stamps or now - stamps[-1] >= MANUAL_RATE_WINDOW
+            ]
+            for key in stale:
+                _manual_rate.pop(key, None)
+        return True
+
+
+def _reset_local_source_rate_limit() -> None:
+    with _local_source_rate_lock:
+        _local_source_rate.clear()
+
+
+def _local_source_rate_allowed(client_id: str) -> bool:
+    now = time.monotonic()
+    with _local_source_rate_lock:
+        hits = [
+            stamp
+            for stamp in _local_source_rate.get(client_id, [])
+            if now - stamp < LOCAL_SOURCE_RATE_WINDOW
+        ]
+        if len(hits) >= LOCAL_SOURCE_RATE_LIMIT:
+            _local_source_rate[client_id] = hits
+            return False
+        hits.append(now)
+        _local_source_rate[client_id] = hits
+        if len(_local_source_rate) > 128:
+            stale = [
+                key
+                for key, stamps in _local_source_rate.items()
+                if not stamps or now - stamps[-1] >= LOCAL_SOURCE_RATE_WINDOW
+            ]
+            for key in stale:
+                _local_source_rate.pop(key, None)
+        return True
+
+
+@bp.route("/api/adult/providers", methods=["GET"])
+def api_adult_providers():
+    return jsonify(adult_disc.providers_payload())
+
+
+@bp.route("/api/adult/providers/<provider>/toggle", methods=["POST"])
+def api_adult_provider_toggle(provider):
+    """Switch one automated provider on/off without touching its catalogue."""
+    payload = request.get_json(silent=True) or {}
+    enabled = payload.get("enabled")
+    if not isinstance(enabled, bool):
+        return jsonify({"ok": False, "error": "Nilai enabled harus boolean."}), 400
+    try:
+        row = adult_disc.set_provider_enabled(provider, enabled)
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify({"ok": True, "provider": row})
+
+
+@bp.route("/api/adult/registry", methods=["GET"])
+def api_adult_registry():
+    """The 50-site metadata registry; independent of any upstream call."""
+    content = (request.args.get("content") or "").strip()
+    if content and content not in adult_registry.CONTENT_LABELS:
+        return jsonify({"ok": False, "error": "Jenis konten tidak dikenal."}), 400
+    kind = (request.args.get("kind") or "").strip()
+    if kind and kind not in adult_registry.KIND_LABELS:
+        return jsonify({"ok": False, "error": "Jenis situs tidak dikenal."}), 400
+    return jsonify(
+        adult_registry.payload(
+            query=request.args.get("q") or "",
+            content=content,
+            kind=kind,
+        )
+    )
+
+
+@bp.route("/api/adult/catalog/search", methods=["GET"])
+def api_adult_catalog_search():
+    """Release metadata search; read-only and disabled without a TPDB key."""
+    try:
+        payload = adult_catalog.search(
+            query=request.args.get("q") or "",
+            site_id=request.args.get("site") or "",
+            content=request.args.get("content") or "all",
+            page=request.args.get("page") or 1,
+            per_page=request.args.get("per_page") or adult_catalog.MAX_PER_PAGE,
+            order=request.args.get("order") or "recently_released",
+        )
+    except adult_catalog.CatalogError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if request.args.get("smart") == "1" and payload.get("items"):
+        try:
+            profile = smart_engine.get_profile()
+        except Exception:
+            profile = None
+        if profile and int((profile.get("adult") or {}).get("count") or 0) > 0:
+            payload["items"] = smart_engine.rank_catalog_items(payload["items"], profile)
+            payload["smart_applied"] = True
+    payload.setdefault("smart_applied", False)
+    # Badge state is attached after ranking so the order is untouched and the
+    # UI can label every card IN / WAS / NOT IN LIBRARY without extra calls.
+    payload["items"] = annotate_adult_library(payload.get("items") or [])
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/catalog/release/<release_id>", methods=["GET"])
+def api_adult_catalog_release(release_id):
+    """One release detail, fetched by its validated ThePornDB UUID."""
+    try:
+        payload = adult_catalog.detail(release_id)
+    except adult_catalog.CatalogError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if isinstance(payload.get("item"), dict):
+        annotate_adult_library([payload["item"]])
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/catalog/release/<release_id>/related", methods=["GET"])
+def api_adult_catalog_release_related(release_id):
+    """Related catalog releases by performer, tag or site (metadata only)."""
+    try:
+        payload = adult_catalog.related(release_id, limit=request.args.get("limit") or 8)
+    except adult_catalog.CatalogError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    payload["items"] = annotate_adult_library(payload.get("items") or [])
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/catalog/release/<release_id>/availability", methods=["GET"])
+def api_adult_catalog_release_availability(release_id):
+    """Torrent cache and NZB availability for one catalog release.
+
+    The release is re-read from the catalog by UUID so the browser cannot turn
+    this endpoint into an arbitrary indexer query.  The TorBox key comes from
+    settings server-side and is never accepted from the request.
+    """
+    try:
+        detail = adult_catalog.detail(release_id)
+    except adult_catalog.CatalogError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if detail.get("configured") is False or not detail.get("item"):
+        return jsonify(
+            {
+                "ok": True,
+                "configured": False,
+                "item": None,
+                "message": detail.get("message")
+                or "ThePornDB API key belum diisi di Settings.",
+            }
+        )
+
+    api_key = str(db.get_settings().get("torbox_api_key") or "").strip()
+    if not api_key:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "configured": True,
+                    "error": "TorBox API Key belum diatur di Settings.",
+                }
+            ),
+            400,
+        )
+
+    item = detail["item"]
+    try:
+        payload = adult_availability.resolve_cached(
+            item,
+            api_key=api_key,
+            include_nzb=request.args.get("nzb") != "0",
+            force=request.args.get("force") == "1",
+            scope="release",
+        )
+    except adult_availability.AvailabilityError as exc:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "configured": True,
+                    "error": str(exc),
+                    "release": adult_availability.release_public(item),
+                }
+            ),
+            exc.status,
+        )
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/availability/search", methods=["GET"])
+def api_adult_availability_search():
+    """Availability for a manual keyword or JAV code.
+
+    The query is plain text, never a URL; the browser cannot ask the server to
+    fetch an arbitrary host.  Results use the same cached/uncached/NZB shape as
+    the catalog path and never expose an indexer URL.
+    """
+    try:
+        item = adult_availability.manual_release(
+            request.args.get("q") or "",
+            request.args.get("content") or "all",
+        )
+    except adult_availability.AvailabilityError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+
+    api_key = str(db.get_settings().get("torbox_api_key") or "").strip()
+    if not api_key:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "configured": True,
+                    "error": "TorBox API Key belum diatur di Settings.",
+                }
+            ),
+            400,
+        )
+    if not _manual_rate_allowed(request.remote_addr or "local"):
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Terlalu banyak pencarian availability. Coba lagi sebentar.",
+                }
+            ),
+            429,
+        )
+    try:
+        payload = adult_availability.resolve_cached(
+            item,
+            api_key=api_key,
+            include_nzb=request.args.get("nzb") != "0",
+            force=request.args.get("force") == "1",
+            scope="manual",
+        )
+    except adult_availability.AvailabilityError as exc:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "configured": True,
+                    "error": str(exc),
+                    "release": adult_availability.release_public(item),
+                }
+            ),
+            exc.status,
+        )
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/catalog/release/<release_id>/sources", methods=["GET"])
+def api_adult_catalog_release_sources(release_id):
+    """Local-engine sources (yt-dlp/aria2c) for one catalog release.
+
+    The browser only supplies the catalog UUID.  The official page URL and the
+    trailer come from ThePornDB server-side, so this endpoint can never be used
+    to make the server fetch an arbitrary host.
+    """
+    try:
+        detail = adult_catalog.detail(release_id)
+    except adult_catalog.CatalogError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if detail.get("configured") is False:
+        return jsonify(
+            {
+                "ok": True,
+                "configured": False,
+                "release": None,
+                "streams": [],
+                "warnings": [],
+                "message": detail.get("message")
+                or "ThePornDB API key belum diisi di Settings.",
+            }
+        )
+    item = detail.get("item")
+    if not isinstance(item, dict) or not item.get("id"):
+        return jsonify({"ok": False, "error": "Rilis tidak ditemukan."}), 404
+
+    # Reading the trailer is cheap; only a yt-dlp page probe spawns a process
+    # and fetches a third-party page, so only that path is rate limited.
+    probe_requested = request.args.get("probe") == "1"
+    if probe_requested and not _local_source_rate_allowed(
+        request.remote_addr or "local"
+    ):
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": (
+                        "Terlalu banyak analisis sumber lokal. Coba lagi sebentar."
+                    ),
+                }
+            ),
+            429,
+        )
+
+    try:
+        payload = adult_local_sources.sources_for(
+            item,
+            probe_page=probe_requested,
+            force=request.args.get("force") == "1",
+        )
+    except adult_local_sources.SourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/feed", methods=["GET"])
+def api_adult_feed():
+    try:
+        payload = adult_disc.feed(
+            provider=request.args.get("provider") or "all",
+            mode=request.args.get("mode") or "popular",
+            page=request.args.get("page") or 1,
+        )
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/feeds", methods=["GET"])
+def api_adult_feeds():
+    """The three curated feeds and the local preference summary."""
+    return jsonify(adult_feeds.feeds_payload())
+
+
+@bp.route("/api/adult/feeds/<feed_id>", methods=["GET"])
+def api_adult_feed_items(feed_id):
+    """Items for one curated feed.  Feed ids are fixed; ids are re-derived.
+
+    ``?page=N`` (1..20) returns later catalogue pages so the UI can append
+    items with "Muat lebih banyak" instead of being capped at one page.
+    """
+    page = adult_feeds._normalise_page(request.args.get("page") or 1)
+    try:
+        payload = adult_feeds.feed_public_payload(
+            feed_id, force=request.args.get("force") == "1", page=page
+        )
+    except adult_feeds.FeedError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/feeds/<feed_id>/<item_id>/sources", methods=["GET"])
+def api_adult_feed_sources(feed_id, item_id):
+    """Check cached/uncached/NZB plus yt-dlp/aria2/direct page streams.
+
+    The browser supplies only the feed id and the stable item id; the page URL
+    is re-read from the server-built feed so this cannot become an arbitrary
+    fetch.  The TorBox key stays server-side.
+    """
+    if not _local_source_rate_allowed(request.remote_addr or "local"):
+        return jsonify({
+            "ok": False,
+            "error": "Terlalu banyak analisis sumber feed. Coba lagi sebentar.",
+        }), 429
+    api_key = str(db.get_settings().get("torbox_api_key") or "").strip()
+    tmdb_key = str(db.get_settings().get("tmdb_api_key") or "").strip()
+    try:
+        payload = adult_feeds.resolve_sources(
+            feed_id,
+            item_id,
+            api_key,
+            include_nzb=request.args.get("nzb") != "0",
+            force=request.args.get("force") == "1",
+            tmdb_key=tmdb_key,
+        )
+    except adult_feeds.FeedError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/feeds/<feed_id>/<item_id>/webdl", methods=["POST"])
+def api_adult_feed_webdl(feed_id, item_id):
+    """Submit one feed item to TorBox WebDL without accepting a client URL.
+
+    The item is re-derived from the cached feed, so a caller can only submit a
+    page that already belongs to a server-built feed.  The provider/name pair
+    lets ``webdl_service`` resolve the page URL from the registry instead of
+    trusting anything the browser sent.
+    """
+    try:
+        item = adult_feeds.get_item(feed_id, item_id)
+    except adult_feeds.FeedError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    title = str(item.get("title") or "").strip()[:200]
+    poster_url = str(item.get("thumb") or "").strip()[:2048]
+    body, status = _webdl_submit({
+        "provider": str(item.get("provider") or ""),
+        "provider_id": str(item.get("provider_id") or ""),
+        "title": title,
+        "category": "english_adult",
+        "metadata": {"name": title, "poster": poster_url},
+        "poster_url": poster_url,
+    })
+    body.update({"provider": item.get("provider"), "page_url": item.get("page_url")})
+    return jsonify(body), status
+
+
+@bp.route("/api/adult/search", methods=["GET"])
+def api_adult_search():
+    try:
+        payload = adult_disc.search(
+            query=request.args.get("q") or "",
+            provider_filter=request.args.get("providers") or "",
+            page=request.args.get("page") or 1,
+        )
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/indo-finder", methods=["GET"])
+def api_adult_indo_finder():
+    """Indo-only results, read from the seven curated Indonesian sites.
+
+    No English Adult provider is queried here: that surface has its own tab.
+    ``providers`` is accepted but ignored so older clients keep working.
+    """
+    links_raw = str(request.args.get("links") or "1").strip().lower()
+    check_links = links_raw not in {"0", "false", "off", "no"}
+    try:
+        sites_raw = str(request.args.get("sites") or "").strip().lower()
+        payload = adult_indo.find(
+            query=request.args.get("q") or "",
+            page=request.args.get("page") or 1,
+            sort=request.args.get("sort") or "relevance",
+            check_links=check_links,
+            site_filter=sites_raw,
+        )
+    except adult_indo.IndoFinderError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    payload["items"] = annotate_indo_library(payload.get("items") or [])
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/nzb/search", methods=["GET"])
+def api_adult_nzb_search():
+    try:
+        payload = adult_nzb.search(
+            query=request.args.get("q") or "",
+            sort=request.args.get("sort") or "newest",
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/nzb/torrents", methods=["GET"])
+def api_adult_nzb_torrents():
+    query = request.args.get("q") or ""
+    try:
+        payload = adult_torrent.search(query)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    # Indexer rows carry no artwork.  This search plane stays independent of
+    # ThePornDB; a card gets its cover from its own release page when opened.
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/link", methods=["POST"])
+def api_adult_link():
+    """Validate a page URL pasted by hand (SpankBang and other blocked sources)."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        return jsonify(adult_disc.link(payload.get("url") or ""))
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+
+
+@bp.route("/api/adult/webdl", methods=["POST"])
+def api_adult_webdl():
+    """Submit an English Adult page URL to TorBox WebDL.
+
+    The catalogue already carries the real page URL; a URL pasted by hand is
+    accepted through the same validation as ``/api/adult/link``. Only the page
+    URL is sent, never a media/stream URL.
+    """
+    payload = request.get_json(silent=True) or {}
+    try:
+        item = adult_disc.link(str(payload.get("url") or "").strip())["item"]
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+
+    title = str(payload.get("title") or "").strip()[:200] or item["title"]
+    metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    metadata = dict(metadata)
+    metadata.setdefault("name", title)
+    poster_url = str(payload.get("poster_url") or "").strip()[:2048]
+    if poster_url:
+        metadata["poster"] = poster_url
+    body, status = _webdl_submit(
+        {
+            "url": item["page_url"],
+            "title": title,
+            "series_title": str(payload.get("series_title") or "").strip()[:200],
+            "category": "english_adult",
+            "metadata": metadata,
+            "poster_url": poster_url,
+        }
+    )
+    body.update({"provider": item["provider"], "page_url": item["page_url"]})
+    return jsonify(body), status
+
+
+@bp.route("/api/adult/link/resolve", methods=["POST"])
+def api_adult_link_resolve():
+    """Read one pasted public link server-side and report its metadata.
+
+    The browser never fetches the page itself.  The URL is validated against
+    private/local destinations, followed for at most three validated hops, and
+    only the OpenGraph/JSON-LD fields the page publishes are returned.
+    """
+    client_id = request.remote_addr or "local"
+    if not _manual_rate_allowed(f"link:{client_id}"):
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Terlalu banyak tautan diperiksa. Coba lagi sebentar.",
+                }
+            ),
+            429,
+        )
+    payload = request.get_json(silent=True) or {}
+    try:
+        hosters = webdl_service._torbox_webdl_hosters()
+    except Exception:
+        hosters = {}
+    try:
+        resolved = link_resolver.resolve(
+            payload.get("url") or "",
+            hoster_names=list(hosters.get("names") or []),
+        )
+    except link_resolver.LinkResolveError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    resolved["item"] = link_resolver.to_item(resolved)
+    resolved["hoster_coverage"] = len(hosters.get("names") or [])
+    return jsonify(resolved)
+
+
+@bp.route("/api/adult/link/webdl", methods=["POST"])
+def api_adult_link_webdl():
+    """Send a pasted page URL to TorBox WebDL after validating it.
+
+    Only the page URL is forwarded; metadata stays a hint for the monitor.
+    """
+    payload = request.get_json(silent=True) or {}
+    try:
+        hosters = webdl_service._torbox_webdl_hosters()
+    except Exception:
+        hosters = {}
+    try:
+        resolved = link_resolver.resolve(
+            payload.get("url") or "",
+            hoster_names=list(hosters.get("names") or []),
+        )
+    except link_resolver.LinkResolveError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    item = link_resolver.to_item(resolved)
+    title = str(payload.get("title") or "").strip()[:200] or item["title"]
+    poster_url = str(payload.get("poster_url") or "").strip()[:2048]
+    if poster_url and not poster_url.lower().startswith(("http://", "https://")):
+        poster_url = ""
+    category = str(payload.get("category") or "").strip().lower()
+    if category not in {"indo", "english_adult", "jav"}:
+        category = "indo"
+    body, status = _webdl_submit(
+        {
+            "url": item["page_url"],
+            "title": title,
+            "category": category,
+            "metadata": {"name": title, "poster": poster_url or item.get("poster_url")},
+            "poster_url": poster_url or item.get("poster_url"),
+        }
+    )
+    body.update(
+        {
+            "provider": "link",
+            "page_url": item["page_url"],
+            "hoster": item.get("hoster"),
+            "hoster_supported": item.get("hoster_supported"),
+        }
+    )
+    return jsonify(body), status
+
+
+@bp.route("/api/adult/finder/search", methods=["GET"])
+def api_adult_finder_search():
+    """Search the official registry websites themselves.
+
+    This is the Adults Media Finder search plane: results come from the public
+    pages each site publishes, never from ThePornDB.  Sites without a readable
+    public search are reported as ``manual_only`` with their official URL.
+    """
+    try:
+        payload = adult_site_search.search(
+            query=request.args.get("q") or "",
+            site_id=request.args.get("site") or "",
+            content=request.args.get("content") or "all",
+            page=request.args.get("page") or 1,
+            per_page=request.args.get("per_page") or adult_site_search.MAX_PER_PAGE,
+            order=request.args.get("order") or "relevance",
+        )
+    except adult_site_search.SiteSearchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if request.args.get("smart") == "1" and payload.get("items"):
+        try:
+            profile = smart_engine.get_profile()
+        except Exception:
+            profile = None
+        if profile and int((profile.get("adult") or {}).get("count") or 0) > 0:
+            payload["items"] = smart_engine.rank_catalog_items(
+                payload["items"], profile
+            )
+            payload["smart_applied"] = True
+    payload.setdefault("smart_applied", False)
+    # Badge state is attached after ranking so the order is untouched and the
+    # UI can label every card IN / WAS / NOT IN LIBRARY without extra calls.
+    payload["items"] = annotate_adult_library(payload.get("items") or [])
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/finder/release", methods=["GET"])
+def api_adult_finder_release():
+    """One registry-site card plus the metadata its release page publishes."""
+    site_id = request.args.get("site") or ""
+    page_url = request.args.get("url") or ""
+    try:
+        payload = adult_site_search.detail(
+            site_id, page_url, force=request.args.get("force") == "1"
+        )
+    except adult_site_search.SiteSearchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    item = adult_site_search.cached_item(site_id, page_url) or {}
+    if item:
+        item = annotate_adult_library([item])[0]
+    payload["item"] = item
+    payload["in_library"] = _adult_library_matches(item.get("title") or "")
+    payload["was_in_library"] = _adult_tombstone_matches(item.get("title") or "")
+    payload["metadata_source"] = "website"
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/finder/related", methods=["GET"])
+def api_adult_finder_related():
+    """Other cards the same registry site returned in this session."""
+    try:
+        payload = adult_site_search.related(
+            request.args.get("site") or "",
+            request.args.get("url") or "",
+            limit=request.args.get("limit") or 8,
+        )
+    except adult_site_search.SiteSearchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    payload["items"] = annotate_adult_library(payload.get("items") or [])
+    return jsonify(payload)
+
+
+def _finder_release_payload() -> Dict[str, Any]:
+    """Rebuild one Finder card server-side from (site, url).
+
+    The browser never sends titles or metadata JSON: the card comes from the
+    in-memory search cache, and only its URL is echoed back.  A card that was
+    evicted from the cache is re-read from its own release page.
+    """
+    site_id = request.args.get("site") or ""
+    page_url = request.args.get("url") or ""
+    item = adult_site_search.cached_item(site_id, page_url)
+    if item:
+        return item
+    detail = adult_site_search.detail(site_id, page_url)
+    site = adult_registry.get_site(site_id) or {}
+    return {
+        "id": f"{site_id}:{page_url}",
+        "provider": site_id,
+        "provider_id": "",
+        "page_url": detail.get("page_url") or "",
+        "url": detail.get("page_url") or "",
+        "title": detail.get("title") or "",
+        "poster_url": detail.get("poster_url") or "",
+        "thumb": detail.get("poster_url") or "",
+        "description": detail.get("description") or "",
+        "duration_sec": int(detail.get("duration_sec") or 0),
+        "site": site.get("label") or site_id,
+        "network": site.get("network") or site.get("label") or site_id,
+        "content": site.get("content") or "english_adult",
+        "metadata_endpoint": "jav" if site.get("content") == "jav" else "scenes",
+        "source_kind": "registry_site",
+    }
+
+
+@bp.route("/api/adult/finder/availability", methods=["GET"])
+def api_adult_finder_availability():
+    """Torrent/NZB availability for one registry-site card."""
+    try:
+        item = _finder_release_payload()
+    except adult_site_search.SiteSearchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if not item or not item.get("title"):
+        return jsonify({"ok": False, "error": "Rilis tidak ditemukan."}), 404
+
+    api_key = str(db.get_settings().get("torbox_api_key") or "").strip()
+    if not api_key:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "configured": True,
+                    "error": "TorBox API Key belum diatur di Settings.",
+                }
+            ),
+            400,
+        )
+    try:
+        payload = adult_availability.resolve_cached(
+            item,
+            api_key=api_key,
+            include_nzb=request.args.get("nzb") != "0",
+            force=request.args.get("force") == "1",
+            scope="release",
+        )
+    except adult_availability.AvailabilityError as exc:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "configured": True,
+                    "error": str(exc),
+                    "release": adult_availability.release_public(item),
+                }
+            ),
+            exc.status,
+        )
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/finder/sources", methods=["GET"])
+def api_adult_finder_sources():
+    """Local-engine sources for one registry-site card.
+
+    The page URL is always the cached card URL and must belong to the registry
+    site, so this cannot be turned into a generic fetcher.  ``probe=1`` is rate
+    limited because it spawns yt-dlp on the official page.
+    """
+    try:
+        item = _finder_release_payload()
+    except adult_site_search.SiteSearchError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if not item or not item.get("url"):
+        return jsonify({"ok": False, "error": "Rilis tidak ditemukan."}), 404
+
+    probe_requested = request.args.get("probe") == "1"
+    if probe_requested and not _local_source_rate_allowed(
+        request.remote_addr or "local"
+    ):
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Terlalu banyak analisis sumber lokal. Coba lagi sebentar.",
+                }
+            ),
+            429,
+        )
+    try:
+        payload = adult_local_sources.sources_for(
+            item,
+            probe_page=probe_requested,
+            force=request.args.get("force") == "1",
+        )
+    except adult_local_sources.SourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/indo-site/category", methods=["GET"])
+def api_adult_indo_site_category():
+    """One registered site's own category listing (dropdown catalog).
+
+    ``site`` and ``category`` must both exist in the registry, so the browser
+    can never turn this into a generic fetcher; the URL is rebuilt server-side.
+    """
+    site_id = str(request.args.get("site") or "").strip().lower()
+    category_id = str(request.args.get("category") or "").strip().lower()
+    try:
+        payload = indo_sites.browse_category(site_id, category_id, request.args.get("page") or 1)
+    except indo_sites.SiteError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    payload["items"] = annotate_indo_library(payload.get("items") or [])
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/indo-site/detail", methods=["GET"])
+def api_adult_indo_site_detail():
+    """Card detail for one curated Indonesian site page.
+
+    The page URL is rebuilt server-side from ``(site, url)`` and must belong to
+    the registered site domains, so this cannot be turned into a generic
+    fetcher.  Only the page's own OpenGraph/JSON-LD is read.
+    """
+    site_id = str(request.args.get("site") or "").strip().lower()
+    page_url = str(request.args.get("url") or "").strip()
+    try:
+        payload = indo_sites.detail(site_id, page_url)
+    except indo_sites.SiteError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    payload = annotate_indo_library([payload])[0]
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/indo-site/streams", methods=["GET"])
+def api_adult_indo_site_streams():
+    """Direct media URLs published by one curated Indonesian site page.
+
+    The ``(site, url)`` pair is validated against the registry before any
+    fetch, and the media URL must sit on that site's own media allowlist, so
+    the browser cannot aim this endpoint at an arbitrary host.
+    """
+    site_id = str(request.args.get("site") or "").strip().lower()
+    page_url = str(request.args.get("url") or "").strip()
+    try:
+        payload = indo_media.streams_for(
+            site_id, page_url, force=request.args.get("force") == "1"
+        )
+    except indo_media.MediaError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/indo-site/stream", methods=["GET"])
+def api_adult_indo_site_stream():
+    """Proxy one media URL from a curated Indonesian site's own CDN.
+
+    The CDN of most resolvable sites sends no CORS headers, so the browser
+    cannot read an HLS manifest or its segments directly.  This endpoint
+    streams the bytes through the local server instead and rewrites HLS
+    playlists so every segment also flows through here.  The media URL is
+    validated against the site's media allowlist first, so the endpoint can
+    never be aimed at an arbitrary host.
+    """
+    site_id = str(request.args.get("site") or "").strip().lower()
+    raw_url = str(request.args.get("url") or "").strip()
+    try:
+        return indo_play.proxy(site_id, raw_url, request.headers.get("Range") or "")
+    except indo_play.MediaProxyError as exc:
+        return indo_play.error_response(exc)
+
+
+@bp.route("/api/adult/detail", methods=["GET"])
+def api_adult_detail():
+    """Card detail read from the provider's own release page.
+
+    The provider's OpenGraph/JSON-LD card is the only metadata source here: it
+    exists even for custom videos ThePornDB has never indexed.  When the page
+    publishes nothing useful the response says so; ThePornDB is only used by
+    Enrich Meta or after a download is added, never on this browse path.
+    """
+    provider = request.args.get("provider") or ""
+    provider_id = request.args.get("id") or request.args.get("provider_id") or ""
+    raw_url = (request.args.get("url") or "").strip()
+    try:
+        if raw_url:
+            item = adult_disc.link(raw_url)["item"]
+        else:
+            item = adult_disc.cached_item(provider, provider_id)
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if not item:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Item tidak ada di cache katalog. Buka ulang katalog atau tempel URL halaman.",
+                }
+            ),
+            404,
+        )
+
+    page_meta: Dict[str, Any] = {}
+    page_error = ""
+    if not item.get("title_is_placeholder"):
+        try:
+            page_meta = adult_streams.page_metadata_for(
+                item, force=request.args.get("force") == "1"
+            ).get("page_meta") or {}
+        except Exception as exc:
+            page_error = _format_meta_error(exc)
+
+    metadata: Dict[str, Any]
+    if page_meta.get("title") or page_meta.get("poster") or page_meta.get("description"):
+        metadata = {
+            "status": "found",
+            "source": "website",
+            "title": page_meta.get("title") or item.get("title") or "",
+            "poster_url": page_meta.get("poster") or "",
+            "plot": str(page_meta.get("description") or "")[:600],
+            "duration_sec": int(page_meta.get("duration_sec") or 0),
+            "performers": [],
+            "tags": [],
+            "year": 0,
+            "studio": "",
+            "rating": 0.0,
+            "release_date": "",
+            "runtime": 0,
+        }
+        if page_error:
+            metadata["page_warning"] = page_error
+    elif item.get("title_is_placeholder"):
+        metadata = {"status": "skipped", "reason": "Judul masih berupa id."}
+    else:
+        # The search/discovery plane reads web pages only.  Metadata from
+        # ThePornDB is attached later by Enrich Meta or after an add/download,
+        # never as a silent fallback on a card the user is browsing.
+        metadata = {
+            "status": "missing",
+            "source": "website",
+            "reason": "Halaman rilis tidak memuat kartu metadata publik.",
+        }
+        if page_error:
+            metadata["page_warning"] = page_error
+
+    return jsonify(
+        {
+            "ok": True,
+            "item": item,
+            "tpdb": metadata,
+            "in_library": _adult_library_matches(item.get("title") or ""),
+            "was_in_library": _adult_tombstone_matches(item.get("title") or ""),
+        }
+    )
+
+
+def _format_meta_error(exc: Exception) -> str:
+    """Short, safe description of a page-metadata failure for the UI."""
+    return str(exc)[:200] if str(exc) else type(exc).__name__
+
+
+@bp.route("/api/adult/streams", methods=["POST"])
+def api_adult_streams():
+    """Direct media URLs published by the provider page, for local engines.
+
+    TorBox WebDL never needs this list; it exists so the card modal can offer
+    the same ``yt-dlp``/``aria2c`` routes as the Roxxy download center.
+    """
+    payload = request.get_json(silent=True) or {}
+    raw_url = str(payload.get("url") or "").strip()
+    provider = str(payload.get("provider") or "").strip()
+    provider_id = str(payload.get("id") or payload.get("provider_id") or "").strip()
+    try:
+        if raw_url:
+            item = adult_disc.link(raw_url)["item"]
+        else:
+            item = adult_disc.cached_item(provider, provider_id)
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    if not item:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": (
+                        "Item tidak ada di cache katalog. Buka ulang katalog atau "
+                        "tempel URL halaman."
+                    ),
+                }
+            ),
+            404,
+        )
+    try:
+        result = adult_streams.streams_for(
+            item, force=payload.get("force") is True
+        )
+    except adult_disc.AdultDiscoveryError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify({"ok": True, "item": item, **result})
+
+
+@bp.route("/api/adult/download-status", methods=["GET"])
+def api_adult_download_status():
+    """Progress of English Adult cloud downloads without consuming imports.
+
+    ``consume_imported=False`` keeps the completion event available to the
+    Downloads view while the adult modal observes the same import.
+    """
+    title = (request.args.get("title") or "").strip()
+    snapshot = TORBOX_MONITOR.status(consume_imported=False)
+    active = _adult_download_entries(snapshot.get("active") or [], title)
+    syncing = _adult_download_entries(snapshot.get("syncing") or [], title)
+    imported = _adult_download_entries(snapshot.get("newly_imported") or [], title)
+    return jsonify(
+        {
+            "ok": True,
+            "active": active,
+            "syncing": syncing,
+            "imported": imported,
+            "active_count": len(active) + len(syncing),
+        }
+    )
+
+
+@bp.route("/api/adult/local-status", methods=["GET"])
+def api_adult_local_status():
+    """Local Roxxy jobs that were started from the English Adult modal.
+
+    The download engine keeps one global job map, so the ``_roxxySource`` marker
+    stored in the metadata snapshot is what separates adult jobs from Roxxy
+    ones. Only display fields leave the engine: URLs, file paths and PIDs stay
+    private.
+    """
+    rows: List[Dict[str, Any]] = []
+    with local_engine._lock:
+        for job in local_engine._jobs.values():
+            meta = job.get("meta_snapshot") or {}
+            if str(meta.get("_roxxySource") or "") != "english_adult":
+                continue
+            rows.append({field: job.get(field) for field in _ADULT_LOCAL_JOB_FIELDS})
+    rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+    return jsonify({"ok": True, "jobs": rows[:20]})

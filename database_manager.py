@@ -1,13 +1,18 @@
+import hashlib
 import json
+import logging
 import os
 import platform
 
 import platform_support
 import re
 import sqlite3
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import time
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
+
+LOGGER = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.abspath(os.environ.get("TBH_DATA_DIR") or BASE_DIR)
@@ -44,6 +49,7 @@ TITLE_OVERRIDE_MIGRATION_ID = "tbh_v1_2_manual_title_override"
 DUAL_SUBTITLE_MIGRATION_ID = "tbh_v1_2_phase6b_dual_subtitles"
 TORBOX_HINT_MIGRATION_ID = "tbh_v1_3d4_torbox_hint_metadata"
 CLASSIFIER_VERSION_MIGRATION_ID = "tbh_v1_3d5_multicat5_indo"
+RICH_DETAIL_MIGRATION_ID = "tbh_v1_12_8_rich_media_detail"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -69,6 +75,14 @@ def get_default_player_paths() -> Dict[str, str]:
     return defaults
 
 
+def get_default_download_dir() -> str:
+    """Return the conventional local download directory for yt-dlp/aria2c."""
+    configured = (os.environ.get("TBH_DOWNLOAD_DIR") or "").strip()
+    if configured:
+        return os.path.abspath(os.path.expanduser(os.path.expandvars(configured)))
+    return os.path.join(os.path.expanduser("~"), "Downloads", "TorBox Media Hub")
+
+
 _DEFAULT_PATHS = get_default_player_paths()
 
 DEFAULT_SETTINGS: Dict[str, str] = {
@@ -76,13 +90,29 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "tmdb_api_key": "",
     "tpdb_api_key": "",
     "nzbgeek_api_key": "",
+    "newznab_url": "",
+    "newznab_api_key": "",
+    "prowlarr_url": "",
+    "prowlarr_api_key": "",
+    "nzbfinder_api_key": "",
     "opensubtitles_api_key": "",
     "local_scan_paths": "[]",
+    "local_download_path": "",
+    # Legacy Roxxy slot; kept writable so old pages and the shared setting stay aligned.
+    "roxxy_download_path": "",
     "media_player": "vlc",
     "vlc_path": _DEFAULT_PATHS.get("vlc", ""),
     "mpv_path": _DEFAULT_PATHS.get("mpv", ""),
     "custom_player_path": "",
     "custom_player_args": "",
+    # JSON list of adult provider keys the user switched off in Discovery Hub.
+    "adult_disabled_providers": "[]",
+    # Trakt identity.  The client id is public in an authorize URL but is kept
+    # server-side for consistency; tokens are written only by trakt_client and
+    # are intentionally absent from DEFAULT_SETTINGS so save_settings() can
+    # never persist a token from a browser payload.
+    "trakt_client_id": "",
+    "trakt_redirect_uri": "",
 }
 
 
@@ -142,7 +172,7 @@ def _classifier_version() -> str:
 
         return CLASSIFIER_VERSION
     except Exception:
-        return "d2-multicat-5"
+        return "d2-multicat-6"
 
 
 def _run_vacuum_standalone() -> None:
@@ -403,6 +433,30 @@ def _torbox_hint_metadata_migration_already_applied() -> bool:
         probe.close()
 
 
+def _rich_detail_migration_already_applied() -> bool:
+    """Return True when the rich-detail (cast/age/trailer) columns are recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        media_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_items'"
+        ).fetchone()
+        if not media_table:
+            return True
+        migrations_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not migrations_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (RICH_DETAIL_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def init_db() -> None:
     os.makedirs(DB_DIR, exist_ok=True)
     os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -416,6 +470,7 @@ def init_db() -> None:
         and _poster_migration_already_applied()
         and _title_override_migration_already_applied()
         and _torbox_hint_metadata_migration_already_applied()
+        and _rich_detail_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -461,6 +516,10 @@ def init_db() -> None:
                 samples_json TEXT DEFAULT '[]',
                 actresses_json TEXT DEFAULT '[]',
                 genres_json TEXT DEFAULT '[]',
+                cast_json TEXT DEFAULT '[]',
+                age_rating TEXT,
+                trailer_key TEXT,
+                trailer_name TEXT,
                 rating REAL DEFAULT 0.0,
                 rating_star INTEGER DEFAULT 0,
                 is_watched INTEGER DEFAULT 0,
@@ -577,11 +636,45 @@ def init_db() -> None:
                 deleted_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS media_deletion_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_id INTEGER,
+                title TEXT,
+                file_name TEXT,
+                source_type TEXT,
+                torbox_kind TEXT,
+                playlist_id INTEGER,
+                action TEXT NOT NULL DEFAULT 'physical_delete',
+                status TEXT NOT NULL DEFAULT 'failed',
+                requested_local INTEGER NOT NULL DEFAULT 0,
+                requested_remote INTEGER NOT NULL DEFAULT 0,
+                local_deleted INTEGER NOT NULL DEFAULT 0,
+                remote_deleted INTEGER NOT NULL DEFAULT 0,
+                tombstoned INTEGER NOT NULL DEFAULT 0,
+                tombstone_failed INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS classification_learned_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_type TEXT NOT NULL,
+                pattern TEXT NOT NULL,
+                category TEXT NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                source_title TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(rule_type, pattern)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_media_category ON media_items(content_category);
             CREATE INDEX IF NOT EXISTS idx_media_has_meta ON media_items(has_metadata);
             CREATE INDEX IF NOT EXISTS idx_media_has_sub ON media_items(has_subtitle);
             CREATE INDEX IF NOT EXISTS idx_tombstones_deleted_at ON media_tombstones(deleted_at);
             CREATE INDEX IF NOT EXISTS idx_tombstones_category ON media_tombstones(content_category);
+            CREATE INDEX IF NOT EXISTS idx_deletion_events_created ON media_deletion_events(created_at);
+            CREATE INDEX IF NOT EXISTS idx_deletion_events_status ON media_deletion_events(status);
             """
         )
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()]
@@ -593,6 +686,12 @@ def init_db() -> None:
             conn.execute("ALTER TABLE media_items ADD COLUMN tmdb_id INTEGER;")
         if "anilist_id" not in cols:
             conn.execute("ALTER TABLE media_items ADD COLUMN anilist_id INTEGER;")
+        if "watch_position_sec" not in cols:
+            conn.execute("ALTER TABLE media_items ADD COLUMN watch_position_sec INTEGER DEFAULT 0;")
+        if "watch_duration_sec" not in cols:
+            conn.execute("ALTER TABLE media_items ADD COLUMN watch_duration_sec INTEGER DEFAULT 0;")
+        if "last_watched_at" not in cols:
+            conn.execute("ALTER TABLE media_items ADD COLUMN last_watched_at TEXT;")
 
         tombstone_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(media_tombstones)").fetchall()
@@ -602,12 +701,21 @@ def init_db() -> None:
                 "ALTER TABLE media_tombstones ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
             )
 
+        deletion_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(media_deletion_events)").fetchall()
+        }
+        if "tombstone_failed" not in deletion_cols:
+            conn.execute(
+                "ALTER TABLE media_deletion_events ADD COLUMN tombstone_failed INTEGER NOT NULL DEFAULT 0"
+            )
+
         # Additive, idempotent migration. Existing content_category values are not rewritten.
         migrate_classification_schema(conn)
         migrate_poster_schema(conn)
         migrate_manual_title_override_schema(conn)
         migrate_dual_subtitle_schema(conn)
         migrate_torbox_import_hint_schema(conn)
+        migrate_rich_detail_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
 
@@ -951,14 +1059,19 @@ def record_media_process_event(
     if own_conn:
         conn = get_connection()
     try:
-        conn.execute(
-            """INSERT INTO media_process_events
-               (media_id,stage,status,message,source,language,created_at)
-               VALUES(?,?,?,?,?,?,?)""",
-            (int(media_id), safe_stage, safe_status, str(message or "")[:500],
-             str(source or "")[:80] or None, lang or None,
-             datetime.now().isoformat(timespec="seconds")),
-        )
+        try:
+            conn.execute(
+                """INSERT INTO media_process_events
+                   (media_id,stage,status,message,source,language,created_at)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (int(media_id), safe_stage, safe_status, str(message or "")[:500],
+                 str(source or "")[:80] or None, lang or None,
+                 datetime.now().isoformat(timespec="seconds")),
+            )
+        except sqlite3.OperationalError:
+            # A pre-migration database snapshot may not have the timeline
+            # table yet; logging a stage must never break the operation.
+            return
         if own_conn:
             conn.commit()
     finally:
@@ -1232,6 +1345,101 @@ def get_classification_history(media_id: int, limit: int = 50) -> List[Dict[str,
     return result
 
 
+def learn_classification_rules_from_item(item: Dict[str, Any], category: str) -> int:
+    """Persist durable local rules (folder/studio/code prefix) from a manual classification."""
+    if category not in VALID_CATEGORIES - {"uncategorized"}:
+        return 0
+    import classification_engine as class_eng
+    candidates = class_eng.extract_learned_rule_candidates(
+        item.get("file_name") or "",
+        item.get("parent_name") or "",
+        normalized_title=item.get("normalized_title") or item.get("title") or "",
+        metadata={"studio": item.get("studio") or "", "code_id": item.get("code_id") or ""},
+        target_category=category,
+    )
+    if not candidates:
+        return 0
+    now = datetime.now().isoformat(timespec="seconds")
+    source_title = str(item.get("title") or item.get("file_name") or "")[:200]
+    learned = 0
+    with get_connection() as conn:
+        for rule_type, pattern in candidates:
+            conn.execute(
+                """INSERT INTO classification_learned_rules
+                   (rule_type, pattern, category, hit_count, source_title, created_at, updated_at)
+                   VALUES (?, ?, ?, 1, ?, ?, ?)
+                   ON CONFLICT(rule_type, pattern) DO UPDATE SET
+                       category = excluded.category,
+                       hit_count = CASE
+                           WHEN classification_learned_rules.category = excluded.category
+                           THEN classification_learned_rules.hit_count + 1
+                           ELSE 1
+                       END,
+                       source_title = excluded.source_title,
+                       updated_at = excluded.updated_at""",
+                (rule_type, pattern, category, source_title, now, now),
+            )
+            learned += 1
+        conn.commit()
+    return learned
+
+
+def get_learned_classification_rules(limit: int = 500) -> List[Dict[str, Any]]:
+    safe_limit = max(1, min(int(limit), 2000))
+    with get_connection() as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='classification_learned_rules'"
+        ).fetchone()
+        if not exists:
+            return []
+        rows = conn.execute(
+            """SELECT id, rule_type, pattern, category, hit_count, source_title, created_at, updated_at
+               FROM classification_learned_rules
+               ORDER BY hit_count DESC, updated_at DESC
+               LIMIT ?""",
+            (safe_limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_learned_classification_rule(rule_id: int) -> bool:
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM classification_learned_rules WHERE id = ?", (int(rule_id),))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def update_watch_progress(
+    media_id: int,
+    position_sec: int,
+    duration_sec: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Persist playback position and auto-mark watched at >=90% completion."""
+    pos = max(0, int(position_sec or 0))
+    dur = max(0, int(duration_sec or 0)) if duration_sec is not None else None
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        row = conn.execute("SELECT id, watch_duration_sec, is_watched FROM media_items WHERE id = ?", (int(media_id),)).fetchone()
+        if not row:
+            return None
+        effective_dur = dur if (dur is not None and dur > 0) else int(row["watch_duration_sec"] or 0)
+        auto_watched = int(row["is_watched"] or 0)
+        if effective_dur > 0 and (pos / effective_dur) >= 0.90:
+            auto_watched = 1
+        conn.execute(
+            """UPDATE media_items
+               SET watch_position_sec = ?,
+                   watch_duration_sec = ?,
+                   last_watched_at = ?,
+                   is_watched = ?,
+                   updated_at = ?
+               WHERE id = ?""",
+            (pos, effective_dur, now, auto_watched, now, int(media_id)),
+        )
+        conn.commit()
+    return get_media_item(int(media_id))
+
+
 def get_classification_queue(status: str = "needs_review", limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
     if status not in VALID_CLASSIFICATION_STATUSES:
         raise ValueError("Unsupported classification status.")
@@ -1382,6 +1590,12 @@ def get_settings() -> Dict[str, str]:
         result["tpdb_api_key"] = os.environ["TPDB_API_KEY"].strip()
     if os.environ.get("NZBGEEK_API_KEY") and not result.get("nzbgeek_api_key"):
         result["nzbgeek_api_key"] = os.environ["NZBGEEK_API_KEY"].strip()
+    if os.environ.get("NEWZNAB_API_KEY") and not result.get("newznab_api_key"):
+        result["newznab_api_key"] = os.environ["NEWZNAB_API_KEY"].strip()
+    if os.environ.get("PROWLARR_API_KEY") and not result.get("prowlarr_api_key"):
+        result["prowlarr_api_key"] = os.environ["PROWLARR_API_KEY"].strip()
+    if os.environ.get("NZBFINDER_API_KEY") and not result.get("nzbfinder_api_key"):
+        result["nzbfinder_api_key"] = os.environ["NZBFINDER_API_KEY"].strip()
     if os.environ.get("OPENSUBTITLES_API_KEY") and not result.get("opensubtitles_api_key"):
         result["opensubtitles_api_key"] = os.environ["OPENSUBTITLES_API_KEY"].strip()
 
@@ -1398,12 +1612,26 @@ def get_settings() -> Dict[str, str]:
     return result
 
 
+def get_local_download_path() -> str:
+    """Effective local yt-dlp/aria2c destination shared by Roxxy and Discovery Hub."""
+    settings = get_settings()
+    return (
+        (settings.get("local_download_path") or "").strip()
+        or (settings.get("roxxy_download_path") or "").strip()
+        or get_default_download_dir()
+    )
+
+
 SECRET_SETTING_KEYS = (
     "torbox_api_key",
     "tmdb_api_key",
     "tpdb_api_key",
     "nzbgeek_api_key",
+    "newznab_api_key",
+    "prowlarr_api_key",
+    "nzbfinder_api_key",
     "opensubtitles_api_key",
+    "trakt_client_id",
 )
 
 # Manifest URLs carry the addon token in the path. They stay in the database and
@@ -1508,6 +1736,7 @@ def serialize_row(row: sqlite3.Row, playlist_map: Optional[Dict[int, List[str]]]
     d["samples"] = _safe_json_loads(d.get("samples_json"), [])
     d["actresses"] = _safe_json_loads(d.get("actresses_json"), [])
     d["genres"] = _safe_json_loads(d.get("genres_json"), [])
+    d["cast"] = _safe_json_loads(d.get("cast_json"), [])
     d["has_poster"] = _is_valid_poster_file(d.get("local_poster_path"))
     d["poster_status"] = d.get("poster_status") or "not_checked"
     if d["has_poster"] and d["poster_status"] == "not_checked":
@@ -1797,6 +2026,10 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 samples_json = ex["samples_json"]
                 actresses_json = ex["actresses_json"]
                 genres_json = ex["genres_json"]
+                cast_json = ex["cast_json"]
+                age_rating = ex["age_rating"]
+                trailer_key = ex["trailer_key"]
+                trailer_name = ex["trailer_name"]
                 rating = ex["rating"]
             else:
                 code_id = data.get("code_id") if data.get("code_id") is not None else ex["code_id"]
@@ -1843,6 +2076,13 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 actresses_json = json.dumps(data.get("actresses", [])) if "actresses" in data else ex["actresses_json"]
                 genres_json = json.dumps(data.get("genres", [])) if "genres" in data else ex["genres_json"]
                 rating = float(data.get("rating") if data.get("rating") is not None else ex["rating"])
+                # Rich-detail fields: absent keys keep the stored value so a
+                # partial refresh (poster retry, manual edit) never erases
+                # cast/age/trailer data gathered by an earlier enrichment.
+                cast_json = json.dumps(data.get("cast", [])) if data.get("cast") else ex["cast_json"]
+                age_rating = (data.get("age_rating") or ex["age_rating"]) if (data.get("age_rating") or ex["age_rating"]) else None
+                trailer_key = data.get("trailer_key") if data.get("trailer_key") is not None else ex["trailer_key"]
+                trailer_name = data.get("trailer_name") if data.get("trailer_name") is not None else ex["trailer_name"]
 
             has_sub = int(data.get("has_subtitle", 0)) or int(ex.get("has_subtitle", 0))
             sub_path = data.get("subtitle_path") or ex.get("subtitle_path")
@@ -1884,6 +2124,10 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                     samples_json = ?,
                     actresses_json = ?,
                     genres_json = ?,
+                    cast_json = ?,
+                    age_rating = ?,
+                    trailer_key = ?,
+                    trailer_name = ?,
                     rating = ?,
                     has_subtitle = ?,
                     subtitle_path = ?,
@@ -1926,6 +2170,10 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                     samples_json,
                     actresses_json,
                     genres_json,
+                    cast_json,
+                    age_rating,
+                    trailer_key,
+                    trailer_name,
                     float(rating or 0.0),
                     has_sub,
                     sub_path,
@@ -1962,9 +2210,10 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 year, release_date, runtime, studio, director, plot, content_category,
                 season_num, episode_num, tmdb_id, anilist_id, is_adult, has_metadata, metadata_source,
                 poster_url, local_poster_path, samples_json, actresses_json, genres_json,
+                cast_json, age_rating, trailer_key, trailer_name,
                 rating, rating_star, is_watched, has_subtitle, subtitle_path, subtitle_lang,
                 subtitle_source, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
             """,
             (
                 unique_key,
@@ -2004,6 +2253,10 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 json.dumps(data.get("samples", [])),
                 json.dumps(data.get("actresses", [])),
                 json.dumps(data.get("genres", [])),
+                json.dumps(data.get("cast", [])),
+                data.get("age_rating"),
+                data.get("trailer_key"),
+                data.get("trailer_name"),
                 float(data.get("rating") or 0.0),
                 int(data.get("has_subtitle", 0)),
                 data.get("subtitle_path"),
@@ -2034,6 +2287,19 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
 def get_media_item(media_id: int) -> Optional[Dict[str, Any]]:
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM media_items WHERE id = ?", (media_id,)).fetchone()
+        if not row:
+            return None
+        pl_map = _get_media_playlist_map(conn)
+    return serialize_row(row, pl_map)
+
+
+def get_media_item_by_unique_key(unique_key: str) -> Optional[Dict[str, Any]]:
+    """Look up a media row by its stable import key (used by /stream redirects)."""
+    key = str(unique_key or "").strip()
+    if not key:
+        return None
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM media_items WHERE unique_key = ?", (key,)).fetchone()
         if not row:
             return None
         pl_map = _get_media_playlist_map(conn)
@@ -2108,7 +2374,7 @@ def verify_subtitle_files() -> int:
     return cleared
 
 
-def query_media_items(
+def _build_media_item_filters(
     search: str = "",
     source: str = "all",
     meta_status: str = "all",
@@ -2116,13 +2382,12 @@ def query_media_items(
     category: str = "all",
     watched_status: str = "all",
     genre: str = "",
-    sort_by: str = "newest",
     playlist_scope: str = "all",
     only_unassigned: bool = False,
-    needs_enrichment: bool = False,
     missing_subtitle_only: bool = False,
     classification_status: str = "all",
-) -> List[Dict[str, Any]]:
+) -> Tuple[List[str], List[Any]]:
+    """Shared WHERE clause builder so list queries and counts never drift apart."""
     clauses = ["1=1"]
     params: List[Any] = []
 
@@ -2173,24 +2438,74 @@ def query_media_items(
         clauses.append("classification_status = ?")
         params.append(classification_status)
 
+    return clauses, params
+
+
+def query_media_items(
+    search: str = "",
+    source: str = "all",
+    meta_status: str = "all",
+    sub_status: str = "all",
+    category: str = "all",
+    watched_status: str = "all",
+    genre: str = "",
+    sort_by: str = "newest",
+    playlist_scope: str = "all",
+    only_unassigned: bool = False,
+    needs_enrichment: bool = False,
+    missing_subtitle_only: bool = False,
+    classification_status: str = "all",
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> List[Dict[str, Any]]:
+    """Return media rows; pass ``limit`` to page the result set.
+
+    ``needs_enrichment`` filters in Python, so pagination is applied after that
+    filter to keep each page full instead of returning SQL-limited short pages.
+    """
+    clauses, params = _build_media_item_filters(
+        search=search,
+        source=source,
+        meta_status=meta_status,
+        sub_status=sub_status,
+        category=category,
+        watched_status=watched_status,
+        genre=genre,
+        playlist_scope=playlist_scope,
+        only_unassigned=only_unassigned,
+        missing_subtitle_only=missing_subtitle_only,
+        classification_status=classification_status,
+    )
+
     sort_map = {
         "newest": "updated_at DESC, id DESC",
         "title_asc": "COALESCE(series_title, title) COLLATE NOCASE ASC, COALESCE(season_num, 1) ASC, COALESCE(episode_num, 0) ASC, title COLLATE NOCASE ASC",
         "year_desc": "COALESCE(year, 0) DESC, title COLLATE NOCASE ASC",
         "rating_desc": "COALESCE(rating, 0) DESC, title COLLATE NOCASE ASC",
         "star_desc": "COALESCE(rating_star, 0) DESC, COALESCE(rating, 0) DESC",
-        "size_desc": "COALESCE(file_size, 0) DESC",
-        "runtime_desc": "COALESCE(runtime, 0) DESC",
+        "size_desc": "COALESCE(file_size, 0) DESC, id DESC",
+        "runtime_desc": "COALESCE(runtime, 0) DESC, id DESC",
     }
     order_clause = sort_map.get(sort_by, "updated_at DESC, id DESC")
+
+    page_size = None
+    if limit is not None:
+        page_size = max(0, int(limit))
+    page_offset = max(0, int(offset or 0))
+    apply_sql_window = page_size is not None and not needs_enrichment
 
     sql = f"""
         SELECT * FROM media_items
         WHERE {' AND '.join(clauses)}
         ORDER BY {order_clause}
     """
+    sql_params = list(params)
+    if apply_sql_window:
+        sql += " LIMIT ? OFFSET ?"
+        sql_params.extend([page_size, page_offset])
+
     with get_connection() as conn:
-        rows = conn.execute(sql, params).fetchall()
+        rows = conn.execute(sql, sql_params).fetchall()
         pl_map = _get_media_playlist_map(conn)
 
     items = [serialize_row(r, pl_map) for r in rows]
@@ -2203,7 +2518,42 @@ def query_media_items(
             or (not it.get("has_poster") and not int(it.get("poster_is_manual") or 0))
             or int(it.get("runtime") or 0) <= 0
         ]
+        if page_size is not None:
+            items = items[page_offset:page_offset + page_size]
     return items
+
+
+def count_media_items(
+    search: str = "",
+    source: str = "all",
+    meta_status: str = "all",
+    sub_status: str = "all",
+    category: str = "all",
+    watched_status: str = "all",
+    genre: str = "",
+    playlist_scope: str = "all",
+    only_unassigned: bool = False,
+    missing_subtitle_only: bool = False,
+    classification_status: str = "all",
+) -> int:
+    """Count media rows matching the same filters used by ``query_media_items``."""
+    clauses, params = _build_media_item_filters(
+        search=search,
+        source=source,
+        meta_status=meta_status,
+        sub_status=sub_status,
+        category=category,
+        watched_status=watched_status,
+        genre=genre,
+        playlist_scope=playlist_scope,
+        only_unassigned=only_unassigned,
+        missing_subtitle_only=missing_subtitle_only,
+        classification_status=classification_status,
+    )
+    sql = f"SELECT COUNT(*) FROM media_items WHERE {' AND '.join(clauses)}"
+    with get_connection() as conn:
+        row = conn.execute(sql, params).fetchone()
+    return int(row[0] if row else 0)
 
 
 def update_media_manual(media_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -2334,6 +2684,44 @@ def migrate_torbox_import_hint_schema(conn: Optional[sqlite3.Connection] = None)
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
             (TORBOX_HINT_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_rich_detail_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Add optional rich-detail columns (cast, age rating, trailer) to media_items.
+
+    All columns are nullable so existing rows keep rendering unchanged; no
+    data is rewritten and the migration is idempotent.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_rich_detail_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()}
+        additions = [
+            ("cast_json", "TEXT DEFAULT '[]'"),
+            ("age_rating", "TEXT"),
+            ("trailer_key", "TEXT"),
+            ("trailer_name", "TEXT"),
+        ]
+        for name, declaration in additions:
+            if name not in columns:
+                conn.execute(f"ALTER TABLE media_items ADD COLUMN {name} {declaration}")
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
+            (RICH_DETAIL_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         if own_conn:
@@ -2678,12 +3066,17 @@ def run_db_maintenance() -> Dict[str, Any]:
         ).fetchall()
         for r in local_rows:
             fp = r["file_path"]
-            if fp and not os.path.exists(fp):
+            parent_dir = os.path.dirname(os.path.abspath(fp)) if fp else ""
+            if fp and os.path.isdir(parent_dir) and not os.path.exists(fp):
                 # A DB row whose file vanished is treated as a removal so the
                 # catalog badge can say "WAS IN LIBRARY" instead of forgetting it.
-                _insert_media_tombstone(conn, dict(r), reason="missing_local_file")
-                conn.execute("DELETE FROM media_items WHERE id = ?", (r["id"],))
-                removed_local += 1
+                # A missing parent folder may be an unavailable drive, so do not
+                # infer that its contents were deleted.
+                if _insert_media_tombstone(conn, dict(r), reason="missing_local_file"):
+                    conn.execute("DELETE FROM playlist_items WHERE media_id = ?", (r["id"],))
+                    removed_local += conn.execute(
+                        "DELETE FROM media_items WHERE id = ?", (r["id"],)
+                    ).rowcount
         pruned_tombstones = _prune_media_tombstones(conn)
         conn.execute("DELETE FROM playlist_items WHERE media_id NOT IN (SELECT id FROM media_items)")
         consolidated = consolidate_series_groups(conn)
@@ -2868,6 +3261,20 @@ def _tombstone_int(value: Any) -> Optional[int]:
         return None
 
 
+def _tombstone_hash_key(*parts: Any) -> str:
+    """Stable hash for items whose title/file name is too short to match.
+
+    A tiny title like "Joey" or "Binor" used to yield an empty identity, so the
+    tombstone insert silently failed after the physical file was already gone.
+    Hashing the unique key keeps the history durable without weakening catalog
+    matching, which still uses the human-readable keys above.
+    """
+    raw = "\x1f".join(str(part or "").strip().casefold() for part in parts)
+    if not raw.replace("\x1f", "").strip():
+        return ""
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+
+
 def _media_tombstone_identity(item: Dict[str, Any]) -> str:
     """Stable key so re-deleting the same title refreshes one row, not many."""
     code = str(item.get("code_id") or "").strip().upper()
@@ -2883,7 +3290,20 @@ def _media_tombstone_identity(item: Dict[str, Any]) -> str:
         if base:
             return f"episode:{base}|s{season}|e{episode}"
     key = title_key or file_key
-    return f"title:{key}" if key else ""
+    if key:
+        return f"title:{key}"
+    unique_key = str(item.get("unique_key") or "").strip()
+    if unique_key:
+        return f"unique:{_tombstone_hash_key(unique_key)}"
+    digest = _tombstone_hash_key(
+        item.get("title"),
+        item.get("file_name"),
+        item.get("series_title"),
+        item.get("source_type"),
+        item.get("torbox_kind"),
+        item.get("torbox_item_id"),
+    )
+    return f"hash:{digest}" if digest else ""
 
 
 def _insert_media_tombstone(
@@ -2963,15 +3383,327 @@ def _prune_media_tombstones(conn: sqlite3.Connection) -> int:
 
 def add_media_tombstone(item: Dict[str, Any], reason: str = "deleted") -> int:
     """Remember a removed title so catalog badges can show "WAS IN LIBRARY"."""
+    identity = _media_tombstone_identity(item) if isinstance(item, dict) else ""
+    if not identity:
+        LOGGER.warning(
+            "Tombstone tidak dapat disimpan: identitas kosong (media_id=%s title=%r file=%r).",
+            (item or {}).get("id") if isinstance(item, dict) else None,
+            (item or {}).get("title") if isinstance(item, dict) else None,
+            (item or {}).get("file_name") if isinstance(item, dict) else None,
+        )
+        return 0
+    last_error: Optional[BaseException] = None
+    # A background sync can hold a write lock longer than busy_timeout. Retry
+    # briefly instead of losing the history after the source file is gone.
+    for attempt, delay in enumerate((0.0, 0.25, 0.75), start=1):
+        if delay:
+            time.sleep(delay)
+        try:
+            with get_connection() as conn:
+                inserted = _insert_media_tombstone(conn, item, reason)
+                _prune_media_tombstones(conn)
+                conn.commit()
+            return inserted
+        except sqlite3.OperationalError as exc:
+            last_error = exc
+            LOGGER.warning(
+                "Tombstone gagal disimpan (percobaan %s/3, media_id=%s): %s",
+                attempt,
+                item.get("id"),
+                exc,
+            )
+    LOGGER.error(
+        "Tombstone tetap gagal setelah 3 percobaan (media_id=%s): %s",
+        item.get("id"),
+        last_error,
+    )
+    return 0
+
+
+_DELETION_EVENT_FIELDS = (
+    "id, media_id, title, file_name, source_type, torbox_kind, playlist_id, "
+    "action, status, requested_local, requested_remote, local_deleted, "
+    "remote_deleted, tombstoned, tombstone_failed, error, created_at"
+)
+_DELETION_STATUSES = {"deleted", "skipped", "failed"}
+
+
+def _optional_int(value: Any) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def record_media_deletion_event(
+    item: Optional[Dict[str, Any]],
+    status: str,
+    *,
+    media_id: Optional[int] = None,
+    playlist_id: Optional[int] = None,
+    action: str = "physical_delete",
+    requested_local: bool = False,
+    requested_remote: bool = False,
+    local_deleted: bool = False,
+    remote_deleted: bool = False,
+    tombstoned: bool = False,
+    tombstone_failed: bool = False,
+    error: str = "",
+) -> int:
+    """Append one durable outcome of a deletion attempt.
+
+    Batch results used to live only in the HTTP response, so a failed tombstone
+    left no trace after the dialog closed. This audit row is best-effort: the
+    deletion itself must never be aborted because reporting is unavailable.
+    """
+    data = item if isinstance(item, dict) else {}
+    resolved_id = media_id if media_id is not None else _optional_int(data.get("id"))
+    normalized = str(status or "").strip().lower()
+    if normalized not in _DELETION_STATUSES:
+        normalized = "failed"
+    title = str(data.get("title") or data.get("file_name") or "").strip()
+    file_name = str(data.get("file_name") or "").strip()
+    source = str(data.get("source_type") or "").strip().lower()
+    kind = str(data.get("torbox_kind") or "").strip().lower()
+    message = str(error or "").strip()[:500] or None
     try:
         with get_connection() as conn:
-            inserted = _insert_media_tombstone(conn, item, reason)
-            _prune_media_tombstones(conn)
+            conn.execute(
+                """
+                INSERT INTO media_deletion_events (
+                    media_id, title, file_name, source_type, torbox_kind, playlist_id,
+                    action, status, requested_local, requested_remote, local_deleted,
+                    remote_deleted, tombstoned, tombstone_failed, error, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    resolved_id,
+                    title[:300] or None,
+                    file_name[:300] or None,
+                    source[:20] or None,
+                    kind[:20] or None,
+                    _optional_int(playlist_id),
+                    str(action or "physical_delete")[:40],
+                    normalized,
+                    1 if requested_local else 0,
+                    1 if requested_remote else 0,
+                    1 if local_deleted else 0,
+                    1 if remote_deleted else 0,
+                    1 if tombstoned else 0,
+                    1 if tombstone_failed else 0,
+                    message,
+                    datetime.now().isoformat(timespec="seconds"),
+                ),
+            )
             conn.commit()
-    except sqlite3.OperationalError:
-        # A caller may run against a pre-tombstone snapshot; deletion must not fail.
+        return 1
+    except sqlite3.Error as exc:
+        LOGGER.warning(
+            "Audit penghapusan gagal disimpan (media_id=%s, status=%s): %s",
+            resolved_id,
+            normalized,
+            exc,
+        )
         return 0
-    return inserted
+
+
+def query_media_deletion_events(
+    limit: int = 50,
+    status: str = "",
+    source_type: str = "",
+    date_from: str = "",
+) -> List[Dict[str, Any]]:
+    """Newest-first deletion audit rows, optionally filtered."""
+    try:
+        cap = max(1, min(500, int(limit)))
+    except (TypeError, ValueError):
+        cap = 50
+    clauses = ["1=1"]
+    params: List[Any] = []
+    normalized = str(status or "").strip().lower()
+    if normalized in _DELETION_STATUSES:
+        clauses.append("status = ?")
+        params.append(normalized)
+    source = str(source_type or "").strip().lower()
+    if source in {"local", "cloud"}:
+        clauses.append("source_type = ?")
+        params.append(source)
+    since = str(date_from or "").strip()
+    if since:
+        clauses.append("created_at >= ?")
+        params.append(since)
+    params.append(cap)
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                f"SELECT {_DELETION_EVENT_FIELDS} FROM media_deletion_events "
+                f"WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    return [dict(r) for r in rows]
+
+
+def get_media_deletion_report(days: int = 7, limit: int = 30) -> Dict[str, Any]:
+    """Aggregate deletion audit rows for the Intelligence report."""
+    try:
+        window_days = max(1, min(365, int(days or 7)))
+    except (TypeError, ValueError):
+        window_days = 7
+    try:
+        cap = max(1, min(200, int(limit)))
+    except (TypeError, ValueError):
+        cap = 30
+    since = (datetime.now() - timedelta(days=window_days)).isoformat(timespec="seconds")
+    counts = {"deleted": 0, "skipped": 0, "failed": 0, "tombstone_failed": 0}
+    by_source: List[Dict[str, Any]] = []
+    daily: List[Dict[str, Any]] = []
+    recent: List[Dict[str, Any]] = []
+    tombstone_failures: List[Dict[str, Any]] = []
+    tombstone_recent: List[Dict[str, Any]] = []
+    tombstone_total = 0
+    tombstone_latest = ""
+    all_time_total = 0
+    try:
+        with get_connection() as conn:
+            for row in conn.execute(
+                "SELECT status, COUNT(*) AS total FROM media_deletion_events "
+                "WHERE created_at >= ? GROUP BY status",
+                (since,),
+            ):
+                if row["status"] in counts:
+                    counts[row["status"]] = int(row["total"] or 0)
+            failed_row = conn.execute(
+                "SELECT COUNT(*) FROM media_deletion_events "
+                "WHERE created_at >= ? AND tombstone_failed = 1",
+                (since,),
+            ).fetchone()
+            counts["tombstone_failed"] = int(failed_row[0] or 0) if failed_row else 0
+
+            source_map: Dict[str, Dict[str, Any]] = {}
+            for row in conn.execute(
+                "SELECT COALESCE(NULLIF(source_type, ''), 'unknown') AS source, "
+                "status, COUNT(*) AS total FROM media_deletion_events "
+                "WHERE created_at >= ? GROUP BY source, status",
+                (since,),
+            ):
+                key = str(row["source"] or "unknown")
+                bucket = source_map.setdefault(
+                    key,
+                    {"source": key, "total": 0, "deleted": 0, "skipped": 0, "failed": 0},
+                )
+                value = int(row["total"] or 0)
+                bucket["total"] += value
+                if row["status"] in _DELETION_STATUSES:
+                    bucket[row["status"]] += value
+            by_source = sorted(
+                source_map.values(), key=lambda entry: (-entry["total"], entry["source"])
+            )
+
+            daily_map: Dict[str, Dict[str, Any]] = {}
+            for row in conn.execute(
+                "SELECT substr(created_at, 1, 10) AS day, status, COUNT(*) AS total "
+                "FROM media_deletion_events WHERE created_at >= ? "
+                "GROUP BY day, status ORDER BY day DESC",
+                (since,),
+            ):
+                day = str(row["day"] or "")
+                bucket = daily_map.setdefault(
+                    day, {"date": day, "deleted": 0, "skipped": 0, "failed": 0}
+                )
+                if row["status"] in _DELETION_STATUSES:
+                    bucket[row["status"]] = int(row["total"] or 0)
+            daily = sorted(daily_map.values(), key=lambda entry: entry["date"], reverse=True)
+
+            recent = [
+                dict(row)
+                for row in conn.execute(
+                    f"SELECT {_DELETION_EVENT_FIELDS} FROM media_deletion_events "
+                    "WHERE created_at >= ? ORDER BY id DESC LIMIT ?",
+                    (since, cap),
+                ).fetchall()
+            ]
+            tombstone_failures = [
+                dict(row)
+                for row in conn.execute(
+                    f"SELECT {_DELETION_EVENT_FIELDS} FROM media_deletion_events "
+                    "WHERE created_at >= ? AND tombstone_failed = 1 "
+                    "ORDER BY id DESC LIMIT 10",
+                    (since,),
+                ).fetchall()
+            ]
+
+            row = conn.execute(
+                "SELECT COUNT(*) AS total, MAX(deleted_at) AS latest FROM media_tombstones"
+            ).fetchone()
+            if row:
+                tombstone_total = int(row["total"] or 0)
+                tombstone_latest = str(row["latest"] or "")
+            for row in conn.execute(
+                "SELECT title, file_name, content_category, delete_reason, deleted_at, "
+                "metadata_json FROM media_tombstones ORDER BY deleted_at DESC, id DESC LIMIT 10"
+            ).fetchall():
+                entry = dict(row)
+                snapshot = entry.pop("metadata_json", "") or ""
+                source = ""
+                if snapshot:
+                    try:
+                        parsed = json.loads(snapshot)
+                        if isinstance(parsed, dict):
+                            source = str(parsed.get("source_type") or "")
+                    except (TypeError, ValueError):
+                        source = ""
+                entry["source_type"] = source
+                tombstone_recent.append(entry)
+            all_time_total = int(
+                conn.execute("SELECT COUNT(*) FROM media_deletion_events").fetchone()[0] or 0
+            )
+    except sqlite3.Error:
+        # Pre-audit snapshots may not have the table yet; the view stays empty.
+        pass
+    return {
+        "window_days": window_days,
+        "since": since,
+        "totals": {
+            "total": counts["deleted"] + counts["skipped"] + counts["failed"],
+            **counts,
+        },
+        "all_time_total": all_time_total,
+        "by_source": by_source,
+        "daily": daily,
+        "recent": recent,
+        "tombstone_failures": tombstone_failures,
+        "tombstones": {"total": tombstone_total, "latest_at": tombstone_latest},
+        "tombstone_recent": tombstone_recent,
+    }
+
+
+def archive_media_items(media_ids: List[int], reason: str) -> int:
+    """Move Library rows to durable tombstones in one transaction."""
+    ids: List[int] = []
+    for raw_id in media_ids or []:
+        try:
+            media_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if media_id > 0 and media_id not in ids:
+            ids.append(media_id)
+    if not ids:
+        return 0
+
+    archived = 0
+    with get_connection() as conn:
+        for media_id in ids:
+            row = conn.execute("SELECT * FROM media_items WHERE id = ?", (media_id,)).fetchone()
+            if not row or not _insert_media_tombstone(conn, dict(row), reason=reason):
+                continue
+            conn.execute("DELETE FROM playlist_items WHERE media_id = ?", (media_id,))
+            archived += conn.execute(
+                "DELETE FROM media_items WHERE id = ?", (media_id,)
+            ).rowcount
+        conn.commit()
+    return archived
 
 
 _TOMBSTONE_PUBLIC_FIELDS = (

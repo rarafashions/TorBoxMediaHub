@@ -6,9 +6,10 @@ and how its listing pages are addressed. HTML parsing lives in
 
 Rules that keep the surface safe:
 
-- Only providers whose canonical *page* URL is accepted by TorBox WebDL are
-  enabled here. TorBox resolves the page itself; this app never extracts a
-  media URL.
+- Every enabled provider still sends only its canonical *page* URL to TorBox
+  WebDL; this app never extracts a media URL. ``webdl`` records the verified
+  support state (``ok``, ``conditional``, ``unsupported``) so the UI can show
+  the badge and hide the Send to TorBox action when support is absent.
 - A provider is enabled only when its transport was verified against the live
   site. Entries added ahead of their adapter stay disabled and are reported as
   such by the API.
@@ -34,6 +35,13 @@ PROVIDER_ORDER: Tuple[str, ...] = (
     "youjizz",
     "xxxymovies",
     "sunporno",
+    "beeg",
+    "redtube",
+    "dr_tuber",
+    "porntrex",
+    "hdzog",
+    "pornhat",
+    "hqporner",
     "spankbang",
 )
 
@@ -64,6 +72,7 @@ _BASE: Dict[str, Any] = {
     "search_param": "search",
     "container": None,
     "note": "",
+    "webdl": "unsupported",
 }
 
 PROVIDERS: Dict[str, Dict[str, Any]] = {
@@ -263,6 +272,24 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "search_urls": ("https://www.sunporno.com/search/{query}/", None),
         "note": "Hanya pencarian; sekitar 8 hasil, tanpa paginasi.",
     },
+    "beeg": {
+        **_BASE,
+        "label": "Beeg",
+        "hosts": ("beeg.com",),
+        "origin": "https://beeg.com",
+        "transport": "json",
+        "enabled": True,
+        "availability": "search_only",
+        "paged": True,
+        "modes": (),
+        "page_size": 24,
+        "api_url": "https://store.externulls.com/tag/videos/{query}",
+        "note": (
+            "API tag publik; pencarian berbasis tag, bukan teks bebas. "
+            "beeg.com terdaftar aktif sebagai hoster stream TorBox WebDL "
+            "(diverifikasi 4 Desember 2026)."
+        ),
+    },
     "spankbang": {
         **_BASE,
         "label": "SpankBang",
@@ -275,7 +302,159 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "modes": (),
         "note": "Cloudflare menolak permintaan otomatis; tempel URL halaman dari browser.",
     },
+    "redtube": {
+        **_BASE,
+        "label": "RedTube",
+        "hosts": ("redtube.com", "www.redtube.com", "api.redtube.com"),
+        "origin": "https://www.redtube.com",
+        "transport": "json",
+        "enabled": True,
+        "availability": "search_only",
+        "paged": True,
+        "modes": (),
+        "page_size": 20,
+        "api_url": "https://api.redtube.com/",
+        "search_param": "search",
+        "retries": 2,
+        "retry_statuses": (429, 503),
+        "retry_timeout": True,
+        "note": "API JSON publik; 20 item/halaman; tanpa key; retry saat 503/429.",
+        "webdl": "ok",
+        "webdl_note": "Hoster RedTube terdaftar aktif di daftar hoster TorBox WebDL.",
+    },
+    "dr_tuber": {
+        **_BASE,
+        "label": "DrTuber",
+        "hosts": ("drtuber.com", "www.drtuber.com", "drtuber.club"),
+        "origin": "https://www.drtuber.com",
+        "transport": "html",
+        "enabled": True,
+        "availability": "ok",
+        "paged": True,
+        "modes": ("new",),
+        "page_size": 24,
+        "feed": {
+            "new": ("https://www.drtuber.com/", None),
+        },
+        "search_urls": (
+            "https://www.drtuber.com/search/videos/{query}",
+            "https://www.drtuber.com/search/videos/{query}/{page}",
+        ),
+        "note": "HTML; feed root dan pencarian sederhana; verifikasi WebDL.",
+        "webdl": "conditional",
+        "webdl_note": "Domain .com terdaftar di TorBox WebDL, tetapi situs mengalihkan ke .club.",
+    },
+    "porntrex": {
+        **_BASE,
+        "label": "PornTrex",
+        "hosts": ("porntrex.com", "www.porntrex.com"),
+        "origin": "https://www.porntrex.com",
+        "transport": "html",
+        "enabled": True,
+        "availability": "ok",
+        "paged": True,
+        "modes": ("popular", "new", "top_rated"),
+        "page_size": 24,
+        "container": ("div", "video-item"),
+        "feed": {
+            "new": ("https://www.porntrex.com/latest-updates/", "https://www.porntrex.com/latest-updates/{page}/"),
+            "top_rated": ("https://www.porntrex.com/top-rated/", "https://www.porntrex.com/top-rated/{page}/"),
+            "popular": ("https://www.porntrex.com/most-popular/", "https://www.porntrex.com/most-popular/{page}/"),
+        },
+        "search_urls": (
+            "https://www.porntrex.com/search/{query}/",
+            "https://www.porntrex.com/search/{query}/{page}/",
+        ),
+        "note": "HTML; parser video-item; dukungan WebDL terbatas.",
+        "webdl": "unsupported",
+        "webdl_note": "porntrex.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+    },
+    "hdzog": {
+        **_BASE,
+        "label": "HDZog",
+        "hosts": ("hdzog.com", "www.hdzog.com"),
+        "origin": "https://www.hdzog.com",
+        "transport": "json",
+        "enabled": True,
+        "availability": "search_only",
+        "paged": True,
+        "modes": (),
+        "page_size": 24,
+        "api_url": "https://www.hdzog.com/api/videos2.php",
+        "search_param": "search",
+        "note": "API JSON video; pencarian berbasis parameter; tanpa key.",
+        "webdl": "unsupported",
+        "webdl_note": "hdzog.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+    },
+    "pornhat": {
+        **_BASE,
+        "label": "PornHat",
+        "hosts": ("pornhat.com", "www.pornhat.com"),
+        "origin": "https://www.pornhat.com",
+        "transport": "html",
+        "enabled": True,
+        "availability": "ok",
+        "paged": True,
+        "modes": ("popular", "new", "top_rated"),
+        "page_size": 24,
+        "container": ("div", "item"),
+        "feed": {
+            "new": ("https://www.pornhat.com/", "https://www.pornhat.com/?page={page}"),
+            "top_rated": ("https://www.pornhat.com/top-rated/", "https://www.pornhat.com/top-rated/?page={page}"),
+            "popular": ("https://www.pornhat.com/most-popular/", "https://www.pornhat.com/most-popular/?page={page}"),
+        },
+        "search_urls": (
+            "https://www.pornhat.com/search/{query}/",
+            "https://www.pornhat.com/search/{query}/{page}/",
+        ),
+        "note": "HTML; parser daftar item; dukungan WebDL terbatas.",
+        "webdl": "unsupported",
+        "webdl_note": "pornhat.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+    },
+    "hqporner": {
+        **_BASE,
+        "label": "HQPorner",
+        "hosts": ("hqporner.com", "www.hqporner.com"),
+        "origin": "https://hqporner.com",
+        "transport": "html",
+        "enabled": True,
+        "availability": "ok",
+        "paged": False,
+        "modes": ("new", "popular"),
+        "page_size": 20,
+        "container": ("section", "box"),
+        "feed": {
+            "new": ("https://hqporner.com/", None),
+            "popular": ("https://hqporner.com/top", None),
+        },
+        "search_urls": (
+            "https://hqporner.com/?q={query}",
+            None,
+        ),
+        "note": "HTML; feed root/top dan pencarian tanpa paginasi; dukungan WebDL terbatas.",
+        "webdl": "unsupported",
+        "webdl_note": "hqporner.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+        "timeout": (8, 25),
+    },
 }
+
+# Providers whose canonical page URL TorBox WebDL resolves successfully.
+# Kept as one explicit list so the UI never has to guess from `enabled` alone.
+_WEB_DL_OK = (
+    "eporner",
+    "pornhub",
+    "xhamster",
+    "xvideos",
+    "xnxx",
+    "youporn",
+    "youjizz",
+    "xxxymovies",
+    "sunporno",
+    "beeg",
+    "redtube",
+)
+for _provider_key in _WEB_DL_OK:
+    PROVIDERS[_provider_key]["webdl"] = "ok"
 
 
 def get_spec(provider: Any) -> Optional[Dict[str, Any]]:

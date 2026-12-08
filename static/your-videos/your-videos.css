@@ -1,0 +1,1129 @@
+/* ==========================================================================
+   TorBox Media Hub — "Your Videos" (Nuvio x Amazon Prime Video Hybrid)
+   Pure Vanilla CSS3 • Zero External Dependencies • WCAG AA >= 4.5:1 Contrast
+   ========================================================================== */
+
+:root {
+  --yv-canvas: #07090e;
+  --yv-surface: rgba(15, 20, 30, 0.72);
+  --yv-surface-elevated: rgba(18, 24, 38, 0.88);
+  --yv-surface-solid: #0d121c;
+  --yv-hairline: rgba(255, 255, 255, 0.08);
+  --yv-hairline-strong: rgba(255, 255, 255, 0.16);
+
+  --yv-text-primary: #f8fafc;
+  --yv-text-secondary: #94a3b8; /* >= 6.8:1 contrast on #07090e */
+  --yv-text-muted: #7c8ba1;     /* >= 5.2:1 contrast on #07090e */
+
+  --yv-prime-cyan: #00a8e1;
+  --yv-prime-cyan-hover: #1ebbf0;
+  --yv-nuvio-indigo: #6366f1;
+  --yv-emerald: #10b981;
+  --yv-amber: #f59e0b;
+  --yv-danger: #ef4444;
+
+  --yv-radius-sm: 8px;
+  --yv-radius-md: 12px;
+  --yv-radius-lg: 16px;
+  --yv-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --yv-sidebar-w: 260px;
+}
+
+.yv-shell *,
+.yv-shell *::before,
+.yv-shell *::after {
+  box-sizing: border-box;
+}
+
+.yv-shell {
+  display: grid;
+  grid-template-columns: var(--yv-sidebar-w) minmax(0, 1fr);
+  min-height: 100vh;
+  font-family: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: var(--yv-text-primary);
+  background:
+    radial-gradient(ellipse 65% 45% at 18% 0%, rgba(0, 168, 225, 0.08), transparent 70%),
+    radial-gradient(ellipse 55% 40% at 88% 8%, rgba(99, 102, 241, 0.06), transparent 70%),
+    var(--yv-canvas);
+}
+
+/* --------------------------------------------------------------------------
+   1. Left Category & Filter Sidebar
+   -------------------------------------------------------------------------- */
+.yv-sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  padding: 20px 14px 28px;
+  background: var(--yv-surface);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-right: 1px solid var(--yv-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  z-index: 40;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+}
+
+.yv-sidebar__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px;
+}
+
+.yv-sidebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.yv-sidebar__title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.yv-sidebar__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.yv-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.yv-telemetry-pill--cyan {
+  background: rgba(0, 168, 225, 0.16);
+  color: #7dd3fc;
+  border: 1px solid rgba(0, 168, 225, 0.32);
+}
+
+.yv-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  color: var(--yv-text-secondary);
+  padding: 0 8px 8px;
+  text-transform: uppercase;
+}
+
+.yv-nav__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.yv-cat-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--yv-text-secondary);
+  font-size: 0.875rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.18s var(--yv-ease-out), color 0.18s var(--yv-ease-out), border-color 0.18s var(--yv-ease-out);
+}
+
+.yv-cat-item__left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.yv-cat-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--yv-text-primary);
+}
+
+.yv-cat-item.is-active {
+  background: linear-gradient(90deg, rgba(0, 168, 225, 0.16), rgba(99, 102, 241, 0.08));
+  border-color: rgba(0, 168, 225, 0.35);
+  color: var(--yv-text-primary);
+  font-weight: 600;
+}
+
+.yv-cat-count {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--yv-text-secondary);
+}
+
+.yv-cat-item.is-active .yv-cat-count {
+  background: var(--yv-prime-cyan);
+  color: #03121b;
+  font-weight: 700;
+}
+
+/* Hover Reveal Group for Indonesian, Specialized/18+, and JAV */
+.yv-reveal-group {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--yv-hairline);
+}
+
+.yv-reveal-hint {
+  font-size: 0.62rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--yv-text-muted);
+  transition: opacity 0.2s ease;
+}
+
+.yv-reveal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.yv-cat-item--reveal .yv-reveal-label {
+  filter: blur(4px);
+  opacity: 0.55;
+  transition: filter 0.22s var(--yv-ease-out), opacity 0.22s var(--yv-ease-out);
+}
+
+.yv-reveal-group:hover .yv-cat-item--reveal .yv-reveal-label,
+.yv-reveal-group:focus-within .yv-cat-item--reveal .yv-reveal-label,
+.yv-cat-item--reveal.is-active .yv-reveal-label {
+  filter: blur(0);
+  opacity: 1;
+}
+
+.yv-reveal-group:hover .yv-reveal-hint {
+  opacity: 0;
+}
+
+/* Quick Filter Pills */
+.yv-sidebar__filters {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--yv-hairline);
+}
+
+.yv-pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 6px;
+}
+
+.yv-filter-pill {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--yv-hairline);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--yv-text-secondary);
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.yv-filter-pill:hover {
+  border-color: var(--yv-hairline-strong);
+  color: var(--yv-text-primary);
+}
+
+.yv-filter-pill.is-active {
+  background: rgba(0, 168, 225, 0.18);
+  border-color: var(--yv-prime-cyan);
+  color: #e0f2fe;
+  font-weight: 600;
+}
+
+/* --------------------------------------------------------------------------
+   2. Main Scrollable Canvas & Sticky Utility Bar
+   -------------------------------------------------------------------------- */
+.yv-main {
+  padding: 20px 28px 56px;
+  min-width: 0;
+}
+
+.yv-utility-bar {
+  position: sticky;
+  top: 14px;
+  z-index: 30;
+  padding: 12px 16px;
+  margin-bottom: 22px;
+  border-radius: var(--yv-radius-lg);
+  background: var(--yv-surface-elevated);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--yv-hairline);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.yv-utility-bar__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.yv-search {
+  position: relative;
+  flex: 1 1 300px;
+  max-width: 480px;
+}
+
+.yv-search__icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--yv-text-secondary);
+  pointer-events: none;
+}
+
+.yv-search__field {
+  width: 100%;
+  padding: 9px 36px;
+  border-radius: 10px;
+  border: 1px solid var(--yv-hairline);
+  background: rgba(7, 9, 14, 0.72);
+  color: var(--yv-text-primary);
+  font-size: 0.875rem;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.yv-search__field::placeholder {
+  color: var(--yv-text-muted);
+}
+
+.yv-search__field:focus {
+  outline: none;
+  border-color: var(--yv-prime-cyan);
+  box-shadow: 0 0 0 3px rgba(0, 168, 225, 0.18);
+}
+
+.yv-search__kbd {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.7rem;
+  font-family: inherit;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--yv-text-secondary);
+  border: 1px solid var(--yv-hairline);
+}
+
+.yv-utility-bar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.yv-select {
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--yv-hairline);
+  background: rgba(7, 9, 14, 0.78);
+  color: var(--yv-text-primary);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.yv-segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(7, 9, 14, 0.72);
+  border: 1px solid var(--yv-hairline);
+}
+
+.yv-segmented__btn,
+.yv-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--yv-text-secondary);
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.yv-segmented__btn.is-active,
+.yv-segmented__btn:hover,
+.yv-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--yv-text-primary);
+}
+
+/* Active Filter Chips Row */
+.yv-active-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--yv-hairline);
+}
+
+.yv-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  background: rgba(0, 168, 225, 0.14);
+  border: 1px solid rgba(0, 168, 225, 0.32);
+  color: #e0f2fe;
+}
+
+.yv-active-chip button {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
+/* Bulk Toolbar */
+.yv-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--yv-hairline);
+}
+
+.yv-bulk-bar__count {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #7dd3fc;
+}
+
+.yv-bulk-bar__actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Buttons */
+.yv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.18s var(--yv-ease-out);
+}
+
+.yv-btn--primary {
+  background: var(--yv-prime-cyan);
+  color: #03121b;
+}
+
+.yv-btn--primary:hover {
+  background: var(--yv-prime-cyan-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0, 168, 225, 0.35);
+}
+
+.yv-btn--glass {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: var(--yv-hairline);
+  color: var(--yv-text-primary);
+}
+
+.yv-btn--glass:hover,
+.yv-btn--glass[aria-pressed="true"] {
+  background: rgba(0, 168, 225, 0.16);
+  border-color: rgba(0, 168, 225, 0.4);
+}
+
+.yv-btn--ghost {
+  background: transparent;
+  color: #7dd3fc;
+}
+
+.yv-btn--danger {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+/* --------------------------------------------------------------------------
+   3. Prime Video Featured / Continue Watching Spotlight Strip
+   -------------------------------------------------------------------------- */
+.yv-spotlight {
+  margin-bottom: 24px;
+}
+
+.yv-spotlight__heading {
+  margin: 0 0 12px;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--yv-text-primary);
+  letter-spacing: -0.01em;
+}
+
+.yv-spotlight__track {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 16px;
+}
+
+.yv-hero-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 178px;
+  padding: 18px 20px;
+  border-radius: var(--yv-radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--yv-hairline);
+  background: #0d1320;
+  transition: transform 0.25s var(--yv-ease-out), border-color 0.25s ease;
+}
+
+.yv-hero-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(0, 168, 225, 0.45);
+}
+
+.yv-hero-card__bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.34;
+  filter: blur(1px);
+  transition: transform 0.4s var(--yv-ease-out), opacity 0.3s ease;
+}
+
+.yv-hero-card:hover .yv-hero-card__bg {
+  transform: scale(1.04);
+  opacity: 0.44;
+}
+
+.yv-hero-card__scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(95deg, rgba(7, 9, 14, 0.96) 28%, rgba(7, 9, 14, 0.55) 100%);
+}
+
+.yv-hero-card__content {
+  position: relative;
+  z-index: 2;
+}
+
+.yv-hero-card__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.yv-hero-card__title {
+  margin: 0 0 4px;
+  font-size: 1.05rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--yv-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.yv-hero-card__meta {
+  margin: 0 0 12px;
+  font-size: 0.78rem;
+  color: var(--yv-text-secondary);
+}
+
+.yv-hero-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.yv-progress-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  z-index: 3;
+}
+
+.yv-progress-bar__fill {
+  height: 100%;
+  background: var(--yv-prime-cyan);
+  border-radius: 0 2px 2px 0;
+}
+
+/* --------------------------------------------------------------------------
+   4. Responsive 2:3 Poster Card Grid & Prime Video Hover Expansion
+   -------------------------------------------------------------------------- */
+.yv-grid-header {
+  margin-bottom: 14px;
+}
+
+.yv-grid-status {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--yv-text-secondary);
+}
+
+.yv-poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 20px;
+}
+
+.yv-poster-grid.is-list-view {
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.yv-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--yv-radius-md);
+  cursor: pointer;
+  /* 180ms hover-intent delay prevents flicker while sweeping cursor */
+  transition: transform 0.28s var(--yv-ease-out) 0.18s;
+}
+
+.yv-card:hover,
+.yv-card:focus-within {
+  transform: scale(1.04);
+  z-index: 10;
+}
+
+.yv-card__media {
+  position: relative;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--yv-radius-md);
+  overflow: hidden;
+  background: #0f1522;
+  border: 1px solid var(--yv-hairline);
+  transition: border-color 0.24s ease 0.18s, box-shadow 0.24s ease 0.18s;
+}
+
+.yv-card:hover .yv-card__media,
+.yv-card:focus-within .yv-card__media {
+  border-color: rgba(0, 168, 225, 0.55);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(0, 168, 225, 0.3);
+}
+
+.yv-card__poster {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.yv-card--adult-blur .yv-card__poster {
+  filter: blur(18px) saturate(0.8);
+  transition: filter 0.22s var(--yv-ease-out);
+}
+
+.yv-card--adult-blur:hover .yv-card__poster,
+.yv-card--adult-blur:focus-within .yv-card__poster {
+  filter: none;
+}
+
+.yv-card__monogram {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  background: linear-gradient(155deg, #131b2e 0%, #090d16 100%);
+  color: var(--yv-text-secondary);
+  font-weight: 700;
+  font-size: 0.85rem;
+}
+
+/* Telemetry Floating Pills */
+.yv-card__tl,
+.yv-card__tr,
+.yv-card__bl {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 2;
+}
+
+.yv-card__tl { top: 8px; left: 8px; }
+.yv-card__tr { top: 8px; right: 8px; }
+.yv-card__bl { bottom: 8px; left: 8px; transition: opacity 0.2s ease 0.18s; }
+
+.yv-card:hover .yv-card__bl {
+  opacity: 0;
+}
+
+.yv-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  background: rgba(7, 9, 14, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--yv-text-primary);
+}
+
+.yv-badge--emerald {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.yv-badge--amber {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #fcd34d;
+}
+
+/* Bulk Checkbox */
+.yv-card__select-box {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 6;
+  width: 22px;
+  height: 22px;
+  accent-color: var(--yv-prime-cyan);
+  cursor: pointer;
+}
+
+/* Prime Video + Nuvio Hover Overlay */
+.yv-card__overlay {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 34px 10px 10px;
+  background: linear-gradient(to top, rgba(7, 9, 14, 0.97) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.22s var(--yv-ease-out) 0.18s, transform 0.22s var(--yv-ease-out) 0.18s;
+  z-index: 4;
+}
+
+.yv-card:hover .yv-card__overlay,
+.yv-card:focus-within .yv-card__overlay {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.yv-card__quick-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.yv-card__play-cta {
+  flex: 1;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: none;
+  background: var(--yv-prime-cyan);
+  color: #03121b;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.yv-card__play-cta:hover {
+  background: var(--yv-prime-cyan-hover);
+}
+
+.yv-card__mini-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(15, 20, 30, 0.85);
+  color: var(--yv-text-primary);
+  display: grid;
+  place-items: center;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.yv-card__mini-btn:hover {
+  border-color: var(--yv-prime-cyan);
+  color: #7dd3fc;
+}
+
+.yv-card__footer {
+  padding: 9px 2px 0;
+}
+
+.yv-card__title {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.32;
+  color: var(--yv-text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.yv-card__meta {
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  color: var(--yv-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Skeleton Shimmer */
+.yv-skeleton {
+  aspect-ratio: 2 / 3;
+  border-radius: var(--yv-radius-md);
+  background: linear-gradient(90deg, #0e1420 25%, #172033 50%, #0e1420 75%);
+  background-size: 200% 100%;
+  animation: yvShimmer 1.4s infinite linear;
+  border: 1px solid var(--yv-hairline);
+}
+
+@keyframes yvShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Compact List View */
+.yv-poster-grid.is-list-view .yv-card {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  background: var(--yv-surface);
+  border: 1px solid var(--yv-hairline);
+}
+
+.yv-poster-grid.is-list-view .yv-card:hover {
+  transform: none;
+  border-color: rgba(0, 168, 225, 0.45);
+}
+
+.yv-poster-grid.is-list-view .yv-card__media {
+  width: 48px;
+  flex-shrink: 0;
+}
+
+.yv-poster-grid.is-list-view .yv-card__tl,
+.yv-poster-grid.is-list-view .yv-card__tr,
+.yv-poster-grid.is-list-view .yv-card__bl,
+.yv-poster-grid.is-list-view .yv-card__overlay {
+  display: none;
+}
+
+.yv-poster-grid.is-list-view .yv-card__footer {
+  padding: 0;
+  flex: 1;
+}
+
+/* --------------------------------------------------------------------------
+   5. Slide-Over Detail Drawer
+   -------------------------------------------------------------------------- */
+.yv-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(3, 5, 9, 0.72);
+  backdrop-filter: blur(4px);
+  z-index: 70;
+}
+
+.yv-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(520px, 100vw);
+  background: var(--yv-surface-solid);
+  border-left: 1px solid var(--yv-hairline-strong);
+  z-index: 80;
+  overflow-y: auto;
+  box-shadow: -20px 0 50px rgba(0, 0, 0, 0.75);
+}
+
+.yv-drawer__close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 10;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--yv-hairline-strong);
+  background: rgba(7, 9, 14, 0.75);
+  color: var(--yv-text-primary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.yv-drawer__hero {
+  position: relative;
+  height: 220px;
+  background: #111827;
+}
+
+.yv-drawer__hero-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.42;
+}
+
+.yv-drawer__hero-fade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to bottom, rgba(7, 9, 14, 0.2), var(--yv-surface-solid));
+}
+
+.yv-drawer__content {
+  position: relative;
+  margin-top: -70px;
+  padding: 0 24px 32px;
+}
+
+.yv-drawer__header {
+  display: flex;
+  gap: 18px;
+  align-items: flex-end;
+  margin-bottom: 18px;
+}
+
+.yv-drawer__thumb {
+  width: 112px;
+  aspect-ratio: 2 / 3;
+  border-radius: 12px;
+  object-fit: cover;
+  border: 1px solid var(--yv-hairline-strong);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.6);
+  flex-shrink: 0;
+}
+
+.yv-drawer__title {
+  margin: 0 0 6px;
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.yv-drawer__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.yv-drawer__synopsis {
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--yv-text-secondary);
+  margin: 0 0 18px;
+}
+
+.yv-drawer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--yv-hairline);
+}
+
+.yv-drawer__meta-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  font-size: 0.8rem;
+}
+
+.yv-drawer__meta-item span {
+  display: block;
+  color: var(--yv-text-muted);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  margin-bottom: 2px;
+}
+
+.yv-mobile-only {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   6. Responsive Breakpoints (< 1024px Collapsible Left Drawer)
+   -------------------------------------------------------------------------- */
+@media (max-width: 1023px) {
+  .yv-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .yv-mobile-only {
+    display: inline-flex;
+  }
+
+  .yv-sidebar {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 272px;
+    transform: translateX(-100%);
+    transition: transform 0.26s var(--yv-ease-out);
+    background: var(--yv-surface-solid);
+    z-index: 60;
+  }
+
+  .yv-sidebar.is-open {
+    transform: translateX(0);
+  }
+
+  .yv-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.65);
+    z-index: 50;
+  }
+
+  .yv-main {
+    padding: 14px 16px 44px;
+  }
+
+  .yv-poster-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yv-card,
+  .yv-card__overlay,
+  .yv-skeleton {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   7. GUI v6 integration
+   The view is mounted inside <main class="v6-main">, below a sticky header.
+   Go full-bleed and keep the sidebar / utility bar clear of the header.
+   -------------------------------------------------------------------------- */
+.v6-main:has(.v6-yv-host) {
+  max-width: none;
+  padding: 0;
+}
+
+.v6-yv-host {
+  --yv-header-offset: var(--v6-header-h, 72px);
+  min-height: calc(100vh - var(--yv-header-offset));
+}
+
+.v6-yv-host .yv-shell {
+  min-height: calc(100vh - var(--yv-header-offset));
+}
+
+.v6-yv-host .yv-sidebar {
+  top: var(--yv-header-offset);
+  height: calc(100vh - var(--yv-header-offset));
+}
+
+.v6-yv-host .yv-utility-bar {
+  top: calc(var(--yv-header-offset) + 8px);
+}
+
+@media (max-width: 1023px) {
+  .v6-yv-host {
+    --yv-header-offset: 0px;
+  }
+
+  .v6-yv-host .yv-shell {
+    min-height: calc(100vh - 56px);
+  }
+
+  .v6-yv-host .yv-utility-bar {
+    top: var(--v6-header-h, 56px);
+  }
+
+  .v6-yv-host .yv-sidebar,
+  .v6-yv-host .yv-backdrop {
+    top: 0;
+  }
+
+  .v6-yv-host .yv-backdrop {
+    z-index: 55;
+  }
+
+  .v6-yv-host .yv-sidebar {
+    z-index: 60;
+  }
+}

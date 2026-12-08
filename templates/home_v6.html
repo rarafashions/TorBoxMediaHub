@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <title>TorBox Media Hub {{ app_version }} · GUI v6</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/gui-v6.css') }}?v={{ app_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='your-videos/your-videos.css') }}?v={{ app_version }}">
+</head>
+<body class="v6-body">
+  <div class="v6-shell">
+    <header class="v6-header">
+      <a class="v6-brand" href="/">
+        <img src="{{ url_for('static', filename='logo.png') }}" alt="">
+        <span>TorBox <span style="color:var(--v6-accent)">Media Hub</span></span>
+        <span class="v6-pill-badge">GUI-v6</span>
+      </a>
+
+      <nav class="v6-nav" aria-label="Navigasi GUI v6">
+        <button type="button" class="v6-nav__btn is-active" data-v6-view="home">Beranda</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="library">Katalog</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="yourvideos">Your Videos</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="series">Series</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="discover">Discovery</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="trakt">Trakt</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="roxxy">Video Feeds</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="playlists">Playlist</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="downloads">Unduhan</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="intelligence">Intelligence</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="stats">Statistik</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="settings">Pengaturan</button>
+      </nav>
+
+      <div class="v6-tools">
+        <label class="v6-search" for="v6-search-input">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="v6-search-input" type="search" placeholder="Cari film, serial, kode JAV, genre..." autocomplete="off">
+        </label>
+
+        <div class="v6-actions">
+          <button type="button" class="v6-task-chip" id="v6-task-chip" hidden>Memuat tugas...</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sinkronkan TorBox Cloud">Sync Cloud</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Pindai folder lokal">Scan Lokal</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="v6-main" id="v6-main" role="main">
+      <p style="color:var(--v6-text-muted)">Memuat katalog TorBox Media Hub...</p>
+    </main>
+
+    <footer class="v6-footer">
+      <div class="v6-footer__info">
+        <span>TorBox Media Hub · GUI v6 Modern Cinema Catalog {{ app_version }}</span>
+        <span>TorBox Cloud + Lokal · HTML5 Player + VLC/MPV</span>
+      </div>
+      <nav class="v6-footer__legacy" aria-label="Antarmuka lama">
+        <a href="/v2" title="Buka GUI v2 (legacy)">v2</a>
+        <a href="/gui-preview-2" title="Buka GUI v4 (preview)">v4</a>
+        <a href="/gui-v5" title="Buka GUI v5">v5</a>
+        <a href="/legacy" title="Buka UI lama (Discovery Hub)">lama</a>
+      </nav>
+    </footer>
+  </div>
+
+  <script src="{{ url_for('static', filename='your-videos/your-videos.js') }}?v={{ app_version }}"></script>
+  <script type="module" src="{{ url_for('static', filename='ui/gui-v6.js') }}?v={{ app_version }}"></script>
+</body>
+</html>

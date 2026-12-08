@@ -1,0 +1,638 @@
+"""TorBox availability resolver for Adults Media Finder.
+
+Given one catalog release or a manual keyword/code, this module searches public
+torrent and NZB indexers, keeps only plausible matches, and asks TorBox which
+torrent hashes are already cached.  It is deliberately read-only: no media is
+downloaded, no paywall is bypassed, and the release page URL is never sent to
+TorBox.  Successful results are cached briefly in memory.
+
+Design rules:
+
+- The TorBox API key is passed in by the route from settings.  It is only used
+  in the Authorization header of the cache check and never appears in a
+  response.
+- Only the fixed public indexers already used by the adult surfaces are
+  queried.  The query is the release title, or the JAV external code when the
+  catalog provides one.
+- Candidate titles must match the release; unrelated indexer rows are dropped
+  before the cache check.
+- When the cache check fails, torrents are reported as ``unknown`` instead of
+  pretending they are uncached.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
+
+import adult_nzb_discovery as adult_nzb
+import adult_torrent_discovery as adult_torrent
+import metadata_engine as meta_eng
+from torbox_api import _check_torbox_cached_hashes
+
+MIN_QUERY_LEN = 2
+MAX_QUERY_LEN = 120
+MAX_TORRENT_CANDIDATES = 40
+MAX_NZB_CANDIDATES = 24
+MAX_TORRENTS_PER_BUCKET = 24
+MAX_NZB_RESULTS = 20
+MAX_TITLE_LEN = 240
+MATCH_THRESHOLD = 0.72
+COVERAGE_THRESHOLD = 0.85
+CACHE_CHUNK_SIZE = 25
+MANUAL_CONTENTS = ("all", "english_adult", "jav")
+CACHE_TTL_FULL = 240
+CACHE_TTL_PARTIAL = 60
+CACHE_MAX_ENTRIES = 64
+
+_JAV_CODE = re.compile(r"^([A-Za-z]{2,8})[-_]?(\d{2,6})$")
+_NON_WORD = re.compile(r"[^a-z0-9]+")
+_CODE_STOPWORDS = frozenset({"the", "and", "for", "with", "from", "xxx", "com"})
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_URL_HOSTS = (
+    "com", "net", "org", "xxx", "tv", "co", "io", "me", "app", "site",
+    "link", "xyz", "porn", "sex", "adult",
+)
+_URL_HOST_PATTERN = re.compile(
+    r"(?:^|\s)[a-z0-9][a-z0-9.-]*\.(?:"
+    + "|".join(_URL_HOSTS)
+    + r")(?:[/:?#]|\s|$)",
+    re.IGNORECASE,
+)
+
+
+class AvailabilityError(Exception):
+    """A safe, user-facing availability failure with an HTTP status."""
+
+    def __init__(self, message: str, status: int = 502):
+        super().__init__(message)
+        self.status = int(status)
+
+
+def _safe_text(value: Any, limit: int = MAX_TITLE_LEN) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def jav_code(value: Any) -> str:
+    """Return a normalized JAV code (``SIVR-544``) or an empty string."""
+    text = _safe_text(value, 32).strip()
+    match = _JAV_CODE.fullmatch(text)
+    if not match:
+        return ""
+    return f"{match.group(1).upper()}-{match.group(2)}"
+
+
+def _looks_like_url(text: str) -> bool:
+    lowered = text.lower().strip()
+    if "://" in lowered or lowered.startswith("www."):
+        return True
+    return bool(_URL_HOST_PATTERN.search(lowered))
+
+
+def validate_query(value: Any, limit: int = MAX_QUERY_LEN) -> str:
+    """Normalize a manual availability query and reject URLs/control chars."""
+    raw = str(value or "")
+    if _CONTROL_CHARS.search(raw):
+        raise AvailabilityError("Kata kunci mengandung karakter tidak valid.", 400)
+    if len(raw.strip()) > limit:
+        raise AvailabilityError(f"Kata kunci maksimal {limit} karakter.", 400)
+    text = _safe_text(raw, limit)
+    if len(text) < MIN_QUERY_LEN:
+        raise AvailabilityError("Kata kunci minimal 2 karakter.", 400)
+    if _looks_like_url(text):
+        raise AvailabilityError("Masukkan judul atau kode rilis, bukan URL.", 400)
+    return text
+
+
+def manual_release(query: Any, content: Any = "all") -> Dict[str, Any]:
+    """Build a catalog-shaped release for a manual keyword/code search.
+
+    This is not written to the catalog and carries no upstream URL.  The
+    optional content filter only decides whether a JAV code is used as the
+    query and which library category receives a matched source.
+    """
+    text = validate_query(query)
+    selected = str(content or "all").strip().lower() or "all"
+    if selected not in MANUAL_CONTENTS:
+        raise AvailabilityError("Jenis konten tidak dikenal.", 400)
+    code = jav_code(text)
+    if selected == "all":
+        category = "jav" if code else "english_adult"
+    elif selected == "jav":
+        category = "jav"
+    else:
+        category = "english_adult"
+    external_id = code if category == "jav" else ""
+    ident = hashlib.sha256(
+        f"{text.lower()}|{category}".encode("utf-8")
+    ).hexdigest()[:20]
+    return {
+        "id": f"manual-{ident}",
+        "title": text,
+        "site": "Pencarian manual",
+        "network": "",
+        "date": "",
+        "external_id": external_id,
+        "poster_url": "",
+        "url": "",
+        "metadata_endpoint": "jav" if category == "jav" else "scenes",
+    }
+
+
+def release_query(item: Dict[str, Any]) -> str:
+    """The indexer query for one catalog release."""
+    code = jav_code(item.get("external_id"))
+    if code:
+        return code
+    return _safe_text(item.get("title"), MAX_QUERY_LEN)
+
+
+def release_category(item: Dict[str, Any]) -> str:
+    """Import category used when a matched source is sent to TorBox."""
+    if str(item.get("metadata_endpoint") or "").strip().lower() == "jav":
+        return "jav"
+    return "english_adult"
+
+
+def _safe_https(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text or len(text) > 2048:
+        return ""
+    parsed = urlsplit(text)
+    if parsed.scheme != "https" or not parsed.netloc:
+        return ""
+    return text
+
+
+def release_public(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Display-only release fields attached to an availability response."""
+    return {
+        "id": _safe_text(item.get("id"), 64),
+        "title": _safe_text(item.get("title")),
+        "site": _safe_text(item.get("site"), 120),
+        "network": _safe_text(item.get("network"), 120),
+        "date": _safe_text(item.get("date"), 10),
+        "external_id": _safe_text(item.get("external_id"), 48),
+        "poster_url": _safe_https(item.get("poster_url")),
+        "url": _safe_https(item.get("url")),
+        "metadata_endpoint": "jav"
+        if release_category(item) == "jav"
+        else "scenes",
+        "category": release_category(item),
+    }
+
+
+def _contains_code(title: str, code: str) -> bool:
+    match = _JAV_CODE.fullmatch(code)
+    if not match:
+        return False
+    letters, digits = match.group(1), match.group(2)
+    pattern = re.compile(
+        rf"(?<![A-Za-z0-9]){re.escape(letters)}[-_. ]?{re.escape(digits)}(?![0-9])",
+        re.IGNORECASE,
+    )
+    return bool(pattern.search(title or ""))
+
+
+def _tokens(value: str) -> List[str]:
+    return [token for token in _NON_WORD.split((value or "").lower()) if token]
+
+
+def _meaningful_tokens(value: str) -> List[str]:
+    return [
+        token
+        for token in _tokens(value)
+        if len(token) >= 3 and token not in _CODE_STOPWORDS
+    ]
+
+
+def match_score(item: Dict[str, Any], candidate_title: str) -> float:
+    """Similarity between a catalog release and an indexer title (0.0-1.0).
+
+    A JAV external code match is decisive.  Otherwise the release title must be
+    a near match or almost all of its meaningful words must appear in the
+    candidate, which tolerates site prefixes and release tags added by uploaders.
+    """
+    code = jav_code(item.get("external_id"))
+    if code and _contains_code(candidate_title, code):
+        return 1.0
+    title = _safe_text(item.get("title"))
+    score = float(meta_eng._title_similarity(title, candidate_title))
+    query_tokens = _meaningful_tokens(title)
+    if len(query_tokens) >= 3:
+        candidate_tokens = set(_tokens(candidate_title))
+        coverage = sum(1 for token in query_tokens if token in candidate_tokens) / len(
+            query_tokens
+        )
+        if coverage >= COVERAGE_THRESHOLD:
+            score = max(score, coverage * 0.95)
+    return score
+
+
+def _matches(item: Dict[str, Any], title: Any) -> Tuple[bool, float]:
+    score = match_score(item, _safe_text(title, 400))
+    return score >= MATCH_THRESHOLD, round(score, 3)
+
+
+def _integer(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _torrent_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]:
+    info_hash = str(item.get("hash") or "").strip().lower()
+    magnet = str(item.get("magnet") or "").strip()
+    if not info_hash or not magnet or set(info_hash) == {"0"}:
+        return None
+    sources = [str(source) for source in item.get("sources") or [item.get("source")] if source]
+    return {
+        "kind": "torrent",
+        "hash": info_hash,
+        "title": _safe_text(item.get("title")),
+        "magnet": magnet[:4096],
+        "sources": sources[:4],
+        "source": ", ".join(sources[:4]),
+        "seeders": _integer(item.get("seeders")),
+        "leechers": _integer(item.get("leechers")),
+        "peers": _integer(item.get("peers")),
+        "size_bytes": _integer(item.get("size_bytes")),
+        "health_ratio": item.get("health_ratio"),
+        "match_score": score,
+        "cached": None,
+    }
+
+
+def _nzb_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]:
+    indexer = str(item.get("indexer") or "").strip().lower()
+    item_id = str(item.get("nzb_item_id") or "").strip()
+    if not indexer or not item_id:
+        return None
+    return {
+        "kind": "usenet",
+        "hash": str(item.get("hash") or "").strip().lower(),
+        "title": _safe_text(item.get("title")),
+        "indexer": indexer,
+        "indexer_label": _safe_text(
+            item.get("indexer_label") or item.get("source") or indexer, 80
+        ),
+        "nzb_item_id": item_id[:2048],
+        "size_bytes": _integer(item.get("file_size") or item.get("size")),
+        "published": _safe_text(item.get("published"), 40),
+        "match_score": score,
+    }
+
+
+def _sort_torrents(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return sorted(
+        rows,
+        key=lambda row: (
+            row.get("seeders") is not None,
+            row.get("seeders") or -1,
+            row.get("size_bytes") or 0,
+        ),
+        reverse=True,
+    )
+
+
+def _match_torrents(
+    item: Dict[str, Any], payload: Dict[str, Any]
+) -> Tuple[List[Dict[str, Any]], int]:
+    rows: List[Dict[str, Any]] = []
+    filtered = 0
+    seen: set = set()
+    for source in payload.get("items") or []:
+        if not isinstance(source, dict):
+            filtered += 1
+            continue
+        matched, score = _matches(item, source.get("title"))
+        if not matched:
+            filtered += 1
+            continue
+        row = _torrent_row(source, score)
+        if not row or row["hash"] in seen:
+            filtered += 1
+            continue
+        seen.add(row["hash"])
+        rows.append(row)
+        if len(rows) >= MAX_TORRENT_CANDIDATES:
+            break
+    rows = _sort_torrents(rows)
+    return rows, filtered
+
+
+def _match_nzbs(
+    item: Dict[str, Any], payload: Dict[str, Any]
+) -> Tuple[List[Dict[str, Any]], int]:
+    rows: List[Dict[str, Any]] = []
+    filtered = 0
+    seen: set = set()
+    for source in payload.get("items") or []:
+        if not isinstance(source, dict):
+            filtered += 1
+            continue
+        matched, score = _matches(item, source.get("title"))
+        if not matched:
+            filtered += 1
+            continue
+        row = _nzb_row(source, score)
+        if not row or row["hash"] in seen:
+            filtered += 1
+            continue
+        seen.add(row["hash"])
+        rows.append(row)
+        if len(rows) >= MAX_NZB_CANDIDATES:
+            break
+    rows.sort(key=lambda row: (row.get("published") or "", row.get("size_bytes") or 0), reverse=True)
+    return rows[:MAX_NZB_RESULTS], filtered
+
+
+def _check_cached(api_key: str, hashes: List[str]) -> Tuple[set, Dict[str, Any]]:
+    """Check up to 40 torrent hashes in chunks of the API maximum (25)."""
+    unique = [value for value in dict.fromkeys(hashes) if value]
+    cached: set = set()
+    checked = 0
+    last_failure: Optional[Dict[str, Any]] = None
+    for start in range(0, len(unique), CACHE_CHUNK_SIZE):
+        chunk = unique[start:start + CACHE_CHUNK_SIZE]
+        diagnostics: Dict[str, Any] = {}
+        found = _check_torbox_cached_hashes(
+            api_key, "torrent", chunk, diagnostics=diagnostics
+        )
+        if not diagnostics.get("ok"):
+            last_failure = diagnostics
+            continue
+        checked += len(chunk)
+        cached |= {str(value).lower() for value in found}
+    info: Dict[str, Any] = {
+        "ok": last_failure is None,
+        "checked": checked,
+        "cached": len(cached) if last_failure is None else 0,
+    }
+    if last_failure is not None:
+        info["reason"] = str(last_failure.get("reason") or "")[:80]
+        if last_failure.get("http_status") is not None:
+            info["http_status"] = last_failure.get("http_status")
+        return set(), info
+    return cached, info
+
+
+def _recommended_order(
+    cached: Sequence[Dict[str, Any]],
+    nzbs: Sequence[Dict[str, Any]],
+    uncached: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Product order: cached -> complete NZB -> uncached torrent."""
+    return [
+        {"id": "torbox_cached", "rank": 1, "label": "TorBox cached", "count": len(cached)},
+        {"id": "nzb", "rank": 2, "label": "NZB lengkap", "count": len(nzbs)},
+        {"id": "torrent_uncached", "rank": 3, "label": "Torrent uncached", "count": len(uncached)},
+    ]
+
+
+def _provider_states(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for entry in payload.get("providers") or []:
+        if not isinstance(entry, dict):
+            continue
+        row = {
+            "id": _safe_text(entry.get("id") or entry.get("provider"), 40),
+            "label": _safe_text(entry.get("label") or entry.get("provider"), 80),
+            "status": _safe_text(entry.get("status"), 24),
+            "count": _integer(entry.get("count")) or 0,
+        }
+        if row["id"] or row["label"]:
+            rows.append(row)
+    return rows
+
+
+_RESULT_CACHE: Dict[str, Tuple[float, int, Dict[str, Any]]] = {}
+_RESULT_CACHE_LOCK = threading.Lock()
+
+
+def _cache_now() -> float:
+    """Wall clock for the result cache; patched by tests."""
+    return time.time()
+
+
+def _api_fingerprint(api_key: str) -> str:
+    return hashlib.sha256(str(api_key or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _cache_identifier(item: Dict[str, Any], scope: str) -> str:
+    if scope == "manual":
+        return f"{release_query(item).lower()}|{release_category(item)}"
+    ident = _safe_text(item.get("id"), 64)
+    if ident:
+        return ident
+    return f"{release_query(item).lower()}|{release_category(item)}"
+
+
+def build_cache_key(
+    item: Dict[str, Any],
+    api_key: str,
+    include_nzb: bool,
+    *,
+    scope: str = "release",
+) -> str:
+    """A cache key that changes with the account key without exposing it."""
+    return (
+        f"{scope}:{_cache_identifier(item, scope)}:"
+        f"{int(bool(include_nzb))}:{_api_fingerprint(api_key)}"
+    )
+
+
+def clear_cache() -> None:
+    with _RESULT_CACHE_LOCK:
+        _RESULT_CACHE.clear()
+
+
+def cache_size() -> int:
+    with _RESULT_CACHE_LOCK:
+        return len(_RESULT_CACHE)
+
+
+def _prune_cache(now: float) -> None:
+    """Drop expired entries and keep the store bounded. Caller holds the lock."""
+    expired = [
+        key
+        for key, (stored_at, ttl, _payload) in _RESULT_CACHE.items()
+        if now - stored_at >= ttl
+    ]
+    for key in expired:
+        _RESULT_CACHE.pop(key, None)
+    while len(_RESULT_CACHE) >= CACHE_MAX_ENTRIES:
+        oldest = min(_RESULT_CACHE.items(), key=lambda pair: pair[1][0])[0]
+        _RESULT_CACHE.pop(oldest, None)
+
+
+def resolve(
+    item: Dict[str, Any],
+    api_key: str,
+    *,
+    include_nzb: bool = True,
+) -> Dict[str, Any]:
+    """Resolve cached, uncached and NZB availability for one catalog release."""
+    if not str(api_key or "").strip():
+        raise AvailabilityError("TorBox API Key belum diatur di Settings.", 400)
+    if not isinstance(item, dict):
+        raise AvailabilityError("Rilis tidak valid.", 400)
+    query = release_query(item)
+    if len(query) < MIN_QUERY_LEN:
+        raise AvailabilityError("Judul rilis terlalu pendek untuk mencari sumber.", 400)
+
+    started = time.monotonic()
+    search_errors: List[Dict[str, str]] = []
+    torrent_payload: Dict[str, Any] = {}
+    nzb_payload: Dict[str, Any] = {}
+
+    with ThreadPoolExecutor(max_workers=2 if include_nzb else 1) as pool:
+        torrent_future = pool.submit(adult_torrent.search, query)
+        nzb_future = pool.submit(adult_nzb.search, query) if include_nzb else None
+        try:
+            torrent_payload = torrent_future.result() or {}
+        except Exception as exc:  # indexer outage must not hide the other side
+            search_errors.append({"source": "torrent", "error": type(exc).__name__})
+        if nzb_future is not None:
+            try:
+                nzb_payload = nzb_future.result() or {}
+            except Exception as exc:
+                search_errors.append({"source": "nzb", "error": type(exc).__name__})
+
+    if search_errors and not torrent_payload and not nzb_payload:
+        raise AvailabilityError(
+            "Indexer torrent dan NZB tidak dapat diakses saat ini. Coba lagi nanti.",
+            502,
+        )
+
+    torrents, filtered_torrents = _match_torrents(item, torrent_payload)
+    nzbs, filtered_nzbs = _match_nzbs(item, nzb_payload)
+    torrent_states = _provider_states(torrent_payload)
+    nzb_states = _provider_states(nzb_payload)
+    failed_states = [
+        row["label"] or row["id"]
+        for row in torrent_states + nzb_states
+        if row.get("status") == "error"
+    ]
+
+    cache_info: Dict[str, Any] = {"ok": True, "checked": 0, "cached": 0}
+    buckets: Dict[str, List[Dict[str, Any]]] = {
+        "cached": [],
+        "uncached": [],
+        "unknown": [],
+    }
+    if torrents:
+        cached_hashes, cache_info = _check_cached(
+            api_key, [row["hash"] for row in torrents]
+        )
+        if not cache_info.get("ok"):
+            for row in torrents:
+                row["cached"] = None
+                buckets["unknown"].append(row)
+        else:
+            for row in torrents:
+                if row["hash"] in cached_hashes:
+                    row["cached"] = True
+                    buckets["cached"].append(row)
+                else:
+                    row["cached"] = False
+                    buckets["uncached"].append(row)
+
+    for name in buckets:
+        buckets[name] = buckets[name][:MAX_TORRENTS_PER_BUCKET]
+
+    message = ""
+    if not torrents and not nzbs:
+        message = (
+            "Tidak ada sumber yang cocok dengan judul rilis di indexer publik. "
+            "Coba lagi nanti atau gunakan pencarian kata kunci manual."
+        )
+    if search_errors or failed_states:
+        prefix = (
+            "Sebagian indexer tidak dapat diakses; hasil dari sumber lain tetap ditampilkan."
+        )
+        message = f"{prefix} {message}".strip()
+    if not cache_info.get("ok") and torrents:
+        cache_note = "Status cache TorBox tidak dapat diverifikasi; torrent ditampilkan sebagai unknown."
+        message = f"{message} {cache_note}".strip()
+
+    return {
+        "ok": True,
+        "configured": True,
+        "release": release_public(item),
+        "query": query,
+        "torrents": buckets,
+        "nzb": nzbs,
+        "cache": cache_info,
+        "recommended_order": _recommended_order(buckets["cached"], nzbs, buckets["uncached"]),
+        "search": {
+            "torrent": torrent_states,
+            "nzb": nzb_states,
+            "errors": search_errors,
+        },
+        "counts": {
+            "cached": len(buckets["cached"]),
+            "uncached": len(buckets["uncached"]),
+            "unknown": len(buckets["unknown"]),
+            "nzb": len(nzbs),
+            "filtered": filtered_torrents + filtered_nzbs,
+        },
+        "message": message,
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
+def resolve_cached(
+    item: Dict[str, Any],
+    api_key: str,
+    *,
+    include_nzb: bool = True,
+    force: bool = False,
+    scope: str = "release",
+) -> Dict[str, Any]:
+    """Resolve availability with a short in-memory cache.
+
+    A cached payload is returned with ``cache_state.hit = True``.  ``force``
+    skips the lookup but still stores the fresh result.  Entries are keyed by
+    the API-key fingerprint so changing the TorBox account cannot reuse another
+    account's cached/uncached split.
+    """
+    if scope not in {"release", "manual", "feed"}:
+        raise AvailabilityError("Mode pencarian tidak dikenal.", 400)
+    key = build_cache_key(item, api_key, include_nzb, scope=scope)
+    now = _cache_now()
+    if not force:
+        with _RESULT_CACHE_LOCK:
+            _prune_cache(now)
+            entry = _RESULT_CACHE.get(key)
+        if entry:
+            stored_at, ttl, stored_payload = entry
+            payload = copy.deepcopy(stored_payload)
+            payload["cache_state"] = {
+                "hit": True,
+                "age_seconds": max(0, int(now - stored_at)),
+                "ttl": ttl,
+            }
+            return payload
+
+    payload = resolve(item, api_key, include_nzb=include_nzb)
+    ttl = CACHE_TTL_FULL
+    if payload.get("search", {}).get("errors") or not payload.get("cache", {}).get(
+        "ok", True
+    ):
+        ttl = CACHE_TTL_PARTIAL
+    stored_at = _cache_now()
+    with _RESULT_CACHE_LOCK:
+        _prune_cache(stored_at)
+        _RESULT_CACHE[key] = (stored_at, ttl, copy.deepcopy(payload))
+    payload["cache_state"] = {"hit": False, "age_seconds": 0, "ttl": ttl}
+    return payload

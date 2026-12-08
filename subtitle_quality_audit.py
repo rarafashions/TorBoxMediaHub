@@ -11,8 +11,15 @@ SUPPORTED_TEXT_FORMATS = {'.srt', '.vtt', '.ass', '.ssa'}
 TIMESTAMP_RE = re.compile(r'(?:\d{1,2}:)?\d{2}:\d{2}[,.]\d{2,3}\s*-->\s*(?:\d{1,2}:)?\d{2}:\d{2}[,.]\d{2,3}')
 ASS_DIALOGUE_RE = re.compile(r'^Dialogue:\s*[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,[^,]*,(.*)$', re.I)
 ERROR_MARKERS = ('404 not found', 'access denied', 'cloudflare', 'captcha', 'subtitle not found', 'internal server error')
-EN_MARKERS = {'the','and','you','that','this','with','have','for','not','what','your','are','was','but','know','love'}
-ID_MARKERS = {'yang','dan','tidak','aku','kamu','dia','ini','itu','untuk','dengan','saya','ada','bisa','akan','sudah','belum'}
+EN_MARKERS = {
+    'the','and','you','that','this','with','have','for','not','what','your','are','was','but','know','love',
+    'they','from','will','would','about','just','here','there','when','why','how','can','don','its',
+}
+ID_MARKERS = {
+    'yang','dan','tidak','aku','kamu','dia','ini','itu','untuk','dengan','saya','ada','bisa','akan','sudah','belum',
+    'kalau','karena','jadi','saja','banget','nggak','enggak','mereka','kita','kami','juga','lagi','apa','kenapa',
+}
+MS_MARKERS = {'awak', 'kerana', 'sahaja', 'korang', 'macam', 'takkan', 'seronok', 'awakni', 'encik'}
 
 def _read_text(path: str) -> tuple[Optional[str], Optional[str]]:
     try:
@@ -43,15 +50,44 @@ def _extract_cues(text: str, ext: str) -> List[str]:
     return cues
 
 def _language_guess(cues: List[str]) -> Dict[str, Any]:
-    words=re.findall(r"[a-zA-ZÀ-ÿ']+", ' '.join(cues).lower())
-    tokens=set(words)
-    en=len(tokens & EN_MARKERS); ind=len(tokens & ID_MARKERS)
-    total=en+ind
-    if total < 3: return {'detected_language':'unknown','language_confidence':'low','language_evidence':{'en_markers':en,'id_markers':ind}}
-    if en == ind: lang='ambiguous'
-    else: lang='en' if en>ind else 'id'
-    confidence='medium' if abs(en-ind)>=2 else 'low'
-    return {'detected_language':lang,'language_confidence':confidence,'language_evidence':{'en_markers':en,'id_markers':ind}}
+    words = re.findall(r"[a-zA-ZÀ-ÿ']+", ' '.join(cues).lower())
+    if not words:
+        return {'detected_language': 'unknown', 'language_confidence': 'low', 'language_evidence': {'en_markers': 0, 'id_markers': 0}}
+    en_hits = sum(1 for w in words if w in EN_MARKERS)
+    id_hits = sum(1 for w in words if w in ID_MARKERS)
+    ms_hits = sum(1 for w in words if w in MS_MARKERS)
+    en_uniq = len(set(words) & EN_MARKERS)
+    id_uniq = len(set(words) & ID_MARKERS)
+    if ms_hits >= 3 and ms_hits > id_hits * 0.4:
+        return {
+            'detected_language': 'ms',
+            'language_confidence': 'medium' if ms_hits >= 5 else 'low',
+            'language_evidence': {'en_markers': en_uniq, 'id_markers': id_uniq, 'ms_hits': ms_hits},
+        }
+    total = en_hits + id_hits
+    if total < 3:
+        return {
+            'detected_language': 'unknown',
+            'language_confidence': 'low',
+            'language_evidence': {'en_markers': en_uniq, 'id_markers': id_uniq, 'en_hits': en_hits, 'id_hits': id_hits},
+        }
+    if en_hits == id_hits:
+        lang = 'ambiguous'
+    else:
+        lang = 'en' if en_hits > id_hits else 'id'
+    diff = abs(en_hits - id_hits)
+    dominant = max(en_hits, id_hits)
+    if diff >= 8 and dominant >= 10:
+        confidence = 'high'
+    elif diff >= 3 or abs(en_uniq - id_uniq) >= 2:
+        confidence = 'medium'
+    else:
+        confidence = 'low'
+    return {
+        'detected_language': lang,
+        'language_confidence': confidence,
+        'language_evidence': {'en_markers': en_uniq, 'id_markers': id_uniq, 'en_hits': en_hits, 'id_hits': id_hits},
+    }
 
 def audit_subtitle_file(path: str, expected_language: Optional[str]=None) -> Dict[str, Any]:
     """Return a diagnostic report. Status: healthy, warning, invalid, or unsupported."""

@@ -59,10 +59,13 @@ MAX_AGGREGATE_ITEMS = 60
 BREAKER_FAILURES = 3
 BREAKER_COOLDOWN_SECONDS = 900
 MIN_REQUEST_INTERVAL_SECONDS = 1.5
+RETRY_BACKOFF_SECONDS = 2.0
 MIN_QUERY_LEN = 2
 MAX_QUERY_LEN = 120
 MAX_TAGS = 8
 MIN_PAGE_YIELD = 10
+HEALTH_SAMPLE_SIZE = 20
+DISABLED_SETTING_KEY = "adult_disabled_providers"
 
 HTTP_SESSION = requests.Session()
 
@@ -70,6 +73,9 @@ _CACHE: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _STATE: Dict[str, Dict[str, Any]] = {}
 _STATE_LOCK = threading.Lock()
+_DISABLED_KEYS: frozenset = frozenset()
+_DISABLED_LOCK = threading.Lock()
+_TOGGLE_LOCK = threading.Lock()
 
 _ERROR_MESSAGES = {
     "blocked": "{label} memblokir permintaan otomatis. Buka manual di browser lalu tempel URL-nya.",
@@ -83,7 +89,7 @@ _ERROR_MESSAGES = {
     "cooldown": "{label} sedang dibatasi. Coba lagi dalam {seconds} detik.",
     "mode_unsupported": "Mode katalog ini tidak tersedia di {label}.",
     "unknown_provider": "Sumber '{provider}' tidak dikenal dan dilewati.",
-    "dropped_invalid": "{label}: {count} kartu dilewati karena URL halaman tidak valid.",
+    "dropped_invalid": "{label}: {count} kartu dilewati karena URL halaman atau metadata tidak valid.",
 }
 
 _MONTHS = {
@@ -114,7 +120,12 @@ def _state(provider: str) -> Dict[str, Any]:
                 "cooldown_until": 0.0,
                 "last_call": 0.0,
                 "last_error": "",
+                "last_error_at": 0.0,
                 "last_ok_at": 0.0,
+                "last_latency_ms": 0,
+                "samples": [],
+                "total_ok": 0,
+                "total_fail": 0,
             }
             _STATE[provider] = state
         return state
@@ -127,19 +138,131 @@ def _breaker_remaining(provider: str) -> int:
     return max(0, int(remaining + 0.999)) if remaining > 0 else 0
 
 
-def _record_success(provider: str) -> None:
+def _load_user_disabled_keys() -> frozenset:
+    """Read the persisted opt-out list; a missing database never hides sources."""
+    try:
+        import database_manager as db
+
+        raw = db.get_settings().get(DISABLED_SETTING_KEY) or "[]"
+    except Exception as exc:  # settings unavailable during boot/tests
+        LOGGER.debug("adult disabled providers unreadable: %s", type(exc).__name__)
+        return frozenset()
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return frozenset()
+    if not isinstance(raw, (list, tuple, set)):
+        return frozenset()
+    allowed = set(providers.PROVIDERS)
+    return frozenset(
+        str(key).strip().lower()
+        for key in raw
+        if str(key).strip().lower() in allowed
+    )
+
+
+def _store_user_disabled_keys(keys: Any) -> frozenset:
+    global _DISABLED_KEYS
+    value = frozenset(str(key).strip().lower() for key in keys)
+    with _DISABLED_LOCK:
+        _DISABLED_KEYS = value
+    return value
+
+
+def _user_disabled_keys() -> frozenset:
+    with _DISABLED_LOCK:
+        return _DISABLED_KEYS
+
+
+def load_user_disabled_keys() -> frozenset:
+    """Restore the persisted opt-out list once at process start."""
+    return _store_user_disabled_keys(_load_user_disabled_keys())
+
+
+def active_keys() -> Tuple[str, ...]:
+    """Enabled providers minus the ones the user switched off."""
+    disabled = _user_disabled_keys()
+    return tuple(key for key in providers.enabled_keys() if key not in disabled)
+
+
+def set_provider_enabled(provider: Any, enabled: bool) -> Dict[str, Any]:
+    """Persist a per-provider opt-out and return the refreshed dashboard row."""
+    key = str(provider or "").strip().lower()
+    spec = providers.get_spec(key)
+    if spec is None:
+        raise AdultDiscoveryError("Sumber tidak dikenal.", 404)
+    if not spec.get("enabled"):
+        raise AdultDiscoveryError("Sumber ini tidak mendukung katalog otomatis.", 400)
+    with _TOGGLE_LOCK:
+        current = set(_user_disabled_keys())
+        if enabled:
+            current.discard(key)
+        else:
+            current.add(key)
+        try:
+            import database_manager as db
+
+            db.save_settings({DISABLED_SETTING_KEY: sorted(current)})
+        except Exception as exc:
+            LOGGER.warning("adult provider toggle failed: %s", type(exc).__name__)
+            raise AdultDiscoveryError("Pengaturan sumber gagal disimpan.", 500)
+        _store_user_disabled_keys(current)
+    return _provider_row(key)
+
+
+def _health_snapshot(provider: str) -> Dict[str, Any]:
+    state = _state(provider)
+    with _STATE_LOCK:
+        samples = list(state.get("samples") or ())
+        last_ok_at = float(state.get("last_ok_at") or 0.0)
+        last_error_at = float(state.get("last_error_at") or 0.0)
+        last_error = str(state.get("last_error") or "")
+        last_latency_ms = int(state.get("last_latency_ms") or 0)
+        failures = int(state.get("failures") or 0)
+        total_ok = int(state.get("total_ok") or 0)
+        total_fail = int(state.get("total_fail") or 0)
+    rate = int(round(100.0 * sum(samples) / len(samples))) if samples else None
+    return {
+        "success_rate": rate,
+        "samples": len(samples),
+        "last_latency_ms": last_latency_ms,
+        "last_ok_at": last_ok_at,
+        "last_error_at": last_error_at,
+        "last_check_at": max(last_ok_at, last_error_at),
+        "failures": failures,
+        "total_ok": total_ok,
+        "total_fail": total_fail,
+        "last_error": last_error,
+    }
+
+
+def _record_success(provider: str, ms: Optional[int] = None) -> None:
     state = _state(provider)
     with _STATE_LOCK:
         state["failures"] = 0
         state["cooldown_until"] = 0.0
         state["last_error"] = ""
         state["last_ok_at"] = time.time()
+        state["total_ok"] = int(state.get("total_ok") or 0) + 1
+        if ms is not None:
+            state["last_latency_ms"] = max(0, int(ms))
+        samples = state.setdefault("samples", [])
+        samples.append(1)
+        del samples[:-HEALTH_SAMPLE_SIZE]
 
 
-def _record_failure(provider: str, code: str) -> None:
+def _record_failure(provider: str, code: str, ms: Optional[int] = None) -> None:
     state = _state(provider)
     with _STATE_LOCK:
         state["last_error"] = code
+        state["last_error_at"] = time.time()
+        state["total_fail"] = int(state.get("total_fail") or 0) + 1
+        if ms is not None:
+            state["last_latency_ms"] = max(0, int(ms))
+        samples = state.setdefault("samples", [])
+        samples.append(0)
+        del samples[:-HEALTH_SAMPLE_SIZE]
         if code == "blocked":
             state["cooldown_until"] = time.monotonic() + BREAKER_COOLDOWN_SECONDS
             state["failures"] = BREAKER_FAILURES
@@ -184,11 +307,14 @@ def _cache_set(key: str, value: Dict[str, Any]) -> None:
 
 
 def reset_state_for_tests() -> None:
-    """Clear cache and breaker state. Tests only."""
+    """Clear cache, breaker state, and provider toggles. Tests only."""
+    global _DISABLED_KEYS
     with _CACHE_LOCK:
         _CACHE.clear()
     with _STATE_LOCK:
         _STATE.clear()
+    with _DISABLED_LOCK:
+        _DISABLED_KEYS = frozenset()
 
 
 def cached_item(provider: Any, provider_id: Any = "", page_url: Any = "") -> Optional[Dict[str, Any]]:
@@ -260,45 +386,59 @@ def _close(response: Any) -> None:
 
 def _fetch(url: str, params: Optional[Dict[str, Any]], provider: str, accept: str) -> Dict[str, Any]:
     """GET a page and classify failures into stable codes."""
-    _wait_turn(provider)
-    try:
-        response = HTTP_SESSION.get(
-            url,
-            params=params,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept": accept,
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-            timeout=HTTP_TIMEOUT,
-            stream=True,
-        )
-    except SSLError:
-        return {"ok": False, "code": "ssl_error"}
-    except Timeout:
-        return {"ok": False, "code": "timeout"}
-    except RequestException:
-        return {"ok": False, "code": "network"}
-    except Exception:
-        return {"ok": False, "code": "network"}
+    spec = providers.PROVIDERS.get(provider) or {}
+    retry_statuses = tuple(spec.get("retry_statuses") or ())
+    retries = int(spec.get("retries") or 0)
+    timeout = spec.get("timeout") or HTTP_TIMEOUT
+    attempt = 0
+    while True:
+        _wait_turn(provider)
+        try:
+            response = HTTP_SESSION.get(
+                url,
+                params=params,
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept": accept,
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+                timeout=timeout,
+                stream=True,
+            )
+        except SSLError:
+            return {"ok": False, "code": "ssl_error"}
+        except Timeout:
+            if spec.get("retry_timeout") and attempt < retries:
+                attempt += 1
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            return {"ok": False, "code": "timeout"}
+        except RequestException:
+            return {"ok": False, "code": "network"}
+        except Exception:
+            return {"ok": False, "code": "network"}
 
-    try:
-        status = int(getattr(response, "status_code", 0) or 0)
-        text, truncated = _read_body(response)
-        if truncated or text is None:
-            return {"ok": False, "code": "too_large"}
-        lowered = text[:4000].lower()
-        if status == 403 or "just a moment" in lowered or "cf-mitigated" in lowered:
-            return {"ok": False, "code": "blocked"}
-        if status == 429:
-            return {"ok": False, "code": "rate_limited"}
-        if status != 200:
-            return {"ok": False, "code": "http_error", "status": status}
-        if _is_login_wall(getattr(response, "url", ""), text):
-            return {"ok": False, "code": "blocked"}
-        return {"ok": True, "text": text}
-    finally:
-        _close(response)
+        try:
+            status = int(getattr(response, "status_code", 0) or 0)
+            if status in retry_statuses and attempt < retries:
+                attempt += 1
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+                continue
+            text, truncated = _read_body(response)
+            if truncated or text is None:
+                return {"ok": False, "code": "too_large"}
+            lowered = text[:4000].lower()
+            if status == 403 or "just a moment" in lowered or "cf-mitigated" in lowered:
+                return {"ok": False, "code": "blocked"}
+            if status == 429:
+                return {"ok": False, "code": "rate_limited"}
+            if status != 200:
+                return {"ok": False, "code": "http_error", "status": status}
+            if _is_login_wall(getattr(response, "url", ""), text):
+                return {"ok": False, "code": "blocked"}
+            return {"ok": True, "text": text}
+        finally:
+            _close(response)
 
 
 _LOGIN_PATHS = ("/login", "/signin", "/sign-in", "/register", "/age-verification")
@@ -333,6 +473,20 @@ def _request_json(url: str, params: Dict[str, Any], provider: str) -> Dict[str, 
     except (TypeError, ValueError):
         return {"ok": False, "code": "parse_error"}
     if not isinstance(payload, dict):
+        return {"ok": False, "code": "parse_error"}
+    return {"ok": True, "payload": payload}
+
+
+def _request_json_list(url: str, params: Dict[str, Any], provider: str) -> Dict[str, Any]:
+    """Fetch a JSON array endpoint (Beeg's tag catalogue returns a list)."""
+    result = _fetch(url, params, provider, "application/json, text/plain;q=0.8")
+    if not result["ok"]:
+        return result
+    try:
+        payload = json.loads(result["text"])
+    except (TypeError, ValueError):
+        return {"ok": False, "code": "parse_error"}
+    if not isinstance(payload, list):
         return {"ok": False, "code": "parse_error"}
     return {"ok": True, "payload": payload}
 
@@ -454,6 +608,24 @@ def _parse_duration_text(value: Any) -> int:
     if clock:
         return _parse_clock(clock.group(1))
     hours = re.search(r"\b(\d{1,2})\s*(?:hr|hrs|hour|hours)\b", text, re.IGNORECASE)
+    compact = re.search(
+        r"(?<![\d.])\b(\d{1,2})h(?:\s*(\d{1,2})m)?(?:\s*(\d{1,2})s)?\b", text, re.IGNORECASE
+    )
+    if compact:
+        total = int(compact.group(1)) * 3600
+        if compact.group(2):
+            total += int(compact.group(2)) * 60
+        if compact.group(3):
+            total += int(compact.group(3))
+        return max(0, total)
+    compact_minutes = re.search(
+        r"(?<![\d.])\b(\d{1,3})m(?:\s*(\d{1,2})s)?\b", text, re.IGNORECASE
+    )
+    if compact_minutes:
+        total = int(compact_minutes.group(1)) * 60
+        if compact_minutes.group(2):
+            total += int(compact_minutes.group(2))
+        return max(0, total)
     minutes = re.search(r"\b(\d{1,3})\s*(?:min|mins|minute|minutes)\b", text, re.IGNORECASE)
     if hours:
         total = int(hours.group(1)) * 3600
@@ -706,6 +878,56 @@ def _normalise_pornhub(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _normalise_beeg(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Turn one Beeg tag-catalogue row into a page item.
+
+    Beeg returns the file id plus a ``file.data`` key/value list (the title is
+    ``sf_name``), view/date facts in ``fc_facts`` and tag objects in ``tags``.
+    The canonical page is a normal ``https://beeg.com/video/<id>`` URL; the
+    media is resolved by TorBox, never here.
+    """
+    provider = "beeg"
+    file_info = raw.get("file") if isinstance(raw.get("file"), dict) else {}
+    file_id = str(file_info.get("id") or "").strip()
+    if not re.fullmatch(r"\d{3,20}", file_id):
+        return None
+    page_url = _safe_page_url(f"https://beeg.com/video/{file_id}", provider)
+    title = ""
+    for entry in file_info.get("data") or []:
+        if not isinstance(entry, dict) or entry.get("cd_column") != "sf_name":
+            continue
+        title = " ".join(str(entry.get("cd_value") or "").split())
+        if title:
+            break
+    if not page_url or not title:
+        return None
+
+    facts = [entry for entry in (raw.get("fc_facts") or []) if isinstance(entry, dict)]
+    fact = facts[0] if facts else {}
+    tags = [
+        str(entry.get("tg_name") or "")
+        for entry in (raw.get("tags") or [])
+        if isinstance(entry, dict)
+    ]
+    return {
+        "provider": provider,
+        "provider_id": file_id,
+        "page_url": page_url,
+        "title": title[:400],
+        "thumb": _safe_thumb(
+            f"https://thumbs.externulls.com/videos/{file_id}/0.webp?size_new=320x320"
+        ),
+        "duration_sec": _parse_clock(file_info.get("fl_duration")),
+        "file_size": 0,
+        "views": max(0, _as_int(fact.get("fc_st_views"))),
+        "rating": 0.0,
+        "published": _published(fact.get("fc_created")),
+        "tags": _normalise_tags(tags),
+        "site_label": providers.PROVIDERS[provider]["label"],
+        "source_kind": "api",
+    }
+
+
 # --------------------------------------------------------------------------- #
 # HTML parsers
 #
@@ -904,7 +1126,7 @@ def _parse_xxxymovies(soup: BeautifulSoup) -> List[Dict[str, Any]]:
 
 def _parse_sunporno(soup: BeautifulSoup) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
-    for card in soup.find_all("a", class_="item"):
+    for card in soup.find_all("a", href=True):
         href = card.get("href") or ""
         if "/v/" not in href:
             continue
@@ -924,6 +1146,126 @@ def _parse_sunporno(soup: BeautifulSoup) -> List[Dict[str, Any]]:
     return rows
 
 
+def _parse_redtube(soup: BeautifulSoup) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for card in soup.find_all("div", class_="video-item"):
+        link = card.find("a", href=True)
+        if link is None:
+            continue
+        image = card.find("img")
+        rows.append(
+            {
+                "href": link.get("href") or "",
+                "title": link.get("title") or _text(link),
+                "thumb": (image.get("data-src") or image.get("src") or "") if image is not None else "",
+                "duration": _text(card.find(class_="duration"), 20),
+                "views": _text(card.find(class_="views"), 30),
+                "rating": _text(card.find(class_="rating"), 10),
+                "published": "",
+                "id": card.get("data-video-id") or "",
+            }
+        )
+    return rows
+
+
+def _parse_drtuber(soup: BeautifulSoup) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for card in soup.find_all("a", class_="ch-video", href=True):
+        href = card.get("href") or ""
+        if not re.search(r"/video/\d+", href):
+            continue
+        image = card.find("img")
+        rows.append(
+            {
+                "href": href,
+                "title": card.get("title") or (image.get("alt") if image is not None else "") or "",
+                "thumb": (image.get("data-src") or image.get("src") or "") if image is not None else "",
+                "duration": _text(card.find(class_="time_thumb"), 20),
+                "views": "",
+                "rating": _text(card.find(class_="rate_thumb"), 10),
+                "published": "",
+                "id": "",
+            }
+        )
+    return rows
+
+
+def _parse_porntrex(soup: BeautifulSoup) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for card in soup.find_all("div", class_="video-item"):
+        link = card.find("a", href=True)
+        if link is None:
+            continue
+        image = card.find("img")
+        title_node = card.find(class_="video-item-title") or card.find(class_="inf")
+        published_node = card.find("ul", class_="list-unstyled")
+        rows.append(
+            {
+                "href": link.get("href") or "",
+                "title": _text(title_node) or link.get("title") or "",
+                "thumb": (image.get("data-src") or image.get("src") or "") if image is not None else "",
+                "duration": _text(card.find(class_="durations"), 20),
+                "views": _text(card.find(class_="viewsthumb"), 30),
+                "rating": _text(card.find(class_="rating"), 10),
+                "published": _text(published_node.find("li"), 32) if published_node is not None else "",
+                "id": card.get("data-item-id") or "",
+            }
+        )
+    return rows
+
+
+def _parse_pornhat(soup: BeautifulSoup) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for card in soup.find_all("div", class_="item"):
+        link = card.find("a", href=re.compile(r"/video/"))
+        if link is None:
+            continue
+        image = card.find("img")
+        title = link.get("title") or (image.get("alt") if image is not None else "") or _text(link)
+        meta = card.find("ul", class_="video-meta")
+        spans = meta.find_all("span") if meta is not None else []
+        rows.append(
+            {
+                "href": link.get("href") or "",
+                "title": title,
+                "thumb": (image.get("data-original") or image.get("src") or "") if image is not None else "",
+                "duration": _text(spans[0], 20) if len(spans) > 0 else "",
+                "views": _text(spans[2], 30) if len(spans) > 2 else "",
+                "rating": "",
+                "published": _text(spans[1], 32) if len(spans) > 1 else "",
+                "id": "",
+            }
+        )
+    return rows
+
+
+def _parse_hqporner(soup: BeautifulSoup) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    for section in soup.find_all("section", class_="box"):
+        classes = set(section.get("class") or [])
+        if "feature" not in classes or "features" in classes or "hq-search" in classes:
+            continue
+        link = section.find("a", href=re.compile(r"/hdporn/"))
+        if link is None:
+            continue
+        image = section.find("img")
+        title_node = section.find("h3") or section.find(class_="meta-data-title")
+        duration_node = section.find("span", class_="fa-clock-o")
+        rows.append(
+            {
+                "href": link.get("href") or "",
+                "title": _text(title_node) or link.get("title") or "",
+                "thumb": (image.get("data-src") or image.get("src") or "") if image is not None else "",
+                "duration": _text(duration_node, 20),
+                "views": "",
+                "rating": "",
+                "published": "",
+                "id": "",
+            }
+        )
+    return rows
+
+
 _HTML_PARSERS = {
     "xhamster": _parse_xhamster,
     "youjizz": _parse_youjizz,
@@ -932,6 +1274,11 @@ _HTML_PARSERS = {
     "youporn": _parse_youporn,
     "xxxymovies": _parse_xxxymovies,
     "sunporno": _parse_sunporno,
+    "redtube": _parse_redtube,
+    "dr_tuber": _parse_drtuber,
+    "porntrex": _parse_porntrex,
+    "pornhat": _parse_pornhat,
+    "hqporner": _parse_hqporner,
 }
 
 
@@ -962,15 +1309,196 @@ def _normalise_html_row(provider: str, raw: Dict[str, Any]) -> Optional[Dict[str
     }
 
 
-_NORMALISERS = {
-    "eporner": _normalise_eporner,
-    "pornhub": _normalise_pornhub,
-}
+def _normalise_redtube(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    provider = "redtube"
+    video = raw.get("video") if isinstance(raw.get("video"), dict) else raw
+    video_id = str(video.get("video_id") or video.get("id") or "").strip()
+    if not video_id:
+        return None
+    page_url = _safe_page_url("https://www.redtube.com/" + video_id, provider)
+    if not page_url:
+        return None
+    title = " ".join(str(video.get("title") or "").split())
+    if not title:
+        return None
+    return {
+        "provider": provider,
+        "provider_id": video_id,
+        "page_url": page_url,
+        "title": title[:200],
+        "thumb": _safe_thumb(video.get("default_thumb") or video.get("thumb")),
+        "duration_sec": _parse_clock(video.get("duration")),
+        "views": _as_int(video.get("views")),
+        "rating": _as_float(video.get("rating")),
+        "published": _published(video.get("publish_date")),
+        "tags": _normalise_tags(video.get("tags")),
+        "site_label": providers.PROVIDERS[provider]["label"],
+        "source_kind": "api",
+    }
+
+
+def _normalise_drtuber(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    provider = "dr_tuber"
+    href = str(raw.get("href") or "").strip()
+    if not href:
+        return None
+    page_url = _safe_page_url(urljoin("https://www.drtuber.com", href), provider)
+    if not page_url:
+        return None
+    title = " ".join(str(raw.get("title") or "").split())
+    if not title:
+        return None
+    return {
+        "provider": provider,
+        "provider_id": _provider_id(provider, raw.get("id"), page_url),
+        "page_url": page_url,
+        "title": title[:200],
+        "thumb": _safe_thumb(raw.get("thumb")),
+        "duration_sec": _parse_duration_text(raw.get("duration")),
+        "views": _as_int(raw.get("views")),
+        "rating": _rating_from_text(raw.get("rating")),
+        "published": _published_from_text(raw.get("published")),
+        "tags": [],
+        "site_label": providers.PROVIDERS[provider]["label"],
+        "source_kind": "html",
+    }
+
+
+def _normalise_porntrex(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    provider = "porntrex"
+    href = str(raw.get("href") or "").strip()
+    if not href:
+        return None
+    page_url = _safe_page_url(urljoin("https://www.porntrex.com", href), provider)
+    if not page_url:
+        return None
+    title = " ".join(str(raw.get("title") or "").split())
+    if not title:
+        return None
+    return {
+        "provider": provider,
+        "provider_id": _provider_id(provider, raw.get("id"), page_url),
+        "page_url": page_url,
+        "title": title[:200],
+        "thumb": _safe_thumb(raw.get("thumb")),
+        "duration_sec": _parse_duration_text(raw.get("duration")),
+        "views": _as_int(raw.get("views")),
+        "rating": _rating_from_text(raw.get("rating")),
+        "published": _published_from_text(raw.get("published")),
+        "tags": [],
+        "site_label": providers.PROVIDERS[provider]["label"],
+        "source_kind": "html",
+    }
+
+
+def _normalise_hdzog(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    provider = "hdzog"
+    video_id = str(raw.get("video_id") or raw.get("id") or "").strip()
+    if not video_id:
+        return None
+    page_url = _safe_page_url("https://www.hdzog.com/videos/" + video_id, provider)
+    if not page_url:
+        return None
+    title = " ".join(str(raw.get("title") or "").split())
+    if not title:
+        return None
+    return {
+        "provider": provider,
+        "provider_id": video_id,
+        "page_url": page_url,
+        "title": title[:200],
+        "thumb": _safe_thumb(raw.get("scr") or raw.get("thumb")),
+        "duration_sec": _parse_clock(raw.get("duration")),
+        "views": _as_int(raw.get("views")),
+        "rating": _as_float(raw.get("rating")),
+        "published": _published(raw.get("post_date")),
+        "tags": _normalise_tags(raw.get("categories")),
+        "site_label": providers.PROVIDERS[provider]["label"],
+        "source_kind": "api",
+    }
+
+
+def _normalise_pornhat(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    provider = "pornhat"
+    href = str(raw.get("href") or "").strip()
+    if not href:
+        return None
+    page_url = _safe_page_url(urljoin("https://www.pornhat.com", href), provider)
+    if not page_url:
+        return None
+    title = " ".join(str(raw.get("title") or "").split())
+    if not title:
+        return None
+    return {
+        "provider": provider,
+        "provider_id": _provider_id(provider, raw.get("id"), page_url),
+        "page_url": page_url,
+        "title": title[:200],
+        "thumb": _safe_thumb(raw.get("thumb")),
+        "duration_sec": _parse_duration_text(raw.get("duration")),
+        "views": _as_int(raw.get("views")),
+        "rating": _rating_from_text(raw.get("rating")),
+        "published": _published_from_text(raw.get("published")),
+        "tags": [],
+        "site_label": providers.PROVIDERS[provider]["label"],
+        "source_kind": "html",
+    }
+
+
+def _normalise_hqporner(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    provider = "hqporner"
+    href = str(raw.get("href") or "").strip()
+    if not href:
+        return None
+    page_url = _safe_page_url(urljoin("https://hqporner.com", href), provider)
+    if not page_url:
+        return None
+    title = " ".join(str(raw.get("title") or "").split())
+    if not title:
+        return None
+    return {
+        "provider": provider,
+        "provider_id": _provider_id(provider, raw.get("id"), page_url),
+        "page_url": page_url,
+        "title": title[:200],
+        "thumb": _safe_thumb(raw.get("thumb")),
+        "duration_sec": _parse_duration_text(raw.get("duration")),
+        "views": _as_int(raw.get("views")),
+        "rating": _rating_from_text(raw.get("rating")),
+        "published": _published_from_text(raw.get("published")),
+        "tags": [],
+        "site_label": providers.PROVIDERS[provider]["label"],
+        "source_kind": "html",
+    }
 
 
 # --------------------------------------------------------------------------- #
 # URL building
 # --------------------------------------------------------------------------- #
+
+
+_NORMALISERS = {
+    "eporner": _normalise_eporner,
+    "pornhub": _normalise_pornhub,
+    "redtube": _normalise_redtube,
+    "dr_tuber": _normalise_drtuber,
+    "porntrex": _normalise_porntrex,
+    "hdzog": _normalise_hdzog,
+    "pornhat": _normalise_pornhat,
+    "hqporner": _normalise_hqporner,
+}
 
 
 def _feed_url(provider: str, mode: str, page: int) -> Optional[str]:
@@ -981,7 +1509,7 @@ def _feed_url(provider: str, mode: str, page: int) -> Optional[str]:
     first, paged = entry
     if page > 1 and paged:
         return paged.format(page=page)
-    return first
+    return first.format(page=page)
 
 
 def _search_url(provider: str, query: str, page: int) -> Optional[str]:
@@ -993,7 +1521,7 @@ def _search_url(provider: str, query: str, page: int) -> Optional[str]:
     encoded = quote(query, safe="")
     if page > 1 and paged:
         return paged.format(query=encoded, page=page)
-    return first.format(query=encoded)
+    return first.format(query=encoded, page=page)
 
 
 def _supports_search(spec: Dict[str, Any]) -> bool:
@@ -1041,6 +1569,67 @@ def _pornhub_query(mode: str, page: int, query: str, is_search: bool) -> Dict[st
     payload = result["payload"]
     raw_items = [item for item in (payload.get("videos") or []) if isinstance(item, dict)]
     items = [item for item in (_normalise_pornhub(raw) for raw in raw_items) if item]
+    return {
+        "items": items,
+        "has_more": len(raw_items) >= spec["page_size"],
+        "dropped": len(raw_items) - len(items),
+    }
+
+
+def _beeg_query(mode: str, page: int, query: str, is_search: bool) -> Dict[str, Any]:
+    """Search Beeg by tag slug; the store API only exposes tag catalogues."""
+    spec = providers.PROVIDERS["beeg"]
+    slug = re.sub(r"[^0-9a-z]+", "-", " ".join(str(query or "").split()).lower()).strip("-")[:64]
+    if not slug:
+        return {"items": [], "has_more": False, "dropped": 0}
+    url = str(spec["api_url"]).format(query=quote(slug, safe=""))
+    limit = int(spec["page_size"])
+    params = {"limit": limit, "offset": (page - 1) * limit}
+    result = _request_json_list(url, params, "beeg")
+    if not result["ok"]:
+        return {"error": result["code"], "status": result.get("status", 0)}
+    raw_items = [item for item in result["payload"] if isinstance(item, dict)]
+    items = [item for item in (_normalise_beeg(raw) for raw in raw_items) if item]
+    return {
+        "items": items,
+        "has_more": len(raw_items) >= limit and page < MAX_PAGE,
+        "dropped": len(raw_items) - len(items),
+    }
+
+
+def _redtube_query(mode: str, page: int, query: str, is_search: bool) -> Dict[str, Any]:
+    spec = providers.PROVIDERS["redtube"]
+    params: Dict[str, Any] = {
+        "data": "redtube.Videos.searchVideos",
+        "search": query,
+        "page": page,
+        "output": "json",
+    }
+    result = _request_json(spec["api_url"], params, "redtube")
+    if not result["ok"]:
+        return {"error": result["code"]}
+    payload = result["payload"]
+    raw_items = payload.get("videos") or []
+    items = [item for item in (_normalise_redtube(raw) for raw in raw_items) if item]
+    return {
+        "items": items,
+        "has_more": len(raw_items) >= spec["page_size"],
+        "dropped": len(raw_items) - len(items),
+    }
+
+
+def _hdzog_query(mode: str, page: int, query: str, is_search: bool) -> Dict[str, Any]:
+    spec = providers.PROVIDERS["hdzog"]
+    params: Dict[str, Any] = {
+        "params": f"86400/str/relevance/{spec['page_size']}/search..{page}.all..",
+        "s": query,
+    }
+    result = _request_json("https://www.hdzog.com/api/videos2.php", params, "hdzog")
+    if not result["ok"]:
+        return {"error": result["code"]}
+    payload = result["payload"]
+    raw_items = payload.get("videos") or []
+    items = [item for item in (_normalise_hdzog(raw) for raw in raw_items) if item]
     return {
         "items": items,
         "has_more": len(raw_items) >= spec["page_size"],
@@ -1097,6 +1686,13 @@ _QUERIES = {
     "youjizz": lambda mode, page, query, is_search: _html_query("youjizz", mode, page, query, is_search),
     "xxxymovies": lambda mode, page, query, is_search: _html_query("xxxymovies", mode, page, query, is_search),
     "sunporno": lambda mode, page, query, is_search: _html_query("sunporno", mode, page, query, is_search),
+    "beeg": _beeg_query,
+    "redtube": _redtube_query,
+    "dr_tuber": lambda mode, page, query, is_search: _html_query("dr_tuber", mode, page, query, is_search),
+    "porntrex": lambda mode, page, query, is_search: _html_query("porntrex", mode, page, query, is_search),
+    "hdzog": _hdzog_query,
+    "pornhat": lambda mode, page, query, is_search: _html_query("pornhat", mode, page, query, is_search),
+    "hqporner": lambda mode, page, query, is_search: _html_query("hqporner", mode, page, query, is_search),
 }
 
 
@@ -1129,10 +1725,10 @@ def _provider_result(
 
     if result.get("error"):
         LOGGER.warning("adult provider %s request failed: %s", provider, result["error"])
-        _record_failure(provider, result["error"])
+        _record_failure(provider, result["error"], elapsed)
         return result
 
-    _record_success(provider)
+    _record_success(provider, elapsed)
     _cache_set(
         cache_key,
         {
@@ -1215,6 +1811,12 @@ def _assemble(
 ) -> Dict[str, Any]:
     skipped = skipped or []
     items, available = _interleave(results)
+    for entry in items:
+        spec = providers.PROVIDERS.get(str(entry.get("provider") or "")) or {}
+        webdl = str(spec.get("webdl") or "unsupported")
+        entry["webdl"] = webdl
+        entry["webdl_supported"] = webdl == "ok"
+        entry["webdl_note"] = str(spec.get("webdl_note") or spec.get("note") or "")
     report: List[Dict[str, Any]] = []
     warnings: List[Dict[str, str]] = list(extra_warnings or [])
 
@@ -1461,6 +2063,9 @@ def link(raw_url: Any) -> Dict[str, Any]:
             "site_label": spec["label"],
             "source_kind": "manual",
             "title_is_placeholder": placeholder,
+            "webdl": str(spec.get("webdl") or "unsupported"),
+            "webdl_supported": str(spec.get("webdl") or "unsupported") == "ok",
+            "webdl_note": str(spec.get("webdl_note") or spec.get("note") or ""),
         },
         "note": "TorBox WebDL mengambil halaman ini; metadata terisi setelah unduhan.",
     }
@@ -1475,7 +2080,7 @@ def feed(provider: Any, mode: Any, page: Any = 1) -> Dict[str, Any]:
     provider_key = str(provider or "all").strip().lower()
 
     if provider_key == "all":
-        keys = providers.enabled_keys()
+        keys = active_keys()
         if not keys:
             raise AdultDiscoveryError("Belum ada sumber yang aktif.", 503)
         supported = tuple(key for key in keys if mode_key in providers.PROVIDERS[key]["modes"])
@@ -1489,6 +2094,10 @@ def feed(provider: Any, mode: Any, page: Any = 1) -> Dict[str, Any]:
         label = spec.get("label") or provider_key
         if not spec.get("enabled"):
             raise AdultDiscoveryError(f"Sumber {label} belum diaktifkan.", 503)
+        if provider_key in _user_disabled_keys():
+            raise AdultDiscoveryError(
+                f"Sumber {label} dinonaktifkan. Aktifkan kembali dari panel kesehatan.", 503
+            )
         if mode_key not in spec["modes"]:
             raise AdultDiscoveryError(
                 f"Mode {providers.MODE_LABELS[mode_key]} tidak tersedia di {label}."
@@ -1509,7 +2118,7 @@ def search(query: Any, provider_filter: Any = "", page: Any = 1) -> Dict[str, An
         raise AdultDiscoveryError(f"Kata kunci minimal {MIN_QUERY_LEN} karakter.")
     page_number = _normalise_page(page)
 
-    enabled = list(providers.enabled_keys())
+    enabled = list(active_keys())
     requested = str(provider_filter or "").strip().lower()
     warnings: List[Dict[str, str]] = []
     if requested and requested != "all":
@@ -1528,7 +2137,16 @@ def search(query: Any, provider_filter: Any = "", page: Any = 1) -> Dict[str, An
                     }
                 )
                 continue
-            if not spec.get("enabled") or key not in enabled:
+            if not spec.get("enabled") or key not in providers.enabled_keys():
+                raise AdultDiscoveryError(f"Sumber {spec.get('label') or key} belum diaktifkan.", 503)
+            if key not in enabled:
+                disabled_keys = _user_disabled_keys()
+                if key in disabled_keys:
+                    raise AdultDiscoveryError(
+                        f"Sumber {spec.get('label') or key} dinonaktifkan. "
+                        "Aktifkan kembali dari panel kesehatan.",
+                        503,
+                    )
                 raise AdultDiscoveryError(f"Sumber {spec.get('label') or key} belum diaktifkan.", 503)
             if not _supports_search(spec):
                 warnings.append(
@@ -1554,39 +2172,46 @@ def search(query: Any, provider_filter: Any = "", page: Any = 1) -> Dict[str, An
     return payload
 
 
+def _provider_row(key: str) -> Dict[str, Any]:
+    spec = providers.PROVIDERS[key]
+    remaining = _breaker_remaining(key)
+    user_disabled = key in _user_disabled_keys()
+    availability = spec.get("availability") or "disabled"
+    enabled_by_config = bool(spec.get("enabled"))
+    if not enabled_by_config:
+        status = availability
+    elif user_disabled:
+        status = "disabled"
+    elif remaining:
+        status = "cooldown"
+    elif availability != "ok":
+        status = availability
+    else:
+        status = "ok"
+    row = {
+        "id": key,
+        "label": spec.get("label") or key,
+        "transport": spec.get("transport") or "",
+        "enabled": enabled_by_config,
+        "active": enabled_by_config and not user_disabled,
+        "user_disabled": user_disabled,
+        "switchable": enabled_by_config,
+        "search": bool(spec.get("search")),
+        "manual": bool(spec.get("manual")),
+        "modes": list(spec.get("modes") or ()),
+        "status": status,
+        "cooldown_seconds": remaining,
+        "note": spec.get("note") or "",
+        "webdl": spec.get("webdl") or "unsupported",
+        "webdl_supported": (spec.get("webdl") or "unsupported") == "ok",
+    }
+    row.update(_health_snapshot(key))
+    return row
+
+
 def providers_payload() -> Dict[str, Any]:
     """Describe every known provider, including disabled ones."""
-    rows: List[Dict[str, Any]] = []
-    for key in providers.PROVIDER_ORDER:
-        spec = providers.PROVIDERS[key]
-        remaining = _breaker_remaining(key)
-        state = _state(key)
-        with _STATE_LOCK:
-            last_error = state["last_error"]
-        availability = spec.get("availability") or "disabled"
-        if not spec.get("enabled"):
-            status = availability
-        elif remaining:
-            status = "cooldown"
-        elif availability != "ok":
-            status = availability
-        else:
-            status = "ok"
-        rows.append(
-            {
-                "id": key,
-                "label": spec.get("label") or key,
-                "transport": spec.get("transport") or "",
-                "enabled": bool(spec.get("enabled")),
-                "search": bool(spec.get("search")),
-                "manual": bool(spec.get("manual")),
-                "modes": list(spec.get("modes") or ()),
-                "status": status,
-                "cooldown_seconds": remaining,
-                "last_error": last_error,
-                "note": spec.get("note") or "",
-            }
-        )
+    rows = [_provider_row(key) for key in providers.PROVIDER_ORDER]
     return {
         "ok": True,
         "modes": [

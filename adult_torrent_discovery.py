@@ -101,8 +101,9 @@ def _nyaa(query: str) -> Dict[str, Any]:
     response = HTTP.get("https://sukebei.nyaa.net/", params={"page": "rss", "q": query, "c": "2_2", "f": "0"}, timeout=TIMEOUT)
     if response.status_code != 200:
         raise RuntimeError(f"HTTP {response.status_code}")
-    from bs4 import BeautifulSoup
-    soup = BeautifulSoup(response.content, "xml")
+    from feed_parser import parse_feed
+
+    soup = parse_feed(response.content)
     items = []
     for entry in soup.find_all("item")[:40]:
         title = entry.title.get_text(" ", strip=True) if entry.title else ""
@@ -121,7 +122,18 @@ def _nyaa(query: str) -> Dict[str, Any]:
     return {"items": items, "status": "ok"}
 
 
-_SEARCHERS = {"SolidTorrents": _solidtorrents, "APIBay": _apibay, "Sukebei": _nyaa}
+def _knaben(query: str) -> Dict[str, Any]:
+    import discovery_indexers as disc_idx
+    items = disc_idx.search_knaben_torrents(query, category="english_adult", limit=30)
+    return {"items": items, "status": "ok"}
+
+
+_SEARCHERS = {
+    "SolidTorrents": _solidtorrents,
+    "APIBay": _apibay,
+    "Sukebei": _nyaa,
+    "Knaben": _knaben,
+}
 
 
 def search(query: Any) -> Dict[str, Any]:

@@ -1,0 +1,373 @@
+/* ==========================================================================
+   TorBox Media Hub — GUI v5 ("Cinema Hub")
+   Left Navigation Rail + Top Command Bar + Full-Width Responsive Grid
+   ========================================================================== */
+
+:root {
+  --v5-rail-w: 228px;
+  --v5-rail-collapsed-w: 68px;
+  --v5-topbar-h: 60px;
+  --v5-surface: rgba(18, 20, 26, 0.88);
+  --v5-surface-elevated: rgba(26, 29, 38, 0.94);
+  --v5-border: rgba(255, 255, 255, 0.08);
+  --v5-glow: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
+html:has(body.v5-app),
+body.v5-app {
+  height: auto !important;
+  min-height: 100vh;
+}
+
+body.v5-app {
+  background:
+    radial-gradient(1200px 600px at 18% -10%, rgba(229, 9, 20, 0.12), transparent 60%),
+    radial-gradient(900px 500px at 88% 0%, rgba(56, 189, 248, 0.08), transparent 55%),
+    var(--bg, #0b0d12);
+  display: grid;
+  grid-template-columns: var(--v5-rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--v5-topbar-h) auto auto;
+  grid-template-areas:
+    "rail topbar"
+    "rail main"
+    "rail footer";
+  transition: grid-template-columns 0.2s ease;
+}
+
+body.v5-app.v5-rail-collapsed {
+  grid-template-columns: var(--v5-rail-collapsed-w) minmax(0, 1fr);
+}
+
+/* ----------------------------- Left Rail -------------------------------- */
+
+.v5-rail {
+  grid-area: rail;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 12px;
+  background: var(--v5-surface);
+  backdrop-filter: blur(16px);
+  border-right: 1px solid var(--v5-border);
+  z-index: 40;
+  overflow-y: auto;
+}
+
+.v5-rail__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px 10px;
+  border-bottom: 1px solid var(--v5-border);
+}
+
+.v5-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--text-1, #f8fafc);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+  min-width: 0;
+}
+
+.v5-brand img {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.v5-brand__tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(229, 9, 20, 0.18);
+  color: #fda4af;
+  border: 1px solid rgba(229, 9, 20, 0.35);
+}
+
+.v5-rail__toggle {
+  background: transparent;
+  border: 1px solid var(--v5-border);
+  color: var(--text-2, #94a3b8);
+  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.v5-rail__toggle:hover {
+  color: var(--text-1, #f8fafc);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.v5-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.v5-nav-group__label {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-3, #64748b);
+  padding: 6px 10px 2px;
+}
+
+.v5-rail .topnav__link {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2, #cbd5e1);
+  text-decoration: none;
+  border: 1px solid transparent;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.v5-rail .topnav__link svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.v5-rail .topnav__link:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-1, #fff);
+}
+
+.v5-rail .topnav__link.is-active,
+.v5-rail .topnav__link[aria-selected="true"] {
+  background: linear-gradient(90deg, rgba(229, 9, 20, 0.22), rgba(229, 9, 20, 0.06));
+  border-color: rgba(229, 9, 20, 0.35);
+  color: #fff;
+  font-weight: 600;
+}
+
+.v5-rail .topnav__link--roxxy.is-active,
+.v5-rail .topnav__link--roxxy[aria-selected="true"] {
+  background: linear-gradient(90deg, rgba(236, 72, 153, 0.22), rgba(236, 72, 153, 0.06));
+  border-color: rgba(236, 72, 153, 0.38);
+}
+
+body.v5-app.v5-rail-collapsed .v5-brand__text,
+body.v5-app.v5-rail-collapsed .v5-brand__tag,
+body.v5-app.v5-rail-collapsed .v5-nav-group__label,
+body.v5-app.v5-rail-collapsed .v5-rail .topnav__link span {
+  display: none;
+}
+
+body.v5-app.v5-rail-collapsed .v5-rail .topnav__link {
+  justify-content: center;
+  padding: 10px;
+}
+
+/* ----------------------------- Top Command Bar -------------------------- */
+
+.v5-topbar {
+  grid-area: topbar;
+  position: sticky;
+  top: 0;
+  height: var(--v5-topbar-h);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 22px;
+  background: rgba(11, 13, 18, 0.78);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--v5-border);
+  z-index: 30;
+}
+
+.v5-topbar .topnav__search {
+  flex: 1 1 340px;
+  max-width: 560px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--v5-border);
+  border-radius: 10px;
+  padding: 0 12px;
+  height: 36px;
+}
+
+.v5-topbar .topnav__search:focus-within {
+  border-color: rgba(229, 9, 20, 0.5);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.v5-topbar .topnav__search input {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  color: var(--text-1, #f8fafc);
+  font-size: 13px;
+  outline: none;
+}
+
+.v5-kbd {
+  font-size: 10px;
+  color: var(--text-3, #64748b);
+  border: 1px solid var(--v5-border);
+  border-radius: 5px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+
+.v5-topbar__spacer {
+  flex: 1 1 auto;
+}
+
+.v5-switch-link {
+  font-size: 12px;
+  color: var(--text-2, #94a3b8);
+  text-decoration: none;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--v5-border);
+}
+
+.v5-switch-link:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* ----------------------------- Main Content ----------------------------- */
+
+body.v5-app #v2-main {
+  grid-area: main;
+  position: relative;
+  z-index: 1;
+  padding: 18px 24px 36px;
+  max-width: none;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: calc(100vh - var(--v5-topbar-h) - 56px);
+  box-sizing: border-box;
+}
+
+body.v5-app .view--roxxy,
+body.v5-app .roxxy-view__shell {
+  width: 100%;
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+
+body.v5-app .roxxy-view__frame {
+  width: 100%;
+  min-height: calc(100vh - var(--v5-topbar-h) - 110px);
+  height: calc(100vh - var(--v5-topbar-h) - 110px);
+  border: 0;
+  border-radius: 12px;
+  display: block;
+}
+
+body.v5-app .pagination,
+body.v5-app .pager,
+body.v5-app .load-more {
+  position: relative;
+  z-index: 2;
+  margin: 20px 0 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+body.v5-app .card {
+  border-radius: 12px;
+  border: 1px solid var(--v5-border);
+  background: var(--v5-surface-elevated);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+body.v5-app .card:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--v5-glow);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+body.v5-app .footer {
+  grid-area: footer;
+  position: relative;
+  z-index: 2;
+  margin-top: auto;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px 24px;
+  border-top: 1px solid var(--v5-border);
+  background: var(--v5-surface);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--text-3, #64748b);
+}
+
+/* ----------------------------- Responsive ------------------------------- */
+
+@media (max-width: 900px) {
+  body.v5-app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--v5-topbar-h) auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "topbar"
+      "rail"
+      "main"
+      "footer";
+  }
+
+  .v5-rail {
+    position: static;
+    height: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--v5-border);
+  }
+
+  .v5-rail__head,
+  .v5-nav-group__label,
+  .v5-rail__toggle,
+  .v5-kbd {
+    display: none;
+  }
+
+  .v5-nav-group {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .v5-rail .topnav__link {
+    width: auto;
+    padding: 6px 10px;
+  }
+}

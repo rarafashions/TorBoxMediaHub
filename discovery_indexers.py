@@ -1,0 +1,2027 @@
+"""Public Torrent & NZB discovery indexers for TorBox Media Hub.
+
+Provides normalized, parallelized search adapters with per-provider diagnostics,
+lightweight circuit breaking, and domain-pinned NZB downloads. Public indexers
+need no account, while Newznab and Prowlarr reuse a server-side base URL and API
+key so those credentials never reach the browser.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+from discovery_support import normalize_indexer_base_url, sanitize_api_key
+from feed_parser import feed_tag, parse_feed
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+HTTP = requests.Session()
+HTTP.headers.update({
+    "User-Agent": "TorBoxMediaHub/1.3 (Discovery Indexers)",
+    "Accept": "application/json, application/rss+xml, application/xml, text/html;q=0.9, */*;q=0.8",
+})
+_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=16, max_retries=Retry(total=1, connect=1, read=0, status=0))
+HTTP.mount("http://", _ADAPTER)
+HTTP.mount("https://", _ADAPTER)
+
+TIMEOUT = (5, 10)
+MAX_BODY_BYTES = 8 * 1024 * 1024
+_HASH_RE = re.compile(r"^(?:[a-fA-F0-9]{40}|[A-Z2-7]{32})$", re.I)
+_INFOHASH_IN_MAGNET_RE = re.compile(r"urn:btih:([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})", re.I)
+
+_TRACKERS = (
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.stealth.si:80/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://tracker.openbittorrent.com:80/announce",
+    "udp://tracker.moeking.me:6969/announce",
+    "udp://explodie.org:6969/announce",
+    "udp://tracker.dler.org:6969/announce",
+    "https://tracker.tamersunion.org:443/announce",
+)
+
+_BREAKER_LOCK = threading.Lock()
+_BREAKER_STATE: Dict[str, Dict[str, Any]] = {}
+_BREAKER_THRESHOLD = 3
+_BREAKER_COOLDOWN_SEC = 300
+
+_NZB_INDEXER_HOSTS = {
+    "nzbindex": {"nzbindex.com", "www.nzbindex.com", "nzbindex.nl", "www.nzbindex.nl"},
+    "binsearch": {"binsearch.info", "www.binsearch.info"},
+    "nzbking": {"nzbking.com", "www.nzbking.com"},
+}
+
+# Indexers configured through Settings. Their base URL and API key come from the
+# database, never from the request payload, and their NZBs are downloaded with a
+# server-side credential so nothing sensitive is serialized to the browser.
+_CONFIGURED_INDEXERS = {"newznab", "prowlarr", "nzbfinder"}
+_CONFIGURE_LABELS = {"newznab": "Newznab", "prowlarr": "Prowlarr", "nzbfinder": "NZBFinder"}
+
+# Health registry for the discovery surface. Each entry groups the internal job
+# keys (movie/series variants share one provider) so the UI can show one row per
+# real source instead of leaking the fan-out detail. ``needs`` lists the settings
+# a provider cannot run without; public indexers have no requirements.
+_PROVIDER_CATALOG: Tuple[Dict[str, Any], ...] = (
+    {"id": "newznab", "label": "Newznab", "kind": "nzb", "needs": ("newznab_url", "newznab_api_key"),
+     "premium": False, "note": "Butuh URL Newznab/Jackett dan API key.", "aliases": ("newznab",)},
+    {"id": "prowlarr", "label": "Prowlarr", "kind": "nzb", "needs": ("prowlarr_url", "prowlarr_api_key"),
+     "premium": False, "note": "Butuh base URL Prowlarr dan API key.", "aliases": ("prowlarr",)},
+    {"id": "nzbfinder", "label": "NZBFinder", "kind": "nzb", "needs": ("nzbfinder_api_key",),
+     "premium": True, "note": "API key NZBFinder hanya aktif untuk akun premium.",
+     "aliases": ("nzbfinder",)},
+    {"id": "nzbgeek", "label": "NZBGeek", "kind": "nzb", "needs": ("nzbgeek_api_key",),
+     "premium": True, "note": "Indexer NZB premium dengan API key.", "aliases": ("nzbgeek",)},
+    {"id": "nzbindex", "label": "NZBIndex", "kind": "nzb", "needs": (), "premium": False,
+     "note": "Indexer NZB publik tanpa akun.", "aliases": ("nzbindex",)},
+    {"id": "binsearch", "label": "Binsearch", "kind": "nzb", "needs": (), "premium": False,
+     "note": "Indexer NZB publik tanpa akun.", "aliases": ("binsearch",)},
+    {"id": "nzbking", "label": "NZBKing", "kind": "nzb", "needs": (), "premium": False,
+     "note": "Indexer NZB publik tanpa akun.", "aliases": ("nzbking",)},
+    {"id": "animetosho", "label": "AnimeTosho", "kind": "nzb", "needs": (), "premium": False,
+     "note": "Feed anime publik (torrent dan NZB).",
+     "aliases": ("animetosho_nzb", "animetosho_torrent")},
+    {"id": "1337x", "label": "1337x", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Indexer torrent publik; sering menghadapi Cloudflare.", "aliases": ("x1337",)},
+    {"id": "btdigg", "label": "BTDigg", "kind": "torrent", "needs": (), "premium": False,
+     "note": "DHT search publik dengan rate limit.", "aliases": ("btdigg",)},
+    {"id": "anidex", "label": "AniDex", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Tracker anime publik.", "aliases": ("anidex",)},
+    {"id": "knaben", "label": "Knaben", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Meta-indexer torrent publik.",
+     "aliases": ("knaben_movie", "knaben_tv", "knaben")},
+    {"id": "torrentscsv", "label": "TorrentsCSV", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Dump torrent publik.",
+     "aliases": ("torrentscsv_movie", "torrentscsv_tv", "torrentscsv")},
+    {"id": "solidtorrents", "label": "SolidTorrents", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Indexer torrent publik.",
+     "aliases": ("solidtorrents_movie", "solidtorrents_tv", "solidtorrents")},
+    {"id": "internet_archive", "label": "Internet Archive", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Koleksi publik Internet Archive.",
+     "aliases": ("internet_archive_movie", "internet_archive_tv", "internet_archive")},
+    {"id": "tpb", "label": "TPB", "kind": "torrent", "needs": (), "premium": False,
+     "note": "The Pirate Bay via API publik.", "aliases": ("tpb_movie", "tpb")},
+    {"id": "yts", "label": "YTS", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Katalog film YTS.", "aliases": ("yts_movie", "yts")},
+    {"id": "comet", "label": "Comet", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Stremio addon publik.", "aliases": ("comet_movie", "comet_series", "comet")},
+    {"id": "nyaa", "label": "Nyaa", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Tracker anime publik.", "aliases": ("nyaa_broad", "nyaa")},
+    {"id": "subsplease", "label": "SubsPlease", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Rilis anime mingguan.", "aliases": ("subsplease_anime", "subsplease")},
+    {"id": "torrentio", "label": "Torrentio", "kind": "torrent", "needs": (), "premium": False,
+     "note": "Stremio addon publik.", "aliases": ("torrentio",)},
+)
+
+_HEALTH_SAMPLE_SIZE = 20
+
+_SETTING_LABELS = {
+    "newznab_url": "URL Newznab",
+    "newznab_api_key": "API key Newznab",
+    "prowlarr_url": "URL Prowlarr",
+    "prowlarr_api_key": "API key Prowlarr",
+    "nzbfinder_api_key": "API key NZBFinder",
+    "nzbgeek_api_key": "API key NZBGeek",
+}
+
+_INDEXER_LABELS = {
+    "newznab": "Newznab",
+    "prowlarr": "Prowlarr",
+    "nzbfinder": "NZBFinder",
+    "nzbindex": "NZBIndex",
+    "binsearch": "Binsearch",
+    "nzbking": "NZBKing",
+}
+
+
+class NzbDownloadError(ValueError):
+    """A user-safe NZB download failure that the UI can explain and retry."""
+
+    def __init__(self, message: str, *, premium: bool = False) -> None:
+        super().__init__(message)
+        self.premium = premium
+
+_NZBFINDER_BASE = (os.environ.get("TBH_NZBFINDER_BASE") or "https://nzbfinder.ws").rstrip("/")
+
+_NEWZNAB_CAT_MAP = {
+    "general_movie": "2000",
+    "tv_show": "5000",
+    "anime": "5070",
+    "donghua": "5070",
+    "english_adult": "6000",
+    "jav": "6000",
+}
+_PROWLARR_CAT_MAP = {
+    "general_movie": [2000, 2010, 2030, 2040, 2045, 2050, 2060],
+    "tv_show": [5000, 5020, 5030, 5040, 5045, 5050],
+    "anime": [5070],
+    "donghua": [5070],
+    "english_adult": [6000, 6010, 6020, 6030, 6040],
+    "jav": [6000, 6010, 6020, 6030, 6040],
+}
+
+_MAX_CONFIGURED_RESULTS = 40
+_MAX_NZB_ITEM_ID = 1024
+
+_1337X_MIRRORS = tuple(
+    entry.strip().rstrip("/")
+    for entry in (
+        os.environ.get("TBH_1337X_MIRRORS")
+        or "https://1337x.to,https://1337x.st,https://x1337x.ws"
+    ).split(",")
+    if entry.strip()
+)
+_1337X_DETAIL_LIMIT = 8
+_ANIDEX_BASE = (os.environ.get("TBH_ANIDEX_BASE") or "https://anidex.info").rstrip("/")
+_BTDIGG_BASE = (os.environ.get("TBH_BTDIGG_BASE") or "https://btdig.com").rstrip("/")
+
+_SIZE_POWERS = {
+    "": 0, "b": 0, "byte": 0, "bytes": 0,
+    "kb": 1, "kib": 1,
+    "mb": 2, "mib": 2,
+    "gb": 3, "gib": 3,
+    "tb": 4, "tib": 4,
+}
+
+_SUBSPLEASE_RSS_URL = "https://subsplease.org/rss/?r=1080"
+_SUBSPLEASE_TTL_SECONDS = 600
+_SUBSPLEASE_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_SUBSPLEASE_LOCK = threading.Lock()
+
+
+def parse_size_bytes(value: Any) -> Optional[int]:
+    """Parse integer byte counts or human-readable size strings into bytes."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = int(value)
+        return num if num > 0 else None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    if re.fullmatch(r"\d+", raw):
+        num = int(raw)
+        return num if num > 0 else None
+    match = re.search(r"([\d.,]+)\s*(bytes?|[kmgt]i?b)\b", raw, re.I)
+    if not match:
+        return None
+    num_str = match.group(1)
+    if "," in num_str and "." not in num_str:
+        tail = num_str.rsplit(",", 1)[-1]
+        num_str = num_str.replace(",", "" if len(tail) == 3 else ".")
+    else:
+        num_str = num_str.replace(",", "")
+    try:
+        amount = float(num_str)
+    except ValueError:
+        return None
+    unit = (match.group(2) or "").lower()
+    power = _SIZE_POWERS.get(unit)
+    if power is None or amount <= 0:
+        return None
+    return int(amount * (1024 ** power))
+
+
+def parse_count(value: Any) -> Optional[int]:
+    try:
+        if value is None or isinstance(value, bool):
+            return None
+        num = int(str(value).strip().replace(",", ""))
+        return num if num >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def build_magnet(info_hash: str, title: str) -> str:
+    trackers = "".join(f"&tr={quote_plus(t)}" for t in _TRACKERS)
+    return f"magnet:?xt=urn:btih:{info_hash.lower()}&dn={quote_plus(title)}{trackers}"
+
+
+def extract_infohash(value: str) -> Optional[str]:
+    text = str(value or "").strip()
+    if _HASH_RE.fullmatch(text):
+        return text.lower()
+    match = _INFOHASH_IN_MAGNET_RE.search(text)
+    return match.group(1).lower() if match else None
+
+
+def extract_quality_tags(title: str) -> List[str]:
+    low = (title or "").lower()
+    tags: List[str] = []
+    if "2160p" in low or "4k" in low or "uhd" in low:
+        tags.append("4K")
+    elif "1080p" in low or "fhd" in low:
+        tags.append("1080p")
+    elif "720p" in low:
+        tags.append("720p")
+    if "hevc" in low or "x265" in low or "h265" in low or "h.265" in low:
+        tags.append("HEVC")
+    elif "x264" in low or "h264" in low or "h.264" in low:
+        tags.append("x264")
+    if "remux" in low:
+        tags.append("REMUX")
+    elif "bluray" in low or "bdrip" in low:
+        tags.append("BluRay")
+    elif "web-dl" in low or "webdl" in low or "webrip" in low:
+        tags.append("WEB")
+    if "hdr" in low or "dolby vision" in low or "dovi" in low:
+        tags.append("HDR")
+    return tags[:4]
+
+
+def _breaker_remaining(provider_key: str) -> int:
+    with _BREAKER_LOCK:
+        entry = _BREAKER_STATE.get(provider_key)
+        if not entry:
+            return 0
+        rem = float(entry.get("cooldown_until") or 0.0) - time.monotonic()
+        return max(0, int(rem + 0.999)) if rem > 0 else 0
+
+
+def _record_provider_ok(provider_key: str, elapsed_ms: Optional[int] = None) -> None:
+    with _BREAKER_LOCK:
+        entry = _BREAKER_STATE.setdefault(provider_key, {})
+        entry["failures"] = 0
+        entry["cooldown_until"] = 0.0
+        entry["last_error"] = ""
+        entry["last_http_status"] = None
+        entry["last_ok_at"] = time.time()
+        entry["total_ok"] = int(entry.get("total_ok") or 0) + 1
+        if elapsed_ms is not None:
+            entry["last_latency_ms"] = max(0, int(elapsed_ms))
+        samples = entry.setdefault("samples", [])
+        samples.append(1)
+        del samples[:-_HEALTH_SAMPLE_SIZE]
+
+
+def _record_provider_fail(
+    provider_key: str, message: str = "", elapsed_ms: Optional[int] = None
+) -> None:
+    with _BREAKER_LOCK:
+        entry = _BREAKER_STATE.setdefault(provider_key, {})
+        entry["last_error"] = str(message or "")[:240]
+        entry["last_error_at"] = time.time()
+        entry["total_fail"] = int(entry.get("total_fail") or 0) + 1
+        status = _http_status_from_text(message)
+        if status:
+            entry["last_http_status"] = status
+        if elapsed_ms is not None:
+            entry["last_latency_ms"] = max(0, int(elapsed_ms))
+        samples = entry.setdefault("samples", [])
+        samples.append(0)
+        del samples[:-_HEALTH_SAMPLE_SIZE]
+        entry["failures"] = int(entry.get("failures") or 0) + 1
+        if status in (401, 403):
+            # A rejected credential does not heal on its own; trip immediately
+            # and back off longer instead of retrying the same key every search.
+            entry["failures"] = max(entry["failures"], _BREAKER_THRESHOLD)
+            entry["cooldown_until"] = time.monotonic() + 900
+        elif entry["failures"] >= _BREAKER_THRESHOLD:
+            entry["cooldown_until"] = time.monotonic() + _BREAKER_COOLDOWN_SEC
+
+
+def reset_breakers() -> None:
+    """Reset in-memory provider cooldowns (primarily for tests)."""
+    with _BREAKER_LOCK:
+        _BREAKER_STATE.clear()
+
+
+def _provider_health_row(spec: Dict[str, Any], settings: Dict[str, Any]) -> Dict[str, Any]:
+    aliases = tuple(spec.get("aliases") or (spec.get("id"),))
+    total_ok = total_fail = failures = latency = 0
+    last_ok_at = last_error_at = 0.0
+    last_error = ""
+    last_http_status: Optional[int] = None
+    samples: List[int] = []
+    cooldown = 0
+    with _BREAKER_LOCK:
+        for alias in aliases:
+            entry = _BREAKER_STATE.get(alias) or {}
+            total_ok += int(entry.get("total_ok") or 0)
+            total_fail += int(entry.get("total_fail") or 0)
+            failures = max(failures, int(entry.get("failures") or 0))
+            last_ok_at = max(last_ok_at, float(entry.get("last_ok_at") or 0.0))
+            err_at = float(entry.get("last_error_at") or 0.0)
+            if err_at >= last_error_at:
+                last_error_at = err_at
+                last_error = str(entry.get("last_error") or "")
+                last_http_status = entry.get("last_http_status")
+            latency = max(latency, int(entry.get("last_latency_ms") or 0))
+            samples.extend(entry.get("samples") or ())
+            rem = float(entry.get("cooldown_until") or 0.0) - time.monotonic()
+            if rem > 0:
+                cooldown = max(cooldown, int(rem + 0.999))
+
+    missing = [
+        need
+        for need in (spec.get("needs") or ())
+        if not str(settings.get(need) or "").strip()
+    ]
+    configured = not missing
+    if not configured:
+        status = "unconfigured"
+    elif last_http_status in (401, 403):
+        # A rejected key stays visible as such even while the breaker rests.
+        status = "auth_error"
+    elif cooldown > 0:
+        status = "cooldown"
+    elif last_error and total_fail > 0:
+        status = "degraded" if total_ok > 0 else "error"
+    elif total_ok > 0:
+        status = "ok"
+    else:
+        status = "idle"
+
+    success_rate = int(round(100.0 * sum(samples) / len(samples))) if samples else None
+    return {
+        "id": spec.get("id"),
+        "label": spec.get("label") or spec.get("id"),
+        "kind": spec.get("kind") or "torrent",
+        "note": spec.get("note") or "",
+        "premium": bool(spec.get("premium")),
+        "configured": configured,
+        "missing": missing,
+        "missing_labels": [_SETTING_LABELS.get(need, need) for need in missing],
+        "status": status,
+        "cooldown_seconds": cooldown,
+        "failures": failures,
+        "total_ok": total_ok,
+        "total_fail": total_fail,
+        "success_rate": success_rate,
+        "samples": len(samples),
+        "last_ok_at": last_ok_at,
+        "last_error_at": last_error_at,
+        "last_http_status": last_http_status,
+        "last_error": last_error,
+        "last_latency_ms": latency,
+    }
+
+
+_STATUS_ORDER = {
+    "auth_error": 0,
+    "error": 1,
+    "degraded": 2,
+    "cooldown": 3,
+    "unconfigured": 4,
+    "idle": 5,
+    "ok": 6,
+}
+
+
+def provider_health_payload() -> Dict[str, Any]:
+    """Describe every discovery indexer's state without exposing credentials."""
+    settings = _configured_settings()
+    rows = [_provider_health_row(spec, settings) for spec in _PROVIDER_CATALOG]
+    rows.sort(key=lambda row: (_STATUS_ORDER.get(row["status"], 9), str(row["label"]).lower()))
+    issues = sum(
+        1
+        for row in rows
+        if row["status"] in ("auth_error", "error", "degraded", "cooldown")
+    )
+    return {
+        "ok": True,
+        "providers": rows,
+        "total": len(rows),
+        "configured": sum(1 for row in rows if row["configured"]),
+        "issues": issues,
+        "threshold": _BREAKER_THRESHOLD,
+        "cooldown_seconds": _BREAKER_COOLDOWN_SEC,
+        "checked_at": time.time(),
+    }
+
+
+def _read_limited_bytes(response: requests.Response) -> bytes:
+    chunks: List[bytes] = []
+    total = 0
+    for chunk in response.iter_content(65536):
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > MAX_BODY_BYTES:
+            raise ValueError("Respons indexer melebihi batas ukuran.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+_SECRET_MESSAGE_RE = re.compile(r"(?i)\b(apikey|api_key|token|key|pass|password)=([^&\s\"']+)")
+
+
+def _diagnostic_text(exc: BaseException, limit: int = 160) -> str:
+    """Short, secret-free error text for provider diagnostics."""
+    text = str(exc or "")
+    text = re.sub(r"https?://[^\s\"']+", lambda m: m.group(0).split("?")[0], text)
+    text = _SECRET_MESSAGE_RE.sub(lambda m: f"{m.group(1)}=***", text)
+    return " ".join(text.split())[:limit]
+
+
+def _http_status_from_text(text: str) -> Optional[int]:
+    match = re.search(r"\bHTTP\s+(\d{3})\b", str(text or ""))
+    return int(match.group(1)) if match else None
+
+
+def _configured_settings() -> Dict[str, str]:
+    """Read indexer credentials from the server database (never from clients)."""
+    try:
+        import database_manager as db
+
+        return db.get_settings() or {}
+    except Exception:
+        return {}
+
+
+def configured_credentials(indexer: str) -> Tuple[str, str]:
+    """Return the validated base URL and API key for a configured indexer."""
+    source = str(indexer or "").strip().lower()
+    if source not in _CONFIGURED_INDEXERS:
+        return "", ""
+    settings = _configured_settings()
+    if source == "nzbfinder":
+        return _NZBFINDER_BASE, sanitize_api_key(settings.get("nzbfinder_api_key"))
+    base, _err = normalize_indexer_base_url(settings.get(f"{source}_url") or "")
+    key = sanitize_api_key(settings.get(f"{source}_api_key"))
+    return base, key
+
+
+def _nzbfinder_item_id(item: Any) -> str:
+    """Extract an opaque NZBFinder item id from an RSS item, never its API URL."""
+    link = str(item.get("link") or "").strip()
+    if link:
+        try:
+            params = parse_qsl(urlparse(link).query, keep_blank_values=True)
+        except Exception:
+            params = []
+        for key, value in params:
+            if key.lower() == "id" and value:
+                return value
+    guid_tag = item.find("guid")
+    guid = guid_tag.get_text(" ", strip=True) if guid_tag else ""
+    if not guid:
+        return ""
+    parsed = urlparse(guid)
+    if parsed.scheme in ("http", "https"):
+        path = (parsed.path or "").rstrip("/")
+        if "/details/" in path:
+            return path.split("/details/", 1)[-1].split("/")[0]
+        return path.rsplit("/", 1)[-1] if path else ""
+    return guid
+
+
+def _rss_attr(item: Any, name: str) -> Any:
+    """Read a newznab:attr value from an RSS item, ignoring namespace case."""
+    wanted = str(name or "").strip().lower()
+    for tag in item.find_all(True):
+        local_name = str(tag.name or "").split(":")[-1].lower()
+        if local_name != "attr":
+            continue
+        if str(tag.get("name") or "").strip().lower() == wanted:
+            return tag.get("value")
+    return None
+
+
+def _newznab_attr(item: Dict[str, Any], name: str) -> Any:
+    wanted = str(name or "").strip().lower()
+    for attr in item.get("attr") or []:
+        if not isinstance(attr, dict):
+            continue
+        inner = attr.get("@attributes")
+        if not isinstance(inner, dict):
+            inner = attr
+        if str(inner.get("name") or "").strip().lower() == wanted:
+            return inner.get("value")
+    return None
+
+
+def _newznab_endpoint(base_url: str) -> str:
+    base = str(base_url or "").rstrip("/")
+    if base.lower().endswith("/api"):
+        return base
+    return f"{base}/api"
+
+
+def _newznab_item_id(item: Dict[str, Any]) -> str:
+    link = str(item.get("link") or "").strip()
+    if link:
+        try:
+            params = parse_qsl(urlparse(link).query, keep_blank_values=True)
+        except Exception:
+            params = []
+        for key, value in params:
+            if key.lower() == "id" and value:
+                return value
+    return str(item.get("guid") or "").strip()
+
+
+def _prowlarr_item_path(download_url: str) -> str:
+    """Reduce a Prowlarr download URL to a base-relative path without secrets.
+
+    Prowlarr returns absolute download links that may differ in host from the
+    configured base (for example ``localhost`` vs ``127.0.0.1``). Keeping only
+    the path and query, and dropping any credential parameters, lets the
+    downloader rebuild the URL against the configured server and keeps the
+    browser payload free of tokens.
+    """
+    text = str(download_url or "").strip()
+    if not text:
+        return ""
+    try:
+        parsed = urlparse(text)
+    except Exception:
+        return ""
+    if parsed.scheme.lower() not in ("http", "https"):
+        return ""
+    path = parsed.path or ""
+    if not path.startswith("/") or ".." in path:
+        return ""
+    if not path.startswith("/api/"):
+        return ""
+    query = urlencode([
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in ("apikey", "api_key", "token", "key")
+    ])
+    return f"{path}?{query}" if query else path
+
+
+def _is_safe_nzb_item_id(value: str) -> bool:
+    text = str(value or "").strip()
+    if not text or len(text) > _MAX_NZB_ITEM_ID:
+        return False
+    return not any(ch in text for ch in "\r\n\t ")
+
+
+def _same_origin(url: str, base_url: str) -> bool:
+    try:
+        target = urlparse(url)
+        base = urlparse(base_url)
+    except Exception:
+        return False
+    if target.scheme.lower() not in ("http", "https"):
+        return False
+    if target.scheme.lower() != base.scheme.lower():
+        return False
+    return (target.netloc or "").lower() == (base.netloc or "").lower()
+
+
+def _torrent_candidate(
+    source: str,
+    title: Any,
+    info_hash: Any,
+    *,
+    magnet: str = "",
+    seeders: Any = None,
+    leechers: Any = None,
+    size_bytes: Any = None,
+    episode: Optional[int] = None,
+    url: str = "",
+) -> Optional[Dict[str, Any]]:
+    ih = extract_infohash(str(info_hash or "")) or extract_infohash(magnet)
+    if not ih:
+        return None
+    clean_title = " ".join(str(title or "").split())[:400]
+    if not clean_title:
+        return None
+    seeds = parse_count(seeders)
+    leech = parse_count(leechers)
+    peers = (seeds + leech) if (seeds is not None and leech is not None) else None
+    size_val = parse_size_bytes(size_bytes)
+    return {
+        "kind": "torrent",
+        "hash": ih,
+        "title": clean_title,
+        "magnet": magnet.strip() if magnet and "urn:btih:" in magnet.lower() else build_magnet(ih, clean_title),
+        "source": source,
+        "indexer": source,
+        "seeders": seeds,
+        "leechers": leech,
+        "peers": peers,
+        "size": size_val,
+        "size_bytes": size_val,
+        "episode": episode,
+        "tags": extract_quality_tags(clean_title),
+        "url": str(url or "")[:1000],
+        "health_ratio": round(seeds / max(1, leech), 2) if (seeds is not None and leech is not None) else None,
+    }
+
+
+def _nzb_candidate(
+    indexer: str,
+    indexer_label: str,
+    title: Any,
+    *,
+    nzb_url: str = "",
+    nzb_item_id: str = "",
+    size_bytes: Any = None,
+    published: str = "",
+    episode: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    clean_title = " ".join(str(title or "").split())[:400]
+    clean_url = str(nzb_url or "").strip()
+    clean_id = str(nzb_item_id or "").strip()
+    if not clean_title or (not clean_url and not clean_id):
+        return None
+    size_val = parse_size_bytes(size_bytes) or 0
+    dedupe_key = clean_url or f"{indexer}:{clean_id}" or clean_title
+    md5_hash = hashlib.md5(dedupe_key.encode("utf-8")).hexdigest().lower()
+    row: Dict[str, Any] = {
+        "kind": "usenet",
+        "hash": md5_hash,
+        "title": clean_title,
+        "source": indexer_label,
+        "indexer": indexer,
+        "indexer_label": indexer_label,
+        "site_label": indexer_label,
+        "nzb_url": clean_url,
+        "nzb_indexer": indexer,
+        "nzb_item_id": clean_id or clean_url,
+        "file_size": size_val,
+        "size": size_val if size_val > 0 else None,
+        "published": published,
+        "episode": episode,
+        "tags": extract_quality_tags(clean_title),
+    }
+    return row
+
+
+# --------------------------------------------------------------------------- #
+# Free Public Torrent Indexers
+# --------------------------------------------------------------------------- #
+
+
+def search_knaben_torrents(
+    query: str,
+    category: str = "general_movie",
+    limit: int = 25,
+) -> List[Dict[str, Any]]:
+    """Query Knaben multi-tracker JSON API (no key required)."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    cat_map = {
+        "general_movie": [3000000],
+        "tv_show": [2000000],
+        "anime": [6000000],
+        "donghua": [6000000],
+        "english_adult": [5000000],
+    }
+    payload: Dict[str, Any] = {
+        "query": clean_q,
+        "order_by": "seeders",
+        "search_field": "title",
+        "size": max(1, min(int(limit), 50)),
+    }
+    if category in cat_map:
+        payload["categories"] = cat_map[category]
+    resp = HTTP.post(
+        "https://api.knaben.org/v1",
+        json=payload,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        timeout=TIMEOUT,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    data = resp.json() or {}
+    hits = data.get("hits") or []
+    out: List[Dict[str, Any]] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        magnet = str(hit.get("magnetUrl") or hit.get("magnetLink") or "").strip()
+        ih = hit.get("hash") or hit.get("infoHash") or extract_infohash(magnet)
+        item = _torrent_candidate(
+            "Knaben",
+            hit.get("title"),
+            ih,
+            magnet=magnet,
+            seeders=hit.get("seeders"),
+            leechers=hit.get("peers") or hit.get("leechers"),
+            size_bytes=hit.get("bytes") or hit.get("size"),
+            url=hit.get("details") or hit.get("link") or "https://knaben.org/",
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+def search_torrentscsv_torrents(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+    """Query Torrents-CSV open JSON search API (no key, no Cloudflare)."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    resp = HTTP.get(
+        "https://torrents-csv.com/service/search",
+        params={"q": clean_q, "size": max(1, min(int(limit), 50)), "page": 1},
+        timeout=TIMEOUT,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    payload = resp.json()
+    rows = payload.get("torrents") if isinstance(payload, dict) else payload
+    out: List[Dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        item = _torrent_candidate(
+            "TorrentsCSV",
+            row.get("name") or row.get("title"),
+            row.get("infohash") or row.get("info_hash"),
+            seeders=row.get("seeders"),
+            leechers=row.get("leechers"),
+            size_bytes=row.get("size_bytes") or row.get("size"),
+            url="https://torrents-csv.com/",
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+def search_solidtorrents_torrents(
+    query: str,
+    category: str = "general_movie",
+    limit: int = 25,
+) -> List[Dict[str, Any]]:
+    """Query SolidTorrents public search API across movies/TV/anime/adult."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    params: Dict[str, Any] = {
+        "q": clean_q,
+        "sort": "seeders",
+        "order": "desc",
+        "limit": max(1, min(int(limit), 40)),
+    }
+    if category == "english_adult":
+        params["category"] = 10
+    elif category in ("general_movie", "tv_show", "anime", "donghua"):
+        params["category"] = "Video"
+    resp = HTTP.get("https://solidtorrents.eu/api/v1/search", params=params, timeout=TIMEOUT)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    payload = resp.json() or {}
+    out: List[Dict[str, Any]] = []
+    for entry in payload.get("results") or []:
+        if not isinstance(entry, dict):
+            continue
+        item = _torrent_candidate(
+            "SolidTorrents",
+            entry.get("title"),
+            entry.get("infohash") or entry.get("infoHash"),
+            magnet=str(entry.get("magnet") or ""),
+            seeders=entry.get("seeders"),
+            leechers=entry.get("leechers"),
+            size_bytes=entry.get("size"),
+            url="https://solidtorrents.eu/",
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+def reset_subsplease_cache() -> None:
+    """Clear the cached SubsPlease feed (primarily for tests)."""
+    with _SUBSPLEASE_LOCK:
+        _SUBSPLEASE_CACHE.clear()
+
+
+def _load_subsplease_items() -> List[Dict[str, Any]]:
+    """Fetch and normalize the 1080p SubsPlease RSS feed, cached for a short TTL."""
+    now = time.monotonic()
+    with _SUBSPLEASE_LOCK:
+        cached = _SUBSPLEASE_CACHE.get("1080p")
+        if cached and now - cached[0] < _SUBSPLEASE_TTL_SECONDS:
+            return list(cached[1])
+
+        resp = HTTP.get(_SUBSPLEASE_RSS_URL, timeout=TIMEOUT)
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = resp.content or b""
+        if len(body) > MAX_BODY_BYTES:
+            raise ValueError("Respons SubsPlease melebihi batas ukuran.")
+        soup = parse_feed(body)
+
+        items: List[Dict[str, Any]] = []
+        for row in soup.find_all("item")[:50]:
+            title_tag = row.find("title")
+            title = " ".join(title_tag.get_text(" ", strip=True).split()) if title_tag else ""
+            if not title:
+                continue
+            guide = feed_tag(row, "guid")
+            guid = guide.get_text(strip=True) if guide else ""
+            link_tag = row.find("link")
+            link_text = link_tag.get_text(strip=True) if link_tag else ""
+            # HTML parsing drops <link> text, so the guid (base32/hex infohash)
+            # is the primary source and the magnet remains a fallback.
+            magnet = link_text if "urn:btih:" in link_text.lower() else ""
+            size_tag = feed_tag(row, "subsplease:size")
+            pub_tag = feed_tag(row, "pubdate")
+            item = _torrent_candidate(
+                "SubsPlease",
+                title,
+                guid or magnet,
+                magnet=magnet,
+                size_bytes=size_tag.get_text(strip=True) if size_tag else None,
+                url="https://subsplease.org/",
+            )
+            if not item:
+                continue
+            if pub_tag:
+                item["published"] = pub_tag.get_text(strip=True)
+            items.append(item)
+
+        _SUBSPLEASE_CACHE["1080p"] = (time.monotonic(), list(items))
+        return items
+
+
+def search_subsplease_feed(query: str, limit: int = 50) -> List[Dict[str, Any]]:
+    """Filter the recent SubsPlease release feed by series title tokens."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    query_tokens = {t for t in re.split(r"[^a-z0-9]+", clean_q.lower()) if t}
+    if not query_tokens:
+        return []
+    max_items = max(1, min(int(limit), 50))
+    out: List[Dict[str, Any]] = []
+    for item in _load_subsplease_items():
+        title_tokens = {
+            t for t in re.split(r"[^a-z0-9]+", str(item.get("title") or "").lower()) if t
+        }
+        if not query_tokens.issubset(title_tokens):
+            continue
+        out.append(item)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def search_internet_archive_torrents(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+    """Search Internet Archive movie items and use their published ``btih`` values.
+
+    Archive.org's advanced search exposes the torrent infohash for most movie
+    items, so no torrent-file download or bencode parsing is required. Items
+    without a btih are skipped because they cannot be handed to TorBox.
+    """
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    terms = re.sub(r"[^\w\s.'-]+", " ", clean_q, flags=re.UNICODE)
+    terms = " ".join(terms.split())
+    if not terms:
+        return []
+    max_items = max(1, min(int(limit), 50))
+    params = [
+        ("q", f"title:({terms}) AND mediatype:(movies)"),
+        ("fl[]", "identifier"),
+        ("fl[]", "title"),
+        ("fl[]", "year"),
+        ("fl[]", "btih"),
+        ("fl[]", "item_size"),
+        ("rows", str(min(max_items * 3, 100))),
+        ("page", "1"),
+        ("output", "json"),
+        ("sort[]", "downloads desc"),
+    ]
+    resp = HTTP.get("https://archive.org/advancedsearch.php", params=params, timeout=TIMEOUT)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    payload = resp.json()
+    response = payload.get("response") if isinstance(payload, dict) else None
+    docs = response.get("docs") if isinstance(response, dict) else None
+    if not isinstance(docs, list):
+        return []
+
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        info_hash = extract_infohash(str(doc.get("btih") or ""))
+        if not info_hash or info_hash in seen:
+            continue
+        identifier = str(doc.get("identifier") or "").strip()
+        title = " ".join(str(doc.get("title") or identifier).split())
+        year = str(doc.get("year") or "").strip()
+        if year and year not in title:
+            title = f"{title} ({year})"
+        item = _torrent_candidate(
+            "Internet Archive",
+            title,
+            info_hash,
+            size_bytes=doc.get("item_size"),
+            url=f"https://archive.org/details/{identifier}" if identifier else "",
+        )
+        if not item:
+            continue
+        seen.add(info_hash)
+        out.append(item)
+        if len(out) >= max_items:
+            break
+    return out
+
+
+def search_animetosho_feed(
+    query: str,
+    *,
+    only_nzb: bool = False,
+    limit: int = 25,
+) -> List[Dict[str, Any]]:
+    """Query AnimeTosho JSON feed (returns Torrents and/or NZBs with no API key)."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    params: Dict[str, Any] = {"q": clean_q}
+    if only_nzb:
+        params["only_nzb"] = 1
+    resp = HTTP.get("https://feed.animetosho.org/json", params=params, timeout=TIMEOUT)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    rows = resp.json() or []
+    if not isinstance(rows, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for entry in rows[:max(1, min(int(limit), 50))]:
+        if not isinstance(entry, dict):
+            continue
+        title = entry.get("title") or entry.get("torrent_name") or ""
+        size_val = entry.get("total_size") or entry.get("size")
+        if only_nzb:
+            nzb_url = str(entry.get("nzb_url") or "").strip()
+            if not nzb_url:
+                continue
+            ts = entry.get("timestamp")
+            published = ""
+            if isinstance(ts, (int, float)) and ts > 0:
+                from datetime import datetime, timezone
+                published = datetime.fromtimestamp(float(ts), timezone.utc).isoformat(timespec="seconds")
+            nzb_item = _nzb_candidate(
+                "animetosho",
+                "AnimeTosho NZB",
+                title,
+                nzb_url=nzb_url,
+                nzb_item_id=nzb_url,
+                size_bytes=size_val,
+                published=published,
+            )
+            if nzb_item:
+                out.append(nzb_item)
+        else:
+            ih = entry.get("info_hash") or ""
+            magnet = str(entry.get("magnet_uri") or "").strip()
+            item = _torrent_candidate(
+                "AnimeTosho",
+                title,
+                ih,
+                magnet=magnet,
+                seeders=entry.get("seeders"),
+                leechers=entry.get("leechers"),
+                size_bytes=size_val,
+                url=str(entry.get("link") or "https://animetosho.org/"),
+            )
+            if item:
+                out.append(item)
+    return out
+
+
+def search_comet_stremio(
+    stremio_id: str,
+    *,
+    media_type: str = "movie",
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    fallback_title: str = "",
+) -> List[Dict[str, Any]]:
+    """Best-effort Stremio Comet public JSON stream lookup by IMDb/TMDb ID."""
+    sid = str(stremio_id or "").strip()
+    if not sid:
+        return []
+    if media_type == "series":
+        target = f"{sid}:{int(season or 1)}:{int(episode or 1)}"
+    else:
+        target = sid
+    url = f"https://comet.elfhosted.com/stream/{media_type}/{target}.json"
+    resp = HTTP.get(url, timeout=TIMEOUT)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    streams = (resp.json() or {}).get("streams") or []
+    out: List[Dict[str, Any]] = []
+    for st in streams[:15]:
+        if not isinstance(st, dict):
+            continue
+        ih = st.get("infoHash") or ""
+        detail = str(st.get("title") or st.get("description") or st.get("name") or fallback_title or sid)
+        seeds_m = re.search(r"(?:👤|seeds?:?)\s*(\d+)", detail, re.I)
+        size_m = re.search(r"(?:💾|size:?)\s*([\d.,]+\s*[KMGT]i?B)", detail, re.I)
+        item = _torrent_candidate(
+            "Comet",
+            detail.split("\n")[0],
+            ih,
+            seeders=seeds_m.group(1) if seeds_m else None,
+            size_bytes=size_m.group(1) if size_m else None,
+            episode=episode if media_type == "series" else None,
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Configured Newznab / Prowlarr Bridges
+# --------------------------------------------------------------------------- #
+
+
+def _feed_text(node: Any, *names: str) -> str:
+    for name in names:
+        tag = feed_tag(node, name)
+        if tag is None:
+            continue
+        text = " ".join(tag.get_text(" ", strip=True).split())
+        if text:
+            return text
+    return ""
+
+
+def search_newznab(
+    query: str,
+    *,
+    category: str = "general_movie",
+    limit: int = 20,
+    base_url: str = "",
+    api_key: str = "",
+    want: str = "auto",
+) -> List[Dict[str, Any]]:
+    """Query a configured Newznab or Torznab endpoint (Jackett compatible).
+
+    Credentials come from the caller, which reads them from the server settings.
+    Torrent hits are normalized to infohashes; Usenet hits carry only an opaque
+    item id so the NZB is fetched server-side with the configured API key.
+    """
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    base, err = normalize_indexer_base_url(base_url)
+    key = sanitize_api_key(api_key)
+    if err or not base or not key:
+        return []
+    want = str(want or "auto").lower()
+    params: Dict[str, Any] = {
+        "t": "search",
+        "q": clean_q,
+        "apikey": key,
+        "o": "json",
+        "limit": max(1, min(int(limit), _MAX_CONFIGURED_RESULTS)),
+    }
+    cat = _NEWZNAB_CAT_MAP.get(str(category or "").lower())
+    if cat:
+        params["cat"] = cat
+
+    resp = HTTP.get(_newznab_endpoint(base), params=params, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+
+    try:
+        payload = json.loads(body or b"{}")
+    except Exception as exc:
+        raise RuntimeError("Respons Newznab bukan JSON yang valid.") from exc
+    channel = payload.get("channel") if isinstance(payload, dict) else None
+    items = channel.get("item") if isinstance(channel, dict) else None
+    if not items and isinstance(payload, dict):
+        items = payload.get("item")
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for item in items[: _MAX_CONFIGURED_RESULTS]:
+        if not isinstance(item, dict):
+            continue
+        title = " ".join(str(item.get("title") or "").split())
+        if not title:
+            continue
+        enclosure = item.get("enclosure")
+        enc: Dict[str, Any] = {}
+        if isinstance(enclosure, dict):
+            enc = enclosure.get("@attributes") if isinstance(enclosure.get("@attributes"), dict) else enclosure
+        enc_url = str(enc.get("url") or "")
+        enc_type = str(enc.get("type") or "")
+        link = str(item.get("link") or "")
+        magnet = str(
+            _newznab_attr(item, "magneturl")
+            or item.get("magneturl")
+            or item.get("magnet")
+            or ""
+        ).strip()
+        info_hash = extract_infohash(str(_newznab_attr(item, "infohash") or item.get("infohash") or ""))
+        if not info_hash and magnet:
+            info_hash = extract_infohash(magnet)
+        size = (
+            item.get("size")
+            or _newznab_attr(item, "size")
+            or enc.get("length")
+        )
+        published = str(item.get("pubDate") or item.get("publishdate") or item.get("published") or "").strip()
+
+        torrent_like = bool(
+            info_hash
+            or magnet
+            or "bittorrent" in enc_type.lower()
+            or ".torrent" in (enc_url + link).lower()
+        )
+        if torrent_like:
+            if want == "nzb" or not info_hash:
+                continue
+            item_row = _torrent_candidate(
+                _CONFIGURE_LABELS["newznab"],
+                title,
+                info_hash,
+                magnet=magnet,
+                seeders=_newznab_attr(item, "seeders"),
+                leechers=_newznab_attr(item, "peers") or _newznab_attr(item, "leechers"),
+                size_bytes=size,
+                url=link or enc_url,
+            )
+            if item_row:
+                item_row["published"] = published
+                out.append(item_row)
+            continue
+
+        if want == "torrent":
+            continue
+        item_id = _newznab_item_id(item)
+        if not _is_safe_nzb_item_id(item_id):
+            continue
+        nzb_row = _nzb_candidate(
+            "newznab",
+            _CONFIGURE_LABELS["newznab"],
+            title,
+            nzb_item_id=item_id,
+            size_bytes=size,
+            published=published,
+        )
+        if nzb_row:
+            out.append(nzb_row)
+    return out
+
+
+def search_prowlarr(
+    query: str,
+    *,
+    category: str = "general_movie",
+    limit: int = 20,
+    base_url: str = "",
+    api_key: str = "",
+    want: str = "auto",
+) -> List[Dict[str, Any]]:
+    """Query a configured Prowlarr instance for torrent and Usenet releases."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    base, err = normalize_indexer_base_url(base_url)
+    key = sanitize_api_key(api_key)
+    if err or not base or not key:
+        return []
+    want = str(want or "auto").lower()
+
+    params: Dict[str, Any] = {
+        "query": clean_q,
+        "type": "search",
+        "limit": max(1, min(int(limit), _MAX_CONFIGURED_RESULTS)),
+        "offset": 0,
+    }
+    cats = _PROWLARR_CAT_MAP.get(str(category or "").lower())
+    if cats:
+        params["categories"] = cats
+    resp = HTTP.get(
+        f"{base}/api/v1/search",
+        params=params,
+        headers={"X-Api-Key": key, "Accept": "application/json"},
+        timeout=TIMEOUT,
+        stream=True,
+    )
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    try:
+        releases = json.loads(body or b"[]")
+    except Exception as exc:
+        raise RuntimeError("Respons Prowlarr bukan JSON yang valid.") from exc
+    if not isinstance(releases, list):
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for release in releases[: _MAX_CONFIGURED_RESULTS]:
+        if not isinstance(release, dict):
+            continue
+        title = " ".join(str(release.get("title") or "").split())
+        if not title:
+            continue
+        protocol = str(release.get("protocol") or "").strip().lower()
+        magnet = str(release.get("magnetUrl") or release.get("magnet_url") or "").strip()
+        info_hash = extract_infohash(str(release.get("infoHash") or release.get("info_hash") or ""))
+        if not info_hash and magnet:
+            info_hash = extract_infohash(magnet)
+        size = release.get("size")
+        published = str(release.get("publishDate") or release.get("publish_date") or "").strip()
+
+        if protocol == "torrent" or (protocol != "usenet" and info_hash):
+            if want == "nzb" or not info_hash:
+                continue
+            item_row = _torrent_candidate(
+                _CONFIGURE_LABELS["prowlarr"],
+                title,
+                info_hash,
+                magnet=magnet,
+                seeders=release.get("seeders"),
+                leechers=release.get("leechers"),
+                size_bytes=size,
+                url=str(release.get("infoUrl") or release.get("guid") or ""),
+            )
+            if item_row:
+                item_row["published"] = published
+                out.append(item_row)
+            continue
+
+        if want == "torrent":
+            continue
+        item_path = _prowlarr_item_path(release.get("downloadUrl") or release.get("download_url") or "")
+        if not _is_safe_nzb_item_id(item_path):
+            continue
+        nzb_row = _nzb_candidate(
+            "prowlarr",
+            _CONFIGURE_LABELS["prowlarr"],
+            title,
+            nzb_item_id=item_path,
+            size_bytes=size,
+            published=published,
+        )
+        if nzb_row:
+            out.append(nzb_row)
+    return out
+
+
+def search_nzbfinder(
+    query: str,
+    *,
+    category: str = "general_movie",
+    limit: int = 20,
+    api_key: str = "",
+    want: str = "nzb",
+) -> List[Dict[str, Any]]:
+    """Query NZBFinder's Newznab-compatible RSS API for Usenet releases.
+
+    NZBFinder speaks XML only (``o=json`` is rejected), so this adapter parses
+    the RSS/Newznab feed and keeps the API key server-side. The browser receives
+    only an opaque item id, never a download URL that carries the key.
+    """
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    key = sanitize_api_key(api_key)
+    if not key:
+        return []
+    if str(want or "nzb").lower() == "torrent":
+        return []
+
+    params: Dict[str, Any] = {
+        "t": "search",
+        "q": clean_q,
+        "apikey": key,
+        "limit": max(1, min(int(limit), 50)),
+        "extended": 1,
+    }
+    cat = _NEWZNAB_CAT_MAP.get(str(category or "").lower())
+    if cat:
+        params["cat"] = cat
+    resp = HTTP.get(f"{_NZBFINDER_BASE}/api", params=params, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code in (401, 403):
+            raise ValueError(
+                f"HTTP {resp.status_code} NZBFinder menolak API key; "
+                "key NZBFinder hanya berfungsi pada akun premium."
+            )
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+
+    soup = parse_feed(body)
+    out: List[Dict[str, Any]] = []
+    for item in soup.find_all("item")[: _MAX_CONFIGURED_RESULTS]:
+        title = " ".join(_feed_text(item, "title").split())
+        if not title:
+            continue
+        item_id = _nzbfinder_item_id(item)
+        if not _is_safe_nzb_item_id(item_id):
+            continue
+        enclosure = item.find("enclosure")
+        size = enclosure.get("length") if enclosure else None
+        size = _rss_attr(item, "size") or _rss_attr(item, "usenetrage") or _rss_attr(item, "filesize") or size
+        published = _feed_text(item, "pubDate", "pubdate")
+        nzb_row = _nzb_candidate(
+            "nzbfinder",
+            _CONFIGURE_LABELS["nzbfinder"],
+            title,
+            nzb_item_id=item_id,
+            size_bytes=size,
+            published=published,
+        )
+        if nzb_row:
+            out.append(nzb_row)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Additional Public Torrent Indexers
+# --------------------------------------------------------------------------- #
+
+
+def _int_from_node(node: Any) -> Optional[int]:
+    if node is None:
+        return None
+    return parse_count(node.get_text(" ", strip=True))
+
+
+def _fetch_1337x_search(mirror: str, query: str) -> List[Tuple[str, str, Any, Any, Any]]:
+    url = f"{mirror}/search/{quote_plus(query)}/1/"
+    resp = HTTP.get(url, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    soup = BeautifulSoup(body, "html.parser")
+    mirror_host = urlparse(mirror).hostname or ""
+    rows: List[Tuple[str, str, Any, Any, Any]] = []
+    for tr in soup.select("table.table-list tbody tr"):
+        name_cell = tr.select_one("td.name")
+        if name_cell is None:
+            continue
+        links = name_cell.select("a[href]")
+        if not links:
+            continue
+        # The first anchor is an icon for some mirrors; the release title is the
+        # second anchor, or the only one on simplified skins.
+        link = links[1] if len(links) > 1 else links[0]
+        href = str(link.get("href") or "").strip()
+        title = " ".join(link.get_text(" ", strip=True).split())
+        if not href or not title:
+            continue
+        detail_url = urljoin(f"{mirror}/", href)
+        parsed = urlparse(detail_url)
+        if parsed.hostname != mirror_host:
+            continue
+        size_node = tr.select_one("td.size")
+        seed_node = tr.select_one("td.seeds")
+        leech_node = tr.select_one("td.leeches")
+        rows.append((
+            detail_url,
+            title,
+            _int_from_node(seed_node),
+            _int_from_node(leech_node),
+            size_node.get_text(" ", strip=True) if size_node else None,
+        ))
+    return rows
+
+
+def _fetch_1337x_infohash(detail_url: str) -> str:
+    resp = HTTP.get(detail_url, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    soup = BeautifulSoup(body, "html.parser")
+    magnet = soup.select_one('a[href^="magnet:"]')
+    if magnet is None:
+        return ""
+    return extract_infohash(str(magnet.get("href") or "")) or ""
+
+
+def search_1337x_torrents(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+    """Query a 1337x mirror's HTML search and resolve detail magnets.
+
+    1337x fronts every mirror with Cloudflare, so a 403 is surfaced as a normal
+    provider error (and trips the breaker) instead of being reported as an empty
+    result set. Only a handful of detail pages are fetched per search.
+    """
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    max_items = max(1, min(int(limit), 20))
+    last_err: Optional[Exception] = None
+    for mirror in _1337X_MIRRORS:
+        try:
+            rows = _fetch_1337x_search(mirror, clean_q)
+        except Exception as exc:
+            last_err = exc
+            continue
+        out: List[Dict[str, Any]] = []
+        for detail_url, title, seeds, leech, size in rows[: min(max_items, _1337X_DETAIL_LIMIT)]:
+            try:
+                info_hash = _fetch_1337x_infohash(detail_url)
+            except Exception:
+                continue
+            if not info_hash:
+                continue
+            item = _torrent_candidate(
+                "1337x",
+                title,
+                info_hash,
+                seeders=seeds,
+                leechers=leech,
+                size_bytes=size,
+                url=detail_url,
+            )
+            if item:
+                out.append(item)
+        return out
+    if last_err is not None:
+        raise last_err
+    return []
+
+
+def search_anidex_torrents(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+    """Query AniDex's RSS feed for anime releases (infohash is in the feed)."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    resp = HTTP.get(
+        f"{_ANIDEX_BASE}/rss/",
+        params={"q": clean_q, "s": "seeders", "o": "desc"},
+        timeout=TIMEOUT,
+        stream=True,
+    )
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    soup = parse_feed(body)
+    out: List[Dict[str, Any]] = []
+    for row in soup.find_all("item")[: max(1, min(int(limit), 50))]:
+        title = _feed_text(row, "title")
+        if not title:
+            continue
+        info_hash = _feed_text(row, "nyaa:infoHash", "infoHash", "info_hash")
+        link = _feed_text(row, "link")
+        magnet = _feed_text(row, "magnet")
+        if not magnet and "urn:btih:" in link.lower():
+            magnet = link
+        if not info_hash and magnet:
+            info_hash = extract_infohash(magnet) or ""
+        if not info_hash:
+            continue
+        item = _torrent_candidate(
+            "AniDex",
+            title,
+            info_hash,
+            magnet=magnet,
+            seeders=_feed_text(row, "nyaa:seeders", "seeders"),
+            leechers=_feed_text(row, "nyaa:leechers", "leechers"),
+            size_bytes=_feed_text(row, "nyaa:size", "size"),
+            url=link if link.startswith("http") else "",
+        )
+        if item:
+            item["published"] = _feed_text(row, "pubDate", "pubdate")
+            out.append(item)
+    return out
+
+
+def search_btdigg_torrents(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+    """Query BTDigg's DHT search page; rate limiting is reported as an error."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    resp = HTTP.get(
+        f"{_BTDIGG_BASE}/search",
+        params={"q": clean_q, "order": 0},
+        timeout=TIMEOUT,
+        stream=True,
+    )
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    head = body[:4096].lower()
+    if b"too many requests" in head or b"<h1>429" in head:
+        raise RuntimeError("HTTP 429 (Too Many Requests)")
+    soup = BeautifulSoup(body, "html.parser")
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    blocks = soup.select("div.one_result")
+    for block in blocks[: max(1, min(int(limit), 50))]:
+        title_node = block.select_one("div.torrent_name a")
+        magnet_node = block.select_one('div.torrent_magnet a[href^="magnet:"]')
+        title = " ".join((title_node.get_text(" ", strip=True) if title_node else "").split())
+        magnet = str(magnet_node.get("href") or "") if magnet_node else ""
+        info_hash = extract_infohash(magnet)
+        if not title or not info_hash or info_hash in seen:
+            continue
+        seen.add(info_hash)
+        size_node = block.select_one(".torrent_size")
+        item = _torrent_candidate(
+            "BTDigg",
+            title,
+            info_hash,
+            magnet=magnet,
+            size_bytes=size_node.get_text(" ", strip=True) if size_node else None,
+            url=urljoin(f"{_BTDIGG_BASE}/", str(title_node.get("href") or "")) if title_node else "",
+        )
+        if item:
+            out.append(item)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Free Public NZB Indexers
+# --------------------------------------------------------------------------- #
+
+
+def search_nzbindex_rss(query: str, sort: str = "newest", limit: int = 20) -> List[Dict[str, Any]]:
+    """Query NZBIndex RSS with automatic fallback to alternate RSS path/mirror."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    site_sort = "sizedesc" if sort == "size" else "agedesc"
+    endpoints = (
+        f"https://nzbindex.com/search/rss/?q={quote_plus(clean_q)}&hidespam=1&sort={site_sort}&complete=1&max={int(limit)}",
+        f"https://nzbindex.com/rss/?q={quote_plus(clean_q)}&sort={site_sort}&max={int(limit)}",
+    )
+    last_err: Optional[Exception] = None
+    for url in endpoints:
+        try:
+            resp = HTTP.get(url, timeout=TIMEOUT, stream=True)
+            try:
+                if resp.status_code != 200:
+                    last_err = RuntimeError(f"HTTP {resp.status_code}")
+                    continue
+                body = _read_limited_bytes(resp)
+            finally:
+                resp.close()
+            if b"<item>" not in body:
+                return []
+            soup = parse_feed(body)
+            out: List[Dict[str, Any]] = []
+            for row in soup.find_all("item")[:limit]:
+                title = row.title.get_text(" ", strip=True) if row.title else ""
+                link = row.link.get_text(" ", strip=True) if row.link else ""
+                enc = row.find("enclosure")
+                dl_ref = str(enc.get("url") if enc else link).strip()
+                if not title or not dl_ref:
+                    continue
+                parsed = urlparse(dl_ref)
+                if parsed.scheme != "https" or parsed.hostname not in _NZB_INDEXER_HOSTS["nzbindex"]:
+                    continue
+                desc = row.description.get_text(" ", strip=True) if row.description else ""
+                size_raw = (enc.get("length") if enc else None) or desc
+                pub_raw = row.pubDate.get_text(" ", strip=True) if row.pubDate else ""
+                item = _nzb_candidate(
+                    "nzbindex",
+                    "NZBIndex",
+                    title,
+                    nzb_url=dl_ref,
+                    nzb_item_id=dl_ref,
+                    size_bytes=size_raw,
+                    published=pub_raw,
+                )
+                if item:
+                    out.append(item)
+            return out
+        except Exception as exc:
+            last_err = exc
+    if last_err:
+        raise last_err
+    return []
+
+
+def search_binsearch_html(query: str, limit: int = 25) -> List[Dict[str, Any]]:
+    """Query Binsearch public HTML search (no API key)."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    url = f"https://binsearch.info/?q={quote_plus(clean_q)}&max=60&adv_age=1100&server=2"
+    resp = HTTP.get(url, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    soup = BeautifulSoup(body, "html.parser")
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for link in soup.select('a[href^="/details/"]'):
+        href = str(link.get("href") or "").strip()
+        item_id = href.split("/details/", 1)[-1].strip("/")
+        if not item_id or item_id in seen:
+            continue
+        seen.add(item_id)
+        title = " ".join((link.get("title") or link.get_text(" ", strip=True) or "").split())
+        if not title:
+            title = " ".join(link.parent.get_text(" ", strip=True).split())[:400]
+        row = link.find_parent("tr") or link.parent
+        context = " ".join(row.get_text(" ", strip=True).split()) if row else title
+        item = _nzb_candidate(
+            "binsearch",
+            "Binsearch",
+            title,
+            nzb_url=f"https://binsearch.info/nzb?{item_id}=on",
+            nzb_item_id=item_id[:200],
+            size_bytes=context,
+        )
+        if item:
+            out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def search_nzbking_html(query: str, limit: int = 25, video_only: bool = True) -> List[Dict[str, Any]]:
+    """Query NZBKing public HTML Usenet search (no API key)."""
+    clean_q = " ".join(str(query or "").split())[:160]
+    if len(clean_q) < 2:
+        return []
+    params = {"q": clean_q, "so": "m"}
+    if video_only:
+        params["ft"] = "vi"
+    resp = HTTP.get("https://nzbking.com/search/", params=params, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    soup = BeautifulSoup(body, "html.parser")
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    # NZBKing exposes direct NZB links or detail links (/nzb/... or /detail/...)
+    anchors = soup.select('a[href*="/nzb"], a[href*="/detail/"]')
+    for link in anchors:
+        href = str(link.get("href") or "").strip()
+        if not href:
+            continue
+        full_url = urljoin("https://nzbking.com/", href)
+        parsed = urlparse(full_url)
+        if parsed.hostname not in _NZB_INDEXER_HOSTS["nzbking"]:
+            continue
+        item_ref = f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+        if item_ref in seen:
+            continue
+        seen.add(item_ref)
+        row = link.find_parent("tr") or link.find_parent("div") or link.parent
+        title = " ".join((link.get("title") or link.get_text(" ", strip=True) or "").split())
+        if not title or title.lower() in {"nzb", "download", "get nzb"}:
+            if row is not None:
+                subject_el = row.select_one(".search-subject, .subject, td:nth-of-type(2), strong, b")
+                title = " ".join((subject_el.get_text(" ", strip=True) if subject_el else row.get_text(" ", strip=True)).split())
+        context = " ".join(row.get_text(" ", strip=True).split()) if row else title
+        nzb_url = full_url if "/nzb" in parsed.path.lower() else ""
+        if not nzb_url and "/detail/" in parsed.path.lower():
+            detail_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+            if detail_id:
+                nzb_url = f"https://nzbking.com/nzb/{detail_id}/"
+        if not nzb_url:
+            continue
+        item = _nzb_candidate(
+            "nzbking",
+            "NZBKing",
+            title[:400],
+            nzb_url=nzb_url,
+            nzb_item_id=nzb_url,
+            size_bytes=context,
+        )
+        if item:
+            out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
+    """Fetch an NZB from a server-configured Newznab/Prowlarr indexer.
+
+    The base URL and API key are read from the database on every call; the
+    browser only supplies an opaque item id or a base-relative path. Redirects
+    must stay on the configured origin so the credential cannot be replayed to a
+    third-party host.
+    """
+    base, key = configured_credentials(source)
+    if not base or not key:
+        if source == "nzbfinder":
+            raise ValueError("NZBFinder belum dikonfigurasi. Atur API key NZBFinder di Pengaturan.")
+        raise ValueError("Indexer belum dikonfigurasi. Atur URL dan API key di Pengaturan.")
+    if not _is_safe_nzb_item_id(ref):
+        raise ValueError("Referensi NZB tidak valid.")
+
+    if source == "newznab":
+        url = _newznab_endpoint(base)
+        params: Optional[List[Tuple[str, str]]] = [("t", "get"), ("apikey", key), ("id", ref)]
+        headers: Dict[str, str] = {}
+        safe_ref = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:60] or "item"
+        filename = f"newznab-{safe_ref}.nzb"
+    elif source == "nzbfinder":
+        if not _is_safe_nzb_item_id(ref):
+            raise ValueError("Referensi NZB NZBFinder tidak valid.")
+        url = f"{_NZBFINDER_BASE}/api"
+        params = [("t", "get"), ("id", ref), ("apikey", key)]
+        headers = {}
+        safe_ref = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:60] or "item"
+        filename = f"nzbfinder-{safe_ref}.nzb"
+    else:
+        if not ref.startswith("/api/") or ".." in ref:
+            raise ValueError("Referensi NZB Prowlarr tidak valid.")
+        url = f"{base}{ref}"
+        params = None
+        headers = {"X-Api-Key": key}
+        filename = "prowlarr.nzb"
+
+    for _ in range(4):
+        resp = HTTP.get(
+            url,
+            params=params,
+            headers=headers,
+            timeout=TIMEOUT,
+            stream=True,
+            allow_redirects=False,
+        )
+        try:
+            if resp.is_redirect or resp.is_permanent_redirect:
+                location = resp.headers.get("Location") or ""
+                resp.close()
+                url = urljoin(url, location)
+                base_for_redirect = _NZBFINDER_BASE if source == "nzbfinder" else base
+                if not _same_origin(url, base_for_redirect):
+                    raise NzbDownloadError(
+                        "Indexer mengalihkan unduhan NZB ke domain lain. Periksa URL indexer di Pengaturan."
+                    )
+                params = None  # the redirect target already carries its query
+                if source in {"newznab", "nzbfinder"} and "apikey=" not in url.lower():
+                    separator = "&" if "?" in url else "?"
+                    url = f"{url}{separator}apikey={quote(key)}"
+                continue
+            label = _INDEXER_LABELS.get(source, source.title())
+            if resp.status_code in (401, 403):
+                if source == "nzbfinder":
+                    raise NzbDownloadError(
+                        "NZBFinder menolak API key; key NZBFinder hanya berfungsi pada akun premium.",
+                        premium=True,
+                    )
+                raise NzbDownloadError(
+                    f"{label} menolak API key (HTTP {resp.status_code}). "
+                    "Periksa URL dan API key indexer di Pengaturan."
+                )
+            if resp.status_code == 429:
+                raise NzbDownloadError(
+                    f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa saat atau pilih indexer lain."
+                )
+            if resp.status_code == 404:
+                raise NzbDownloadError(
+                    f"Rilis NZB tidak lagi tersedia di {label} (HTTP 404)."
+                )
+            if resp.status_code != 200:
+                raise NzbDownloadError(
+                    f"{label} mengembalikan HTTP {resp.status_code}. "
+                    "Coba indexer lain atau ulangi beberapa saat lagi."
+                )
+            body = _read_limited_bytes(resp)
+            if not re.search(rb"<nzb(?:\s|>)", body[:4096], re.I):
+                raise NzbDownloadError(
+                    f"{label} tidak mengembalikan file NZB yang valid. Coba indexer lain."
+                )
+            return filename, body
+        finally:
+            resp.close()
+    raise NzbDownloadError("Terlalu banyak redirect saat mengambil NZB. Coba indexer lain.")
+
+
+def download_public_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
+    """Safely download NZB XML from an allowlisted public or configured indexer."""
+    source = str(indexer or "").strip().lower()
+    ref = str(item_id or "").strip()
+    if source in _CONFIGURED_INDEXERS:
+        return _download_configured_nzb(source, ref)
+    if source not in _NZB_INDEXER_HOSTS or not ref or len(ref) > 2048:
+        raise ValueError("Referensi NZB tidak valid.")
+
+    if source == "nzbindex":
+        parsed = urlparse(ref)
+        if parsed.scheme != "https" or parsed.hostname not in _NZB_INDEXER_HOSTS[source] or not parsed.path.startswith("/download/"):
+            raise ValueError("Tautan NZBIndex tidak valid.")
+        url = ref
+        filename = parsed.path.rsplit("/", 1)[-1] or "download.nzb"
+    elif source == "binsearch":
+        if ref.startswith("https://"):
+            parsed = urlparse(ref)
+            if parsed.hostname not in _NZB_INDEXER_HOSTS[source]:
+                raise ValueError("Tautan Binsearch tidak valid.")
+            url = ref
+            filename = "binsearch.nzb"
+        else:
+            if not re.fullmatch(r"[A-Za-z0-9._~:-]{1,200}", ref):
+                raise ValueError("ID NZB Binsearch tidak valid.")
+            url = f"https://binsearch.info/nzb?{ref}=on"
+            filename = f"{ref[:120]}.nzb"
+    else:  # nzbking
+        if ref.startswith("/"):
+            ref = urljoin("https://nzbking.com/", ref)
+        parsed = urlparse(ref)
+        if parsed.scheme != "https" or parsed.hostname not in _NZB_INDEXER_HOSTS[source]:
+            raise ValueError("Tautan NZBKing tidak valid.")
+        url = ref
+        filename = (parsed.path.rstrip("/").rsplit("/", 1)[-1] or "nzbking") + ".nzb"
+
+    for _ in range(4):
+        resp = HTTP.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False)
+        try:
+            if resp.is_redirect or resp.is_permanent_redirect:
+                location = resp.headers.get("Location") or ""
+                resp.close()
+                url = urljoin(url, location)
+                parsed = urlparse(url)
+                if parsed.scheme != "https" or parsed.hostname not in _NZB_INDEXER_HOSTS[source]:
+                    raise NzbDownloadError(
+                        "Indexer mengalihkan unduhan NZB ke domain yang tidak diizinkan."
+                    )
+                continue
+            label = _INDEXER_LABELS.get(source, source.title())
+            if resp.status_code == 403:
+                raise NzbDownloadError(
+                    f"{label} menolak permintaan (HTTP 403). Coba indexer lain."
+                )
+            if resp.status_code == 429:
+                raise NzbDownloadError(
+                    f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa saat atau pilih indexer lain."
+                )
+            if resp.status_code == 404:
+                raise NzbDownloadError(
+                    f"Rilis NZB tidak lagi tersedia di {label} (HTTP 404)."
+                )
+            if resp.status_code != 200:
+                raise NzbDownloadError(
+                    f"{label} mengembalikan HTTP {resp.status_code}. Coba indexer lain."
+                )
+            body = _read_limited_bytes(resp)
+            if not re.search(rb"<nzb(?:\s|>)", body[:4096], re.I):
+                raise NzbDownloadError(
+                    f"{label} tidak mengembalikan file NZB yang valid. Coba indexer lain."
+                )
+            return filename, body
+        finally:
+            resp.close()
+    raise NzbDownloadError("Terlalu banyak redirect saat mengambil NZB. Coba indexer lain.")
+
+
+# --------------------------------------------------------------------------- #
+# Parallel Provider Runner & Deduplication
+# --------------------------------------------------------------------------- #
+
+
+def run_provider_jobs(
+    jobs: Iterable[Tuple[str, str, Any]],
+    *,
+    max_workers: int = 8,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Execute (provider_key, label, callable) jobs in parallel with circuit breaker."""
+    job_list = list(jobs)
+    items: List[Dict[str, Any]] = []
+    diagnostics: List[Dict[str, Any]] = []
+    active: List[Tuple[str, str, Any, float]] = []
+
+    for key, label, fn in job_list:
+        cooldown = _breaker_remaining(key)
+        if cooldown > 0:
+            diagnostics.append({
+                "provider": label,
+                "key": key,
+                "status": "cooldown",
+                "cooldown_seconds": cooldown,
+                "count": 0,
+            })
+        else:
+            active.append((key, label, fn, time.monotonic()))
+
+    if not active:
+        return items, diagnostics
+
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(active))) as pool:
+        future_map = {
+            pool.submit(fn): (key, label, started)
+            for key, label, fn, started in active
+        }
+        for future in as_completed(future_map):
+            key, label, started = future_map[future]
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            try:
+                rows = future.result() or []
+                _record_provider_ok(key, elapsed_ms)
+                items.extend(rows)
+                diagnostics.append({
+                    "provider": label,
+                    "key": key,
+                    "status": "results" if rows else "no_results",
+                    "count": len(rows),
+                    "elapsed_ms": elapsed_ms,
+                })
+            except Exception as exc:
+                message = _diagnostic_text(exc)
+                _record_provider_fail(key, message, elapsed_ms)
+                diagnostics.append({
+                    "provider": label,
+                    "key": key,
+                    "status": "request_error",
+                    "error": type(exc).__name__,
+                    "error_message": message,
+                    "http_status": _http_status_from_text(message),
+                    "elapsed_ms": elapsed_ms,
+                })
+    return items, diagnostics
+
+
+def merge_torrent_candidates(candidates: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Deduplicate torrent candidates by infohash while merging source/health stats."""
+    by_hash: Dict[str, Dict[str, Any]] = {}
+    for raw in candidates:
+        if not isinstance(raw, dict):
+            continue
+        ih = str(raw.get("hash") or "").lower().strip()
+        if not ih:
+            continue
+        existing = by_hash.get(ih)
+        if not existing:
+            item = dict(raw)
+            src = str(item.get("source") or "").strip()
+            sources = list(item.get("sources") or ([src] if src else []))
+            item["sources"] = sources
+            by_hash[ih] = item
+            continue
+        src = str(raw.get("source") or "").strip()
+        if src and src not in existing["sources"]:
+            existing["sources"].append(src)
+        for field in ("seeders", "leechers", "peers", "size", "size_bytes"):
+            val = raw.get(field)
+            if val is not None and (existing.get(field) is None or val > existing.get(field)):
+                existing[field] = val
+        if existing.get("seeders") is not None and existing.get("leechers") is not None:
+            existing["health_ratio"] = round(existing["seeders"] / max(1, existing["leechers"]), 2)
+    return list(by_hash.values())

@@ -1,0 +1,116 @@
+"""Small TorBox API helpers shared by imports, discovery, and player surfaces."""
+
+from typing import Any, Dict, List, Optional
+
+import metadata_engine as meta_eng
+
+TORBOX_API_BASE = "https://api.torbox.app/v1/api"
+
+
+def _request_torbox_stream_url(api_key: str, kind: str, item_id: str, file_id: str) -> Optional[str]:
+    endpoint_map = {"torrent": ("torrents", "torrent_id"), "usenet": ("usenet", "usenet_id"), "webdl": ("webdl", "web_id")}
+    endpoint, id_param = endpoint_map.get(str(kind or "torrent").lower(), ("torrents", "torrent_id"))
+    resolved_file_id = str(file_id).strip() if file_id is not None and str(file_id).strip() != "" else "0"
+    try:
+        resp = meta_eng.HTTP_SESSION.get(
+            f"{TORBOX_API_BASE}/{endpoint}/requestdl",
+            headers={"Authorization": f"Bearer {api_key.strip()}"},
+            params={
+                "token": api_key.strip(),
+                id_param: item_id,
+                "file_id": resolved_file_id,
+                "zip_link": "false",
+            },
+            timeout=12,
+        )
+        if resp.status_code == 200:
+            url = resp.json().get("data")
+            if isinstance(url, str) and url.startswith("http"):
+                return url
+    except Exception:
+        pass
+    return None
+
+
+def _attach_cloud_stream_for_probe(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[str, Any]:
+    if (
+        not int(item.get("runtime") or 0)
+        and item.get("source_type") == "cloud"
+        and not item.get("stream_url")
+        and settings.get("torbox_api_key")
+        and item.get("torbox_item_id")
+    ):
+        fid_val = str(item.get("torbox_file_id")) if item.get("torbox_file_id") not in (None, "") else "0"
+        temp_url = _request_torbox_stream_url(
+            settings["torbox_api_key"],
+            item.get("torbox_kind") or "torrent",
+            str(item["torbox_item_id"]),
+            fid_val,
+        )
+        if temp_url:
+            cloned = dict(item)
+            cloned["stream_url"] = temp_url
+            return cloned
+    return item
+
+
+def _get_torbox_user_info(api_key: str) -> Dict[str, Any]:
+    """Checks TorBox user plan (0 = Free, >0 = Essential/Standard/Pro) and Usenet support."""
+    if not api_key:
+        return {"ok": False, "is_pro": False, "plan": 0}
+    try:
+        resp = meta_eng.HTTP_SESSION.get(
+            f"{TORBOX_API_BASE}/user/me",
+            headers={"Authorization": f"Bearer {api_key.strip()}"},
+            params={"settings": "false"},
+            timeout=10,
+        )
+        if resp.status_code == 200:
+            data = resp.json().get("data") or {}
+            plan = int(data.get("plan") or 0)
+            is_pro = plan == 2 or bool(data.get("is_subscribed") and plan >= 2)
+            return {"ok": True, "is_pro": is_pro, "plan": plan, "email": data.get("email") or ""}
+    except Exception:
+        pass
+    return {"ok": False, "is_pro": False, "plan": 0}
+
+
+def _check_torbox_cached_hashes(
+    api_key: str,
+    kind: str,
+    hashes: List[str],
+    diagnostics: Optional[Dict[str, Any]] = None,
+) -> set:
+    """Queries TorBox /torrents/checkcached or /usenet/checkcached and returns set of cached hashes."""
+    cached = set()
+    if not api_key or not hashes:
+        if diagnostics is not None:
+            diagnostics.update({"ok": False, "reason": "missing_api_key_or_candidates"})
+        return cached
+    endpoint = "torrents/checkcached" if kind == "torrent" else "usenet/checkcached"
+    try:
+        resp = meta_eng.HTTP_SESSION.get(
+            f"{TORBOX_API_BASE}/{endpoint}",
+            headers={"Authorization": f"Bearer {api_key.strip()}"},
+            params={"hash": ",".join(hashes[:25]), "format": "list"},
+            timeout=12,
+        )
+        if resp.status_code == 200:
+            if diagnostics is not None:
+                diagnostics.update({"ok": True, "http_status": 200})
+            data = resp.json().get("data") or []
+            if isinstance(data, list):
+                for entry in data:
+                    h = (entry.get("hash") or "").lower().strip()
+                    if h:
+                        cached.add(h)
+            elif isinstance(data, dict):
+                for k, v in data.items():
+                    if v:
+                        cached.add(k.lower().strip())
+        elif diagnostics is not None:
+            diagnostics.update({"ok": False, "http_status": int(resp.status_code)})
+    except Exception:
+        if diagnostics is not None:
+            diagnostics.update({"ok": False, "reason": "request_error"})
+    return cached

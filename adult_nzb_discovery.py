@@ -12,6 +12,8 @@ from urllib.parse import quote_plus, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from feed_parser import parse_feed
+
 
 HTTP = requests.Session()
 HTTP.headers.update({
@@ -26,8 +28,9 @@ _CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 _CACHE_TTL = 180
 
 _INDEXER_HOSTS = {
-    "nzbindex": {"nzbindex.com", "www.nzbindex.com"},
+    "nzbindex": {"nzbindex.com", "www.nzbindex.com", "nzbindex.nl", "www.nzbindex.nl"},
     "binsearch": {"binsearch.info", "www.binsearch.info"},
+    "nzbking": {"nzbking.com", "www.nzbking.com"},
 }
 
 
@@ -107,7 +110,7 @@ def _nzbindex_search(query: str, sort: str) -> Dict[str, Any]:
     try:
         if response.status_code != 200:
             raise RuntimeError(f"HTTP {response.status_code}")
-        soup = BeautifulSoup(_read_response(response), "xml")
+        soup = parse_feed(_read_response(response))
     finally:
         response.close()
     items = []
@@ -178,7 +181,97 @@ def _binsearch_search(query: str, sort: str) -> Dict[str, Any]:
     return {"items": items, "status": "ok"}
 
 
-_SEARCHERS = {"nzbindex": _nzbindex_search, "binsearch": _binsearch_search}
+def _nzbking_search(query: str, sort: str) -> Dict[str, Any]:
+    import discovery_indexers as disc_idx
+    items = disc_idx.search_nzbking_html(query, limit=MAX_RESULTS_PER_INDEXER, video_only=True)
+    return {"items": items, "status": "ok"}
+
+
+_SEARCHERS = {"nzbindex": _nzbindex_search, "binsearch": _binsearch_search, "nzbking": _nzbking_search}
+_INDEXER_LABELS = {
+    "nzbindex": "NZBIndex",
+    "binsearch": "Binsearch",
+    "nzbking": "NZBKing",
+    "nzbfinder": "NZBFinder",
+    "newznab": "Newznab",
+    "prowlarr": "Prowlarr",
+}
+
+
+def _normalize_configured_rows(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Coerce configured-indexer rows into the shape the adult view sorts/renders."""
+    out: List[Dict[str, Any]] = []
+    for row in items or []:
+        if not isinstance(row, dict):
+            continue
+        normalized = dict(row)
+        normalized["published"] = _published(row.get("published") or "")
+        normalized["file_size"] = _file_size(row.get("file_size") or row.get("size"))
+        label = str(
+            row.get("indexer_label") or row.get("source") or row.get("indexer") or ""
+        ).strip()
+        normalized["indexer_label"] = label
+        normalized["site_label"] = str(row.get("site_label") or label)
+        if normalized.get("indexer") and normalized.get("nzb_item_id"):
+            out.append(normalized)
+    return out
+
+
+def _configured_searchers() -> Dict[str, Any]:
+    """Build searchers for NZB indexers configured in Settings.
+
+    NZBFinder, Newznab and Prowlarr keep their base URL and API key in the
+    server database. They are only queried when fully configured so a missing
+    credential never becomes a runtime error for the adult views.
+    """
+    try:
+        import database_manager as db
+        from discovery_support import normalize_indexer_base_url
+    except Exception:
+        return {}
+    try:
+        settings = db.get_settings() or {}
+    except Exception:
+        return {}
+    out: Dict[str, Any] = {}
+
+    nzbfinder_key = str(settings.get("nzbfinder_api_key") or "").strip()
+    if nzbfinder_key:
+        def _nzbfinder(query: str, sort: str, api_key: str = nzbfinder_key) -> Dict[str, Any]:
+            import discovery_indexers as disc_idx
+
+            items = disc_idx.search_nzbfinder(
+                query, category="english_adult",
+                limit=MAX_RESULTS_PER_INDEXER, api_key=api_key, want="nzb",
+            )
+            return {"items": _normalize_configured_rows(items), "status": "ok"}
+
+        out["nzbfinder"] = _nzbfinder
+
+    for source in ("newznab", "prowlarr"):
+        base, _err = normalize_indexer_base_url(settings.get(f"{source}_url") or "")
+        api_key = str(settings.get(f"{source}_api_key") or "").strip()
+        if not base or not api_key:
+            continue
+
+        def _configured(
+            query: str,
+            sort: str,
+            source: str = source,
+            base: str = base,
+            api_key: str = api_key,
+        ) -> Dict[str, Any]:
+            import discovery_indexers as disc_idx
+
+            search = disc_idx.search_newznab if source == "newznab" else disc_idx.search_prowlarr
+            items = search(
+                query, category="english_adult", limit=MAX_RESULTS_PER_INDEXER,
+                base_url=base, api_key=api_key, want="nzb",
+            )
+            return {"items": _normalize_configured_rows(items), "status": "ok"}
+
+        out[source] = _configured
+    return out
 
 
 def search(query: Any, sort: Any = "newest") -> Dict[str, Any]:
@@ -193,11 +286,15 @@ def search(query: Any, sort: Any = "newest") -> Dict[str, Any]:
         if cached and now - cached[0] < _CACHE_TTL:
             return dict(cached[1])
 
-    states = {name: {"id": name, "label": label, "status": "pending", "count": 0}
-              for name, label in (("nzbindex", "NZBIndex"), ("binsearch", "Binsearch"))}
+    searchers = dict(_SEARCHERS)
+    searchers.update(_configured_searchers())
+    states = {
+        name: {"id": name, "label": _INDEXER_LABELS.get(name, name), "status": "pending", "count": 0}
+        for name in searchers
+    }
     results: List[Dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = {pool.submit(searcher, cleaned, order): name for name, searcher in _SEARCHERS.items()}
+    with ThreadPoolExecutor(max_workers=len(searchers)) as pool:
+        futures = {pool.submit(searcher, cleaned, order): name for name, searcher in searchers.items()}
         for future in as_completed(futures):
             name = futures[future]
             try:
@@ -234,9 +331,17 @@ def search(query: Any, sort: Any = "newest") -> Dict[str, Any]:
 
 
 def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
-    """Download an NZB only from the two indexers returned by ``search``."""
+    """Download an NZB only from the indexers returned by ``search``.
+
+    Newznab and Prowlarr NZBs are delegated to ``discovery_indexers`` because
+    their base URL and API key live in the server settings, not in the payload.
+    """
     source = str(indexer or "").strip().lower()
     ref = str(item_id or "").strip()
+    if source in {"newznab", "prowlarr", "nzbfinder"}:
+        import discovery_indexers as disc_idx
+
+        return disc_idx.download_public_nzb(source, ref)
     if source not in _INDEXER_HOSTS or not ref or len(ref) > 2048:
         raise ValueError("Referensi NZB tidak valid.")
     if source == "nzbindex":
@@ -245,12 +350,17 @@ def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
             raise ValueError("Tautan NZBIndex tidak valid.")
         url = ref
         filename = parsed.path.rsplit("/", 1)[-1] or "download.nzb"
+    elif source == "nzbking":
+        import discovery_indexers as disc_idx
+        return disc_idx.download_public_nzb(source, ref)
     else:
         if not re.fullmatch(r"[A-Za-z0-9._~:-]{1,200}", ref):
             raise ValueError("ID NZB Binsearch tidak valid.")
         url = f"https://binsearch.info/nzb?{ref}=on"
         filename = f"{ref[:120]}.nzb"
 
+    import discovery_indexers as disc_idx
+    label = disc_idx._INDEXER_LABELS.get(source, source.title())
     for _ in range(4):
         response = HTTP.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False)
         try:
@@ -261,14 +371,32 @@ def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
                 url = urljoin(url, location)
                 parsed = urlparse(url)
                 if parsed.scheme != "https" or parsed.hostname not in _INDEXER_HOSTS[source]:
-                    raise ValueError("Redirect NZB keluar dari domain indexer yang diizinkan.")
+                    raise disc_idx.NzbDownloadError(
+                        "Indexer mengalihkan unduhan NZB ke domain yang tidak diizinkan."
+                    )
                 continue
+            if response.status_code in (401, 403):
+                raise disc_idx.NzbDownloadError(
+                    f"{label} menolak permintaan (HTTP {response.status_code}). Coba indexer lain."
+                )
+            if response.status_code == 429:
+                raise disc_idx.NzbDownloadError(
+                    f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa saat atau pilih indexer lain."
+                )
+            if response.status_code == 404:
+                raise disc_idx.NzbDownloadError(
+                    f"Rilis NZB tidak lagi tersedia di {label} (HTTP 404)."
+                )
             if response.status_code != 200:
-                raise RuntimeError(f"Indexer mengembalikan HTTP {response.status_code}.")
+                raise disc_idx.NzbDownloadError(
+                    f"{label} mengembalikan HTTP {response.status_code}. Coba indexer lain."
+                )
             body = _read_response(response)
             if not re.search(rb"<nzb(?:\s|>)", body[:4096], re.I):
-                raise ValueError("Indexer tidak mengembalikan file NZB yang valid.")
+                raise disc_idx.NzbDownloadError(
+                    f"{label} tidak mengembalikan file NZB yang valid. Coba indexer lain."
+                )
             return filename, body
         finally:
             response.close()
-    raise RuntimeError("Terlalu banyak redirect saat mengambil NZB.")
+    raise disc_idx.NzbDownloadError("Terlalu banyak redirect saat mengambil NZB. Coba indexer lain.")

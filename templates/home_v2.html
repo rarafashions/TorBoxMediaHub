@@ -69,8 +69,10 @@
     <a href="/legacy" style="color:var(--text-2)">UI lama</a>
     <a href="/legacy?discover=1" style="color:var(--text-2)">Discovery</a>
     <a href="/roxxy" style="color:var(--text-2)">Video Feeds</a>
+    <a href="/" style="color:var(--text-2)">GUI v6 (Utama)</a>
+    <a href="/gui-preview-2" style="color:var(--text-2)">GUI v4</a>
   </footer>
 
-  <script src="{{ url_for('static', filename='ui/home.js') }}?v={{ app_version }}"></script>
+  <script type="module" src="{{ url_for('static', filename='ui/home.js') }}?v={{ app_version }}"></script>
 </body>
 </html>

@@ -1,0 +1,678 @@
+"""Route handlers for the media surface."""
+
+import logging
+
+from flask import Blueprint, Response, jsonify, redirect, request, send_file
+from import_policy import _restore_roxxy_manifest_provenance
+from torbox_api import _attach_cloud_stream_for_probe, _request_torbox_stream_url
+from typing import Any, Dict, Optional
+from urllib.parse import urlparse
+import classification_engine as class_eng
+import database_manager as db
+import dual_subtitle_engine as dual_subs
+import metadata_engine as meta_eng
+import os
+import re
+import subtitle_engine as sub_eng
+from media_payloads import _public_item
+
+bp = Blueprint("media", __name__)
+logger = logging.getLogger("app")
+
+
+@bp.route("/api/media/<int:media_id>", methods=["GET"])
+def api_media_detail(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    _attach_subtitle_track_summaries([item])
+    return jsonify({"ok": True, "item": _public_item(item)})
+
+
+@bp.route("/api/media/<int:media_id>/process-history", methods=["GET"])
+def api_media_process_history(media_id: int):
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    return jsonify({"ok": True, "events": db.get_media_process_history(media_id)})
+
+
+@bp.route("/api/media", methods=["GET"])
+def api_media_list():
+    pl_scope = request.args.get("playlist_scope", "unassigned")
+    if request.args.get("only_unassigned") == "1":
+        pl_scope = "unassigned"
+    items = db.query_media_items(
+        search=request.args.get("search", ""),
+        source=request.args.get("source", "all"),
+        meta_status=request.args.get("meta_status", "all"),
+        sub_status=request.args.get("sub_status", "all"),
+        category=request.args.get("category", "all"),
+        watched_status=request.args.get("watched_status", "all"),
+        genre=request.args.get("genre", ""),
+        sort_by=request.args.get("sort_by", "newest"),
+        playlist_scope=pl_scope,
+        classification_status=request.args.get("classification_status", "all"),
+    )
+    _attach_subtitle_track_summaries(items)
+    return jsonify(
+        {
+            "ok": True,
+            "items": _public_items(items),
+            "marks": db.get_media_tombstone_marks(),
+            "stats": db.get_telemetry_stats(),
+        }
+    )
+
+
+@bp.route("/api/media/<int:media_id>/poster", methods=["GET"])
+def api_media_poster(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return ("", 404)
+    lp = item.get("local_poster_path")
+    if lp and item.get("has_poster"):
+        return send_file(lp, max_age=120)
+    return ("", 404)
+
+
+@bp.route("/api/media/<int:media_id>/cast-photo/<int:cast_index>", methods=["GET"])
+def api_media_cast_photo(media_id: int, cast_index: int):
+    """Serve a TMDb cast portrait from the server-side cache.
+
+    The browser never hotlinks TMDb: the profile URL is validated, downloaded and
+    cached by the server exactly like posters, so viewer IPs stay private and the
+    remote host only ever sees this machine.
+    """
+    item = db.get_media_item(media_id)
+    if not item:
+        return ("", 404)
+    cast = item.get("cast") or []
+    if not isinstance(cast, list) or cast_index < 0 or cast_index >= len(cast):
+        return ("", 404)
+    row = cast[cast_index] if isinstance(cast[cast_index], dict) else {}
+    url = str(row.get("profile_url") or "").strip()
+    if not url:
+        return ("", 404)
+    try:
+        host = urlparse(url).hostname or ""
+    except Exception:
+        return ("", 404)
+    if host.lower() != "image.tmdb.org" or not url.startswith("https://"):
+        return ("", 404)
+    result = meta_eng.download_poster_image_result(url, f"{item.get('unique_key') or item['id']}:cast:{cast_index}")
+    local_path = result.get("local_poster_path")
+    if not local_path or not os.path.isfile(local_path):
+        return ("", 404)
+    return send_file(local_path, max_age=86400)
+
+
+@bp.route("/api/media/<int:media_id>/poster/retry", methods=["POST"])
+def api_media_poster_retry(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+
+    poster_url = item.get("poster_url")
+    result = None
+    source = item.get("poster_source") or item.get("metadata_source") or "metadata_provider"
+    if poster_url:
+        result = meta_eng.download_poster_image_result(
+            poster_url, item.get("unique_key") or str(media_id), force_download=True
+        )
+    if not poster_url or (result and result.get("poster_status") != "found" and not item.get("poster_is_manual")):
+        # If the saved URL is stale or missing, refresh provider metadata but persist poster fields only.
+        settings = db.get_settings()
+        probe_ready_item = _attach_cloud_stream_for_probe(item, settings)
+        enriched = meta_eng.enrich_media_item(probe_ready_item, settings)
+        refreshed_url = enriched.get("poster_url")
+        refreshed_result = {
+            "local_poster_path": enriched.get("local_poster_path"),
+            "poster_status": enriched.get("poster_status") or "missing",
+            "poster_error": enriched.get("poster_error"),
+        }
+        if refreshed_result.get("poster_status") == "found" or not result or refreshed_url != poster_url:
+            result = refreshed_result
+            poster_url = refreshed_url
+            source = enriched.get("poster_source") or enriched.get("metadata_source") or "metadata_provider"
+
+    if result.get("poster_status") == "found" and result.get("local_poster_path"):
+        db.update_media_poster_state(
+            media_id, poster_url=poster_url,
+            local_poster_path=result.get("local_poster_path"),
+            status="manual" if item.get("poster_is_manual") else "found",
+            error=None, source=source,
+            allow_manual_overwrite=bool(item.get("poster_is_manual")),
+            replace_url=(poster_url != item.get("poster_url")),
+        )
+    else:
+        db.update_media_poster_state(
+            media_id, poster_url=poster_url,
+            status=result.get("poster_status") or "unreachable",
+            error=result.get("poster_error"), source=source,
+            allow_manual_overwrite=bool(item.get("poster_is_manual")),
+            replace_url=(poster_url != item.get("poster_url")),
+        )
+    updated = db.get_media_item(media_id)
+    return jsonify({"ok": result.get("poster_status") == "found", "result": result, "item": _public_item(updated)})
+
+
+@bp.route("/api/media/<int:media_id>/poster/manual", methods=["POST"])
+def api_media_poster_manual(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    poster_url = str(payload.get("poster_url") or "").strip()
+    if not poster_url:
+        return jsonify({"ok": False, "error": "Poster URL is required."}), 400
+    result = meta_eng.download_poster_image_result(
+        poster_url, item.get("unique_key") or str(media_id), force_download=True
+    )
+    if result.get("poster_status") != "found" or not result.get("local_poster_path"):
+        return jsonify({"ok": False, "error": result.get("poster_error") or "Poster could not be validated.", "result": result}), 400
+    db.update_media_poster_state(
+        media_id, poster_url=poster_url,
+        local_poster_path=result["local_poster_path"],
+        status="manual", error=None, source="manual",
+        is_manual=True, allow_manual_overwrite=True,
+    )
+    return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id))})
+
+
+@bp.route("/api/media/<int:media_id>/poster/automatic", methods=["POST"])
+def api_media_poster_automatic(media_id: int):
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    if not db.clear_manual_poster_selection(media_id):
+        return jsonify({"ok": False, "error": "Unable to clear manual poster selection."}), 500
+    return api_media_poster_retry(media_id)
+
+
+@bp.route("/api/media/<int:media_id>/poster/load-error", methods=["POST"])
+def api_media_poster_load_error(media_id: int):
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    db.update_media_poster_state(
+        media_id, status="load_error", error="Browser failed to render the cached poster.", source="browser"
+    )
+    return jsonify({"ok": True})
+
+
+@bp.route("/stream/<path:unique_key>", methods=["GET"])
+def stream_redirect(unique_key: str):
+    """Stable playback URL for generated M3U files.
+
+    TorBox signed URLs expire, so playlists should point at this route instead
+    of embedding them. Local media redirects to the range-capable file route;
+    cloud media resolves a fresh signed URL on every playback.
+    """
+    item = db.get_media_item_by_unique_key(unique_key)
+    if not item:
+        return ("Media not found", 404)
+    media_id = int(item["id"])
+    if item.get("source_type") == "local":
+        return redirect(f"/api/media/{media_id}/stream")
+
+    settings = db.get_settings()
+    torbox_key = (settings.get("torbox_api_key") or "").strip()
+    target = ""
+    if torbox_key and item.get("torbox_item_id"):
+        fid_val = str(item.get("torbox_file_id")) if item.get("torbox_file_id") not in (None, "") else "0"
+        target = _request_torbox_stream_url(
+            torbox_key,
+            item.get("torbox_kind") or "torrent",
+            str(item["torbox_item_id"]),
+            fid_val,
+        ) or ""
+    if not target:
+        target = item.get("stream_url") or ""
+    if not target:
+        return ("Stream URL unavailable", 502)
+    return redirect(target, code=302)
+
+
+@bp.route("/api/media/<int:media_id>/stream", methods=["GET"])
+def api_media_http_stream(media_id: int):
+    """Serves local video with HTTP Range support so remote LAN/mobile players can stream seamlessly."""
+    item = db.get_media_item(media_id)
+    if not item or item.get("source_type") != "local":
+        return ("Local media not found", 404)
+    fp = item.get("file_path")
+    if not fp or not os.path.isfile(fp):
+        return ("File missing on server", 404)
+    return send_file(fp, conditional=True)
+
+
+@bp.route("/api/media/<int:media_id>/subtitle-file", methods=["GET"])
+def api_media_http_subtitle(media_id: int):
+    """Serves cached/sidecar subtitle over HTTP for remote LAN/mobile clients."""
+    item = db.get_media_item(media_id)
+    if not item:
+        return ("Media not found", 404)
+    sp = item.get("subtitle_path") or ""
+    sp = dual_subs.resolve_external_path(sp, db.CACHE_DIR)
+    if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
+        return ("Subtitle file not available", 404)
+    return send_file(sp, mimetype="text/plain; charset=utf-8", as_attachment=False)
+
+
+@bp.route("/api/media/<int:media_id>/subtitle-file/<language>", methods=["GET"])
+def api_media_http_subtitle_language(media_id: int, language: str):
+    """Serve one verified external subtitle track by language for compatible players."""
+    language = (language or "").strip().lower()
+    if language not in ("en", "id"):
+        return ("Unsupported subtitle language", 400)
+    item = db.get_media_item(media_id)
+    if not item:
+        return ("Media not found", 404)
+    track = next((row for row in db.get_media_subtitles(media_id)
+                  if row.get("language") == language and row.get("verified")), None)
+    if not track:
+        return ("Subtitle language not available", 404)
+    sp = track.get("subtitle_path") or ""
+    sp = dual_subs.resolve_external_path(sp, db.CACHE_DIR)
+    if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
+        return ("External subtitle file not available", 404)
+    return send_file(sp, mimetype="text/plain; charset=utf-8", as_attachment=False)
+
+
+@bp.route("/api/media/<int:media_id>/subtitle-vtt/<language>", methods=["GET"])
+def api_media_http_subtitle_vtt(media_id: int, language: str):
+    """Serve verified EN/ID subtitle track in WebVTT format for HTML5 <video>."""
+    language = (language or "").strip().lower()
+    if language not in ("en", "id"):
+        return ("Unsupported subtitle language", 400)
+    item = db.get_media_item(media_id)
+    if not item:
+        return ("Media not found", 404)
+    track = next(
+        (row for row in db.get_media_subtitles(media_id) if row.get("language") == language and row.get("verified")),
+        None,
+    )
+    if not track:
+        return ("Subtitle language not available", 404)
+    sp = dual_subs.resolve_external_path(track.get("subtitle_path") or "", db.CACHE_DIR)
+    if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
+        return ("External subtitle file not available", 404)
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            with open(sp, "r", encoding=enc) as f:
+                content = f.read()
+            break
+        except UnicodeDecodeError:
+            content = ""
+    return Response(_srt_text_to_webvtt(content), mimetype="text/vtt; charset=utf-8")
+
+
+@bp.route("/api/media/<int:media_id>/web-stream-url", methods=["GET"])
+def api_media_web_stream_url(media_id: int):
+    """Return playable URL (local HTTP range or fresh TorBox CDN link) + VTT tracks + watch progress."""
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    stream_url = ""
+    if item.get("source_type") == "local":
+        fp = item.get("file_path") or ""
+        if not fp or not os.path.isfile(fp):
+            return jsonify({"ok": False, "error": "File lokal tidak ditemukan di server."}), 404
+        stream_url = f"/api/media/{media_id}/stream"
+    else:
+        settings = db.get_settings()
+        api_key = (settings.get("torbox_api_key") or "").strip()
+        if not api_key:
+            return jsonify({"ok": False, "error": "TorBox API Key belum diatur di Pengaturan."}), 400
+        stream_url = _request_torbox_stream_url(
+            api_key,
+            str(item.get("torbox_kind") or "torrent"),
+            str(item.get("torbox_item_id") or ""),
+            str(item.get("torbox_file_id") or ""),
+        ) or ""
+        if not stream_url:
+            return jsonify({"ok": False, "error": "Gagal meminta stream URL dari TorBox."}), 502
+
+    subtitles = []
+    for row in db.get_media_subtitles(media_id):
+        lang = row.get("language")
+        sp = dual_subs.resolve_external_path(row.get("subtitle_path") or "", db.CACHE_DIR)
+        if lang in ("en", "id") and row.get("verified") and sp and not sp.startswith("embedded://") and os.path.isfile(sp):
+            subtitles.append({
+                "language": lang,
+                "label": "Indonesia" if lang == "id" else "English",
+                "vtt_url": f"/api/media/{media_id}/subtitle-vtt/{lang}",
+            })
+    return jsonify({
+        "ok": True,
+        "url": stream_url,
+        "subtitles": subtitles,
+        "watch_position_sec": int(item.get("watch_position_sec") or 0),
+        "watch_duration_sec": int(item.get("watch_duration_sec") or 0),
+        "is_watched": bool(item.get("is_watched")),
+    })
+
+
+@bp.route("/api/media/<int:media_id>/progress", methods=["POST"])
+def api_media_watch_progress(media_id: int):
+    """Persist playback position and auto-mark watched at >=90% completion."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        position_sec = int(float(payload.get("position_sec") or 0))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "position_sec tidak valid."}), 400
+    duration_raw = payload.get("duration_sec")
+    duration_sec: Optional[int] = None
+    if duration_raw is not None:
+        try:
+            duration_sec = int(float(duration_raw))
+        except (TypeError, ValueError):
+            duration_sec = None
+    updated = db.update_watch_progress(media_id, position_sec, duration_sec=duration_sec)
+    if not updated:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    return jsonify({
+        "ok": True,
+        "watch_position_sec": int(updated.get("watch_position_sec") or 0),
+        "watch_duration_sec": int(updated.get("watch_duration_sec") or 0),
+        "is_watched": bool(updated.get("is_watched")),
+    })
+
+
+@bp.route("/api/media/<int:media_id>/remote-m3u", methods=["GET"])
+def api_media_remote_m3u(media_id: int):
+    """Generates an on-the-fly single-item .m3u with HTTP URLs for remote/mobile clients."""
+    item = db.get_media_item(media_id)
+    if not item:
+        return ("Media not found", 404)
+    base_url = request.host_url.rstrip("/")
+    content, _ = _generate_m3u_content(item.get("title") or item["file_name"], [item], remote_base_url=base_url)
+    safe_name = re.sub(r"[^\w\-]+", "_", (item.get("title") or "stream"))[:40]
+    return Response(
+        content,
+        mimetype="audio/x-mpegurl",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.m3u"'},
+    )
+
+
+@bp.route("/api/media/<int:media_id>/classification/preview", methods=["POST"])
+def api_media_classification_preview(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    normalized_title = (payload.get("normalized_title") or "").strip() or None
+    result = class_eng.classify_media(
+        item.get("file_name") or "",
+        item.get("parent_name") or "",
+        normalized_title=normalized_title,
+        learned_rules=db.get_learned_classification_rules(limit=500),
+    )
+    return jsonify({"ok": True, "result": result, "current_category": item.get("content_category"),
+                    "classification_locked": bool(item.get("classification_locked"))})
+
+
+@bp.route("/api/media/<int:media_id>/classification/apply", methods=["POST"])
+def api_media_classification_apply(media_id: int):
+    payload = request.get_json(silent=True) or {}
+    category = (payload.get("category") or "").strip().lower()
+    normalized_title = (payload.get("normalized_title") or "").strip()
+    note = (payload.get("note") or "Manual confirmation from Needs Review workflow").strip()
+    lock = bool(payload.get("lock", True))
+    learn = bool(payload.get("learn", True))
+    try:
+        updated = db.apply_manual_classification(
+            media_id, category=category, normalized_title=normalized_title,
+            note=note, lock=lock,
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    if not updated:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    learned_count = db.learn_classification_rules_from_item(updated, category) if learn else 0
+    return jsonify({
+        "ok": True,
+        "item": _public_item(updated),
+        "history": db.get_classification_history(media_id, 10),
+        "learned_rules_added": learned_count,
+        "stats": db.get_telemetry_stats(),
+    })
+
+
+@bp.route("/api/classification/learned-rules", methods=["GET"])
+def api_classification_learned_rules():
+    return jsonify({"ok": True, "rules": db.get_learned_classification_rules(limit=500)})
+
+
+@bp.route("/api/classification/learned-rules/<int:rule_id>", methods=["DELETE"])
+def api_classification_delete_learned_rule(rule_id: int):
+    deleted = db.delete_learned_classification_rule(rule_id)
+    if not deleted:
+        return jsonify({"ok": False, "error": "Rule not found."}), 404
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/media/<int:media_id>/classification/history", methods=["GET"])
+def api_media_classification_history(media_id: int):
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    return jsonify({"ok": True, "history": db.get_classification_history(media_id)})
+
+
+@bp.route("/api/media/<int:media_id>/enrich", methods=["POST"])
+def api_media_enrich_single(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    try:
+        # Keep the current poster until a replacement has been downloaded and validated.
+        settings = db.get_settings()
+        probe_ready_item = _attach_cloud_stream_for_probe(item, settings)
+        enriched = meta_eng.enrich_media_item(probe_ready_item, settings, preserve_category=True)
+        enriched = meta_eng.apply_enrichment_category_guard(item, enriched)
+        enriched["unique_key"] = item["unique_key"]
+        enriched["file_name"] = item["file_name"]
+        enriched["_force_meta"] = True
+        db.upsert_media_item(enriched)
+        if enriched.get("poster_status"):
+            db.update_media_poster_state(
+                media_id,
+                poster_url=enriched.get("poster_url"),
+                local_poster_path=enriched.get("local_poster_path"),
+                status=enriched.get("poster_status"),
+                error=enriched.get("poster_error"),
+                source=enriched.get("poster_source") or enriched.get("metadata_source"),
+                replace_url=True,
+            )
+        updated = db.get_media_item(media_id)
+        lookup = enriched.get("_lookup") or {}
+        logger.info(
+            "Single-item enrichment media_id=%s provider=%s status=%s query=%s poster_status=%s",
+            media_id, lookup.get("provider"), lookup.get("status"), lookup.get("query"), lookup.get("poster_status")
+        )
+        return jsonify({"ok": True, "item": _public_item(updated), "lookup": lookup, "stats": db.get_telemetry_stats()})
+    except Exception as exc:
+        db.record_media_process_event(media_id, "metadata", "failed",
+                                      f"Enrich metadata gagal ({type(exc).__name__}).", source="metadata_provider")
+        logger.exception("Single-item metadata enrichment failed for media_id=%s", media_id)
+        return jsonify({"ok": False, "error": f"Metadata enrichment failed: {exc}"}), 500
+
+
+@bp.route("/api/media/<int:media_id>/manual", methods=["POST"])
+def api_media_manual_edit(media_id: int):
+    payload = request.get_json(silent=True) or {}
+    updated = db.update_media_manual(media_id, payload)
+    if not updated:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    return jsonify({"ok": True, "item": _public_item(updated), "stats": db.get_telemetry_stats()})
+
+
+@bp.route("/api/media/<int:media_id>/delete-physical", methods=["POST"])
+def api_media_delete_physical(media_id: int):
+    """Permanently deletes a media file from Local Disk and/or TorBox Cloud and removes its DB entry."""
+    payload = request.get_json(silent=True) or {}
+    delete_local = bool(payload.get("delete_local", True))
+    delete_remote = bool(payload.get("delete_remote", True))
+
+    res = delete_media_physical(
+        media_id,
+        delete_local=delete_local,
+        delete_remote=delete_remote,
+        require_physical=True,
+    )
+    if not res.get("ok"):
+        status_code = int(res.pop("status_code", 409))
+        return jsonify(res), status_code
+    return jsonify({**res, "stats": db.get_telemetry_stats()})
+
+
+@bp.route("/api/media/<int:media_id>/watched", methods=["POST"])
+def api_media_watched(media_id: int):
+    payload = request.get_json(silent=True) or {}
+    db.update_media_watched(media_id, int(payload.get("is_watched", 1)))
+    return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
+
+
+@bp.route("/api/media/<int:media_id>/rating", methods=["POST"])
+def api_media_rating(media_id: int):
+    payload = request.get_json(silent=True) or {}
+    db.update_media_rating(media_id, int(payload.get("rating_star", 0)))
+    return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
+
+
+def _subtitle_sources_hint(item: Dict[str, Any]) -> str:
+    """Explain which subtitle providers were tried for this category."""
+    cat = str(item.get("content_category") or "").strip().lower()
+    if cat == "english_adult":
+        return (
+            "Sumber yang dicoba: sidecar lokal dan TorBox Cloud. "
+            "Provider subtitle film publik dilewati untuk English Adult."
+        )
+    if cat == "jav":
+        return (
+            "Sumber yang dicoba: sidecar lokal, TorBox Cloud, SubtitleCat, "
+            "SubtitleDB, dan OpenSubtitles bila API key diisi."
+        )
+    return (
+        "Sumber yang dicoba: sidecar lokal, TorBox Cloud, subtitle embedded, "
+        "SubtitleDB, dan OpenSubtitles bila API key diisi."
+    )
+
+
+@bp.route("/api/media/<int:media_id>/subtitle/<language>", methods=["POST"])
+def api_media_subtitle_language(media_id: int, language: str):
+    """Find or download exactly one requested subtitle language."""
+    language = (language or "").lower().strip()
+    if language not in ("en", "id"):
+        return jsonify({"ok": False, "error": "Language must be en or id."}), 400
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    item = _restore_roxxy_manifest_provenance(item)
+
+    usable_existing = dual_subs.filter_usable_subtitle_tracks(db.get_media_subtitles(media_id), db.CACHE_DIR)
+    existing = next((x for x in usable_existing if x.get("language") == language), None)
+    if existing:
+        return jsonify({"ok": True, "already_available": True, "subtitle": existing,
+                        "item": _public_item(db.get_media_item(media_id))})
+
+    settings = db.get_settings()
+    torbox_key = (settings.get("torbox_api_key") or "").strip()
+    opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    try:
+        result = sub_eng.fetch_subtitle_for_language(item, language, torbox_api_key=torbox_key,
+                                                     opensubtitles_api_key=opensubtitles_key)
+    except sub_eng.SubtitleProviderError as exc:
+        db.record_media_process_event(media_id, "subtitle", "failed",
+                                      f"Provider subtitle tidak tersedia ({type(exc).__name__}).", language=language)
+        app.logger.warning("Subtitle provider lookup unavailable: media_id=%s language=%s (%s)",
+                           media_id, language, str(exc))
+        return jsonify({"ok": False, "error": str(exc)}), 503
+    except ValueError as exc:
+        db.record_media_process_event(media_id, "subtitle", "failed",
+                                      "Parameter pencarian subtitle tidak valid.", language=language)
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        db.record_media_process_event(media_id, "subtitle", "failed",
+                                      f"Pencarian subtitle gagal ({type(exc).__name__}).", language=language)
+        app.logger.exception("Language-specific subtitle lookup failed: media_id=%s language=%s", media_id, language)
+        return jsonify({
+            "ok": False,
+            "error": f"Pencarian subtitle gagal. {_subtitle_sources_hint(item)}",
+            "retryable": True,
+        }), 500
+
+    if not result or not result.get("subtitle_path") or result.get("subtitle_lang") != language:
+        db.record_media_process_event(media_id, "subtitle", "missing",
+                                      f"Subtitle {language.upper()} tidak ditemukan di provider.", language=language)
+        label = "Inggris" if language == "en" else "Indonesia"
+        hint = _subtitle_sources_hint(item)
+        return jsonify({
+            "ok": False,
+            "language": language,
+            "error": f"Subtitle {label} tidak ditemukan. {hint}",
+            "hint": hint,
+            "retryable": True,
+        }), 404
+
+    db.upsert_media_subtitle(
+        media_id, language, result["subtitle_path"], result.get("subtitle_source") or "auto",
+        is_embedded=bool(result.get("is_embedded", False)),
+        stream_index=result.get("stream_index"), verified=True,
+    )
+    return jsonify({"ok": True, "already_available": False, "subtitle": result,
+                    "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
+
+
+@bp.route("/api/media/<int:media_id>/subtitle", methods=["POST"])
+def api_media_subtitle_single(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    item = _restore_roxxy_manifest_provenance(item)
+
+    settings = db.get_settings()
+    torbox_key = (settings.get("torbox_api_key") or "").strip()
+    opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    try:
+        res = sub_eng.fetch_subtitle_for_item(item, torbox_api_key=torbox_key,
+                                             opensubtitles_api_key=opensubtitles_key)
+    except sub_eng.SubtitleProviderError as exc:
+        db.record_media_process_event(media_id, "subtitle", "failed",
+                                      f"Provider subtitle tidak tersedia ({type(exc).__name__}).")
+        app.logger.warning("Subtitle provider lookup unavailable: media_id=%s (%s)", media_id, str(exc))
+        return jsonify({"ok": False, "error": str(exc)}), 503
+    if res and res.get("subtitle_path"):
+        db.update_media_subtitle(
+            media_id,
+            res["subtitle_path"],
+            res.get("subtitle_lang") or "en",
+            res.get("subtitle_source") or "auto",
+        )
+        return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
+
+    db.record_media_process_event(media_id, "subtitle", "missing", "Subtitle tidak ditemukan di provider.")
+
+    hint = _subtitle_sources_hint(item)
+    return jsonify({
+        "ok": False,
+        "error": f"Subtitle tidak ditemukan. {hint}",
+        "hint": hint,
+        "retryable": True,
+    }), 404
+
+
+@bp.route("/api/media/<int:media_id>/play", methods=["POST"])
+def api_media_play(media_id: int):
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    ok, msg, code = _launch_items_in_player([item], item["title"], player_override=(request.get_json(silent=True) or {}).get("player", ""))
+    return (jsonify({"ok": True, "message": msg}), 200) if ok else (jsonify({"ok": False, "error": msg}), code)
+
+
+@bp.route("/api/media/play-batch", methods=["POST"])
+def api_media_play_batch():
+    payload = request.get_json(silent=True) or {}
+    media_ids = [int(x) for x in (payload.get("media_ids") or [])]
+    label = (payload.get("label") or "Season Queue").strip()
+    items = [it for it in (db.get_media_item(mid) for mid in media_ids) if it]
+    ok, msg, code = _launch_items_in_player(items, label)
+    return (jsonify({"ok": True, "message": msg}), 200) if ok else (jsonify({"ok": False, "error": msg}), code)

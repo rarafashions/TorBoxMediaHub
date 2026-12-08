@@ -25,6 +25,9 @@ PROVIDER_PAGE_PATTERNS: Dict[str, Tuple[str, str]] = {
     "redgifs": ("RedGifs", "https://www.redgifs.com/watch/{id}"),
     "xvideos": ("XVideos", "https://www.xvideos.com/embedframe/{id}"),
     "youjizz": ("YouJizz", "https://www.youjizz.com/videos/embed/{id}"),
+    "beeg": ("Beeg", "https://beeg.com/video/{id}"),
+    "redtube": ("RedTube", "https://www.redtube.com/{id}"),
+    "dr_tuber": ("DrTuber", "https://www.drtuber.com/video/{id}"),
     "tnaflix": ("TNAFlix", "https://player.tnaflix.com/video/{id}"),
     "empflix": ("EMPFlix", "https://player.empflix.com/video/{id}"),
 }

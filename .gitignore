@@ -9,6 +9,7 @@ backups/
 logs/
 tests/
 docs/*.md
+output/
 *.db
 *.db-wal
 *.db-shm
