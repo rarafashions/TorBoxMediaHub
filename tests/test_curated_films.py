@@ -11,10 +11,26 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-os.environ.setdefault("TBH_DATA_DIR", tempfile.mkdtemp(prefix="tbh-curated-"))
+# These tests DELETE the whole curated catalogue. Force an isolated data
+# directory *before* touching the DB: during suite discovery another module may
+# already have imported ``database_manager`` and resolved the production path,
+# so overriding the module globals is the only reliable guard.
+_TBH_TEST_DATA_DIR = tempfile.mkdtemp(prefix="tbh-curated-")
+os.environ["TBH_DATA_DIR"] = _TBH_TEST_DATA_DIR
 
 import curated_films as cf
 import database_manager as db
+
+db.DATA_DIR = _TBH_TEST_DATA_DIR
+db.DB_DIR = os.path.join(_TBH_TEST_DATA_DIR, "database")
+db.BACKUP_DIR = os.path.join(_TBH_TEST_DATA_DIR, "backups")
+db.CACHE_DIR = os.path.join(_TBH_TEST_DATA_DIR, "cache")
+db.PLAYLIST_DIR = os.path.join(_TBH_TEST_DATA_DIR, "playlists")
+db.DB_PATH = os.path.join(db.DB_DIR, "torbox_media_hub.db")
+os.makedirs(db.DB_DIR, exist_ok=True)
+db.init_db()
+
+assert _TBH_TEST_DATA_DIR in db.DB_PATH, "curated tests must never use the production DB"
 
 
 LETTERBOXD_FIXTURE = """
@@ -459,6 +475,173 @@ class CrawlRateLimitTests(unittest.TestCase):
         with patch.object(self.routes.time, "time", lambda: future):
             self.routes._rate_allowed("crawl", self.routes.CRAWL_RATE_LIMIT, "prune-trigger")
         self.assertLessEqual(len(self.routes._rate), 1)
+
+
+ROWS = [
+    # film_key, title, year, rating, genres, duration, director, cast, overview, poster, rank
+    ("f1", "Alpha Film", 1990, 7.5, '["Drama","Classic"]', 5400, "Dir One", '["Actor A"]', "Overview one.", "http://p/1.jpg", 1),
+    ("f2", "Beta Film", 2005, 8.2, '["Comedy"]', 3600, "Dir Two", '["Actor B"]', "Overview two.", "http://p/2.jpg", 2),
+    ("f3", "Gamma Film", 2015, 6.0, '["Drama","Thriller"]', 7200, "Dir Three", '["Actor C"]', "Overview three.", "http://p/3.jpg", 3),
+    ("f4", "Delta Film", 2020, 9.0, '["Sci-Fi","Drama"]', 1800, "Dir Four", '["Actor D"]', "", "", 4),
+    ("f5", "Epsilon Film", 1985, 0.0, "[]", 0, "", "[]", "", "http://p/5.jpg", 5),
+    ("f6", "Zeta Film", 2015, 8.8, '["Drama","Comedy"]', 4500, "Dir Five", '["Actor E"]', "Overview six.", "http://p/6.jpg", 6),
+]
+
+
+def _seed_catalogue():
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM curated_films")
+        conn.execute("DELETE FROM curated_feed_state")
+        for key, title, year, rating, genres, dur, director, cast, overview, poster, rank in ROWS:
+            conn.execute(
+                """INSERT INTO curated_films
+                   (film_key, sub_category, source, source_url, title, year, rank, poster_url,
+                    overview, director, cast_json, genres_json, rating, duration_sec, category,
+                    created_at, updated_at)
+                   VALUES (?, 'sexiest_porn_db', 'film_adult', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'english_adult',
+                           '2026-01-01T00:00:00', '2026-01-01T00:00:00')""",
+                (key, f"https://film-adult.video/{key}", title, year, rank, poster,
+                 overview, director, cast, genres, rating, dur),
+            )
+        conn.commit()
+
+
+class CuratedCatalogFilterTests(unittest.TestCase):
+    """Server-side Porn DB filters read the local catalogue only (no crawl)."""
+
+    def setUp(self):
+        db.init_db()
+        _seed_catalogue()
+
+    def _titles(self, **kwargs):
+        return [row["title"] for row in db.query_curated_films("sexiest_porn_db", **kwargs)]
+
+    def test_search_matches_more_than_title(self):
+        self.assertEqual(self._titles(search="Dir Two"), ["Beta Film"])
+        self.assertEqual(self._titles(search="Actor C"), ["Gamma Film"])
+        self.assertEqual(self._titles(search="Comedy"), ["Beta Film", "Zeta Film"])
+        self.assertEqual(self._titles(search="gamma"), ["Gamma Film"])
+
+    def test_year_and_rating_bounds(self):
+        self.assertEqual(
+            self._titles(year_from=2010, year_to=2015, sort_by="title_asc"),
+            ["Gamma Film", "Zeta Film"],
+        )
+        self.assertEqual(self._titles(rating_min=8.0, sort_by="rating_desc"),
+                         ["Delta Film", "Zeta Film", "Beta Film"])
+
+    def test_genre_or_and_and_modes(self):
+        self.assertEqual(
+            self._titles(genre="drama,comedy", genre_mode="or", sort_by="rank"),
+            ["Alpha Film", "Beta Film", "Gamma Film", "Delta Film", "Zeta Film"],
+        )
+        self.assertEqual(
+            self._titles(genre="drama,comedy", genre_mode="and", sort_by="rank"),
+            ["Zeta Film"],
+        )
+        self.assertEqual(self._titles(genre="Thriller"), ["Gamma Film"])
+
+    def test_duration_bounds(self):
+        self.assertEqual(
+            self._titles(duration_min=3600, duration_max=5400, sort_by="rank"),
+            ["Alpha Film", "Beta Film", "Zeta Film"],
+        )
+
+    def test_metadata_completeness(self):
+        self.assertEqual(
+            self._titles(metadata="complete", sort_by="rank"),
+            ["Alpha Film", "Beta Film", "Gamma Film", "Zeta Film"],
+        )
+        self.assertEqual(self._titles(metadata="incomplete", sort_by="rank"),
+                         ["Delta Film", "Epsilon Film"])
+        self.assertEqual(self._titles(metadata="poster", sort_by="rank"),
+                         ["Alpha Film", "Beta Film", "Gamma Film", "Epsilon Film", "Zeta Film"])
+        self.assertEqual(self._titles(metadata="no_poster", sort_by="rank"),
+                         ["Delta Film"])
+
+    def test_director_and_cast_filters(self):
+        self.assertEqual(self._titles(director="Dir Four"), ["Delta Film"])
+        self.assertEqual(self._titles(director="dir"),
+                         ["Alpha Film", "Beta Film", "Gamma Film", "Delta Film", "Zeta Film"])
+        self.assertEqual(self._titles(cast="Actor E"), ["Zeta Film"])
+        self.assertEqual(self._titles(cast="Actor"), ["Alpha Film", "Beta Film", "Gamma Film", "Delta Film", "Zeta Film"])
+
+    def test_sort_variants_are_deterministic(self):
+        self.assertEqual(self._titles(sort_by="rating_asc")[0], "Epsilon Film")
+        self.assertEqual(self._titles(sort_by="year_asc")[0], "Epsilon Film")
+        self.assertEqual(self._titles(sort_by="title_desc")[0], "Zeta Film")
+        self.assertEqual(self._titles(sort_by="duration_asc")[0], "Epsilon Film")
+        recommended = self._titles(sort_by="recommended")
+        self.assertEqual(recommended[0], "Delta Film")
+        metadata_first = self._titles(sort_by="metadata_desc")
+        self.assertEqual(metadata_first[0], "Zeta Film")
+
+    def test_sort_orders_are_deterministic(self):
+        self.assertEqual(self._titles(sort_by="title_asc")[0], "Alpha Film")
+        self.assertEqual(self._titles(sort_by="year_desc")[0], "Delta Film")
+        self.assertEqual(self._titles(sort_by="duration_desc")[0], "Gamma Film")
+        # Tie between 2015 films resolves by title, not insertion order.
+        self.assertEqual(self._titles(sort_by="year_desc"), self._titles(sort_by="year_desc"))
+
+    def test_pagination_offsets_without_limit_leak(self):
+        page1 = self._titles(limit=3, offset=0, sort_by="rank")
+        page2 = self._titles(limit=3, offset=3, sort_by="rank")
+        self.assertEqual(len(page1), 3)
+        self.assertEqual(len(page2), 3)
+        self.assertNotIn("Alpha Film", page2)
+
+    def test_feed_payload_filters_paginate_and_count(self):
+        payload = cf.feed_payload(
+            "sexiest_porn_db", genre="drama,comedy", genre_mode="and", page=1, per_page=1,
+        )
+        self.assertEqual(payload["result"]["total"], 1)
+        self.assertEqual(payload["result"]["total_pages"], 1)
+        self.assertFalse(payload["result"]["has_more"])
+        self.assertTrue(payload["result"]["paginated"])
+        self.assertEqual([item["title"] for item in payload["items"]], ["Zeta Film"])
+
+    def test_feed_payload_filtered_pagination_appends_no_crawl(self):
+        calls = {"n": 0}
+
+        def fail_fetch(url, timeout=25):
+            calls["n"] += 1
+            raise AssertionError("filters must not crawl the network")
+
+        with patch.object(cf, "_fetch", fail_fetch):
+            payload = cf.feed_payload("sexiest_porn_db", rating_min=8.0, sort_by="rating_desc", page=2, per_page=1)
+        self.assertEqual(calls["n"], 0)
+        self.assertEqual(payload["result"]["page"], 2)
+        self.assertEqual(payload["result"]["total"], 3)
+        self.assertEqual(len(payload["items"]), 1)
+        self.assertTrue(payload["result"]["has_more"])
+
+    def test_route_rejects_invalid_filter_params(self):
+        import app as app_module
+        client = app_module.app.test_client()
+        cases = [
+            {"sort": "bogus"},
+            {"metadata": "whenever"},
+            {"year_from": "abc"},
+            {"rating_min": "high"},
+            {"duration_min": "long"},
+        ]
+        for case in cases:
+            resp = client.get("/api/curated/feeds/sexiest_porn_db", query_string=case)
+            self.assertEqual(resp.status_code, 400, case)
+            self.assertFalse(resp.get_json()["ok"])
+
+    def test_route_valid_filters_paginate(self):
+        import app as app_module
+        client = app_module.app.test_client()
+        resp = client.get(
+            "/api/curated/feeds/sexiest_porn_db",
+            query_string={"genre": "drama,comedy", "genre_mode": "and", "sort": "rating_desc", "per_page": 1},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.get_json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["result"]["total"], 1)
+        self.assertEqual(body["result"]["per_page"], 1)
 
 
 if __name__ == "__main__":

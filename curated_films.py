@@ -1180,6 +1180,8 @@ def feed_payload(
     force: bool = False,
     search: str = "",
     more: bool = False,
+    page: int = 1,
+    per_page: int = 48,
     **filters: Any,
 ) -> Dict[str, Any]:
     result = ensure_sub(sub_id, force=force, more=more)
@@ -1187,9 +1189,29 @@ def feed_payload(
     state = result.get("state") or {}
     paged = bool(result.get("paged"))
     raw = result.get("items")
-    has_filters = bool(str(search or "").strip() or any(value not in (None, "", 0, 0.0, "all", "rank") for value in filters.values()))
+    has_filters = bool(str(search or "").strip())
+    if not has_filters:
+        has_filters = any(
+            filters.get(key) not in (None, "", 0, 0.0)
+            for key in (
+                "year_from", "year_to", "rating_min", "genre",
+                "duration_min", "duration_max", "director", "cast",
+            )
+        ) or filters.get("metadata", "all") != "all" or filters.get("sort_by", "rank") != "rank"
+    total_filtered = None
     if raw is None or has_filters:
-        rows = db.query_curated_films(sub["id"], search=search, **filters)
+        total_filtered = db.count_curated_films(
+            sub["id"],
+            search=search,
+            **{key: value for key, value in filters.items() if key != "sort_by"},
+        )
+        rows = db.query_curated_films(
+            sub["id"],
+            search=search,
+            limit=per_page,
+            offset=max(0, (page - 1) * per_page),
+            **filters,
+        )
         items = [_db_row_to_item(sub, row) for row in rows]
     else:
         clean = str(search or "").strip().lower()
@@ -1197,6 +1219,11 @@ def feed_payload(
             item for item in raw
             if not clean or clean in item["title"].lower()
         ]
+    stored_total = db.count_curated_films(sub["id"])
+    if total_filtered is None:
+        total_filtered = stored_total
+    page_total = max(0, (total_filtered + per_page - 1) // per_page)
+    has_more_filtered = page < page_total
     provider_status = state.get("provider_status") or {}
     if isinstance(provider_status, str):
         try:
@@ -1218,18 +1245,13 @@ def feed_payload(
     crawl_complete = bool(_as_int(state.get("crawl_complete")))
     has_more = paged and not crawl_complete
     if paged:
-        progress = (
-            f"halaman {crawl_page}/{crawl_total} - "
-            f"{len(items)} film tersimpan."
-        )
         msg = (
-            f"{progress} Pilih satu film untuk memeriksa sumber unduhan."
-            if has_more or crawl_page
-            else f"{len(items)} film dari {sub['label']}. Pilih satu film untuk memeriksa sumber unduhan."
+            f"halaman {crawl_page}/{crawl_total} - {stored_total} film tersimpan. "
+            "Pilih satu film untuk memeriksa sumber unduhan."
         )
     else:
         msg = (
-            f"{len(items)} film dari {sub['label']}. Pilih satu film untuk memeriksa "
+            f"{stored_total} film dari {sub['label']}. Pilih satu film untuk memeriksa "
             "sumber unduhan."
         )
     main = _MAIN_INDEX.get(sub["main"]) or {}
@@ -1247,6 +1269,14 @@ def feed_payload(
         "providers": providers,
         "warnings": [],
         "has_more": has_more,
+        "result": {
+            "page": page,
+            "per_page": per_page,
+            "total": total_filtered,
+            "total_pages": page_total,
+            "has_more": has_more_filtered,
+            "paginated": bool(raw is None or has_filters),
+        },
         "crawl": {
             "page": crawl_page,
             "total_pages": crawl_total,

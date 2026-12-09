@@ -9,7 +9,7 @@ fetches.
 
 import threading
 import time
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from flask import Blueprint, jsonify, request
 
@@ -77,21 +77,69 @@ def api_curated_feed_items(sub_id):
             "ok": False,
             "error": "Terlalu banyak permintaan crawl feed. Coba lagi sebentar.",
         }), 429
+
+    # Filter params — validated; invalid values are rejected, not silently ignored.
+    valid_sorts = {
+        "rank", "rating_desc", "rating_asc", "year_desc", "year_asc",
+        "title_asc", "title_desc", "duration_desc", "duration_asc",
+        "added_desc", "metadata_desc", "recommended",
+    }
+    valid_metadata = {"all", "complete", "incomplete", "poster", "no_poster"}
+
+    def _int_arg(name: str, default: int = 0) -> Optional[int]:
+        raw = request.args.get(name)
+        if raw is None or str(raw).strip() == "":
+            return default
+        try:
+            return int(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ValueError(name)
+
+    def _float_arg(name: str, default: float = 0.0) -> float:
+        raw = request.args.get(name)
+        if raw is None or str(raw).strip() == "":
+            return default
+        try:
+            return float(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ValueError(name)
+
+    try:
+        year_from = _int_arg("year_from")
+        year_to = _int_arg("year_to")
+        rating_min = _float_arg("rating_min")
+        duration_min = _int_arg("duration_min")
+        duration_max = _int_arg("duration_max")
+        page = max(1, _int_arg("page", 1))
+        per_page = min(200, max(1, _int_arg("per_page", 48)))
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": f"Parameter tidak valid: {exc.args[0]}."}), 400
+    sort_by = request.args.get("sort") or "rank"
+    metadata = request.args.get("metadata") or "all"
+    if sort_by not in valid_sorts:
+        return jsonify({"ok": False, "error": f"Sort tidak valid: {sort_by}."}), 400
+    if metadata not in valid_metadata:
+        return jsonify({"ok": False, "error": f"Filter metadata tidak valid: {metadata}."}), 400
+
     try:
         payload = curated_films.feed_payload(
             sub_id,
             force=force,
             search=request.args.get("q") or "",
             more=more,
-            year_from=request.args.get("year_from", 0, type=int),
-            year_to=request.args.get("year_to", 0, type=int),
-            rating_min=request.args.get("rating_min", 0.0, type=float),
+            year_from=year_from,
+            year_to=year_to,
+            rating_min=rating_min,
             genre=request.args.get("genre") or "",
             genre_mode=request.args.get("genre_mode") or "or",
-            duration_min=request.args.get("duration_min", 0, type=int),
-            duration_max=request.args.get("duration_max", 0, type=int),
-            metadata=request.args.get("metadata") or "all",
-            sort_by=request.args.get("sort") or "rank",
+            duration_min=duration_min,
+            duration_max=duration_max,
+            metadata=metadata,
+            director=request.args.get("director") or "",
+            cast=request.args.get("cast") or "",
+            sort_by=sort_by,
+            page=page,
+            per_page=per_page,
         )
     except curated_films.CuratedFeedError as exc:
         return jsonify({"ok": False, "error": str(exc)}), exc.status

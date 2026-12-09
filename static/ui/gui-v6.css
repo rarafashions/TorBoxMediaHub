@@ -1938,6 +1938,28 @@ h1, h2, h3, h4 {
 
 .v6-input:focus { border-color: rgba(0, 168, 225, 0.6); background: rgba(255, 255, 255, 0.08); }
 .v6-input option { background: #11151f; color: var(--v6-text); }
+
+.v6-select {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--v6-border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--v6-text);
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+
+.v6-select:focus { border-color: rgba(0, 168, 225, 0.6); background: rgba(255, 255, 255, 0.08); }
+.v6-select option { background: #11151f; color: var(--v6-text); }
+
+.v6-curated-filters .v6-filter--action {
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+.v6-curated-filterbar .v6-chips { margin-top: 2px; }
 .v6-textarea { resize: vertical; min-height: 84px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 
 .v6-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

@@ -3143,6 +3143,133 @@ def get_curated_feed_state(sub_category: str) -> Optional[Dict[str, Any]]:
         return dict(row) if row else None
 
 
+def _curated_catalog_filters(
+    *,
+    search: str = "",
+    year_from: int = 0,
+    year_to: int = 0,
+    rating_min: float = 0.0,
+    genre: str = "",
+    genre_mode: str = "or",
+    duration_min: int = 0,
+    duration_max: int = 0,
+    metadata: str = "all",
+    director: str = "",
+    cast: str = "",
+) -> Tuple[List[str], List[Any]]:
+    """Build WHERE clauses + params shared by the curated query and counter."""
+    clauses: List[str] = []
+    params: List[Any] = []
+    clean = str(search or "").strip()
+    if clean:
+        clauses.append("(title LIKE ? OR overview LIKE ? OR director LIKE ? OR cast_json LIKE ? OR genres_json LIKE ?)")
+        params.extend([f"%{clean}%"] * 5)
+    if year_from:
+        clauses.append("year >= ?")
+        params.append(int(year_from))
+    if year_to:
+        clauses.append("year <= ?")
+        params.append(int(year_to))
+    if rating_min:
+        clauses.append("rating >= ?")
+        params.append(float(rating_min))
+    if duration_min:
+        clauses.append("duration_sec >= ?")
+        params.append(int(duration_min))
+    if duration_max:
+        clauses.append("duration_sec <= ?")
+        params.append(int(duration_max))
+    director_clean = str(director or "").strip()
+    if director_clean:
+        clauses.append("director LIKE ?")
+        params.append(f"%{director_clean}%")
+    cast_clean = str(cast or "").strip()
+    if cast_clean:
+        clauses.append("cast_json LIKE ?")
+        params.append(f"%{cast_clean}%")
+    genres = [g.strip().casefold() for g in str(genre or "").split(",") if g.strip()]
+    if genres:
+        joiner = " AND " if str(genre_mode).lower() == "and" else " OR "
+        clauses.append("(" + joiner.join("lower(genres_json) LIKE ?" for _ in genres) + ")")
+        params.extend(f"%{value}%" for value in genres)
+    if metadata == "complete":
+        clauses.append(
+            "overview <> '' AND director <> '' AND cast_json <> '[]' AND genres_json <> '[]' "
+            "AND duration_sec > 0 AND poster_url <> ''"
+        )
+    elif metadata == "incomplete":
+        clauses.append(
+            "(overview = '' OR director = '' OR cast_json = '[]' OR genres_json = '[]' "
+            "OR duration_sec = 0 OR poster_url = '')"
+        )
+    elif metadata == "poster":
+        clauses.append("poster_url <> ''")
+    elif metadata == "no_poster":
+        clauses.append("poster_url = ''")
+    return clauses, params
+
+
+_CURATED_SORTS = {
+    "rank": "(rank = 0), rank ASC, title COLLATE NOCASE ASC",
+    "rating_desc": "rating DESC, year DESC, title COLLATE NOCASE ASC",
+    "rating_asc": "rating ASC, year DESC, title COLLATE NOCASE ASC",
+    "year_desc": "year DESC, title COLLATE NOCASE ASC",
+    "year_asc": "year ASC, title COLLATE NOCASE ASC",
+    "title_asc": "title COLLATE NOCASE ASC",
+    "title_desc": "title COLLATE NOCASE DESC",
+    "duration_desc": "duration_sec DESC, title COLLATE NOCASE ASC",
+    "duration_asc": "duration_sec ASC, title COLLATE NOCASE ASC",
+    "added_desc": "created_at DESC, title COLLATE NOCASE ASC",
+    "metadata_desc": (
+        "((overview <> '') + (director <> '') + (cast_json <> '[]') + (genres_json <> '[]') "
+        "+ (duration_sec > 0) + (poster_url <> '')) DESC, rating DESC, year DESC, "
+        "title COLLATE NOCASE ASC"
+    ),
+    "recommended": (
+        "rating DESC, "
+        "((overview <> '') + (director <> '') + (cast_json <> '[]') + (genres_json <> '[]') "
+        "+ (duration_sec > 0) + (poster_url <> '')) DESC, year DESC, title COLLATE NOCASE ASC"
+    ),
+}
+
+
+def count_curated_films(
+    sub_category: str,
+    *,
+    search: str = "",
+    year_from: int = 0,
+    year_to: int = 0,
+    rating_min: float = 0.0,
+    genre: str = "",
+    genre_mode: str = "or",
+    duration_min: int = 0,
+    duration_max: int = 0,
+    metadata: str = "all",
+    director: str = "",
+    cast: str = "",
+) -> int:
+    """Count curated rows matching the same catalog filters as ``query_curated_films``."""
+    clauses, params = _curated_catalog_filters(
+        search=search,
+        year_from=year_from,
+        year_to=year_to,
+        rating_min=rating_min,
+        genre=genre,
+        genre_mode=genre_mode,
+        duration_min=duration_min,
+        duration_max=duration_max,
+        metadata=metadata,
+        director=director,
+        cast=cast,
+    )
+    sql = "SELECT COUNT(*) FROM curated_films WHERE sub_category = ?"
+    for clause in clauses:
+        sql += " AND " + clause
+    with get_connection() as conn:
+        row = conn.execute(sql, [sub_category] + params).fetchone()
+    return int(row[0] if row else 0)
+
+
 def query_curated_films(
     sub_category: str,
     *,
@@ -3157,47 +3284,33 @@ def query_curated_films(
     duration_min: int = 0,
     duration_max: int = 0,
     metadata: str = "all",
+    director: str = "",
+    cast: str = "",
     sort_by: str = "rank",
 ) -> List[Dict[str, Any]]:
     """Return curated rows using safe, read-only catalog filters."""
+    clauses, params = _curated_catalog_filters(
+        search=search,
+        year_from=year_from,
+        year_to=year_to,
+        rating_min=rating_min,
+        genre=genre,
+        genre_mode=genre_mode,
+        duration_min=duration_min,
+        duration_max=duration_max,
+        metadata=metadata,
+        director=director,
+        cast=cast,
+    )
     sql = "SELECT * FROM curated_films WHERE sub_category = ?"
-    params: List[Any] = [sub_category]
-    clean = str(search or "").strip()
-    if clean:
-        sql += " AND (title LIKE ? OR overview LIKE ? OR director LIKE ? OR cast_json LIKE ? OR genres_json LIKE ?)"
-        params.extend([f"%{clean}%"] * 5)
-    if year_from:
-        sql += " AND year >= ?"; params.append(int(year_from))
-    if year_to:
-        sql += " AND year <= ?"; params.append(int(year_to))
-    if rating_min:
-        sql += " AND rating >= ?"; params.append(float(rating_min))
-    if duration_min:
-        sql += " AND duration_sec >= ?"; params.append(int(duration_min))
-    if duration_max:
-        sql += " AND duration_sec <= ?"; params.append(int(duration_max))
-    genres = [g.strip().casefold() for g in str(genre or "").split(",") if g.strip()]
-    if genres:
-        joiner = " AND " if str(genre_mode).lower() == "and" else " OR "
-        sql += " AND (" + joiner.join("lower(genres_json) LIKE ?" for _ in genres) + ")"
-        params.extend(f"%{value}%" for value in genres)
-    if metadata == "complete":
-        sql += " AND overview <> '' AND director <> '' AND cast_json <> '[]' AND genres_json <> '[]' AND duration_sec > 0 AND poster_url <> ''"
-    elif metadata == "incomplete":
-        sql += " AND (overview = '' OR director = '' OR cast_json = '[]' OR genres_json = '[]' OR duration_sec = 0 OR poster_url = '')"
-    order_map = {
-        "rating_desc": "rating DESC, year DESC, title COLLATE NOCASE ASC",
-        "year_desc": "year DESC, title COLLATE NOCASE ASC",
-        "title_asc": "title COLLATE NOCASE ASC",
-        "duration_desc": "duration_sec DESC, title COLLATE NOCASE ASC",
-        "rank": "(rank = 0), rank ASC, title COLLATE NOCASE ASC",
-    }
-    sql += " ORDER BY " + order_map.get(sort_by, order_map["rank"])
+    for clause in clauses:
+        sql += " AND " + clause
+    sql += " ORDER BY " + _CURATED_SORTS.get(sort_by, _CURATED_SORTS["rank"])
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params.extend([int(limit), int(max(offset, 0))])
     with get_connection() as conn:
-        rows = conn.execute(sql, params).fetchall()
+        rows = conn.execute(sql, [sub_category] + params).fetchall()
     out: List[Dict[str, Any]] = []
     for row in rows:
         item = dict(row)
@@ -3209,15 +3322,6 @@ def query_curated_films(
                 item[key[:-5] if key.endswith("_json") else key] = {} if key == "metadata_json" else []
         out.append(item)
     return out
-
-
-def count_curated_films(sub_category: str) -> int:
-    with get_connection() as conn:
-        row = conn.execute(
-            "SELECT COUNT(*) AS n FROM curated_films WHERE sub_category = ?",
-            (sub_category,),
-        ).fetchone()
-        return int(row["n"]) if row else 0
 
 
 def get_curated_film(sub_category: str, film_key: str) -> Optional[Dict[str, Any]]:

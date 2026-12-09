@@ -1,5 +1,21 @@
 # Rencana Pengembangan Filter Film
 
+> **Status implementasi (Des 2026):**
+> - Porn DB backend: filter lengkap Phase 1 + Phase 2 (search, tahun, rating,
+>   genre OR/AND, durasi, sutradara, cast, kelengkapan metadata + cover,
+>   sorting deterministik) selesai. Parameter divalidasi (`400` saat invalid);
+>   server-side pagination aktif (payload turun dari ~7 MB ke ~52 KB per halaman).
+>   Filter hanya membaca katalog lokal, tidak memicu crawl.
+> - Porn DB UI v6: panel filter, preset (Critic Picks, Hidden Gems, Long-form
+>   Cinema, Vintage Archive, Fresh Discoveries, Database Cleanup), active chips,
+>   reset filter, dan tombol "Muat halaman berikutnya" (lokal) terpisah dari
+>   crawl. Render filter muncul bahkan saat hasil 0 agar user dapat menyesuaikan.
+> - Your Videos: **belum dimulai** — adaptor filter `media_items` Phase berikutnya.
+> - Pemulihan katalog: katalog 6.170 film sempat terhapus saat suite test lama
+>   menulis ke DB produksi; dipulihkan dari freelist (6.164 film, metadata
+>   utuh). Suite test sekarang terisolasi via `tests/__init__.py` dan override
+>   `database_manager.DB_PATH`.
+
 ## Tujuan
 
 Membangun sistem filter, pencarian, sorting, dan rekomendasi untuk dua surface:
