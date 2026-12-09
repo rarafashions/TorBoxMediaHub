@@ -1,4 +1,4 @@
-# 🎬 TorBox Media Hub `v1.1`
+# 🎬 TorBox Media Hub `v1.5`
 ### Self-Hosted Stremio & Plex Alternative for TorBox — Discover, Check Instant Cache, Auto-Subtitles & Stream Directly to VLC, MPV & Android
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
@@ -402,7 +402,7 @@ When viewing an existing movie or episode in your library, you can search for a 
 * [x] **Multi-Platform Player Support (`v1.1`):** Auto-detection for Windows, Linux, macOS, and Android Intents, plus LAN HTTP streaming and remote `.m3u` downloads.
 * [x] **Multi-Category Discovery & Instant Cache Checker (`v1.1`):** TMDb/AniList feeds for Movies, TV Shows, Anime, and Donghua, multi-indexer torrent/NZB cache verification, one-click cloud addition, background auto-import, and Quality Upgrades.
 * [x] **Series & Season Completeness Tracking (`v1.1`):** Automatic season grouping with missing-episode detection.
-* [ ] **Live HTTP M3U Redirect Endpoint (`/stream/<unique_key>`):** Serve permanent local M3U URLs that dynamically `302 Redirect` to fresh `requestdl` links at playback time.
+* [x] **Live HTTP M3U Redirect Endpoint (`/stream/id/<media_id>` and legacy `/stream/<unique_key>`):** Serve permanent local M3U URLs that dynamically `302 Redirect` to fresh `requestdl` links at playback time. Generated M3U files use the opaque `media_id` form so they never leak local file paths; unscoped `/api/*` redirects are never cached.
 * [ ] **Docker & Docker Compose Support:** Ready-to-use `Dockerfile` for Unraid, Synology NAS, and home-server deployments.
 
 ---

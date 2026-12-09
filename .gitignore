@@ -7,8 +7,6 @@ cache/
 playlists/
 backups/
 logs/
-tests/
-docs/*.md
 output/
 *.db
 *.db-wal

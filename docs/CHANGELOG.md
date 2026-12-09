@@ -1,0 +1,64 @@
+# Changelog
+
+All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https://keepachangelog.com/); versions follow the git tags and `APP_VERSION` in `app.py`.
+
+## [Unreleased]
+
+### Added
+
+- **Film Kurasi: two-chip curated film surface.** The Discovery "Film Kurasi" tab now offers **General Movies** (Top 500 Movies / Super Hero / Sci-fi from Letterboxd and Taste.io) and **Sexiest Movies of all time** (Soft / Hard / Porn DB from Rotten Tomatoes, thelordofporn, film-adult.video and Letterboxd), each sub-category scraping its sources into `curated_films` + `curated_feed_state` (new `migrate_curated_films_schema`).
+- **`curated_films` / `curated_feed_state` schema**: one row per movie keeps cover, overview, director, cast, actresses, genres, rating + source, age rating, duration and category so a download can be resolved without re-scraping. A per-sub-category row records the build timestamp, provider status and last error for the on-demand TTL.
+- **`curated_films.py`** scrapers for Letterboxd list markup (`posteritem`, deterministic `a.ltrbxd.com` poster), Taste.io `__NEXT_DATA__`, film-adult.video poster grids + movie detail pages (director/cast/genre/duration/metadata), thelordofporn top slides, and the existing Rotten Tomatoes editorial parser. Builds are on demand behind a 12-hour TTL and a per-sub-category lock.
+- **`/api/curated/feeds`, `/api/curated/feeds/<sub_id>` (with `?force=1` and `?more=1`), `/api/curated/feeds/<sub_id>/<film_key>/sources`** (`routes_curated.py`). The browser only sends a fixed sub-category id and the server-side `film_key`.
+- **Incremental offline+online crawl for the Porn DB catalogue.** film-adult's `/en/movies/` is 400+ pages (~6.000 films); instead of fetching everything (slow and bot-hostile) the feed now crawls it batch by batch. The first open stores pages 1–8, each **Muat lebih banyak** click appends the next 8 pages to the permanent SQLite catalogue, and the crawl cursor (`crawl_page`/`crawl_total_pages`/`crawl_complete` on `curated_feed_state`) survives restarts. Already-crawled films are served instantly from the offline store; only new batches touch the network. **Segarkan** refreshes the first batch's metadata without shrinking the accumulated catalogue.
+- **Hybrid source resolution**: General Movies resolves via TMDB + TorBox cached/torrent/NZB in `general_movie`; Sexiest Movies resolves via `adult_availability` for `english_adult`. film-adult movies lazily fill director/cast/duration from their detail page and persist it.
+- **Live HTTP M3U redirect `/stream/id/<media_id>`** — opaque stable playback URL for M3U files. Remote M3U entries now use the media id form so the playlist no longer embeds the server's local file paths (the legacy `/stream/<unique_key>` form still resolves for previously saved M3U files).
+- `docs/AI_INSTRUCTIONS.md` — instruksi kerja AI: wajib pahami menyeluruh sebelum eksekusi (anti-regresi), peta modul, alur kerja test-first, aturan CRLF/encoding, hemat token, peta skill `tbh-*`, dan larangan destruktif tanpa konfirmasi. Ditambah agar AI pengganti tidak mengeksekusi perintah tanpa memahami aplikasi secara utuh.
+- `docs/CHANGELOG.md` — every change to this repository is now recorded here before release.
+
+### Changed
+
+- Film Kurasi UI (`renderMovies`) now renders two chip rows (main category, then sub-category) from the curated API instead of the single `sexiest_all_time` feed; `feedDownloadMeta` files each item into `general_movie` or `english_adult` from its item `category`.
+- `/stream/*` redirect responses now send `Cache-Control: no-store`: the redirect targets a short-lived signed TorBox URL, so caching the 302 would replay an expired link.
+- `/api/media/<id>/remote-m3u` and `/api/playlists/<id>/download` also send `Cache-Control: no-store` so regenerated playlists always reach the client.
+- Cloud stream targets are validated to be `http`/`https` before redirecting; anything else yields 502 instead of an open redirect to an arbitrary scheme.
+
+### Fixed
+
+- Catalog display totals: the GUI previously reported "Total katalog 250" for a 700-item library because every headline number was computed from the loaded page. Totals now come from the `/api/bootstrap` server aggregates (`state.stats`), and Library pages through the catalog with a "Muat lebih banyak" button.
+- Stale front-end after deployment: versioned static assets were pinned `immutable` for one year behind a release-only cache buster, and the fallback loader requested `?v=fallback`. `ASSET_VERSION` is now derived from the front-end source contents; HTML pages are `no-store`.
+- **PornOne (and other query-string MP4) sources could not play in the Web player.** The inline player detects HLS-vs-progressive from the URL, but the same-origin proxy URL hides the real target as a percent-encoded `url=` parameter (`.mp4?lang=en` becomes `.mp4%3F...`), so a 1080p progressive MP4 was classified as `unknown`. The player then handed it to hls.js, which tried to parse it as a manifest and downloaded the entire file without a `Range` request before failing. `playbackKind` now decodes the proxy `url` param (all three surfaces: `gui-v6.js`, `roxxy-entry.js`, `templates/roxxy.html`), and each Indo source card ships an explicit `is_hls` flag from the server so the player never has to guess.
+- **Proxied video playback stalled until the whole file was buffered.** The `/api/` metrics hook called `Response.calculate_content_length()` in `after_request`, which materializes a streamed generator response into memory before the first byte is sent. For the Indo-site media proxy this meant a video only started playing after the entire upstream file had been pulled through the server (TTFB ~1 s for a 1 s stream). The hook now reads the `Content-Length` header (`response.content_length`) instead, so streamed bodies flow immediately; a regression test guards both the contract and the hook source.
+
+## [v1.5] - 2026-12-08
+
+### Added
+
+- Schema initialization on application startup (fresh databases reach routes with settings present).
+- SQLite bounded retry (`busy_timeout` + backoff) for transient lock errors.
+- `/api/health` database and dependency checks.
+- Global JSON error contract for `/api/*`.
+- Bootstrap pagination: `/api/bootstrap` accepts `limit`/`offset` and returns `total`/`has_more`/`next_offset`.
+- GUI v6 modular migration: native entry modules for downloads, intelligence, playlists, series, settings, stats, and Trakt; bridge modules for Discovery, Home, Library, and Roxxy.
+- Content-derived asset cache buster (`ASSET_VERSION`).
+
+### Changed
+
+- `APP_VERSION` follows the release tag (`v1.5`); internal sync labels (`v1.3DT` … `v1.12.9`) live in commit messages only.
+- GUI v6 is the default surface at `/`; retired aliases (`/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`) redirect to `/`.
+
+## [v1.4] - 2026-12-08
+
+Consolidated application updates (see git history for module-level detail).
+
+## [v1.3] - 2026-11-29
+
+Consolidated update: surfaced provider failures, validated API keys, repaired Adult fallback, tombstones and "WAS IN LIBRARY" badges.
+
+## [v1.1] - 2026-11-22
+
+6-category Discovery Hub, instant TorBox cache checker, series episode tracking, multi-OS player support.
+
+## [v1.0] - 2026-11-21
+
+Initial public release: visual metadata catalog, auto-subtitles, `.m3u` playlist builder for VLC/MPV.
