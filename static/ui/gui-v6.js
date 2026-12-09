@@ -8246,16 +8246,17 @@ import { renderTraktView } from "./views/trakt-entry.js";
       c.filters = { ...CURATED_FILTER_DEFAULTS, ...preset.apply };
       applyFilters();
     };
-    const presetsActive = CURATED_PRESETS.some((p) => Object.keys(p.apply).every((k) => cf[k] === p.apply[k]));
     const field = (label, node) => el("div", { class: "v6-filter" }, el("span", { class: "v6-filter__label", text: label }), node);
     const bar = el("div", { class: "v6-curated-filterbar" });
-
     const presets = el("div", { class: "v6-chips v6-chips--static v6-curated-presets" },
-      ...CURATED_PRESETS.map((preset) => el("button", {
-        class: "v6-chip" + (Object.keys(preset.apply).every((k) => cf[k] === preset.apply[k]) ? " is-active" : ""),
-        type: "button", text: preset.label,
-        onclick: () => (presetsActive && Object.keys(CURATED_PRESETS.find((p) => p.id === preset.id).apply).every((k) => cf[k] === preset.apply[k]) ? curatedResetFilters(c) : setPreset(preset)),
-      })),
+      ...CURATED_PRESETS.map((preset) => {
+        const matches = Object.keys(preset.apply).every((k) => cf[k] === preset.apply[k]);
+        return el("button", {
+          class: "v6-chip" + (matches ? " is-active" : ""),
+          type: "button", text: preset.label,
+          onclick: () => (matches ? curatedResetFilters(c) : setPreset(preset)),
+        });
+      }),
       el("button", { class: "v6-chip", type: "button", text: "Reset", onclick: () => curatedResetFilters(c) })
     );
     bar.append(presets);
