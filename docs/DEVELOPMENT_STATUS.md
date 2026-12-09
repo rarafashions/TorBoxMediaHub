@@ -2,20 +2,19 @@
 
 ## Current version
 
-- Release version: `v1.5` (matches `APP_VERSION` in `app.py` and the git tag)
-- Previous release: `v1.4` (tag on commit `cc49f91`)
+- Release version: `v1.5.1` (matches `APP_VERSION` in `app.py` and the git tag)
+- Previous release: `v1.5` (tag on commit `b32fca7`)
 - Default UI: GUI v6 at `/`
 - GUI v6 alias: `/gui-v6`
 - Retired UI aliases: `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5` redirect to `/`
 - Legacy UI: `/legacy`, retained temporarily for compatibility
 
-## v1.5 stability work
+## v1.5.1 stability work
 
-- Schema initialization on application startup
-- SQLite bounded retry for transient lock errors
-- `/api/health` database and dependency checks
-- Global JSON error contract for `/api/*`
-- API contract regression tests
+- Film Kurasi crawl triggers (`?force=1` / `?more=1`) are rate limited per client
+- Rate-limit buckets are pruned so one-off clients cannot grow the map without bound
+- Crawl docstrings realigned with the non-destructive `force` behaviour
+- Release documentation realigned after the v1.5 tag
 
 ## Recent work
 
@@ -34,22 +33,18 @@
 
 ## Git state
 
-All work is uncommitted in the working tree on top of `v1.4`. Split commits by module before release. Do not mix UI, API, database, and documentation changes.
+`v1.5` and `v1.5.1` are released: the working tree is clean and `main` plus both tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). New work starts on top of `v1.5.1` and is recorded under `Unreleased` in `docs/CHANGELOG.md` until the next tag.
 
 One versioning rule from now on: the git tag must equal `APP_VERSION` in `app.py`. Bump `APP_VERSION` in the same commit that finalizes a release, then tag that commit. The old `v1.xDT` / `v1.12.9` sync labels belong to commit messages only, never to `APP_VERSION` again.
 
-Suggested short commit messages:
+Release commit history (staged by module, never mixed):
 
-- `core: sync v1.4-v1.6`
-- `media: sync v1.7-v1.9`
-- `ui: sync v1.10-v1.12`
-- `docs: sync v1.5`
-
-Create release tag after verification:
-
-```text
-git tag -a v1.5 -m "v1.5 release"
-```
+- `78e4d04` `core: schema init, health endpoint, API error contract, asset cache hash, curated blueprint`
+- `a3741f3` `media: stable /stream/id playback redirects, no-store caches, streamed response metrics`
+- `270a72c` `curated: Film Kurasi feeds with incremental Porn DB crawl`
+- `c80cf4a` `ui: GUI v6 native entry modules, Film Kurasi chips, content-derived cache buster`
+- `c81b352` `tests: regression suite (1225 tests) with offline provider mocks`
+- `b32fca7` `Finalizing Movies Discovery` — tagged `v1.5`
 
 ## Verification
 

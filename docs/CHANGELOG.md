@@ -4,8 +4,32 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [v1.5.1] - 2026-12-09
+
 ### Added
 
+- **Crawl rate limit for Film Kurasi.** `/api/curated/feeds/<sub_id>` now applies a per-client budget (`CRAWL_RATE_LIMIT`, 6 requests/minute) to `?force=1` and `?more=1` — the two flags that trigger network crawls — while cached opens stay unlimited. The shared rate map also prunes expired buckets so one-off clients cannot grow it without bound.
+
+### Changed
+
+- **`APP_VERSION` = `v1.5.1`**, matching the new release tag. `v1.5` remains the previous release.
+
+### Fixed
+
+- **Crawl semantics documentation.** The `ensure_sub` and `_crawl_paged_sub` docstrings claimed `?force=1` resets the crawl cursor and rebuilds from page 1; the implementation refreshes the first batch's metadata while keeping the accumulated catalogue and cursor. The docstrings now match the code, so a future change cannot "restore" the destructive behaviour by trusting them.
+- **Release documentation realigned.** The completed Film Kurasi block moved from `[Unreleased]` under `[v1.5]`; `DEVELOPMENT_STATUS.md`, `HANDOFF.md` and `AI_INSTRUCTIONS.md` no longer claim the v1.5 work is uncommitted, and the release commit history is recorded.
+
+## [v1.5] - 2026-12-09
+
+### Added
+
+- Schema initialization on application startup (fresh databases reach routes with settings present).
+- SQLite bounded retry (`busy_timeout` + backoff) for transient lock errors.
+- `/api/health` database and dependency checks.
+- Global JSON error contract for `/api/*`.
+- Bootstrap pagination: `/api/bootstrap` accepts `limit`/`offset` and returns `total`/`has_more`/`next_offset`.
+- GUI v6 modular migration: native entry modules for downloads, intelligence, playlists, series, settings, stats, and Trakt; bridge modules for Discovery, Home, Library, and Roxxy.
+- Content-derived asset cache buster (`ASSET_VERSION`).
 - **Film Kurasi: two-chip curated film surface.** The Discovery "Film Kurasi" tab now offers **General Movies** (Top 500 Movies / Super Hero / Sci-fi from Letterboxd and Taste.io) and **Sexiest Movies of all time** (Soft / Hard / Porn DB from Rotten Tomatoes, thelordofporn, film-adult.video and Letterboxd), each sub-category scraping its sources into `curated_films` + `curated_feed_state` (new `migrate_curated_films_schema`).
 - **`curated_films` / `curated_feed_state` schema**: one row per movie keeps cover, overview, director, cast, actresses, genres, rating + source, age rating, duration and category so a download can be resolved without re-scraping. A per-sub-category row records the build timestamp, provider status and last error for the on-demand TTL.
 - **`curated_films.py`** scrapers for Letterboxd list markup (`posteritem`, deterministic `a.ltrbxd.com` poster), Taste.io `__NEXT_DATA__`, film-adult.video poster grids + movie detail pages (director/cast/genre/duration/metadata), thelordofporn top slides, and the existing Rotten Tomatoes editorial parser. Builds are on demand behind a 12-hour TTL and a per-sub-category lock.
@@ -22,6 +46,8 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 - `/stream/*` redirect responses now send `Cache-Control: no-store`: the redirect targets a short-lived signed TorBox URL, so caching the 302 would replay an expired link.
 - `/api/media/<id>/remote-m3u` and `/api/playlists/<id>/download` also send `Cache-Control: no-store` so regenerated playlists always reach the client.
 - Cloud stream targets are validated to be `http`/`https` before redirecting; anything else yields 502 instead of an open redirect to an arbitrary scheme.
+- `APP_VERSION` follows the release tag (`v1.5`); internal sync labels (`v1.3DT` … `v1.12.9`) live in commit messages only.
+- GUI v6 is the default surface at `/`; retired aliases (`/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`) redirect to `/`.
 
 ### Fixed
 
@@ -29,23 +55,6 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 - Stale front-end after deployment: versioned static assets were pinned `immutable` for one year behind a release-only cache buster, and the fallback loader requested `?v=fallback`. `ASSET_VERSION` is now derived from the front-end source contents; HTML pages are `no-store`.
 - **PornOne (and other query-string MP4) sources could not play in the Web player.** The inline player detects HLS-vs-progressive from the URL, but the same-origin proxy URL hides the real target as a percent-encoded `url=` parameter (`.mp4?lang=en` becomes `.mp4%3F...`), so a 1080p progressive MP4 was classified as `unknown`. The player then handed it to hls.js, which tried to parse it as a manifest and downloaded the entire file without a `Range` request before failing. `playbackKind` now decodes the proxy `url` param (all three surfaces: `gui-v6.js`, `roxxy-entry.js`, `templates/roxxy.html`), and each Indo source card ships an explicit `is_hls` flag from the server so the player never has to guess.
 - **Proxied video playback stalled until the whole file was buffered.** The `/api/` metrics hook called `Response.calculate_content_length()` in `after_request`, which materializes a streamed generator response into memory before the first byte is sent. For the Indo-site media proxy this meant a video only started playing after the entire upstream file had been pulled through the server (TTFB ~1 s for a 1 s stream). The hook now reads the `Content-Length` header (`response.content_length`) instead, so streamed bodies flow immediately; a regression test guards both the contract and the hook source.
-
-## [v1.5] - 2026-12-08
-
-### Added
-
-- Schema initialization on application startup (fresh databases reach routes with settings present).
-- SQLite bounded retry (`busy_timeout` + backoff) for transient lock errors.
-- `/api/health` database and dependency checks.
-- Global JSON error contract for `/api/*`.
-- Bootstrap pagination: `/api/bootstrap` accepts `limit`/`offset` and returns `total`/`has_more`/`next_offset`.
-- GUI v6 modular migration: native entry modules for downloads, intelligence, playlists, series, settings, stats, and Trakt; bridge modules for Discovery, Home, Library, and Roxxy.
-- Content-derived asset cache buster (`ASSET_VERSION`).
-
-### Changed
-
-- `APP_VERSION` follows the release tag (`v1.5`); internal sync labels (`v1.3DT` … `v1.12.9`) live in commit messages only.
-- GUI v6 is the default surface at `/`; retired aliases (`/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`) redirect to `/`.
 
 ## [v1.4] - 2026-12-08
 

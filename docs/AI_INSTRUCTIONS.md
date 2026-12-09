@@ -34,14 +34,14 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 
 | Area | File utama | Catatan |
 | --- | --- | --- |
-| Entry & konstanta | `app.py` | `APP_VERSION = "v1.5"` sumber tunggal versi; tag git harus sama |
+| Entry & konstanta | `app.py` | `APP_VERSION = "v1.5.1"` sumber tunggal versi; tag git harus sama |
 | HTTP routes | `routes_*.py` (admin, adult, curated, discovery, media, movies, pages, playlists, smart, subtitle_quality, system, tasks, trakt) | Semua response `/api/*` memakai kontrak error JSON global |
 | Database | `database_manager.py` | SQLite; skema dibuat lewat fungsi `migrate_*_schema` saat startup |
 | Film Kurasi | `curated_films.py`, `routes_curated.py` | Parser offline + crawl incremental Porn DB |
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh: **1.225 OK** (lihat bagian 4) |
+| Tes | `tests/test_*.py` | Baseline penuh: **1.229 OK** (lihat bagian 4) |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -92,7 +92,7 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline saat dokumen ini ditulis: **1.225 OK**. Jika jumlah turun atau ada failure
+- Baseline saat dokumen ini ditulis: **1.229 OK**. Jika jumlah turun atau ada failure
   yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan "perbaiki" tes
   agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan
@@ -149,6 +149,9 @@ python -m unittest discover -s tests
 - **Crawl Porn DB bersifat incremental** — katalog di `curated_films` bersifat permanen;
   `?force=1` (Segarkan) **tidak boleh** mengosongkan katalog atau me-reset cursor
   (`crawl_page`/`crawl_total_pages`/`crawl_complete`). Batch 8 halaman per "Muat lebih banyak".
+- **Rate limit crawl Film Kurasi** — `?force=1`/`?more=1` dibatasi `CRAWL_RATE_LIMIT`
+  (6/menit per klien) karena keduanya memicu crawl jaringan; buka cache tanpa flag tetap
+  tanpa batas. Jangan hapus batas ini tanpa alasan yang disepakati.
 
 ---
 
@@ -156,8 +159,9 @@ python -m unittest discover -s tests
 
 - `DROP TABLE` / `DELETE FROM` / migrasi destruktif / menghapus file data atau `backups/`.
 - `git commit`, `git tag`, `git push`, `git reset --hard`, atau membuang perubahan user
-  yang belum di-commit. Semua pekerjaan saat ini **uncommitted** dan milik user; commit
-  dilakukan bertahap per modul hanya jika user memintanya.
+  yang belum di-commit. Pekerjaan yang belum di-commit selalu milik user; commit
+  dilakukan bertahap per modul hanya jika user memintanya. (Per `v1.5.1` working tree
+  bersih, tetapi aturan ini berlaku untuk perubahan apa pun yang sedang berjalan.)
 - Mengubah `APP_VERSION` tanpa instruksi rilis.
 - Menambah dependensi eksternal, framework front-end, atau aset CDN.
 - Menonaktifkan/menghapus tes agar lolos, atau mengubah ekspektasi tes kontrak tanpa alasan

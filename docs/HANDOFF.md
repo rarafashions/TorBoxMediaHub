@@ -4,7 +4,7 @@
 
 ## Version
 
-Code current at `v1.5` (matches `APP_VERSION` and the `v1.5` release tag). Work remains uncommitted in working tree and must be committed in staged module groups. Record every change in `docs/CHANGELOG.md` under `Unreleased` as you work; move the block under a version heading only when tagging.
+Code current at `v1.5.1` (matches `APP_VERSION` and the `v1.5.1` release tag). The working tree is clean and both `main` and the release tags are pushed. New work is recorded in `docs/CHANGELOG.md` under `Unreleased` as you go; move the block under a version heading only when tagging.
 
 ## Current UI
 
@@ -24,16 +24,15 @@ Native entry modules: downloads, intelligence, playlists, series, settings, stat
 
 Bridge entry modules: Discovery, Home, Library, Roxxy. These preserve parity by delegating to legacy controller helpers. Do not mark bridge module native until helper ownership moves out of `gui-v6.js`.
 
-## Commit plan
+## Release history
 
-Use short messages and separate module history:
+`v1.5` was committed in staged module groups and tagged; `v1.5.1` follows with the crawl rate limit and documentation realignment. For future releases use the same shape:
 
-1. `core: sync v1.4-v1.6`
-2. `media: sync v1.7-v1.9`
-3. `ui: sync v1.10-v1.12`
-4. `docs: sync v1.5`
+1. one commit per module (`core`, `media`, `curated`, `ui`, `tests`, `docs`)
+2. `APP_VERSION` bumped in the release commit
+3. full suite green before `git tag -a vX.Y.Z`
 
-Run tests before each commit. Create the `v1.5` annotated tag only after full suite passes, and keep `APP_VERSION` in `app.py` equal to the tag name. User owns commit and push unless explicitly requested.
+User owns commit and push unless explicitly requested.
 
 ## Known test note
 
