@@ -1,0 +1,112 @@
+"""Skip reporting for completed TorBox downloads with no playable video."""
+
+import unittest
+from unittest.mock import MagicMock, patch
+
+import torbox_sync
+from torbox_sync import _unsupported_video_message
+
+
+class _FakeCursor:
+    def fetchall(self):
+        return []
+
+
+class _FakeConnection:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def execute(self, *_args, **_kwargs):
+        return _FakeCursor()
+
+    def commit(self):
+        pass
+
+
+class _FakeTaskManager:
+    def __init__(self):
+        self.logs = []
+        self.message = ""
+
+    def update(self, **kwargs):
+        if kwargs.get("log_line"):
+            self.logs.append(kwargs["log_line"])
+
+    def finish(self, message):
+        self.message = message
+
+
+class _FakeHttpResponse:
+    def __init__(self, data):
+        self.status_code = 200
+        self._data = data
+
+    def json(self):
+        return {"success": True, "data": self._data}
+
+
+class TorboxSyncSkipTests(unittest.TestCase):
+    def test_executable_only_download_is_named_as_executable(self):
+        message = _unsupported_video_message(
+            "Avengers Doomsday (2026) 1080p AMZN WEB-DL DDP5 1 H 264-FLUX",
+            [{"short_name": "Avengers Doomsday (2026) 1080p AMZN WEB-DL DDP5 1 H 264-FLUX.exe"}],
+        )
+        self.assertIn(".exe", message)
+        self.assertIn("Tidak diimpor", message)
+        self.assertIn("Avengers Doomsday", message)
+
+    def test_archive_download_lists_the_unsupported_extensions(self):
+        message = _unsupported_video_message(
+            "Some Movie Pack",
+            [{"short_name": "movie.rar"}, {"short_name": "readme.nfo"}],
+        )
+        self.assertIn(".rar", message)
+        self.assertIn(".nfo", message)
+        self.assertIn("Some Movie Pack", message)
+
+    def test_no_extension_is_still_explained(self):
+        message = _unsupported_video_message("", [{"short_name": "payload"}])
+        self.assertIn("tanpa ekstensi", message)
+        self.assertIn("item TorBox", message)
+
+
+class TorboxSyncWorkerSkipTests(unittest.TestCase):
+    def test_completed_executable_torrent_is_reported_as_skipped(self):
+        title = "Avengers Doomsday (2026) 1080p AMZN WEB-DL DDP5 1 H 264-FLUX"
+        torrent = {
+            "id": 161610939,
+            "name": title,
+            "download_finished": True,
+            "download_present": True,
+            "files": [{"id": 0, "short_name": f"{title}.exe", "size": 1311606784}],
+        }
+
+        def fake_get(url, **_kwargs):
+            if url.endswith("torrents/mylist"):
+                return _FakeHttpResponse([torrent])
+            return _FakeHttpResponse([])
+
+        task_manager = _FakeTaskManager()
+        monitor = MagicMock()
+        with patch.object(torbox_sync.db, "get_settings", return_value={"torbox_api_key": "KEY"}), \
+                patch.object(torbox_sync.meta_eng.HTTP_SESSION, "get", side_effect=fake_get), \
+                patch.object(torbox_sync.db, "get_connection", return_value=_FakeConnection()), \
+                patch.object(torbox_sync.db, "archive_media_items", return_value=0), \
+                patch.object(torbox_sync.db, "upsert_media_item") as upsert, \
+                patch.object(torbox_sync, "TASK_MGR", task_manager), \
+                patch.object(torbox_sync, "TORBOX_MONITOR", monitor):
+            result = torbox_sync._sync_torbox_cloud_worker(auto_enrich=False)
+
+        self.assertIn("torrent:161610939", result["skipped"])
+        self.assertIn(".exe", result["skipped"]["torrent:161610939"]["message"])
+        upsert.assert_not_called()
+        monitor.set_library_progress.assert_called_once()
+        self.assertIn("skipped", task_manager.message)
+        self.assertIn("Avengers Doomsday", task_manager.message)
+
+
+if __name__ == "__main__":
+    unittest.main()

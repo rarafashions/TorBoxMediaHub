@@ -1,0 +1,687 @@
+"""Tests for expanded free public Torrent & NZB Discovery indexers."""
+import unittest
+from unittest.mock import patch
+
+import adult_nzb_discovery as adult_nzb
+import adult_torrent_discovery as adult_torrent
+import app as app_module
+import discovery_indexers as disc_idx
+import discovery_support
+import routes_admin
+import routes_discovery
+import search_providers
+
+HASH_1 = "a" * 40
+HASH_2 = "b" * 40
+HASH_3 = "c" * 40
+
+SUBSPLEASE_RSS = b"""<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:subsplease="https://subsplease.org/rss"><channel>
+<item>
+  <title>[SubsPlease] Dark - 01 (1080p) [ABCD1234].mkv</title>
+  <link>magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&amp;dn=Dark</link>
+  <guid isPermaLink="false">aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</guid>
+  <pubDate>Tue, 01 Dec 2026 12:00:00 +0000</pubDate>
+  <subsplease:size>1.4 GiB</subsplease:size>
+</item>
+<item>
+  <title>[SubsPlease] Other Show - 05 (1080p) [EFGH5678].mkv</title>
+  <guid isPermaLink="false">bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</guid>
+  <subsplease:size>700 MiB</subsplease:size>
+</item>
+</channel></rss>"""
+
+
+class _FakeResp:
+    def __init__(self, *, status_code=200, json_data=None, content=b"", headers=None):
+        self.status_code = status_code
+        self._json = json_data
+        if content:
+            self.content = content
+        elif json_data is not None:
+            import json as _json
+
+            self.content = _json.dumps(json_data).encode("utf-8")
+        else:
+            self.content = b""
+        self.headers = headers or {}
+        self.is_redirect = status_code in (301, 302, 303, 307, 308)
+        self.is_permanent_redirect = status_code in (301, 308)
+
+    def json(self):
+        return self._json
+
+    def iter_content(self, _chunk_size=65536):
+        if self.content:
+            yield self.content
+
+    def close(self):
+        return None
+
+
+class DiscoveryIndexerAdaptersTests(unittest.TestCase):
+    def setUp(self):
+        disc_idx.reset_breakers()
+        disc_idx.reset_subsplease_cache()
+
+    def test_subsplease_rss_parses_guid_hash_and_size(self):
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=SUBSPLEASE_RSS)) as get:
+            items = disc_idx.search_subsplease_feed("Dark")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "SubsPlease")
+        self.assertEqual(items[0]["hash"], HASH_1)
+        self.assertEqual(items[0]["size"], int(1.4 * 1024 ** 3))
+        self.assertIn(HASH_1, items[0]["magnet"])
+        self.assertTrue(items[0]["published"].startswith("Tue, 01 Dec 2026"))
+        self.assertEqual(get.call_count, 1)
+
+    def test_subsplease_feed_is_cached_and_rejects_unrelated_titles(self):
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=SUBSPLEASE_RSS)) as get:
+            first = disc_idx.search_subsplease_feed("Other Show")
+            second = disc_idx.search_subsplease_feed("Dark")
+            missing = disc_idx.search_subsplease_feed("Missing Series")
+        self.assertEqual([row["hash"] for row in first], [HASH_2])
+        self.assertEqual([row["hash"] for row in second], [HASH_1])
+        self.assertEqual(missing, [])
+        self.assertEqual(get.call_count, 1)
+
+    def test_knaben_parses_hits_and_category(self):
+        payload = {
+            "hits": [{
+                "title": "Dune Part Two 2024 1080p BluRay",
+                "hash": HASH_1,
+                "magnetUrl": f"magnet:?xt=urn:btih:{HASH_1}&dn=Dune",
+                "bytes": 2147483648,
+                "seeders": 120,
+                "peers": 15,
+            }]
+        }
+        with patch.object(disc_idx.HTTP, "post", return_value=_FakeResp(json_data=payload)) as post:
+            items = disc_idx.search_knaben_torrents("Dune Part Two", category="general_movie")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "Knaben")
+        self.assertEqual(items[0]["seeders"], 120)
+        self.assertEqual(items[0]["size"], 2147483648)
+        self.assertEqual(post.call_args.kwargs["json"]["categories"], [3000000])
+
+    def test_torrentscsv_parses_rows(self):
+        payload = {
+            "torrents": [{
+                "name": "Example Movie 2025 1080p WEB-DL",
+                "infohash": HASH_2,
+                "size_bytes": 1500000000,
+                "seeders": 44,
+                "leechers": 6,
+            }]
+        }
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            items = disc_idx.search_torrentscsv_torrents("Example Movie")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "TorrentsCSV")
+        self.assertEqual(items[0]["hash"], HASH_2)
+        self.assertEqual(items[0]["peers"], 50)
+
+    def test_animetosho_supports_both_torrent_and_nzb(self):
+        feed = [{
+            "title": "[SubsPlease] Frieren - 01 (1080p).mkv",
+            "info_hash": HASH_3,
+            "magnet_uri": f"magnet:?xt=urn:btih:{HASH_3}&dn=Frieren",
+            "nzb_url": "https://animetosho.org/storage/nzbs/12345.nzb",
+            "seeders": 85,
+            "leechers": 5,
+            "total_size": 1400000000,
+            "timestamp": 1700000000,
+        }]
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=feed)):
+            torrents = disc_idx.search_animetosho_feed("Frieren", only_nzb=False)
+            nzbs = disc_idx.search_animetosho_feed("Frieren", only_nzb=True)
+        self.assertEqual(len(torrents), 1)
+        self.assertEqual(torrents[0]["source"], "AnimeTosho")
+        self.assertEqual(torrents[0]["seeders"], 85)
+        self.assertEqual(len(nzbs), 1)
+        self.assertEqual(nzbs[0]["kind"], "usenet")
+        self.assertEqual(nzbs[0]["indexer"], "animetosho")
+        self.assertEqual(nzbs[0]["nzb_url"], "https://animetosho.org/storage/nzbs/12345.nzb")
+
+    def test_comet_parses_stream_infohash(self):
+        payload = {"streams": [{"infoHash": HASH_1, "title": "Movie.2025.2160p.WEB\n👤 33 💾 8.5 GB"}]}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            items = disc_idx.search_comet_stremio("tt1234567", media_type="movie")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "Comet")
+        self.assertEqual(items[0]["seeders"], 33)
+
+    def test_nzbking_html_parser_and_safe_download(self):
+        html = b"""
+        <table>
+          <tr>
+            <td><strong>Example.Show.S01E01.1080p.WEB-DL</strong></td>
+            <td>1.25 GB</td>
+            <td><a href="/nzb/abc123/">NZB</a></td>
+          </tr>
+        </table>
+        """
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=html)):
+            items = disc_idx.search_nzbking_html("Example Show")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["indexer"], "nzbking")
+        self.assertEqual(items[0]["nzb_url"], "https://nzbking.com/nzb/abc123/")
+        self.assertGreater(items[0]["file_size"], 1024 ** 3)
+
+        nzb_body = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=nzb_body)):
+            fname, raw = disc_idx.download_public_nzb("nzbking", "https://nzbking.com/nzb/abc123/")
+        self.assertTrue(fname.endswith(".nzb"))
+        self.assertIn(b"<nzb", raw)
+
+        with self.assertRaises(ValueError):
+            disc_idx.download_public_nzb("nzbking", "https://evil.example/a.nzb")
+
+    def test_internet_archive_uses_btih_and_skips_untorrented_items(self):
+        payload = {
+            "response": {
+                "numFound": 3,
+                "docs": [
+                    {
+                        "identifier": "NightOfTheLivingDead1968",
+                        "title": "Night of the Living Dead",
+                        "year": 1968,
+                        "btih": HASH_1,
+                        "item_size": 900000000,
+                    },
+                    {"identifier": "NoTorrent", "title": "Streaming only item"},
+                    {
+                        "identifier": "Duplicate",
+                        "title": "Same infohash",
+                        "btih": HASH_1.upper(),
+                    },
+                ],
+            }
+        }
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            items = disc_idx.search_internet_archive_torrents("Night of the Living Dead: 1968", limit=10)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["source"], "Internet Archive")
+        self.assertEqual(items[0]["hash"], HASH_1)
+        self.assertIn(HASH_1, items[0]["magnet"])
+        self.assertEqual(items[0]["size"], 900000000)
+        self.assertIn("(1968)", items[0]["title"])
+        self.assertEqual(items[0]["url"], "https://archive.org/details/NightOfTheLivingDead1968")
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(dict(params)["output"], "json")
+        self.assertTrue(dict(params)["q"].startswith("title:("))
+        self.assertIn("mediatype:(movies)", dict(params)["q"])
+        self.assertIn(("sort[]", "downloads desc"), params)
+
+    def test_merge_and_circuit_breaker(self):
+        merged = disc_idx.merge_torrent_candidates([
+            {"kind": "torrent", "hash": HASH_1, "title": "Movie", "source": "TPB", "seeders": 10, "leechers": 2, "size": 500},
+            {"kind": "torrent", "hash": HASH_1, "title": "Movie", "source": "Knaben", "seeders": 45, "leechers": 5, "size": 700},
+        ])
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0]["sources"], ["TPB", "Knaben"])
+        self.assertEqual(merged[0]["seeders"], 45)
+        self.assertEqual(merged[0]["size"], 700)
+
+        def broken():
+            raise RuntimeError("boom")
+
+        for _ in range(disc_idx._BREAKER_THRESHOLD):
+            disc_idx.run_provider_jobs([("broken_p", "Broken", broken)])
+        _items, diag = disc_idx.run_provider_jobs([("broken_p", "Broken", broken)])
+        self.assertEqual(diag[0]["status"], "cooldown")
+
+
+    def test_newznab_parses_torrent_and_usenet_items(self):
+        payload = {"channel": {"item": [
+            {
+                "title": "Dune Part Two 2024 1080p",
+                "link": "https://indexer.example/api?t=get&id=usenet1&apikey=secret",
+                "guid": "usenet1",
+                "pubDate": "Tue, 01 Dec 2026 12:00:00 +0000",
+                "size": 123,
+                "attr": [{"@attributes": {"name": "size", "value": "1500"}}],
+            },
+            {
+                "title": "Dune Part Two 2024 1080p TORRENT",
+                "link": "https://indexer.example/details/1",
+                "guid": "torrent1",
+                "attr": [
+                    {"@attributes": {"name": "magneturl", "value": f"magnet:?xt=urn:btih:{HASH_1}"}},
+                    {"@attributes": {"name": "seeders", "value": "40"}},
+                    {"@attributes": {"name": "peers", "value": "4"}},
+                    {"@attributes": {"name": "size", "value": "2000"}},
+                ],
+            },
+        ]}}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            rows = disc_idx.search_newznab(
+                "Dune Part Two",
+                category="general_movie",
+                base_url="http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab",
+                api_key="server-key",
+                want="auto",
+            )
+        by_kind = {row["kind"]: row for row in rows}
+        self.assertIn("torrent", by_kind)
+        self.assertIn("usenet", by_kind)
+        self.assertEqual(by_kind["torrent"]["hash"], HASH_1)
+        self.assertEqual(by_kind["torrent"]["seeders"], 40)
+        self.assertEqual(by_kind["usenet"]["indexer"], "newznab")
+        self.assertEqual(by_kind["usenet"]["nzb_item_id"], "usenet1")
+        self.assertEqual(by_kind["usenet"]["nzb_url"], "")
+        self.assertNotIn("secret", str(by_kind["usenet"]))
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["apikey"], "server-key")
+        self.assertEqual(params["cat"], "2000")
+
+    def test_prowlarr_parses_torrents_and_strips_nzb_credentials(self):
+        payload = [
+            {
+                "title": "Film 2025 1080p",
+                "protocol": "torrent",
+                "infoHash": HASH_2,
+                "seeders": 30,
+                "leechers": 5,
+                "size": 900,
+                "publishDate": "2026-12-01T00:00:00Z",
+            },
+            {
+                "title": "Film 2025 1080p NZB",
+                "protocol": "usenet",
+                "size": 1000,
+                "downloadUrl": "http://localhost:9696/api/v1/indexer/3/download?link=abc&file=x.nzb&apikey=SECRET",
+            },
+        ]
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            rows = disc_idx.search_prowlarr(
+                "Film 2025", base_url="http://127.0.0.1:9696", api_key="pk", want="auto"
+            )
+        torrent = next(row for row in rows if row["kind"] == "torrent")
+        usenet = next(row for row in rows if row["kind"] == "usenet")
+        self.assertEqual(torrent["hash"], HASH_2)
+        self.assertEqual(usenet["indexer"], "prowlarr")
+        self.assertTrue(usenet["nzb_item_id"].startswith("/api/v1/indexer/3/download?"))
+        self.assertNotIn("apikey", usenet["nzb_item_id"].lower())
+        self.assertNotIn("SECRET", usenet["nzb_item_id"])
+        self.assertEqual(usenet["nzb_url"], "")
+        self.assertEqual(get.call_args.kwargs["headers"]["X-Api-Key"], "pk")
+
+    def test_1337x_parses_search_table_and_detail_magnet(self):
+        search_html = b"""
+        <table class="table-list"><tbody><tr>
+          <td class="name"><a class="icon"></a><a href="/torrent/123/film-2025/">Film 2025 1080p</a></td>
+          <td class="seeds">55</td><td class="leeches">5</td><td class="size">1.5 GB</td>
+        </tr></tbody></table>"""
+        detail_html = b'<a href="magnet:?xt=urn:btih:' + HASH_3.encode() + b'&dn=Film">Magnet</a>'
+        with patch.object(
+            disc_idx.HTTP,
+            "get",
+            side_effect=[_FakeResp(content=search_html), _FakeResp(content=detail_html)],
+        ) as get:
+            rows = disc_idx.search_1337x_torrents("Film 2025")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source"], "1337x")
+        self.assertEqual(rows[0]["hash"], HASH_3)
+        self.assertEqual(rows[0]["seeders"], 55)
+        self.assertEqual(get.call_count, 2)
+
+    def test_anidex_parses_rss_infohash(self):
+        rss = (
+            b'<rss xmlns:nyaa="https://nyaa.si/x"><channel><item>'
+            b"<title>Frieren - 01 (1080p)</title>"
+            b"<link>https://anidex.info/torrent/1</link>"
+            b"<pubDate>Tue, 01 Dec 2026 12:00:00 +0000</pubDate>"
+            b"<nyaa:infoHash>" + HASH_1.encode() + b"</nyaa:infoHash>"
+            b"<nyaa:seeders>12</nyaa:seeders>"
+            b"<nyaa:leechers>2</nyaa:leechers>"
+            b"<nyaa:size>1.2 GiB</nyaa:size>"
+            b"</item></channel></rss>"
+        )
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=rss)):
+            rows = disc_idx.search_anidex_torrents("Frieren")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source"], "AniDex")
+        self.assertEqual(rows[0]["hash"], HASH_1)
+        self.assertEqual(rows[0]["seeders"], 12)
+        self.assertEqual(rows[0]["size"], int(1.2 * 1024 ** 3))
+
+    def test_btdigg_parses_results_and_flags_rate_limit(self):
+        html = (
+            b'<div class="one_result">'
+            b'<div class="torrent_name"><a href="/abc">Film 2025</a></div>'
+            b'<div class="torrent_magnet"><a href="magnet:?xt=urn:btih:' + HASH_2.encode() + b'&dn=x">magnet</a></div>'
+            b'<span class="torrent_size">2.5 GB</span>'
+            b"</div>"
+        )
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=html)):
+            rows = disc_idx.search_btdigg_torrents("Film 2025")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["source"], "BTDigg")
+        self.assertEqual(rows[0]["hash"], HASH_2)
+        self.assertGreater(rows[0]["size"], 2 * 1024 ** 3)
+
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=b"<h1>Too Many Requests</h1>")):
+            with self.assertRaises(RuntimeError):
+                disc_idx.search_btdigg_torrents("Film 2025")
+
+    def test_nzbfinder_rss_parses_item_id_without_key(self):
+        rss = (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">'
+            b"<channel><item>"
+            b"<title>Dune Part Two 2024 1080p NZB</title>"
+            b"<link>https://nzbfinder.ws/api?t=get&amp;id=abc123&amp;apikey=SECRET</link>"
+            b"<guid>abc123</guid>"
+            b"<pubDate>Tue, 01 Dec 2026 12:00:00 +0000</pubDate>"
+            b'<newznab:attr name="size" value="1500"/>'
+            b"</item></channel></rss>"
+        )
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=rss)) as get:
+            rows = disc_idx.search_nzbfinder("Dune Part Two", api_key="server-key", want="nzb")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["indexer"], "nzbfinder")
+        self.assertEqual(rows[0]["nzb_item_id"], "abc123")
+        self.assertEqual(rows[0]["nzb_url"], "")
+        self.assertNotIn("SECRET", str(rows[0]))
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["apikey"], "server-key")
+        self.assertEqual(params["t"], "search")
+
+    def test_nzbfinder_download_uses_configured_base(self):
+        nzb_body = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+        with patch.object(disc_idx, "configured_credentials", return_value=("https://nzbfinder.ws", "server-key")), \
+                patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=nzb_body)) as get:
+            filename, body = disc_idx.download_public_nzb("nzbfinder", "abc123")
+        self.assertTrue(filename.endswith(".nzb"))
+        self.assertIn(b"<nzb", body)
+        params = get.call_args.kwargs["params"]
+        self.assertIn(("apikey", "server-key"), params)
+        self.assertIn(("id", "abc123"), params)
+
+    def test_sanitize_api_key_removes_paste_artifacts(self):
+        key = "0123456789abcdef0123456789abcdef"
+        self.assertEqual(discovery_support.sanitize_api_key(key), key)
+        self.assertEqual(discovery_support.sanitize_api_key(f"  '{key}'  "), key)
+        self.assertEqual(discovery_support.sanitize_api_key(f"apikey={key}"), key)
+        self.assertEqual(
+            discovery_support.sanitize_api_key(
+                f"https://nzbfinder.ws/api?t=search&apikey={key}&q=x"
+            ),
+            key,
+        )
+        self.assertEqual(
+            discovery_support.sanitize_api_key(key[:16] + "\u200b" + key[16:]), key
+        )
+
+    def test_nzbfinder_probe_reports_credential_hint(self):
+        import settings_service
+
+        class _Resp:
+            status_code = 401
+
+        with patch.object(settings_service.meta_eng.HTTP_SESSION, "get", return_value=_Resp()):
+            result = settings_service._probe_api_key("nzbfinder_api_key", "deadbeef")
+        self.assertFalse(result["valid"])
+        self.assertIn("Spotweb", result["message"])
+
+    def test_provider_health_reports_configuration_and_rejected_key(self):
+        disc_idx.reset_breakers()
+        settings = {
+            "nzbfinder_api_key": "nfk",
+            "newznab_url": "http://127.0.0.1:9117/torznab",
+            "newznab_api_key": "",
+            "prowlarr_url": "",
+            "prowlarr_api_key": "",
+        }
+        try:
+            disc_idx._record_provider_fail("nzbfinder", "HTTP 401 Incorrect user credentials", 25)
+            disc_idx._record_provider_fail("nzbindex", "HTTP 500 internal error", 10)
+            with patch.object(disc_idx, "_configured_settings", return_value=settings):
+                payload = disc_idx.provider_health_payload()
+            rows = {row["id"]: row for row in payload["providers"]}
+            self.assertEqual(payload["ok"], True)
+            self.assertEqual(rows["nzbfinder"]["status"], "auth_error")
+            self.assertTrue(rows["nzbfinder"]["configured"])
+            self.assertTrue(rows["nzbfinder"]["premium"])
+            self.assertEqual(rows["newznab"]["status"], "unconfigured")
+            self.assertIn("newznab_api_key", rows["newznab"]["missing"])
+            self.assertIn("API key Newznab", rows["newznab"]["missing_labels"])
+            self.assertEqual(rows["nzbindex"]["status"], "error")
+            self.assertEqual(rows["nzbindex"]["last_http_status"], 500)
+            # A rejected credential is not retried on every search.
+            disc_idx._record_provider_fail("nzbfinder", "HTTP 401", 5)
+            disc_idx._record_provider_fail("nzbfinder", "HTTP 401", 5)
+            self.assertGreaterEqual(disc_idx._breaker_remaining("nzbfinder"), 800)
+        finally:
+            disc_idx.reset_breakers()
+
+    def test_nzb_search_flags_incomplete_configured_indexer(self):
+        settings = {"newznab_url": "http://127.0.0.1:9117/torznab", "newznab_api_key": ""}
+        diagnostics = []
+        with patch.object(search_providers.db, "get_settings", return_value=settings), \
+                patch.object(disc_idx, "run_provider_jobs", return_value=([], [])):
+            search_providers._search_public_nzb_candidates(
+                "Show", season_num=1, missing_episodes=[1], category="tv_show",
+                diagnostics=diagnostics,
+            )
+        incomplete = [d for d in diagnostics if d.get("status") == "incomplete_config"]
+        self.assertEqual([d["key"] for d in incomplete], ["newznab"])
+        self.assertIn("API key Newznab", incomplete[0]["message"])
+
+    def test_nzbfinder_search_explains_premium_rejection(self):
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(status_code=401)):
+            with self.assertRaises(ValueError) as ctx:
+                disc_idx.search_nzbfinder("matrix", api_key="nfk")
+        self.assertIn("premium", str(ctx.exception))
+
+    def test_configured_nzb_download_uses_settings_and_blocks_foreign_redirect(self):
+        nzb_body = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+        with patch.object(disc_idx, "configured_credentials", return_value=("http://127.0.0.1:9696", "pk")), \
+                patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=nzb_body)) as get:
+            filename, body = disc_idx.download_public_nzb("newznab", "abc123")
+        self.assertTrue(filename.endswith(".nzb"))
+        self.assertIn(b"<nzb", body)
+        params = get.call_args.kwargs["params"]
+        self.assertIn(("t", "get"), params)
+        self.assertIn(("apikey", "pk"), params)
+        self.assertIn(("id", "abc123"), params)
+
+        redirect = _FakeResp(status_code=302, headers={"Location": "https://evil.example/x.nzb"})
+        with patch.object(disc_idx, "configured_credentials", return_value=("http://127.0.0.1:9696", "pk")), \
+                patch.object(disc_idx.HTTP, "get", return_value=redirect):
+            with self.assertRaises(ValueError):
+                disc_idx.download_public_nzb("newznab", "abc123")
+
+        with patch.object(disc_idx, "configured_credentials", return_value=("", "")):
+            with self.assertRaises(ValueError):
+                disc_idx.download_public_nzb("prowlarr", "/api/v1/indexer/1/download?link=x")
+
+    def test_indexer_url_normalization_rejects_credentials_and_queries(self):
+        normalized, err = discovery_support.normalize_indexer_base_url("http://127.0.0.1:9696/")
+        self.assertEqual(normalized, "http://127.0.0.1:9696")
+        self.assertEqual(err, "")
+        for bad in ("http://user:pass@host:9696", "file:///tmp/indexer", "http://host/api?x=1"):
+            normalized, err = discovery_support.normalize_indexer_base_url(bad)
+            self.assertEqual(normalized, "")
+            self.assertTrue(err)
+
+    def test_episode_candidate_accepts_configured_nzb_without_url(self):
+        cand = search_providers._episode_release_candidate(
+            "usenet",
+            "Newznab",
+            "Show S01E01 1080p",
+            episode=1,
+            nzb_indexer="newznab",
+            nzb_item_id="abc123",
+        )
+        self.assertIsNotNone(cand)
+        self.assertEqual(cand["nzb_indexer"], "newznab")
+        self.assertEqual(cand["nzb_item_id"], "abc123")
+        self.assertEqual(cand["nzb_url"], "")
+
+    def test_nzb_candidates_add_configured_indexer_jobs(self):
+        settings = {
+            "newznab_url": "http://127.0.0.1:9117/torznab",
+            "newznab_api_key": "nk",
+            "prowlarr_url": "http://127.0.0.1:9696",
+            "prowlarr_api_key": "pk",
+            "nzbfinder_api_key": "nfk",
+            "nzbgeek_api_key": "",
+        }
+        nz_row = {
+            "kind": "usenet", "source": "Newznab", "indexer": "newznab",
+            "title": "Show S01E01 1080p", "nzb_indexer": "newznab", "nzb_item_id": "id1",
+        }
+        pr_row = {
+            "kind": "usenet", "source": "Prowlarr", "indexer": "prowlarr",
+            "title": "Show S01E01 720p", "nzb_indexer": "prowlarr",
+            "nzb_item_id": "/api/v1/indexer/1/download?link=x",
+        }
+        nzf_row = {
+            "kind": "usenet", "source": "NZBFinder", "indexer": "nzbfinder",
+            "title": "Show S01E01 2160p", "nzb_indexer": "nzbfinder",
+            "nzb_item_id": "nf1",
+        }
+        with patch.object(search_providers.db, "get_settings", return_value=settings), \
+                patch.object(disc_idx, "search_nzbindex_rss", return_value=[]), \
+                patch.object(disc_idx, "search_binsearch_html", return_value=[]), \
+                patch.object(disc_idx, "search_nzbking_html", return_value=[]), \
+                patch.object(disc_idx, "search_newznab", return_value=[dict(nz_row)]) as nz, \
+                patch.object(disc_idx, "search_prowlarr", return_value=[dict(pr_row)]) as pr, \
+                patch.object(disc_idx, "search_nzbfinder", return_value=[dict(nzf_row)]) as nzf:
+            rows = search_providers._search_public_nzb_candidates(
+                "Show", season_num=1, missing_episodes=[1], category="tv_show"
+            )
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(nz.call_args.kwargs["base_url"], settings["newznab_url"])
+        self.assertEqual(nz.call_args.kwargs["want"], "nzb")
+        self.assertEqual(pr.call_args.kwargs["api_key"], "pk")
+        self.assertEqual(pr.call_args.kwargs["want"], "nzb")
+        self.assertEqual(nzf.call_args.kwargs["api_key"], "nfk")
+        self.assertEqual(nzf.call_args.kwargs["want"], "nzb")
+
+
+    def test_adult_nzb_includes_configured_nzbfinder(self):
+        rows = [{
+            "kind": "usenet", "indexer": "nzbfinder", "indexer_label": "NZBFinder",
+            "title": "Scene 2026 1080p", "nzb_item_id": "nf1",
+            "file_size": 123, "published": "Tue, 01 Dec 2026 12:00:00 +0000",
+        }]
+        searcher = lambda q, s: {"items": rows, "status": "ok"}
+        with patch.object(adult_nzb, "_SEARCHERS", {}), \
+                patch.object(adult_nzb, "_configured_searchers", return_value={"nzbfinder": searcher}):
+            payload = adult_nzb.search("Scene 2026")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(payload["items"]), 1)
+        provider = {p["id"]: p for p in payload["providers"]}
+        self.assertEqual(provider["nzbfinder"]["status"], "results")
+        self.assertEqual(provider["nzbfinder"]["count"], 1)
+
+    def test_adult_nzb_configured_searchers_respect_settings(self):
+        settings = {
+            "nzbfinder_api_key": "nfk",
+            "newznab_url": "http://127.0.0.1:9117/torznab",
+            "newznab_api_key": "nk",
+            "prowlarr_url": "",
+            "prowlarr_api_key": "",
+        }
+        with patch("database_manager.get_settings", return_value=settings):
+            searchers = adult_nzb._configured_searchers()
+        self.assertEqual(set(searchers), {"nzbfinder", "newznab"})
+        with patch.object(disc_idx, "search_nzbfinder", return_value=[]) as nzf:
+            searchers["nzbfinder"]("scene", "newest")
+        self.assertEqual(nzf.call_args.kwargs["api_key"], "nfk")
+        self.assertEqual(nzf.call_args.kwargs["want"], "nzb")
+        with patch.object(disc_idx, "search_newznab", return_value=[]) as nz:
+            searchers["newznab"]("scene", "newest")
+        self.assertEqual(nz.call_args.kwargs["base_url"], "http://127.0.0.1:9117/torznab")
+        self.assertEqual(nz.call_args.kwargs["want"], "nzb")
+
+
+class DiscoveryEndpointsIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        disc_idx.reset_breakers()
+        self.client = app_module.app.test_client()
+
+    def test_discover_search_cache_includes_expanded_torrent_and_nzb_sources(self):
+        settings = {"torbox_api_key": "tb-key", "tmdb_api_key": "", "nzbgeek_api_key": "gk-key"}
+        t_cands = [
+            {"kind": "torrent", "hash": HASH_1, "title": "Film 2025 1080p", "source": "Knaben", "sources": ["Knaben", "TorrentsCSV"], "magnet": f"magnet:?xt=urn:btih:{HASH_1}", "seeders": 50},
+        ]
+        n_cands = [
+            {"kind": "usenet", "hash": "d" * 32, "title": "Film 2025 1080p NZB", "source": "Binsearch", "indexer": "binsearch", "nzb_indexer": "binsearch", "nzb_item_id": "bs-1", "nzb_url": "https://binsearch.info/nzb?bs-1=on"},
+        ]
+        with patch.object(app_module.db, "get_settings", return_value=settings), \
+                patch.object(routes_discovery, "_get_torbox_user_info", return_value={"is_pro": True, "plan": 2}), \
+                patch.object(routes_discovery, "_search_universal_torrent_candidates", return_value=t_cands), \
+                patch.object(routes_discovery, "_search_public_nzb_candidates", return_value=n_cands) as nzb_mock, \
+                patch.object(routes_discovery, "_check_torbox_cached_hashes", return_value={HASH_1}):
+            resp = self.client.post("/api/discover/search-cache", json={"query": "Film 2025", "category": "general_movie"})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(nzb_mock.call_args.kwargs["nzbgeek_api_key"], "gk-key")
+        self.assertEqual(data["cached_count"], 1)
+        self.assertEqual(len(data["results"]), 2)
+
+    def test_adult_searchers_include_knaben_and_nzbking(self):
+        self.assertIn("Knaben", adult_torrent._SEARCHERS)
+        self.assertIn("nzbking", adult_nzb._SEARCHERS)
+
+    def test_settings_save_accepts_nzbfinder_key_without_probe(self):
+        captured = {}
+
+        def _save(payload):
+            captured.update(payload)
+            return {}
+
+        with patch.object(routes_admin.db, "save_settings", side_effect=_save), \
+                patch.object(routes_admin.db, "get_subtitle_preferences", return_value={}), \
+                patch.object(routes_admin, "_probe_api_key", side_effect=AssertionError("must not probe")):
+            resp = self.client.post(
+                "/api/settings", json={"nzbfinder_api_key": " apikey=ABCDEF123456 "}
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(captured.get("nzbfinder_api_key"), "ABCDEF123456")
+
+    def test_discover_providers_endpoint_reports_health_without_secrets(self):
+        payload = {
+            "ok": True,
+            "providers": [
+                {"id": "nzbfinder", "label": "NZBFinder", "status": "auth_error",
+                 "configured": True, "premium": True, "missing": []},
+            ],
+            "issues": 1,
+        }
+        with patch.object(routes_discovery.disc_idx, "provider_health_payload", return_value=payload):
+            resp = self.client.get("/api/discover/providers")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual(data["providers"][0]["status"], "auth_error")
+        self.assertNotIn("nfk", str(data))
+
+    def test_configured_nzb_download_explains_auth_and_rate_limits(self):
+        with patch.object(disc_idx, "configured_credentials", return_value=("https://indexer.example", "pk")), \
+                patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(status_code=401)):
+            with self.assertRaises(disc_idx.NzbDownloadError) as ctx:
+                disc_idx.download_public_nzb("newznab", "abc123")
+        self.assertIn("API key", str(ctx.exception))
+        self.assertFalse(ctx.exception.premium)
+
+        with patch.object(disc_idx, "configured_credentials", return_value=("https://nzbfinder.ws", "nfk")), \
+                patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(status_code=401)):
+            with self.assertRaises(disc_idx.NzbDownloadError) as ctx:
+                disc_idx.download_public_nzb("nzbfinder", "abc123")
+        self.assertTrue(ctx.exception.premium)
+        self.assertIn("premium", str(ctx.exception))
+
+        with patch.object(disc_idx, "configured_credentials", return_value=("https://indexer.example", "pk")), \
+                patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(status_code=429)):
+            with self.assertRaises(disc_idx.NzbDownloadError) as ctx:
+                disc_idx.download_public_nzb("newznab", "abc123")
+        self.assertIn("429", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

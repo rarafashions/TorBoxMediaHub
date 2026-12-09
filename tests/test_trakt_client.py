@@ -1,0 +1,228 @@
+"""Offline tests for the Trakt PKCE client and routes.
+
+No network is used: every HTTP call is replaced by a fake ``requests`` module.
+"""
+
+import json
+import unittest
+from unittest.mock import patch
+
+import trakt_client as trakt
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, payload=None):
+        self.status_code = status_code
+        self._payload = payload if payload is not None else []
+        self.content = json.dumps(self._payload).encode("utf-8") if self._payload is not None else b""
+
+    def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+class FakeRequests:
+    def __init__(self):
+        self.get_calls = []
+        self.post_calls = []
+        self.get_responses = []
+        self.post_responses = []
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        self.get_calls.append({"url": url, "params": params, "headers": headers})
+        return self.get_responses.pop(0)
+
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.post_calls.append({"url": url, "json": json, "headers": headers})
+        return self.post_responses.pop(0)
+
+
+class TraktPkceTests(unittest.TestCase):
+    def test_verifier_and_challenge_follow_s256(self):
+        verifier = trakt.generate_verifier()
+        self.assertGreaterEqual(len(verifier), 43)
+        self.assertLessEqual(len(verifier), 128)
+        self.assertEqual(set(verifier) <= set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"), True)
+        challenge = trakt.challenge_for(verifier)
+        self.assertNotIn("=", challenge)
+        self.assertEqual(len(challenge), 43)
+        # Deterministic for the same verifier.
+        self.assertEqual(challenge, trakt.challenge_for(verifier))
+
+    def test_authorize_url_contains_pkce_and_no_secret(self):
+        url = trakt.build_authorize_url("cid", "http://127.0.0.1:5050/api/trakt/callback", "state1", "chal")
+        self.assertTrue(url.startswith("https://auth.trakt.tv/oauth/authorize?"))
+        self.assertIn("code_challenge=chal", url)
+        self.assertIn("code_challenge_method=S256", url)
+        self.assertIn("client_id=cid", url)
+        self.assertNotIn("client_secret", url)
+
+
+class TraktFeedTests(unittest.TestCase):
+    MOVIE = {
+        "title": "Dune",
+        "year": 2021,
+        "ids": {"trakt": 1, "slug": "dune", "imdb": "tt1160419", "tmdb": 438631},
+        "rating": 8.0,
+        "overview": "A noble family...",
+        "genres": ["science-fiction"],
+        "images": {"poster": [{"full": "https://walter.trakt.tv/p.jpg", "thumb": "https://walter.trakt.tv/t.jpg"}]},
+    }
+
+    def test_normalize_movie(self):
+        row = trakt.normalize_media(self.MOVIE, "movie")
+        self.assertEqual(row["title"], "Dune")
+        self.assertEqual(row["year"], 2021)
+        self.assertEqual(row["tmdb_id"], 438631)
+        self.assertEqual(row["category"], "general_movie")
+        self.assertEqual(row["poster_url"], "/api/discover/poster-proxy?url=https%3A%2F%2Fwalter.trakt.tv%2Fp.jpg")
+        self.assertEqual(row["source"], "trakt")
+        self.assertTrue(row["id"].startswith("trakt:movie:"))
+
+    def test_normalize_show_and_missing_title(self):
+        show = dict(self.MOVIE, title="Severance")
+        row = trakt.normalize_media(show, "show")
+        self.assertEqual(row["category"], "tv_show")
+        self.assertEqual(row["media_type"], "tv")
+        self.assertIsNone(trakt.normalize_media({"year": 2020}, "movie"))
+
+    def test_poster_string_shape_from_real_api(self):
+        """The live API returns images.poster as a plain URL string, not a list."""
+        media = {
+            "title": "Dune",
+            "ids": {"trakt": 1},
+            "images": {"poster": "https://walter.trakt.tv/images/movies/123/poster.jpg"},
+        }
+        row = trakt.normalize_media(media, "movie")
+        self.assertEqual(
+            row["poster_url"],
+            "/api/discover/poster-proxy?url=https%3A%2F%2Fwalter.trakt.tv%2Fimages%2Fmovies%2F123%2Fposter.jpg",
+        )
+
+    def test_scheme_less_poster_is_absolutized_and_proxied(self):
+        """Trakt documents that image paths omit the https:// prefix."""
+        media = {
+            "title": "Sicario",
+            "ids": {"trakt": 5},
+            "images": {"poster": ["walter-r2.trakt.tv/images/movies/1/poster.webp"]},
+        }
+        row = trakt.normalize_media(media, "movie")
+        self.assertEqual(
+            row["poster_url"],
+            "/api/discover/poster-proxy?url=https%3A%2F%2Fwalter-r2.trakt.tv%2Fimages%2Fmovies%2F1%2Fposter.webp",
+        )
+
+    def test_protocol_relative_poster_is_absolutized(self):
+        self.assertEqual(trakt._absolute_image_url("//walter.trakt.tv/a.jpg"), "https://walter.trakt.tv/a.jpg")
+
+    def test_poster_absent_returns_empty(self):
+        media = {"title": "X", "ids": {"trakt": 1}, "images": {}}
+        self.assertEqual(trakt.normalize_media(media, "movie")["poster_url"], "")
+
+    def test_poster_list_of_dicts_still_works(self):
+        media = {
+            "title": "Y", "ids": {"trakt": 2},
+            "images": {"poster": [{"full": "https://full.jpg", "thumb": "https://thumb.jpg"}]},
+        }
+        self.assertEqual(
+            trakt.normalize_media(media, "movie")["poster_url"],
+            "/api/discover/poster-proxy?url=https%3A%2F%2Ffull.jpg",
+        )
+
+    def test_genres_string_coerced_to_list(self):
+        media = {"title": "Z", "ids": {"trakt": 3}, "genres": "drama"}
+        row = trakt.normalize_media(media, "movie")
+        self.assertEqual(row["genres"], ["drama"])
+        self.assertEqual(trakt.normalize_media({"title": "Q", "ids": {}}, "movie")["genres"], [])
+
+    def test_runtime_coerced_to_int(self):
+        media = {"title": "R", "ids": {"trakt": 4}, "runtime": "155"}
+        self.assertEqual(trakt.normalize_media(media, "movie")["runtime"], 155)
+
+    def test_unwrap_watchlist_entries(self):
+        payload = [
+            {"listed_at": "2026-01-01T00:00:00Z", "movie": self.MOVIE},
+            {"movie": {"title": ""}},
+        ]
+        rows = trakt._unwrap_entries(payload, "movie")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["listed_at"], "2026-01-01T00:00:00Z")
+
+    def test_dedupe_by_tmdb(self):
+        one = trakt.normalize_media(self.MOVIE, "movie")
+        two = trakt.normalize_media(dict(self.MOVIE, rating=9.0), "movie")
+        rows = trakt._dedupe_sort([one, two])
+        self.assertEqual(len(rows), 1)
+
+    def test_fetch_liked_lists_shape(self):
+        payload = [{
+            "liked_at": "2026-01-01T00:00:00Z",
+            "list": {
+                "name": "Best Sci-Fi",
+                "description": "d",
+                "item_count": 12,
+                "likes": 4,
+                "user": {"username": "someone"},
+                "ids": {"slug": "best-sci-fi", "trakt": 9},
+            },
+        }]
+        with patch.object(trakt, "api_get", return_value=payload):
+            rows = trakt.fetch_liked_lists()
+        self.assertEqual(rows[0]["slug"], "best-sci-fi")
+        self.assertEqual(rows[0]["user"], "someone")
+        self.assertEqual(rows[0]["item_count"], 12)
+
+
+class TraktTokenTests(unittest.TestCase):
+    def _settings(self, **overrides):
+        base = {
+            trakt.SETTING_CLIENT_ID: "cid",
+            trakt.SETTING_ACCESS_TOKEN: "",
+            trakt.SETTING_REFRESH_TOKEN: "r1",
+            trakt.SETTING_EXPIRES_AT: "0",
+            trakt.SETTING_USERNAME: "",
+            trakt.SETTING_REDIRECT_URI: "http://127.0.0.1:5050/api/trakt/callback",
+        }
+        base.update(overrides)
+        return base
+
+    def test_refresh_persists_rotated_tokens(self):
+        fake = FakeRequests()
+        fake.post_responses.append(FakeResponse(200, {"access_token": "a2", "refresh_token": "r2", "expires_in": 604800}))
+        saved = {}
+        with patch.object(trakt.requests, "post", side_effect=fake.post), \
+             patch.object(trakt.db, "get_settings", return_value=self._settings()), \
+             patch.object(trakt, "_save_tokens", side_effect=lambda p: saved.update(p)):
+            token = trakt.refresh_access_token()
+        self.assertEqual(token, "a2")
+        self.assertEqual(saved["refresh_token"], "r2")
+        self.assertEqual(saved["access_token"], "a2")
+        self.assertNotIn("client_secret", fake.post_calls[0]["json"])
+
+    def test_refresh_failure_clears_tokens(self):
+        fake = FakeRequests()
+        fake.post_responses.append(FakeResponse(400, {"error": "invalid_grant"}))
+        with patch.object(trakt.requests, "post", side_effect=fake.post), \
+             patch.object(trakt.db, "get_settings", return_value=self._settings()), \
+             patch.object(trakt, "_clear_tokens") as cleared:
+            with self.assertRaises(trakt.TraktError) as ctx:
+                trakt.refresh_access_token()
+        self.assertEqual(ctx.exception.status, 401)
+        cleared.assert_called_once()
+
+    def test_exchange_code_sends_verifier(self):
+        fake = FakeRequests()
+        fake.post_responses.append(FakeResponse(200, {"access_token": "a1", "refresh_token": "r1", "expires_in": 604800}))
+        with patch.object(trakt.requests, "post", side_effect=fake.post), \
+             patch.object(trakt.db, "get_settings", return_value=self._settings()), \
+             patch.object(trakt, "_save_tokens"):
+            trakt.exchange_code("code123", "verifier456", "http://127.0.0.1:5050/api/trakt/callback")
+        body = fake.post_calls[0]["json"]
+        self.assertEqual(body["grant_type"], "authorization_code")
+        self.assertEqual(body["code_verifier"], "verifier456")
+        self.assertNotIn("client_secret", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

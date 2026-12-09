@@ -1,0 +1,1327 @@
+"""Contract tests for GUI v6.
+
+GUI v6 is a thin client: every ``/api/...`` literal in ``static/ui/gui-v6.js``
+must resolve to a Flask route with a compatible HTTP method.  The first v6
+prototype silently called endpoints that never existed
+(``/api/discover/catalog``, ``/api/scan/local``, ``/api/sync/torbox``) and used
+POST on a GET-only route, so the page rendered but every action failed.
+
+These tests keep the JS, the route table, and the HTML shell in sync without a
+browser or a running server.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+import app as tbh
+
+ROOT = Path(tbh.__file__).resolve().parent
+JS_PATH = ROOT / "static" / "ui" / "gui-v6.js"
+CSS_PATH = ROOT / "static" / "ui" / "gui-v6.css"
+HTML_PATH = ROOT / "templates" / "home_v6.html"
+
+EXPECTED_VIEWS = {
+    "home",
+    "library",
+    "yourvideos",
+    "discover",
+    "trakt",
+    "series",
+    "roxxy",
+    "playlists",
+    "downloads",
+    "intelligence",
+    "stats",
+    "settings",
+}
+
+# The Series view now has its own header button (right after Your Videos),
+# so the nav exposes every view exactly once.
+NAV_VIEWS = EXPECTED_VIEWS
+
+# Every view, including Roxxy, owns a dedicated native render function.
+VIEW_RENDERERS = {
+    "home": "renderHome",
+    "library": "renderLibrary",
+    "yourvideos": "renderYourVideos",
+    "discover": "renderDiscover",
+    "trakt": "renderTrakt",
+    "series": "renderSeries",
+    "roxxy": "renderRoxxy",
+    "playlists": "renderPlaylists",
+    "downloads": "renderDownloads",
+    "intelligence": "renderIntelligence",
+    "stats": "renderStats",
+    "settings": "renderSettings",
+}
+
+API_CALL = re.compile(r"\bapi\(")
+
+
+def _read_call(source: str, start: int):
+    """Read one ``api("...", ...)`` call starting just after ``api(``.
+
+    Returns ``(raw_url, method)`` or ``None`` when the first argument is not an
+    ``/api/...`` literal.  ``jsonBody(...)`` means POST; an explicit
+    ``method: "DELETE"`` wins; otherwise the request is a GET.
+    """
+    n = len(source)
+    i = start
+    while i < n and source[i] in " \t\r\n":
+        i += 1
+    if i >= n or source[i] not in "\"'`":
+        return None
+    quote = source[i]
+    j = i + 1
+    while j < n:
+        ch = source[j]
+        if ch == "\\" and quote != "`":
+            j += 2
+            continue
+        if ch == quote:
+            break
+        j += 1
+    if j >= n:
+        return None
+    raw = source[i + 1:j]
+    if not raw.startswith("/api/"):
+        return None
+
+    depth = 1
+    k = j + 1
+    while k < n and depth:
+        ch = source[k]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        k += 1
+    tail = source[j + 1:k]
+    if "jsonBody(" in tail:
+        return raw, "POST"
+    explicit = re.search(r"method:\s*[\"']([A-Za-z]+)[\"']", tail)
+    if explicit:
+        return raw, explicit.group(1).upper()
+    return raw, "GET"
+
+
+def _api_calls(source: str):
+    calls = []
+    for match in API_CALL.finditer(source):
+        call = _read_call(source, match.end())
+        if call:
+            calls.append(call)
+    return calls
+
+
+def _normalize(path: str) -> str:
+    """Strip query strings and replace template expressions with a sample id."""
+    path = path.split("?", 1)[0]
+    return re.sub(r"\$\{[^{}]*\}", "1", path)
+
+
+def _rule_regex(rule: str) -> re.Pattern:
+    pattern = ""
+    for chunk in re.split(r"(<[^>]+>)", rule.rule):
+        pattern += r"[^/]+" if chunk.startswith("<") else re.escape(chunk)
+    return re.compile("^" + pattern + r"/?$")
+
+
+class GuiV6ContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.js = JS_PATH.read_text(encoding="utf-8")
+        cls.css = CSS_PATH.read_text(encoding="utf-8")
+        cls.html = HTML_PATH.read_text(encoding="utf-8")
+        cls.calls = _api_calls(cls.js)
+        cls.rules = [(_rule_regex(rule), rule) for rule in tbh.app.url_map.iter_rules()]
+
+    def _allowed_methods(self, path):
+        allowed = set()
+        for regex, rule in self.rules:
+            if regex.match(path):
+                allowed |= rule.methods - {"HEAD", "OPTIONS"}
+        return allowed
+
+    def test_every_js_api_literal_has_a_route(self):
+        paths = {_normalize(raw) for raw, _method in self.calls}
+        self.assertGreater(len(paths), 25, "GUI v6 should call a meaningful set of API endpoints")
+        missing = sorted(path for path in paths if not self._allowed_methods(path))
+        self.assertEqual(missing, [], f"GUI v6 calls routes that do not exist: {missing}")
+
+    def test_every_js_api_call_uses_a_supported_method(self):
+        mismatches = []
+        for raw, method in self.calls:
+            path = _normalize(raw)
+            allowed = self._allowed_methods(path)
+            if allowed and method not in allowed:
+                mismatches.append(f"{method} {raw} (allowed: {sorted(allowed)})")
+        self.assertEqual(mismatches, [], f"GUI v6 uses the wrong HTTP verb: {mismatches}")
+
+    def test_known_broken_endpoints_stay_removed(self):
+        for dead in (
+            "/api/discover/catalog",
+            "/api/scan/local",
+            "/api/sync/torbox",
+            "/subtitles/fetch",
+        ):
+            self.assertNotIn(dead, self.js)
+
+    def test_documented_endpoint_shapes(self):
+        self.assertIn('api(`/api/discover?${params.toString()}`)', self.js)
+        self.assertIn('"/api/tasks/sync-torbox"', self.js)
+        self.assertIn('"/api/tasks/scan-local"', self.js)
+        self.assertIn('api("/api/bootstrap?playlist_scope=all")', self.js)
+        self.assertIn('api(`/api/media/${item.id}/subtitle/${language}`', self.js)
+        self.assertIn('api(`/api/media/${item.id}/poster/retry`', self.js)
+        discover_block = self.js.split("async function loadDiscover", 1)[1].split("function openReleaseSearch", 1)[0]
+        self.assertNotIn("data.items", discover_block)
+        self.assertIn("data.results", discover_block)
+
+    def test_parity_features_call_the_v2_endpoints(self):
+        # v6 must reproduce the curation and maintenance actions that exist in v2.
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        combined_js = self.js + "\n" + settings_entry + "\n" + series_entry
+        for needle in (
+            'api(`/api/media/${item.id}/poster/manual`',
+            'api(`/api/media/${item.id}/poster/automatic`',
+            'api(`/api/media/${item.id}/rating`',
+            'api(`/api/media/${item.id}/manual`',
+            'api(`/api/media/${item.id}/classification/preview`',
+            'api(`/api/media/${item.id}/classification/apply`',
+            'href: `/api/media/${item.id}/remote-m3u`',
+            'api("/api/subtitle-quality/audit"',
+            'api(`/api/media/${item.id}/process-history`)',
+            'api(`/api/media/${item.id}/delete-physical`',
+            'api("/api/series/episode-search"',
+            'api("/api/settings/test-key"',
+            'api("/api/playlists", jsonBody(',
+            'api(`/api/playlists/${target}/items`',
+            'replace_media_id: replaceMediaId',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, combined_js)
+
+    def test_adult_discovery_endpoints_and_gate(self):
+        # Adult Discovery is a separate surface: it must never be routed through
+        # /api/discover, which keeps rejecting the adult categories.
+        for needle in (
+            'const ADULT_GATE_KEY = "tbh_adult_v2_gate";',
+            'api("/api/adult/providers")',
+            'api(`/api/adult/feed?${params.toString()}`)',
+            'api(`/api/adult/search?${params.toString()}`)',
+            'api(`/api/adult/nzb/search?${params.toString()}`)',
+            'api(`/api/adult/nzb/torrents?q=${encodeURIComponent(q)}`)',
+            'api("/api/adult/link", jsonBody(',
+            'api("/api/adult/streams", jsonBody(',
+            'api("/api/adult/webdl", jsonBody(',
+            'api(`/api/adult/download-status?${params.toString()}`)',
+            'api("/api/adult/local-status")',
+            'api("/api/adult/registry")',
+            'api(`/api/adult/finder/search?${params.toString()}`)',
+            'api(`/api/adult/finder/release?${qs}`)',
+            'api(`/api/adult/finder/related?site=${encodeURIComponent(item.provider)}&url=${encodeURIComponent(item.page_url)}&limit=${limit}`)',
+            'api(`/api/adult/finder/availability?${qs}&force=${force ? "1" : "0"}`)',
+            'api(`/api/adult/finder/sources?${qs}&probe=${probe ? "1" : "0"}&force=${force ? "1" : "0"}`)',
+            'api(`/api/adult/availability/search?${params.toString()}`)',
+            'api("/api/roxxy/analyze", jsonBody(',
+            'api("/api/roxxy/torbox-cache-check", jsonBody(',
+            'api("/api/roxxy/local/start", jsonBody(',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertIn("/api/adult/detail?url=", self.js)
+        self.assertIn("/api/adult/detail?provider=", self.js)
+        self.assertIn("function openSiteFinderDetail(", self.js)
+        self.assertIn('item.source_kind !== "registry_site"', self.js)
+        self.assertIn("f.manualSites", self.js)
+        self.assertIn("data.manual_sites", self.js)
+        self.assertIn("metadata_source", self.js)
+        self.assertIn("function renderAdultDiscover(", self.js)
+        self.assertIn("function renderFinder(", self.js)
+        self.assertIn("function finderAvailabilityPanel(", self.js)
+        self.assertIn("function finderManualNode(", self.js)
+        self.assertIn("function runManualAvailability(", self.js)
+        self.assertIn("function finderSendSource(", self.js)
+        self.assertIn("function finderDownloadMeta(", self.js)
+        self.assertIn("function finderSourcePanel(", self.js)
+        self.assertIn("Sumber lokal (yt-dlp/aria2c)", self.js)
+        self.assertIn("v6-registry-card__media", self.js)
+        self.assertIn("site.cover_url", self.js)
+        self.assertIn("v6-finder-cover", self.js)
+        self.assertIn(".v6-finder-cover", self.css)
+        self.assertIn("site.source_label", self.js)
+        self.assertIn("finderRegistryCard", self.js)
+        self.assertIn("v6-registry-card__source", self.css)
+        self.assertIn("site_advice", self.js)
+        self.assertIn("recommended_order", self.js)
+        self.assertIn("v6-tag--ok", self.js)
+        self.assertIn('if (force) params.set("force", "1");', self.js)
+        self.assertIn("av.data.cache_state && av.data.cache_state.hit", self.js)
+        self.assertIn("v6-manual", self.css)
+        self.assertIn(".v6-manual__summary", self.css)
+        self.assertIn(".v6-source", self.css)
+        self.assertIn("host.append(form);", self.js)
+        self.assertIn('if (state.discover.tab === "finder") ensureFinder(true);', self.js)
+        self.assertIn("function adultGateNode(", self.js)
+        self.assertIn("state.discover.adult.approved", self.js)
+        self.assertIn("state.discover.finder", self.js)
+        self.assertIn('"Adults Media Finder"', self.js)
+        self.assertNotIn("/api/discover?provider=adult", self.js)
+        self.assertNotIn("/api/discover?category=english_adult", self.js)
+
+    def test_finder_order_controls_stay_wired(self):
+        # Finder order chips map to the orders adult_site_search understands;
+        # the request must carry the selected value, not a hard-coded default.
+        for needle in (
+            "const FINDER_ORDERS = [",
+            '["relevance", "Relevan"]',
+            '["recent", "Terbaru"]',
+            '["popular", "Populer"]',
+            "function setFinderOrder(",
+            "order: f.order",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertNotIn("most_relevant", self.js)
+        self.assertNotIn("recently_released", self.js)
+
+    def test_finder_content_filter_keeps_registry_list(self):
+        # Content chips filter the registry grid; they must not wipe the list,
+        # and the per-site search report must live in its own field so Reset
+        # cannot turn a populated registry into "Tidak ada situs pada filter ini".
+        for name, next_name in (
+            ("function setFinderContent(", "function selectFinderSite("),
+            ("function selectFinderSite(", "function resetFinder("),
+            ("function resetFinder(", "function setFinderOrder("),
+        ):
+            with self.subTest(function=name):
+                start = self.js.index(name)
+                body = self.js[start:self.js.index(next_name, start)]
+                self.assertNotIn("f.sites = [];", body)
+                self.assertIn("f.siteReport = [];", body)
+        self.assertIn("f.siteReport = Array.isArray(data.sites) ? data.sites : [];", self.js)
+        self.assertIn("${ok}/${f.siteReport.length}", self.js)
+        self.assertNotIn("f.sites = Array.isArray(data.sites)", self.js)
+
+    def test_db_action_paths_have_routes(self):
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        paths = set(re.findall(r'runDbAction\(\s*(?:ctx\s*,\s*)?"([^"]+)"', settings_entry))
+        self.assertGreaterEqual(len(paths), 5, "settings should expose backup/restore/maintenance actions")
+        for path in sorted(paths):
+            with self.subTest(path=path):
+                self.assertIn("POST", self._allowed_methods(path))
+
+    def test_inline_asset_links_resolve(self):
+        # Direct hrefs (M3U downloads) bypass api(), so verify them separately.
+        playlists_entry = (ROOT / "static" / "ui" / "views" / "playlists-entry.js").read_text(encoding="utf-8")
+        for raw in set(re.findall(r'href:\s*[`"](/api/[^`"]+)[`"]', self.js + "\n" + playlists_entry)):
+            path = _normalize(raw)
+            with self.subTest(path=path):
+                self.assertIn("GET", self._allowed_methods(path))
+
+    def test_library_parity_controls_are_wired(self):
+        self.assertIn("function qualityBucket(", self.js)
+        self.assertIn("state.library.selection", self.js)
+        self.assertIn("function bulkBar(", self.js)
+        self.assertIn("function libraryFilterBar(", self.js)
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        self.assertIn("function settingsDbPanel(", settings_entry)
+        self.assertIn("Folder unduhan lokal (yt-dlp/aria2c)", settings_entry)
+        self.assertIn('local_download_path: (s.downloadPath || "").trim()', settings_entry)
+        self.assertNotIn("download_path: state.roxxy.downloadPath", self.js)
+
+    def test_header_exposes_every_view_once(self):
+        views = re.findall(r'data-v6-view="([^"]+)"', self.html)
+        self.assertEqual(set(views), NAV_VIEWS)
+        self.assertEqual(len(views), len(NAV_VIEWS), "each v6 nav button must appear exactly once")
+
+    def test_js_declares_and_renders_every_view(self):
+        views_block = self.js.split("const VIEWS = new Set([", 1)[1].split("]);", 1)[0]
+        declared = set(re.findall(r'"([a-z]+)"', views_block))
+        self.assertEqual(declared, EXPECTED_VIEWS)
+        for view, fn in VIEW_RENDERERS.items():
+            with self.subTest(view=view):
+                self.assertIn(f"function {fn}(", self.js)
+                self.assertIn(f'state.view === "{view}"', self.js)
+
+    def test_shell_assets_and_task_chip(self):
+        self.assertIn("gui-v6.css", self.html)
+        self.assertIn("gui-v6-entry.js", self.html)
+        self.assertIn('id="v6-task-chip"', self.html)
+        self.assertIn('id="v6-main"', self.html)
+        self.assertIn('id="v6-search-input"', self.html)
+
+    def test_gui_v6_migration_entry_and_domains(self):
+        entry = (ROOT / "static" / "ui" / "gui-v6-entry.js").read_text(encoding="utf-8")
+        domains = (ROOT / "static" / "ui" / "core" / "v6-domains.js").read_text(encoding="utf-8")
+        domain_modules = {
+            "state": "state.js",
+            "api": "api.js",
+            "modal": "modal.js",
+            "task": "tasks.js",
+            "playback": "playback.js",
+            "library": "library-entry.js",
+            "discovery": "discover-entry.js",
+            "settings": "settings-entry.js",
+            "downloads": "downloads-entry.js",
+            "trakt": "trakt-entry.js",
+            "home": "home-entry.js",
+            "roxxy": "roxxy-entry.js",
+        }
+        core_dir = ROOT / "static" / "ui" / "core"
+        views_dir = ROOT / "static" / "ui" / "views"
+        for domain, filename in domain_modules.items():
+            with self.subTest(domain=domain):
+                path = (core_dir if filename.endswith(".js") and domain not in {"library", "discovery", "settings", "downloads", "trakt", "home", "roxxy"} else views_dir) / filename
+                self.assertTrue(path.is_file(), f"missing native GUI v6 domain module: {path}")
+                self.assertIn(f'"{domain}"', domains)
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        intelligence_entry = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
+        stats_entry = (ROOT / "static" / "ui" / "views" / "stats-entry.js").read_text(encoding="utf-8")
+        playlists_entry = (ROOT / "static" / "ui" / "views" / "playlists-entry.js").read_text(encoding="utf-8")
+        series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        library_entry = (ROOT / "static" / "ui" / "views" / "library-entry.js").read_text(encoding="utf-8")
+        trakt_entry = (ROOT / "static" / "ui" / "views" / "trakt-entry.js").read_text(encoding="utf-8")
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        self.assertNotIn("entry placeholder", entry)
+        self.assertIn("loadGuiV6Fallback", entry)
+        self.assertIn("gui-v6.js", entry)
+        for domain in ("state", "api", "modal", "task", "playback", "library", "discovery", "settings", "downloads"):
+            with self.subTest(domain=domain):
+                self.assertIn(f'"{domain}"', domains)
+        self.assertIn('"library"', domains)
+        # Migration registry must include current native entries, including Roxxy.
+        for view in ("trakt", "home", "roxxy"):
+            with self.subTest(view=view):
+                self.assertIn(f'"{view}"', domains)
+        self.assertIn("export const TRAKT_VIEW", trakt_entry)
+        self.assertIn("export function renderTraktView(", trakt_entry)
+        self.assertIn("export const HOME_VIEW", home_entry)
+        self.assertIn("export function renderHomeView(", home_entry)
+        self.assertIn("export function renderLibraryView(", library_entry)
+        self.assertIn("renderLibrary(host)", self.js)
+        self.assertIn("export function renderSeriesView(", series_entry)
+        self.assertIn("export async function openSeriesDetailView(", series_entry)
+        self.assertIn("renderSeriesView(host, seriesContext())", self.js)
+        self.assertIn("export async function loadDownloadsView(", downloads_entry)
+        self.assertIn("export function renderDownloadsView(", downloads_entry)
+        self.assertIn("Enrich Meta (massal)", downloads_entry)
+        self.assertIn("Fetch Subtitles (massal)", downloads_entry)
+        self.assertIn("renderDownloadsView(host, downloadsContext())", self.js)
+        self.assertIn("export async function loadSettingsView(", settings_entry)
+        self.assertIn("export async function saveSettingsView(", settings_entry)
+        self.assertIn("export function renderSettingsView(", settings_entry)
+        self.assertIn("renderSettingsView(host, settingsContext())", self.js)
+        self.assertIn("export async function loadIntelligenceView(", intelligence_entry)
+        self.assertIn("export function renderIntelligenceView(", intelligence_entry)
+        self.assertIn("renderIntelligenceView(host, intelligenceContext())", self.js)
+        self.assertIn("export function renderStatsView(", stats_entry)
+        self.assertIn("renderStatsView(host, statsContext())", self.js)
+        self.assertIn("export function renderPlaylistsView(", playlists_entry)
+        self.assertIn("renderPlaylistsView(host, playlistsContext())", self.js)
+        self.assertIn('document.readyState === "loading"', self.js)
+
+    def test_native_domain_modules_cover_every_migrated_view(self):
+        domains = (ROOT / "static" / "ui" / "core" / "v6-domains.js").read_text(encoding="utf-8")
+        view_files = {
+            "home": "home-entry.js", "library": "library-entry.js",
+            "yourvideos": None, "discover": "discover-entry.js",
+            "trakt": "trakt-entry.js", "series": "series-entry.js",
+            "roxxy": "roxxy-entry.js", "playlists": "playlists-entry.js",
+            "downloads": "downloads-entry.js", "intelligence": "intelligence-entry.js",
+            "stats": "stats-entry.js", "settings": "settings-entry.js",
+        }
+        migrated = re.search(r"migrated:\s*\[([^]]+)\]", domains).group(1)
+        migrated = set(re.findall(r'"([^"]+)"', migrated))
+        self.assertTrue(migrated.issubset(EXPECTED_VIEWS - {"yourvideos"}))
+        self.assertEqual(migrated | {"discover", "home", "library", "roxxy"}, EXPECTED_VIEWS - {"yourvideos"})
+        for view, filename in view_files.items():
+            if filename is None:
+                continue
+            with self.subTest(view=view):
+                source = (ROOT / "static" / "ui" / "views" / filename).read_text(encoding="utf-8")
+                self.assertRegex(source, r"export (?:const|function)")
+                expected_status = "native" if view in {"discover", "home", "library", "roxxy"} else "migrated"
+                self.assertRegex(source, rf"status:\s*['\"]{expected_status}['\"]")
+                self.assertNotIn("<iframe", source.lower())
+
+    def test_native_entry_keeps_fallback_and_discovery_has_no_legacy_bridge(self):
+        entry = (ROOT / "static" / "ui" / "gui-v6-entry.js").read_text(encoding="utf-8")
+        discover = (ROOT / "static" / "ui" / "views" / "discover-entry.js").read_text(encoding="utf-8")
+        self.assertIn("loadGuiV6Fallback", entry)
+        self.assertIn("dataset.appVersion", entry)
+        self.assertIn("`/static/ui/gui-v6.js${", entry)
+        # Never bake a fake version like "fallback": any ?v= URL is cached
+        # immutable for a year, which would pin browsers to a stale controller.
+        self.assertNotIn('|| "fallback"', entry)
+        self.assertNotIn("renderLegacy", discover)
+        self.assertNotIn("legacy", discover.lower())
+        self.assertNotIn("<iframe", discover.lower())
+
+    def test_home_composition_is_compact_and_actionable(self):
+        # The home page is a funnel, not a dump: hero, then continue watching,
+        # smart rails, newest, top rated, one explore hub, then TMDb top 10.
+        # The old four stat tiles, six quick tiles and nine per-category rails
+        # are gone; categories live in a single clickable grid.
+        for needle in (
+            "function homeExploreHub()",
+            'text: "Jelajah Katalog"',
+            'class: "v6-home-statstrip"',
+            'class: "v6-cat-card"',
+            'class: "v6-chip v6-chip--stat"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for gone in (
+            "function homeStatTile(",
+            "function quickTileNode(",
+            "v6-quick-grid",
+            'class: "v6-home-stats"',
+        ):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.js)
+        home = self.js.split("  function renderHome(host) {", 1)[1].split("  function selectInput(", 1)[0]
+        # Rail order matters: continue watching first, discovery last. Skip the
+        # empty-catalog early-return branch, which also touches homeTop10Node().
+        funnel = home.split("const recent = state.items.slice()", 1)[1]
+        order = [
+            'homeRail("Lanjutkan Menonton"',
+            "smartHomeNode()",
+            'homeRail("Baru Ditambahkan"',
+            'homeRail("Rating Tertinggi"',
+            "homeExploreHub()",
+            "homeTop10Node()",
+        ]
+        positions = [funnel.index(token) for token in order]
+        self.assertEqual(positions, sorted(positions), "home sections must keep this funnel order")
+        # No per-category rail loop on home any more.
+        self.assertNotIn("for (const category of categoryOrder)", home)
+        self.assertNotIn('homeRail("Belum Ditonton"', home)
+        for css_rule in (".v6-home-statstrip", ".v6-home-catgrid", ".v6-cat-card", ".v6-chip--stat"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+        self.assertNotIn(".v6-quick", self.css)
+
+    def test_design_system_is_prime_cyan_and_centred(self):
+        # One accent family (Prime Cyan) and one type stack, so the shell does
+        # not drift back to the old rose palette or the OS default font.
+        for token in (
+            "--v6-accent: #00a8e1;",
+            "--v6-accent-strong: #22c3f5;",
+            "--v6-font:",
+            "--v6-font-mono:",
+            "--v6-shadow-accent:",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, self.css)
+        # The retired rose accent must not survive anywhere in the stylesheet.
+        for dead in ("#e11d48", "225, 29, 72", "#fda4af", "#ff002d"):
+            with self.subTest(dead=dead):
+                self.assertNotIn(dead, self.css)
+        # Body typography is driven by the token, not a bare system stack.
+        body_rule = re.search(r"html, body\.v6-body \{([^}]*)\}", self.css)
+        self.assertIsNotNone(body_rule)
+        self.assertIn("font-family: var(--v6-font)", body_rule.group(1))
+        # The nav pill is centred on the viewport at desktop widths.
+        self.assertIn("transform: translateX(-50%)", self.css)
+        self.assertIn("margin-right: auto", self.css)
+
+    def test_dashboard_views_are_single_screen_and_keys_link_to_docs(self):
+        # Unduhan, Intelligence, and Pengaturan share one 3-column dashboard
+        # so the operational data fits without a long page scroll.
+        for helper in (
+            "function dashHead(",
+            "function dashGrid(",
+            "function dashCol(",
+            "function dashWrap(",
+            "function miniStat(",
+            "function miniStats(",
+        ):
+            with self.subTest(helper=helper):
+                self.assertIn(helper, self.js)
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        intelligence_entry = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
+        for view in ("renderDownloads", "renderIntelligence", "renderSettings"):
+            with self.subTest(view=view):
+                if view == "renderDownloads":
+                    block = downloads_entry.split("export function renderDownloadsView(host, ctx)", 1)[1]
+                elif view == "renderSettings":
+                    block = settings_entry.split("export function renderSettingsView(host, ctx)", 1)[1]
+                elif view == "renderIntelligence":
+                    block = intelligence_entry.split("export function renderIntelligenceView(host, ctx)", 1)[1]
+                else:
+                    block = self.js.split("function %s(host)" % view, 1)[1].split(
+                        "/* -------------------------------", 1
+                    )[0]
+                self.assertIn("dashWrap(", block, "%s must use the dash layout" % view)
+                self.assertIn("dashGrid(", block)
+        for rule in (".v6-dash {", ".v6-dash__grid", ".v6-dash__col", ".v6-mini-stat"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+        # Each API key surfaces the official page where it is generated, and
+        # every external link opens in a new tab with a safe rel.
+        for url in (
+            "https://torbox.app/settings?section=account",
+            "https://www.themoviedb.org/settings/api",
+            "https://theporndb.net/user/api-tokens",
+        ):
+            with self.subTest(url=url):
+                self.assertIn(url, self.js)
+        self.assertIn("function keyFieldNode(", settings_entry)
+        self.assertIn('target: "_blank"', self.js + "\n" + settings_entry)
+        self.assertIn('rel: "noopener noreferrer"', self.js + "\n" + settings_entry)
+
+    def test_detail_modal_is_wide_with_two_column_toolbox(self):
+        # The media detail dialog used to be 860px wide with the nine curation
+        # panels stacked in one column, so the plot and actions were several
+        # scrolls down. Detail bodies now get a wide shell and the panels share
+        # a two-column grid.
+        self.assertIn("function isDetailBody(", self.js)
+        self.assertIn('"v6-modal v6-modal--wide"', self.js)
+        self.assertIn("el(\"div\", { class: \"v6-modal__detail\" }, poster, info)", self.js)
+        self.assertIn(".v6-modal--wide {", self.css)
+        self.assertIn("width: min(1340px, 100%);", self.css)
+        tools = re.search(r"\.v6-detail-tools \{([^}]*)\}", self.css)
+        self.assertIsNotNone(tools)
+        self.assertIn("grid-template-columns: repeat(2, minmax(0, 1fr));", tools.group(1))
+        self.assertIn(".v6-detail-tools > .v6-tool--wide { grid-column: 1 / -1; }", self.css)
+        # The wide shell must collapse back to one column on narrow screens.
+        narrow = re.search(r"@media \(max-width: 780px\) \{(.*?)\n\}", self.css, re.S)
+        self.assertIsNotNone(narrow)
+        self.assertIn(".v6-detail-tools { grid-template-columns: 1fr; }", narrow.group(1))
+
+    def test_home_hero_carousel_contract(self):
+        # Home opens with a cosmetic 3-slide carousel: auto-advance every 6s,
+        # pause on hover, arrows, dots, swipe, and a RAF loop that must be torn
+        # down when the SPA leaves the view.
+        for needle in (
+            "const HERO_SLIDE_MS = 6000;",
+            "function renderHomeHero(host)",
+            "renderHomeHero(host);",
+            "const slides = heroSlides();",
+            "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba",
+            "https://images.unsplash.com/photo-1558494949-ef010cbdcc31",
+            "https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37",
+            "TORBOX CLOUD • +7 DAYS BONUS",
+            "ROXXY HUB • CURATED VIDEO FEEDS",
+            "https://bit.ly/TorBox7DaysAdditions",
+            "https://bit.ly/VideoFeeds",
+            'rel: "noopener noreferrer sponsored"',
+            "window.requestAnimationFrame(tick)",
+            "window.cancelAnimationFrame(rafId)",
+            'root.addEventListener("mouseenter", () => setPaused(true))',
+            'root.addEventListener("mouseleave", () => setPaused(false))',
+            'root.addEventListener("touchstart"',
+            'root.addEventListener("touchend"',
+            "heroCarouselDestroy",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # Leaving #/home must destroy the animation loop before repainting.
+        render_body = self.js.split("  function render() {", 1)[1]
+        self.assertIn("if (heroCarouselDestroy) heroCarouselDestroy();", render_body)
+        for css_rule in (
+            ".v6-hcar__slide",
+            ".v6-hcar__scrim",
+            ".v6-hcar__dots",
+            ".v6-hcar__dot-fill",
+            ".v6-hcar__nav",
+            "@keyframes v6-hcar-pulse",
+        ):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
+    def test_legacy_gui_links_live_in_the_footer(self):
+        # The header nav now carries twelve primary views, so the links to the
+        # older GUIs belong in the footer instead of widening the header.
+        header = self.html.split('<header class="v6-header">', 1)[1].split("</header>", 1)[0]
+        for href in ('href="/v2"', 'href="/gui-preview-2"', 'href="/gui-v5"', 'href="/legacy"'):
+            with self.subTest(href=href):
+                self.assertNotIn(href, header, "legacy GUI links must not sit in the header")
+        footer = self.html.split('<footer class="v6-footer">', 1)[1].split("</footer>", 1)[0]
+        self.assertIn('class="v6-footer__legacy"', footer)
+        for href in ('href="/v2"', 'href="/gui-preview-2"', 'href="/gui-v5"', 'href="/legacy"'):
+            with self.subTest(href=href):
+                self.assertIn(href, footer)
+        self.assertIn(".v6-footer__legacy a", self.css)
+        # The nav stays on one row and scrolls horizontally if it overflows.
+        self.assertIn("overflow-x: auto", self.css)
+
+    def test_optional_dom_children_never_render_literal_null(self):
+        # Element.append(null) and replaceChildren(null) turn into a visible
+        # "null" text node. Optional children must go through the safe helpers.
+        self.assertIn("function appendAll(", self.js)
+        self.assertIn("function mountAll(", self.js)
+        self.assertIn("host.append(...children.filter(isRenderable))", self.js)
+        self.assertIn("host.replaceChildren(...children.filter(isRenderable))", self.js)
+        series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        ui_js = self.js + "\n" + series_entry
+        for call in (
+            "appendAll(host, homeRail(",
+            "appendAll(host, controls, modeNode, manualRow)",
+            'appendAll(host,\n      el("div", { class: "v6-section-head" },',
+            'mountAll(box,\n          completeness,\n          seasonBar,',
+            'mountAll(host,\n      el("div", { class: "v6-detail__head" }, poster, info),',
+        ):
+            with self.subTest(call=call.split("(")[0]):
+                self.assertIn(call, ui_js)
+        self.assertNotIn("host.append(homeRail(", self.js)
+
+    def test_playlist_physical_delete_is_a_v6_only_bulk_action(self):
+        # New destructive playlist work ships in GUI v6 only. GUI v2 keeps its
+        # single-item Library action and never receives this bulk endpoint.
+        playlists_entry = (ROOT / "static" / "ui" / "views" / "playlists-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "function playlistStorageLabel(",
+            "function openPlaylistManager(",
+            "api(`/api/playlists/${pl.id}/delete-physical`, jsonBody({",
+            "delete_local: localBox.checked",
+            "delete_remote: remoteBox.checked",
+            'text: "Hapus file terpilih"',
+            "Item dikeluarkan dari playlist tanpa menghapus file fisik",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, playlists_entry)
+        self.assertIn(".v6-playlist-toolbar", self.css)
+        v2 = (ROOT / "templates" / "home_v2.html").read_text(encoding="utf-8")
+        self.assertNotIn("/api/playlists/${pl.id}/delete-physical", v2)
+
+    def test_intelligence_reports_durable_deletion_outcomes(self):
+        # The report is a v6 surface: batch results are ephemeral in the
+        # dialog, so Intelligence must read the durable audit rows instead.
+        intel_block = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "/api/library-intelligence/deletions?days=7&limit=30",
+            'panel("Laporan penghapusan media"',
+            'panel("Penghapusan terbaru"',
+            'panel("Kegagalan tombstone"',
+            'panel("Riwayat tombstone terbaru"',
+            "File dihapus",
+            "tombstone gagal",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, intel_block)
+        self.assertIn(".v6-pill--deleted", self.css)
+        self.assertIn(".v6-pill--skipped", self.css)
+
+    def test_roxxy_is_a_native_view_not_an_iframe(self):
+        # Match the router dispatch, not any later guard that also mentions the
+        # view name, so the assertion stays anchored to the render table.
+        self.assertIn('else if (state.view === "roxxy") renderRoxxy(host);', self.js)
+        self.assertNotIn("<iframe", self.js.lower())
+        self.assertNotIn("/roxxy?embed=1", self.js)
+        self.assertNotIn("v6-roxxy-frame", self.css)
+        for needle in (
+            'api("/api/roxxy/manifest")',
+            'api("/api/roxxy/config")',
+            'api("/api/roxxy/config", jsonBody(',
+            'api(`/api/roxxy/meta/',
+            'api(`/api/roxxy/streams/',
+            'api(`/api/roxxy/catalog/',
+            'api("/api/torbox/webdl/add", jsonBody(',
+            "function renderRoxxy(",
+            "function roxxyPosterCard(",
+            "function paintRoxxyMeta(",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+
+    def test_roxxy_v150_ux_player_cancel_contract(self):
+        # Roxxy v1.5.0 parity in GUI v6: persisted filters, recent/size sort,
+        # keyboard grid navigation, in-modal web player, VLC/MPV launch and a
+        # central cancel action for queued/downloading local jobs.
+        for needle in (
+            'const ROXXY_UI_STATE_KEY = "tbh.roxxy.ui.v1";',
+            "function restoreRoxxyUiState(",
+            "function persistRoxxyUiState(",
+            "function roxxyGridKeydown(",
+            'grid.addEventListener("keydown", roxxyGridKeydown);',
+            '["recent", "Terbaru"]',
+            '["size", "Ukuran terbesar"]',
+            "function roxxyPlayableSubtitles(",
+            "function roxxyPlayerBar(",
+            "function openRoxxyWebPlayer(",
+            "function playbackKind(",
+            "hls_unknown",
+            "function ensureHlsLibrary(",
+            "/static/ui/vendor/hls.min.js",
+            "hls.destroy()",
+            'api("/api/roxxy/player/play", jsonBody({',
+            "/api/roxxy/local/cancel/${encodeURIComponent(job.id)}",
+            'text: "Batal"',
+        ):
+            downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js + "\n" + downloads_entry)
+        self.assertIn("restoreRoxxyUiState();", self.js)
+        for selector in (".v6-roxxy-player", ".v6-player-video", ".v6-pill--cancelled"):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.css)
+
+    def test_roxxy_search_all_paints_incrementally_and_can_stop(self):
+        block = self.js.split("async function loadRoxxyCatalog(", 1)[1].split("function roxxyFacts(", 1)[0]
+        # Each catalog paints as soon as it answers, and one failure is isolated.
+        self.assertIn("status.error = err.message", block)
+        self.assertIn("if (requestId === state.roxxy.requestId) render();", block)
+        self.assertIn('text: "Hentikan"', self.js)
+        self.assertIn("${failed ? ` · ${failed} gagal` : \"\"}", self.js)
+
+    def test_roxxy_player_falls_back_to_web_when_native_fails(self):
+        self.assertIn(
+            'return launchRoxxyPlayer(stream, "web", downloadMeta, subtitles, subtitleLang, status, false);',
+            self.js,
+        )
+        self.assertIn('text: "Coba VLC/MPV"', self.js)
+
+    def test_adult_gate_is_revocable_and_guards_roxxy(self):
+        for needle in (
+            "function revokeAdultGate(",
+            "function adultGateExitButton(",
+            "function roxxySourceNeedsGate(",
+            'adultGateNode("Video Feeds 18+")',
+            'localStorage.removeItem(ADULT_GATE_KEY)',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+
+    def test_versioned_static_assets_are_cached_immutably(self):
+        client = tbh.app.test_client()
+        response = client.get(f"/static/ui/gui-v6.js?v={tbh.APP_VERSION}")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("immutable", response.headers.get("Cache-Control", ""))
+        plain = client.get("/static/ui/gui-v6.js")
+        self.assertNotIn("immutable", plain.headers.get("Cache-Control", ""))
+        response.close()
+        plain.close()
+
+    def test_asset_version_is_content_derived_not_release_static(self):
+        # A release-only cache buster (`?v=v1.4`) pins browsers to a stale
+        # controller for a year after any JS edit. The version must be derived
+        # from the front-end sources and include the release tag.
+        self.assertTrue(tbh.ASSET_VERSION.startswith(tbh.APP_VERSION))
+        self.assertGreater(len(tbh.ASSET_VERSION), len(tbh.APP_VERSION) + 4)
+        self.assertEqual(tbh.ASSET_VERSION, tbh._compute_asset_version(tbh.BASE_DIR))
+
+    def test_app_version_is_a_clean_release_number(self):
+        # Versioning rule: APP_VERSION equals the released git tag (vX.Y[.Z]).
+        # Internal sync labels (v1.3DT, v1.12.9, ...) must never appear here.
+        self.assertRegex(tbh.APP_VERSION, r"^v\d+\.\d+(\.\d+)?$")
+
+    def test_pages_render_the_asset_version_and_are_not_cached(self):
+        client = tbh.app.test_client()
+        response = client.get("/")
+        html = response.get_data(as_text=True)
+        self.assertIn(f'data-app-version="{tbh.ASSET_VERSION}"', html)
+        self.assertIn(f"gui-v6-entry.js?v={tbh.ASSET_VERSION}", html)
+        self.assertIn(f"gui-v6.css?v={tbh.ASSET_VERSION}", html)
+        self.assertNotIn("app_version ", html)
+        self.assertNotIn("max-age=31536000", response.headers.get("Cache-Control", ""))
+        self.assertIn("no-store", response.headers.get("Cache-Control", ""))
+        response.close()
+
+    def test_entry_never_requests_an_unversioned_immutable_controller(self):
+        entry = (ROOT / "static" / "ui" / "gui-v6-entry.js").read_text(encoding="utf-8")
+        self.assertNotIn('"fallback"', entry)
+        # When the page stamp is missing the request must stay unversioned so
+        # it gets the short-lived cache policy instead of a 1-year immutable.
+        self.assertIn('${version ? `?v=${encodeURIComponent(version)}` : ""}', entry)
+
+    def test_changelog_is_maintained_per_change(self):
+        # Every change must be recorded in docs/CHANGELOG.md as it happens;
+        # the Unreleased block is the working area until the release tag.
+        changelog = (ROOT / "docs" / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("## [Unreleased]", changelog)
+        self.assertIn("[v1.5]", changelog)
+        self.assertIn("/stream/id/<media_id>", changelog)
+
+    def test_discovery_feeds_offer_three_curated_feeds_and_players(self):
+        for needle in (
+            'api("/api/adult/feeds")',
+            'renderFeeds(host)',
+            "function openFeedItem(item)",
+            "function feedSourceRow(row, kind, meta, modal)",
+            "function feedStreamNode(stream, meta)",
+            "Best Porn Movies all the time",
+            "Sexiest Movies of all time",
+            "Adults Videos Based on preferences",
+            "roxxyPlayerBar(stream, meta, [])",
+            "/webdl",
+            "auto_add",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertIn('if (d.tab === "feeds")', self.js)
+        self.assertIn("Muat lebih banyak", self.js)
+        self.assertIn("loadFeedItems(f.feedId, false, true)", self.js)
+
+    def test_feed_items_loader_guards_against_refetch_loop(self):
+        """A fresh feed must not be refetched on every render.
+
+        ``renderFeeds`` calls ``ensureFeeds`` each render; without a
+        ``loadedKey`` guard the loader re-issued the request after every
+        response (observed as ~20 req/s on ``best_all_time``).
+        """
+        body = self.js.split("async function loadFeedItems(feedId, force, append)", 1)[1]
+        body = body.split("function feedsSurfaceActive()", 1)[0]
+        self.assertIn("if (!force && !append && f.loaded && f.loadedKey === id) return;", body)
+        self.assertIn("const data = await api(`/api/adult/feeds/", body)
+        self.assertIn('params.set("page", String(page))', body)
+
+    def test_movie_curation_tab_and_search_engine(self):
+        for needle in (
+            '"movies", "Film Kurasi"',
+            "function renderMovies(host)",
+            "function movieSearchPanel(host)",
+            "Mesin Pencari Film",
+            'MOVIE_FEED_ID = "sexiest_all_time"',
+            "api(`/api/movies/search?q=",
+            '"/api/movies/search/sources"',
+            "function feedDownloadMeta(item)",
+            # Film Kurasi: two main chips + sub-category chips from the curated feeds.
+            "function renderCuratedFeeds(host)",
+            'api("/api/curated/feeds")',
+            "api(`/api/curated/feeds/${encodeURIComponent(subId)}",
+            "api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`)",
+            'curated: true',
+            'category === "english_adult" ? "english_adult" : "general_movie"',
+            # Paged film-adult catalogue crawls incrementally via "Muat lebih banyak".
+            'params.push("more=1")',
+            'loadCuratedItems(c.sub, false, true)',
+            "Muat lebih banyak film",
+            'c.hasMore = !!data.has_more',
+            'c.crawl = data.crawl',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertIn('if (d.tab === "movies")', self.js)
+        # The curated mainstream tab must not sit behind the 18+ gate.
+        movie_render = self.js.split("function renderMovies(host)", 1)[1].split(
+            "function movieSearchPanel", 1
+        )[0]
+        self.assertIn("renderCuratedFeeds(host)", movie_render)
+        self.assertNotIn("adultGateNode", movie_render)
+
+    def test_roxxy_posters_reveal_only_on_hover_or_keyboard_focus(self):
+        base = re.search(r"\.v6-poster-card__media img\s*\{([^}]*)\}", self.css)
+        self.assertIsNotNone(base, "native Roxxy poster image rule is missing")
+        self.assertIn("opacity: 0", base.group(1))
+        for selector in (
+            ".v6-poster-card:hover .v6-poster-card__media img",
+            ".v6-poster-card:focus-visible .v6-poster-card__media img",
+            ".v6-poster-card:focus-within .v6-poster-card__media img",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.css)
+        self.assertIn(
+            'class: "v6-poster-card" + (revealCover ? "" : " v6-poster-card--cover-static")',
+            self.js,
+        )
+
+    def test_your_videos_view_contract(self):
+        # "Your Videos" is a playback-first view: metadata, posters and
+        # multi-player launching only. Its controller lives in
+        # static/your-videos/ and gui-v6.js keeps only a thin bridge.
+        yv_js_path = ROOT / "static" / "your-videos" / "your-videos.js"
+        yv_css_path = ROOT / "static" / "your-videos" / "your-videos.css"
+        yv_html_path = ROOT / "static" / "your-videos" / "your-videos.html"
+        for path in (yv_js_path, yv_css_path, yv_html_path):
+            with self.subTest(path=path.name):
+                self.assertTrue(path.exists(), f"missing Your Videos asset: {path}")
+
+        yv_js = yv_js_path.read_text(encoding="utf-8")
+        yv_css = yv_css_path.read_text(encoding="utf-8")
+        yv_html = yv_html_path.read_text(encoding="utf-8")
+
+        # gui-v6.js keeps the renderer plus the bridges the controller needs.
+        for needle in (
+            "function renderYourVideos(",
+            "function yvViewContext(",
+            "function openYvPlaylistPicker(",
+            "window.TorBoxYourVideos.mount(",
+            "playExternal: (item, player) => playExternal(item, player)",
+            "playBrowser: (item) => openBrowserPlayer(item)",
+            'api(`/api/media/${item.id}/watched`, jsonBody({ is_watched: next }))',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertIn('data-v6-view="yourvideos"', self.html)
+        # The controller is a separate asset loaded by the shell.
+        self.assertIn("your-videos/your-videos.js", self.html)
+        self.assertIn("your-videos/your-videos.css", self.html)
+
+        # The module exposes a mount/refresh surface and keeps the same
+        # playback-only actions as before.
+        for needle in (
+            "window.TorBoxYourVideos = {",
+            "  function mount(host, context) {",
+            "  function refresh(context) {",
+            "  function openDetailDrawer(id) {",
+            "  function cardHtml(item) {",
+            "  function heroCardHtml(item) {",
+            "  function renderSpotlight(items) {",
+            "  function renderGrid() {",
+            'ctx.playExternal(item, "vlc")',
+            'ctx.playExternal(item, "mpv")',
+            'const HOVER_BLUR_CATEGORIES = new Set(["indo", "english_adult", "jav"]);',
+            "yv-badge--emerald",
+            "yv-badge--amber",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, yv_js)
+        for needle in (
+            'id="yv-app"',
+            'id="yv-search-input"',
+            "yv-cat-item--reveal",
+            'id="yv-poster-grid"',
+        ):
+            with self.subTest(fragment=needle):
+                self.assertIn(needle, yv_html)
+
+        # Curation stays out of the view: no enrich, subtitle search, metadata
+        # edit, delete or rating endpoints in either the bridge or the module.
+        bridge_start = self.js.index("/* ------------------------------ Your Videos")
+        bridge_end = self.js.index("/* -------------------------------- Trakt", bridge_start)
+        yv_block = self.js[bridge_start:bridge_end]
+        for banned in (
+            "/enrich",
+            "/subtitle/${language}",
+            "/manual",
+            "/delete-physical",
+            "/rating",
+        ):
+            with self.subTest(banned=banned):
+                self.assertNotIn(banned, yv_block, "Your Videos must stay playback-only")
+                self.assertNotIn(banned, yv_js, "Your Videos must stay playback-only")
+
+        # Design-system classes the new layout relies on.
+        for css_rule in (
+            ".yv-shell",
+            ".yv-poster-grid",
+            ".yv-card__overlay",
+            ".yv-drawer",
+            ".yv-spotlight",
+            ".yv-cat-item--reveal",
+            ".yv-utility-bar",
+            ".v6-yv-host",
+        ):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, yv_css)
+
+    def test_series_view_is_gap_aware_and_prime_style(self):
+        # The Series view must expose completeness, not just a poster grid:
+        # per-season episode gaps feed a status badge, a hover resume chip and
+        # a detail panel with season tabs and per-episode actions.
+        series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        series_js = self.js + "\n" + series_entry
+        for needle in (
+            "export function computeSeriesGroups(ctx) {",
+            "function seriesGroupStatus(group) {",
+            "function seriesCard(ctx, group) {",
+            "function episodeTag(item) {",
+            "season.missing = [];",
+            "group.missing = missing;",
+            "group.episodeCount = Array.from(group.seasons.values())",
+            "const seasonBar = el(\"div\", {",
+            "class: \"v6-sd-hero\"",
+            "class: \"v6-ep\" + (watched ? \" is-watched\" : \"\")",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, series_js)
+
+        # Series search filters locally instead of bouncing to Library.
+        self.assertIn('state.view === "series"', self.js)
+        self.assertIn('state.seriesQuery = searchInput.value;', self.js)
+        # Discovery keeps its own renderers untouched by the Series rebuild.
+        self.assertIn("function renderDiscover(host) {", self.js)
+
+        for css_rule in (
+            ".v6-serie-head",
+            ".v6-serie__hover",
+            ".v6-serie__progress",
+            ".v6-serie__status--missing",
+            ".v6-sd-hero",
+            ".v6-sd-season.is-active",
+            ".v6-ep__bar",
+            ".v6-chip__count",
+        ):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
+        self.assertIn('data-v6-view="series"', self.html)
+        # It sits right after Your Videos in the nav.
+        self.assertLess(
+            self.html.index('data-v6-view="yourvideos"'),
+            self.html.index('data-v6-view="series"'),
+        )
+
+    def test_hover_reveal_is_scoped_to_adult_and_indo_categories(self):
+        # Adult/regional cards reveal the cover on hover/focus; mainstream
+        # categories keep the poster visible at rest.
+        for needle in (
+            'const HOVER_REVEAL_CATEGORIES = new Set(["jav", "english_adult", "indo"]);',
+            'const HOVER_REVEAL_ROXXY_SOURCES = new Set(["jav", "english_adult", "onlyfans"]);',
+            'class: "v6-card v6-card--adult v6-card--hover-cover"',
+            'revealCover ? " v6-card--hover-cover" : ""',
+            "v6-poster-card--cover-static",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertGreaterEqual(
+            self.js.count('class: "v6-card v6-card--adult v6-card--hover-cover"'),
+            3,
+            "adult provider, catalog finder and Indo cards must all reveal on hover",
+        )
+        rule = re.search(
+            r"\.v6-poster-card--cover-static \.v6-poster-card__media img,[^{]*\{([^}]*)\}",
+            self.css,
+        )
+        self.assertIsNotNone(rule, "static Roxxy cover rule is missing")
+        self.assertIn("opacity: 1", rule.group(1))
+        self.assertIn("transform: none", rule.group(1))
+
+    def test_smart_indo_finder_tab_and_hover_cover_contract(self):
+        # The third discovery tab uses the Indo keyword engine and keeps covers
+        # hidden until hover/focus, matching the Roxxy poster grid.
+        for needle in (
+            '["indo", "Smart Indo Finder"]',
+            "function renderIndoFinder(",
+            "function indoCard(",
+            "function indoFeederNode(",
+            "function indoIntentNode(",
+            "function indoPasteNode(",
+            "function indoCatalogBar(",
+            "function indoCatalogSection(",
+            "function loadIndoCategory(",
+            "function openIndoSiteDetail(",
+            "function paintIndoSiteDetail(",
+            "/api/adult/indo-finder?",
+            "/api/adult/indo-site/category?",
+            "/api/adult/indo-site/streams?",
+            "stream.proxy_url",
+            "/api/adult/link/resolve",
+            "/api/adult/link/webdl",
+            '["relevance", "Relevan"]',
+            '["duration", "Durasi"]',
+            '["size", "Ukuran"]',
+            '["quality", "Kualitas"]',
+            "v6-card--hover-cover",
+            "v6-indo-feeders",
+            "v6-indo-paste",
+            "item.finder_score",
+            "item.also_on",
+            "Link mati",
+            "Unduh lokal → MP4",
+            "convert_mp4: true",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        rule = re.search(r"\.v6-card--hover-cover \.v6-card__media img\s*\{([^}]*)\}", self.css)
+        self.assertIsNotNone(rule, "Smart Indo Finder cover rule is missing")
+        self.assertIn("opacity: 0", rule.group(1))
+        for selector in (
+            ".v6-card--hover-cover:hover .v6-card__media img",
+            ".v6-card--hover-cover:focus-visible .v6-card__media img",
+            ".v6-card--hover-cover:focus-within .v6-card__media img",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.css)
+        self.assertIn("@media (hover: none)", self.css)
+        self.assertIn(
+            ".v6-card--hover-cover .v6-card__media img { opacity: 1; transform: none; }",
+            self.css,
+        )
+
+    def test_smart_indo_finder_is_isolated_from_english_adult(self):
+        # The Indo tab must not advertise or contact English Adult providers.
+        for needle in (
+            "function indoAutoAddNote(",
+            "f.autoAdd = data.auto_add",
+            "Khusus situs video Indonesia",
+            "English Adult ada di tabnya sendiri",
+            "Sumber pencarian: ${sites.length} situs video Indonesia",
+            "Tidak ada situs English Adult yang dihubungi",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for banned in ("Cakupan feeder", "ThePornDude", "feeders.live", "feeders.candidates"):
+            with self.subTest(banned=banned):
+                self.assertNotIn(banned, self.js)
+        self.assertNotRegex(
+            self.js,
+            r"/api/adult/indo-finder\?[^\"`]*providers=",
+            "the isolated finder must not forward a provider filter",
+        )
+        self.assertIn('jsonBody({ url: item.page_url, title, category: "indo" })', self.js)
+
+    def test_indo_site_detail_enables_per_source_player_bar(self):
+        # The resolvable sites' CDNs send no CORS headers, so each source card
+        # in an Indo detail must expose the player bar and route Web playback
+        # through the same-origin /api/adult/indo-site/stream proxy.
+        for needle in (
+            "adultStreamSection(\n        streamData && Array.isArray(streamData.streams)",
+            "stream.proxy_url",
+            "Indo-site CDNs send no CORS headers",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # The proxy route must exist and accept GET.
+        rules = [
+            rule for rule in tbh.app.url_map.iter_rules()
+            if rule.rule == "/api/adult/indo-site/stream"
+        ]
+        self.assertEqual(len(rules), 1)
+        self.assertIn("GET", rules[0].methods)
+
+    def test_playback_kind_decodes_the_proxy_url_param(self):
+        # PornOne serves progressive MP4 behind a query string, so the proxy
+        # URL ends with ``.mp4%3Flang%3Den``. ``playbackKind`` must decode the
+        # percent-encoded ``url`` param and the stream card must flag the HLS
+        # state explicitly, otherwise an MP4 is misrouted through hls.js and the
+        # whole file is downloaded without a Range request before it fails.
+        self.assertIn("function playbackUrlShape(", self.js)
+        decode_block = self.js.split("function playbackUrlShape(", 1)[1]
+        decode_block = decode_block.split("function playbackKind(", 1)[0]
+        self.assertIn("[?&]url=([^&]+)", decode_block)
+        self.assertIn("decodeURIComponent", decode_block)
+        # An MP4 stream carries an explicit is_hls:false flag and the kind
+        # helper short-circuits on it instead of guessing from the proxy form.
+        self.assertIn('stream && stream.is_hls === false', self.js)
+        # The standalone Roxxy surfaces share the same rule: the module view
+        # and the inline roxxy.html copy must both decode the proxy param.
+        entry = (ROOT / "static" / "ui" / "views" / "roxxy-entry.js").read_text(encoding="utf-8")
+        inline = (ROOT / "templates" / "roxxy.html").read_text(encoding="utf-8")
+        for name, source in (("roxxy-entry.js", entry), ("roxxy.html", inline)):
+            with self.subTest(surface=name):
+                self.assertIn("function roxxyPlaybackUrlShape(", source)
+                self.assertIn("decodeURIComponent", source)
+                self.assertIn("stream?.is_hls === false", source)
+
+    def test_home_top10_rails_use_tmdb_and_are_keyboard_accessible(self):
+        # The home hero is followed by four TMDb rails. Cards open the standard
+        # Discovery detail flow, so they must keep the same keyboard contract as
+        # the rest of GUI v6.
+        for needle in (
+            "function loadHomeTop10(",
+            "function top10Card(",
+            "function top10Rail(",
+            "function homeTop10Node(",
+            "appendAll(host, homeTop10Node());",
+            "/api/discover/top10?region=",
+            'class: "v6-card v6-card--top10"',
+            'el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` })',
+            "openDiscoverDetail(item)",
+            "v6-rail-section--top10",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertIn(".v6-badge--rank", self.css)
+        card = self.js.split("function top10Card(", 1)[1].split("function top10Rail(", 1)[0]
+        self.assertIn('tabindex: "0"', card)
+        self.assertIn('role: "button"', card)
+        self.assertIn('event.key !== "Enter" && event.key !== " "', card)
+
+    def test_smart_engine_ui_contract(self):
+        # Local affinity rails, Finder personalisation, and related-video panels
+        # must stay wired to the v1.4 endpoints and accessible by keyboard.
+        for needle in (
+            "async function loadSmartProfile(",
+            "async function loadSmartHome(",
+            "function smartHomeNode(",
+            "appendAll(host, smartHomeNode());",
+            "/api/smart/home?limit=12",
+            "/api/smart/profile",
+            'class: "v6-card__reason"',
+            "function finderSmartNode(",
+            'params.set("smart", "1")',
+            '["smart", "Untuk Anda"]',
+            "function relatedGrid(",
+            "Temukan video terkait",
+            "/related?limit=8",
+            "v6-related-card",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for needle in (".v6-smart-prefs", ".v6-related-card", ".v6-card__reason"):
+            with self.subTest(css=needle):
+                self.assertIn(needle, self.css)
+        card = self.js.split("function relatedCard(", 1)[1].split("function relatedGrid(", 1)[0]
+        self.assertIn('tabindex: "0"', card)
+        self.assertIn('role: "button"', card)
+        self.assertIn('event.key !== "Enter" && event.key !== " "', card)
+        self.assertIn("if (modal) modal.close();", self.js)
+
+    def test_task_panel_renders_task_buttons(self):
+        # A missing spread turned the task chips into "[object HTMLButtonElement]".
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        self.assertIn("...Object.entries(TASKS).map", downloads_entry)
+
+    def test_global_action_listeners_are_bound_once(self):
+        # The prototype embedded a scanBtn listener inside several render
+        # functions, growing duplicate handlers on every click.
+        self.assertEqual(self.js.count('getElementById("v6-scan-btn")'), 1)
+        self.assertEqual(self.js.count('getElementById("v6-sync-btn")'), 1)
+        self.assertEqual(self.js.count("searchInput.addEventListener("), 1)
+
+    def test_detail_curation_and_accessibility_controls(self):
+        # Playlist chips, process-history retries, persistent subtitle state, and
+        # the dialog keyboard/focus contract are all required v6 parity features.
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        combined_js = self.js + "\n" + settings_entry
+        for needle in (
+            "function subtitleSummary(",
+            "async function findSubtitle(",
+            "function retryProcessStage(",
+            "function runStageRetry(",
+            "const mountPlaylistTool = () => {",
+            'role: "dialog"',
+            '"aria-modal": "true"',
+            'event.key === "Escape"',
+            'event.key !== "Tab"',
+            "previouslyFocused.focus()",
+            "function discoveryInLibrary(",
+            "d.hideLibrary",
+            "function roxxySortedItems(",
+            "source.error",
+            "activateCard",
+            'tabindex: "0"',
+            "env.lan_url",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, combined_js)
+
+    def test_async_handlers_capture_the_button_before_awaiting(self):
+        # ``event.currentTarget`` is null once an async listener yields, so a
+        # handler must copy it into a local before awaiting.  Property writes on
+        # ``e.currentTarget`` are the exact failure mode found by the jsdom run.
+        self.assertNotIn("e.currentTarget.disabled", self.js)
+        self.assertNotIn("e.currentTarget.textContent", self.js)
+        self.assertNotIn("finally { e.currentTarget", self.js)
+        self.assertGreaterEqual(self.js.count("= e.currentTarget;"), 5)
+
+    def test_notifications_confirm_and_a11y_regressions_stay_fixed(self):
+        self.assertNotIn("window.confirm", self.js)
+        for needle in (
+            "v6-toast-host",
+            '"aria-live": "polite"',
+            "v6-toast--${tone}",
+            "state.bootError",
+            "function skeletonGrid(",
+            "function confirmDialog(",
+            'role: "progressbar"',
+            '"aria-current", "page"',
+            "clearTimeout(searchTimer)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for css_rule in (".v6-toast-host", ".v6-toast--error", ".v6-skeleton", "@keyframes v6-shimmer"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
+
+if __name__ == "__main__":
+    unittest.main()
