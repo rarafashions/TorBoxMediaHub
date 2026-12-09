@@ -8048,7 +8048,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
           disabled: c.loading || c.loadingMore || !c.sub,
           onclick: () => loadCuratedItems(c.sub, true),
         }),
-        c.sub === "sexiest_porn_db" ? el("button", {
+        c.sub === "sexiest_porn_db" && activeSub && activeSub.crawl_complete ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Enrich metadata katalog",
           disabled: c.loading || c.loadingMore,
           onclick: () => runTask("enrichFilmAdult", "Enrich film-adult"),
