@@ -8035,6 +8035,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (!c.mainsLoaded && !c.mainsLoading && !c.mainsError) loadCuratedFeeds(false);
 
     const activeMain = curatedMain(c.mains, c.main);
+    const activeSub = ((activeMain && activeMain.subs) || []).find((row) => row.id === c.sub) || ((activeMain && activeMain.subs) || [])[0];
     const section = el("section", { class: "v6-tool" },
       el("div", { class: "v6-section-head" },
         el("h2", { class: "v6-section-title", text: "Film Kurasi" }),
