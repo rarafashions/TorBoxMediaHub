@@ -5216,7 +5216,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         cache_mode: mode === "cached" ? "cached" : "uncached",
         title: row.title || detail.title || "Adults Media Finder",
         category: detail.category === "jav" || detail.metadata_endpoint === "jav" ? "jav" : "english_adult",
-        poster_url: detail.poster_url || "",
+        poster_url: detail.poster_url || detail.thumb || "",
         delete_remote_on_replace: true,
       };
       if (kind === "usenet") {
@@ -5365,7 +5365,9 @@ import { renderTraktView } from "./views/trakt-entry.js";
       description: String(merged.description || "").trim(),
       studio: merged.site || merged.network || "",
       year: Number(merged.year || 0) || 0,
-      poster: /^https:\/\//i.test(String(merged.poster_url || "")) ? merged.poster_url : "",
+      poster: /^https:\/\//i.test(String(merged.poster_url || merged.thumb || ""))
+        ? String(merged.poster_url || merged.thumb)
+        : "",
       genres: Array.isArray(merged.tags) ? merged.tags : [],
       cast: Array.isArray(merged.performers) ? merged.performers : [],
       jav_code: category === "jav" ? String(merged.external_id || "") : "",
@@ -8422,7 +8424,9 @@ import { renderTraktView } from "./views/trakt-entry.js";
       description: isMovie
         ? `Film kurasi: ${item.title || ""}${item.year ? ` (${item.year})` : ""}`.trim()
         : `Discovery Feed: ${item.site_label || item.provider || "sumber publik"}`,
-      poster: /^https:\/\//i.test(String(item.thumb || "")) ? String(item.thumb) : "",
+      poster: /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
+        ? String(item.thumb || item.poster_url)
+        : "",
       external_id: item.id || "",
     };
     if (isMovie && category === "general_movie") {
@@ -8524,6 +8528,13 @@ import { renderTraktView } from "./views/trakt-entry.js";
         if (fallback) fallback.remove();
       }
     }
+
+    // The list row may ship without a cover while source resolution returns one
+    // (TMDB poster, provider thumb). Carry the resolved cover into the download
+    // metadata, otherwise the modal shows a cover but the import hint and the
+    // Library item lose it.
+    const resolvedPoster = String(data.poster_url || data.thumb || "");
+    if (/^https:\/\//i.test(resolvedPoster)) meta.poster = resolvedPoster;
 
     const linkNodes = (Array.isArray(data.links) ? data.links : [])
       .filter((row) => row && /^https?:\/\//i.test(String(row.url || "")))
