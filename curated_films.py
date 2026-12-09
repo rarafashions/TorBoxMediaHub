@@ -956,10 +956,11 @@ def _crawl_paged_sub(
 ) -> None:
     """Advance one batch of the incremental film-adult movie crawl.
 
-    ``force`` clears the stored rows and rebuilds from page 1. ``more`` appends
-    the next batch. Otherwise (first open with no rows) the first batch is
-    built. The permanent offline store is never touched when nothing is asked,
-    so a paged feed stays instantly browsable across restarts.
+    ``force`` re-fetches the first batch (metadata refresh) but keeps the stored
+    rows and crawl cursor. ``more`` appends the next batch. Otherwise (first
+    open with no rows) the first batch is built. The permanent offline store is
+    never touched when nothing is asked, so a paged feed stays instantly
+    browsable across restarts.
     """
     state = state or {}
     total_pages = _as_int(state.get("crawl_total_pages"))
@@ -1123,8 +1124,9 @@ def ensure_sub(sub_id: Any, force: bool = False, more: bool = False) -> Dict[str
     Paged sub-categories (film-adult Movies, 400+ pages) keep a crawl cursor in
     ``curated_feed_state``: the first request builds the first batch and later
     ``more=True`` requests append the next batch, so the offline catalogue grows
-    without ever re-fetching pages that are already stored. ``force`` resets the
-    cursor and rebuilds from page 1.
+    without ever re-fetching pages that are already stored. ``force`` refreshes
+    the first batch's metadata while keeping the accumulated catalogue and the
+    crawl cursor, so a growing paged feed never shrinks.
     """
     sub = sub_definition(sub_id)
     if _is_paged_sub(sub):

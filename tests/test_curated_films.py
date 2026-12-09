@@ -400,5 +400,66 @@ class PagedCrawlTests(unittest.TestCase):
         self.assertEqual(db.count_curated_films("sexiest_porn_db"), before)
 
 
+class CrawlRateLimitTests(unittest.TestCase):
+    """Crawl triggers (``?force=1`` / ``?more=1``) hit the network, so they
+    share a per-client rate budget. Cached opens stay unlimited."""
+
+    def setUp(self):
+        import routes_curated
+        from flask import Flask
+
+        self.routes = routes_curated
+        self.routes._reset_rate_limit()
+        app = Flask(__name__)
+        app.register_blueprint(routes_curated.bp)
+        self.client = app.test_client()
+
+    def test_force_requests_are_rate_limited(self):
+        with patch.object(self.routes.curated_films, "feed_payload", return_value={"ok": True}) as feed:
+            allowed = 0
+            for _ in range(self.routes.CRAWL_RATE_LIMIT + 3):
+                response = self.client.get("/api/curated/feeds/sexiest_porn_db?force=1")
+                if response.status_code == 200:
+                    allowed += 1
+                else:
+                    self.assertEqual(response.status_code, 429)
+            self.assertEqual(allowed, self.routes.CRAWL_RATE_LIMIT)
+            self.assertEqual(feed.call_count, self.routes.CRAWL_RATE_LIMIT)
+
+    def test_more_and_force_share_the_crawl_budget(self):
+        with patch.object(self.routes.curated_films, "feed_payload", return_value={"ok": True}):
+            for _ in range(self.routes.CRAWL_RATE_LIMIT):
+                response = self.client.get("/api/curated/feeds/sexiest_porn_db?more=1")
+                self.assertEqual(response.status_code, 200)
+            self.assertEqual(
+                self.client.get("/api/curated/feeds/sexiest_porn_db?force=1").status_code,
+                429,
+            )
+
+    def test_cached_opens_are_unlimited(self):
+        self.routes._reset_rate_limit()
+        with patch.object(self.routes.curated_films, "feed_payload", return_value={"ok": True}):
+            for _ in range(self.routes.CRAWL_RATE_LIMIT + 5):
+                self.assertEqual(
+                    self.client.get("/api/curated/feeds/sexiest_porn_db").status_code,
+                    200,
+                )
+
+    def test_rate_buckets_are_pruned(self):
+        # Fill the map with many distinct one-off clients past the prune
+        # threshold, then one more call must collapse expired buckets.
+        self.routes._reset_rate_limit()
+        for i in range(self.routes._RATE_PRUNE_THRESHOLD + 4):
+            self.routes._rate_allowed("crawl", self.routes.CRAWL_RATE_LIMIT, f"client-{i}")
+        self.assertGreater(len(self.routes._rate), self.routes._RATE_PRUNE_THRESHOLD)
+        # A fresh call triggers pruning because every bucket is expired (no
+        # recent stamps within the window once time advances).
+        import time as _time_module
+        future = _time_module.time() + self.routes.RATE_WINDOW + 1
+        with patch.object(self.routes.time, "time", lambda: future):
+            self.routes._rate_allowed("crawl", self.routes.CRAWL_RATE_LIMIT, "prune-trigger")
+        self.assertLessEqual(len(self.routes._rate), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

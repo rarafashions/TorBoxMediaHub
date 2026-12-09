@@ -19,7 +19,9 @@ import database_manager as db
 bp = Blueprint("curated_films", __name__)
 
 SOURCE_RATE_LIMIT = 12
+CRAWL_RATE_LIMIT = 6
 RATE_WINDOW = 60.0
+_RATE_PRUNE_THRESHOLD = 128
 _rate: Dict[Tuple[str, str], List[float]] = {}
 _rate_lock = threading.Lock()
 
@@ -28,9 +30,20 @@ def _rate_allowed(bucket: str, limit: int, client: str) -> bool:
     now = time.time()
     key = (bucket, client or "local")
     with _rate_lock:
+        if len(_rate) > _RATE_PRUNE_THRESHOLD:
+            # Drop expired buckets so one-off clients cannot grow this map forever.
+            for stored_key, stamps in list(_rate.items()):
+                fresh = [stamp for stamp in stamps if now - stamp < RATE_WINDOW]
+                if fresh:
+                    _rate[stored_key] = fresh
+                else:
+                    _rate.pop(stored_key, None)
         recent = [stamp for stamp in _rate.get(key, []) if now - stamp < RATE_WINDOW]
         if len(recent) >= limit:
-            _rate[key] = recent
+            if recent:
+                _rate[key] = recent
+            else:
+                _rate.pop(key, None)
             return False
         recent.append(now)
         _rate[key] = recent
@@ -52,15 +65,24 @@ def api_curated_feeds():
 def api_curated_feed_items(sub_id):
     """Items for one sub-category.
 
-    ``?force=1`` re-scrapes the sources (paged feeds restart from page 1);
-    ``?more=1`` appends the next batch of a paged source to the offline store.
+    ``?force=1`` re-scrapes the sources (paged feeds refresh the first batch's
+    metadata); ``?more=1`` appends the next batch of a paged source to the
+    offline store. Both trigger network crawls, so they share a per-client rate
+    limit (``CRAWL_RATE_LIMIT``) on top of the per-sub-category build lock.
     """
+    force = request.args.get("force") == "1"
+    more = request.args.get("more") == "1"
+    if (force or more) and not _rate_allowed("crawl", CRAWL_RATE_LIMIT, request.remote_addr or "local"):
+        return jsonify({
+            "ok": False,
+            "error": "Terlalu banyak permintaan crawl feed. Coba lagi sebentar.",
+        }), 429
     try:
         payload = curated_films.feed_payload(
             sub_id,
-            force=request.args.get("force") == "1",
+            force=force,
             search=request.args.get("q") or "",
-            more=request.args.get("more") == "1",
+            more=more,
         )
     except curated_films.CuratedFeedError as exc:
         return jsonify({"ok": False, "error": str(exc)}), exc.status
