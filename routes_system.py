@@ -26,6 +26,34 @@ import subtitle_engine
 
 bp = Blueprint("system", __name__)
 
+
+@bp.route("/api/health", methods=["GET"])
+def api_health():
+    """Report DB and core dependency health without exposing secrets."""
+    checks = {}
+    try:
+        def probe_database():
+            with db.get_connection() as conn:
+                conn.execute("SELECT 1").fetchone()
+                required = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('settings', 'media_items')"
+                ).fetchall()
+                names = {row[0] for row in required}
+                missing = sorted({"settings", "media_items"} - names)
+                if missing:
+                    raise RuntimeError(f"Schema tidak lengkap: {', '.join(missing)}")
+        db.run_with_sqlite_retry(probe_database)
+        checks["database"] = {"ok": True}
+    except Exception as exc:
+        checks["database"] = {"ok": False, "error": str(exc)}
+    checks["python"] = {"ok": True}
+    healthy = all(value.get("ok") for value in checks.values())
+    payload = {"ok": healthy, "checks": checks}
+    if not healthy:
+        payload["error"] = "Satu atau lebih dependency tidak sehat."
+    return jsonify(payload), (200 if healthy else 503)
+
+
 # Optional comma-separated allowlist for Roxxy player/subtitle hosts. Off by
 # default so provider CDN changes cannot silently break playback; when set only
 # these hosts (and their subdomains) may be launched or proxied.

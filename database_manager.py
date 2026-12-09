@@ -50,6 +50,7 @@ DUAL_SUBTITLE_MIGRATION_ID = "tbh_v1_2_phase6b_dual_subtitles"
 TORBOX_HINT_MIGRATION_ID = "tbh_v1_3d4_torbox_hint_metadata"
 CLASSIFIER_VERSION_MIGRATION_ID = "tbh_v1_3d5_multicat5_indo"
 RICH_DETAIL_MIGRATION_ID = "tbh_v1_12_8_rich_media_detail"
+CURATED_FILMS_MIGRATION_ID = "tbh_v1_5_curated_films_feed"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -157,12 +158,36 @@ class ClosingSQLiteConnection(sqlite3.Connection):
 
 
 def get_connection() -> sqlite3.Connection:
+    """Open SQLite connection with predictable lock and corruption safeguards."""
     os.makedirs(DB_DIR, exist_ok=True)
     conn = sqlite3.connect(DB_PATH, timeout=30, factory=ClosingSQLiteConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 30000;")
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     return conn
+
+
+def is_retryable_sqlite_error(error: BaseException) -> bool:
+    """Identify transient SQLite contention, never hide schema errors."""
+    message = str(error).lower()
+    return isinstance(error, sqlite3.OperationalError) and any(
+        marker in message for marker in ("database is locked", "database is busy", "unable to open database")
+    )
+
+
+def run_with_sqlite_retry(operation, attempts: int = 3):
+    """Run short DB operation with bounded backoff for transient lock errors."""
+    last_error = None
+    for attempt in range(max(1, attempts)):
+        try:
+            return operation()
+        except sqlite3.OperationalError as error:
+            last_error = error
+            if not is_retryable_sqlite_error(error) or attempt + 1 >= attempts:
+                raise
+            time.sleep((0.1, 0.3, 0.8)[min(attempt, 2)])
+    raise last_error
 
 
 def _classifier_version() -> str:
@@ -457,6 +482,40 @@ def _rich_detail_migration_already_applied() -> bool:
         probe.close()
 
 
+def _curated_films_migration_already_applied() -> bool:
+    """Return True when the curated-films feed table migration is recorded.
+
+    A fresh database (no curated_films table yet) counts as applied so a new
+    install does not force a backup; only an existing database that has the
+    table without the migration row (or vice versa) triggers the backup guard.
+    """
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        curated_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'curated_films'"
+        ).fetchone()
+        migrations_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not curated_table and not migrations_table:
+            return True
+        if not migrations_table:
+            return False
+        recorded = probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (CURATED_FILMS_MIGRATION_ID,),
+        ).fetchone() is not None
+        if recorded:
+            return True
+        # A database that already ran older migrations but never the curated one
+        # still needs a pre-migration backup, same as every earlier migration.
+        return False
+    finally:
+        probe.close()
+
+
 def init_db() -> None:
     os.makedirs(DB_DIR, exist_ok=True)
     os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -471,6 +530,7 @@ def init_db() -> None:
         and _title_override_migration_already_applied()
         and _torbox_hint_metadata_migration_already_applied()
         and _rich_detail_migration_already_applied()
+        and _curated_films_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -716,6 +776,7 @@ def init_db() -> None:
         migrate_dual_subtitle_schema(conn)
         migrate_torbox_import_hint_schema(conn)
         migrate_rich_detail_schema(conn)
+        migrate_curated_films_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
 
@@ -2735,6 +2796,461 @@ def migrate_rich_detail_schema(conn: Optional[sqlite3.Connection] = None) -> Non
             conn.close()
 
 
+def migrate_curated_films_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the curated-films feed tables for the Film Kurasi Discovery tab.
+
+    Two tables, both additive and idempotent:
+
+    * ``curated_films`` - one row per movie scraped/parsed from a curated source
+      site (Letterboxd, taste.io, Rotten Tomatoes, thelordofporn, film-adult).
+      Metadata (cover, director, actors, actresses, age rating, rating, genre)
+      is kept so the row can be used to resolve a download without re-scraping.
+    * ``curated_feed_state`` - one row per sub-category holding the last build
+      timestamp and the provider status, so the on-demand builder can decide
+      whether the cached feed is still fresh (TTL) without touching the network.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_curated_films_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS curated_films (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                film_key TEXT NOT NULL UNIQUE,
+                sub_category TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '',
+                source_url TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                year INTEGER DEFAULT 0,
+                rank INTEGER DEFAULT 0,
+                poster_url TEXT DEFAULT '',
+                overview TEXT DEFAULT '',
+                director TEXT DEFAULT '',
+                cast_json TEXT NOT NULL DEFAULT '[]',
+                actresses_json TEXT NOT NULL DEFAULT '[]',
+                genres_json TEXT NOT NULL DEFAULT '[]',
+                rating REAL DEFAULT 0.0,
+                rating_source TEXT DEFAULT '',
+                age_rating TEXT DEFAULT '',
+                duration_sec INTEGER DEFAULT 0,
+                media_type TEXT NOT NULL DEFAULT 'movie',
+                category TEXT NOT NULL DEFAULT 'general_movie',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_curated_films_sub "
+            "ON curated_films(sub_category, rank, title)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_curated_films_source "
+            "ON curated_films(source, updated_at)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS curated_feed_state (
+                sub_category TEXT PRIMARY KEY,
+                provider_status TEXT NOT NULL DEFAULT '{}',
+                item_count INTEGER NOT NULL DEFAULT 0,
+                built_at TEXT,
+                last_error TEXT DEFAULT '',
+                crawl_page INTEGER NOT NULL DEFAULT 0,
+                crawl_total_pages INTEGER NOT NULL DEFAULT 0,
+                crawl_complete INTEGER NOT NULL DEFAULT 0,
+                crawl_note TEXT DEFAULT ''
+            )"""
+        )
+        # Additive upgrade for databases created before the incremental crawl
+        # cursor existed: a paged source (film-adult movies, 400+ pages) is
+        # crawled page by page, so its position must survive restarts.
+        state_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(curated_feed_state)").fetchall()
+        }
+        for name, declaration in (
+            ("crawl_page", "INTEGER NOT NULL DEFAULT 0"),
+            ("crawl_total_pages", "INTEGER NOT NULL DEFAULT 0"),
+            ("crawl_complete", "INTEGER NOT NULL DEFAULT 0"),
+            ("crawl_note", "TEXT DEFAULT ''"),
+        ):
+            if name not in state_cols:
+                conn.execute(f"ALTER TABLE curated_feed_state ADD COLUMN {name} {declaration}")
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
+            (CURATED_FILMS_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+_CURATED_INSERT_SQL = """INSERT INTO curated_films
+       (film_key, sub_category, source, source_url, title, year, rank,
+        poster_url, overview, director, cast_json, actresses_json,
+        genres_json, rating, rating_source, age_rating, duration_sec,
+        media_type, category, metadata_json, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+
+# Append mode must not reset the rank of an already-stored row, so re-seeing
+# the same film_key only refreshes its mutable metadata.
+_CURATED_UPSERT_SQL = """INSERT INTO curated_films
+       (film_key, sub_category, source, source_url, title, year, rank,
+        poster_url, overview, director, cast_json, actresses_json,
+        genres_json, rating, rating_source, age_rating, duration_sec,
+        media_type, category, metadata_json, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(film_key) DO UPDATE SET
+           title=excluded.title,
+           year=excluded.year,
+           poster_url=excluded.poster_url,
+           overview=CASE WHEN excluded.overview<>'' THEN excluded.overview ELSE curated_films.overview END,
+           director=CASE WHEN excluded.director<>'' THEN excluded.director ELSE curated_films.director END,
+           cast_json=CASE WHEN excluded.cast_json<>'[]' THEN excluded.cast_json ELSE curated_films.cast_json END,
+           actresses_json=CASE WHEN excluded.actresses_json<>'[]' THEN excluded.actresses_json ELSE curated_films.actresses_json END,
+           genres_json=CASE WHEN excluded.genres_json<>'[]' THEN excluded.genres_json ELSE curated_films.genres_json END,
+           rating=CASE WHEN excluded.rating>0 THEN excluded.rating ELSE curated_films.rating END,
+           rating_source=CASE WHEN excluded.rating_source<>'' THEN excluded.rating_source ELSE curated_films.rating_source END,
+           age_rating=CASE WHEN excluded.age_rating<>'' THEN excluded.age_rating ELSE curated_films.age_rating END,
+           duration_sec=CASE WHEN excluded.duration_sec>0 THEN excluded.duration_sec ELSE curated_films.duration_sec END,
+           metadata_json=CASE WHEN excluded.metadata_json<>'{}' THEN excluded.metadata_json ELSE curated_films.metadata_json END,
+           updated_at=excluded.updated_at"""
+
+
+def _curated_row_payloads(
+    sub_category: str, rows: List[Dict[str, Any]], now: str
+) -> List[tuple]:
+    payloads: List[tuple] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        film_key = str(row.get("film_key") or "").strip()
+        title = str(row.get("title") or "").strip()
+        if not film_key or not title:
+            continue
+        payloads.append(
+            (
+                film_key,
+                sub_category,
+                str(row.get("source") or "")[:120],
+                str(row.get("source_url") or "")[:2048],
+                title[:400],
+                int(row.get("year") or 0),
+                int(row.get("rank") or 0),
+                str(row.get("poster_url") or "")[:2048],
+                str(row.get("overview") or "")[:4000],
+                str(row.get("director") or "")[:400],
+                json.dumps(list(row.get("cast") or [])[:24], ensure_ascii=False),
+                json.dumps(list(row.get("actresses") or [])[:24], ensure_ascii=False),
+                json.dumps(list(row.get("genres") or [])[:16], ensure_ascii=False),
+                float(row.get("rating") or 0.0),
+                str(row.get("rating_source") or "")[:40],
+                str(row.get("age_rating") or "")[:40],
+                int(row.get("duration_sec") or 0),
+                str(row.get("media_type") or "movie")[:32],
+                str(row.get("category") or "general_movie")[:40],
+                json.dumps(row.get("metadata") or {}, ensure_ascii=False),
+                now,
+                now,
+            )
+        )
+    return payloads
+
+
+def _write_curated_state(
+    conn: sqlite3.Connection,
+    sub_category: str,
+    provider_status: Dict[str, Any],
+    item_count: int,
+    now: str,
+) -> None:
+    conn.execute(
+        """INSERT INTO curated_feed_state
+           (sub_category, provider_status, item_count, built_at, last_error)
+           VALUES (?,?,?,?,'')
+           ON CONFLICT(sub_category) DO UPDATE SET
+               provider_status=excluded.provider_status,
+               item_count=excluded.item_count,
+               built_at=excluded.built_at,
+               last_error=''""",
+        (
+            sub_category,
+            json.dumps(provider_status or {}, ensure_ascii=False),
+            int(item_count),
+            now,
+        ),
+    )
+
+
+def replace_curated_films(
+    sub_category: str,
+    rows: List[Dict[str, Any]],
+    provider_status: Dict[str, Any],
+    conn: Optional[sqlite3.Connection] = None,
+    *,
+    crawl_page: Optional[int] = None,
+    crawl_total_pages: Optional[int] = None,
+    crawl_complete: Optional[bool] = None,
+    crawl_note: Optional[str] = None,
+) -> int:
+    """Atomically replace every film row for one sub-category.
+
+    Called by the builder after a full scrape of a sub-category's sources.
+    Rows are inserted in a single transaction; the feed_state row records the
+    build time so the on-demand TTL check can skip a rebuild while fresh.
+    A paged source also persists its crawl cursor here so a restart resumes
+    from the right page instead of re-scraping from the top.
+    """
+    now = datetime.now().isoformat(timespec="seconds")
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    try:
+        conn.execute("SAVEPOINT tbh_replace_curated_films")
+        conn.execute(
+            "DELETE FROM curated_films WHERE sub_category = ?", (sub_category,)
+        )
+        payloads = _curated_row_payloads(sub_category, rows, now)
+        if payloads:
+            conn.executemany(_CURATED_INSERT_SQL, payloads)
+        _write_curated_state(conn, sub_category, provider_status, len(payloads), now)
+        _update_crawl_state(
+            conn, sub_category, crawl_page, crawl_total_pages, crawl_complete, crawl_note
+        )
+        conn.execute("RELEASE SAVEPOINT tbh_replace_curated_films")
+        if own_conn:
+            conn.commit()
+        return len(payloads)
+    except Exception:
+        conn.execute("ROLLBACK TO SAVEPOINT tbh_replace_curated_films")
+        conn.execute("RELEASE SAVEPOINT tbh_replace_curated_films")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def append_curated_films(
+    sub_category: str,
+    rows: List[Dict[str, Any]],
+    provider_status: Dict[str, Any],
+    conn: Optional[sqlite3.Connection] = None,
+    *,
+    crawl_page: Optional[int] = None,
+    crawl_total_pages: Optional[int] = None,
+    crawl_complete: Optional[bool] = None,
+    crawl_note: Optional[str] = None,
+) -> int:
+    """Insert/refresh the films of one crawl batch without deleting the rest.
+
+    Used by the incremental film-adult crawl: each request adds a few pages of
+    movies while earlier pages stay in the database.  Re-seeing an existing
+    ``film_key`` only refreshes its metadata, so the stored catalog keeps
+    growing (offline cache) and never loses films that dropped off a page.
+    """
+    now = datetime.now().isoformat(timespec="seconds")
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    try:
+        conn.execute("SAVEPOINT tbh_append_curated_films")
+        payloads = _curated_row_payloads(sub_category, rows, now)
+        if payloads:
+            conn.executemany(_CURATED_UPSERT_SQL, payloads)
+        total = conn.execute(
+            "SELECT COUNT(*) AS n FROM curated_films WHERE sub_category = ?",
+            (sub_category,),
+        ).fetchone()
+        item_count = int(total["n"]) if total else 0
+        _write_curated_state(conn, sub_category, provider_status, item_count, now)
+        _update_crawl_state(
+            conn, sub_category, crawl_page, crawl_total_pages, crawl_complete, crawl_note
+        )
+        conn.execute("RELEASE SAVEPOINT tbh_append_curated_films")
+        if own_conn:
+            conn.commit()
+        return item_count
+    except Exception:
+        conn.execute("ROLLBACK TO SAVEPOINT tbh_append_curated_films")
+        conn.execute("RELEASE SAVEPOINT tbh_append_curated_films")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def _update_crawl_state(
+    conn: sqlite3.Connection,
+    sub_category: str,
+    crawl_page: Optional[int],
+    crawl_total_pages: Optional[int],
+    crawl_complete: Optional[bool],
+    crawl_note: Optional[str],
+) -> None:
+    sets: List[str] = []
+    params: List[Any] = []
+    if crawl_page is not None:
+        sets.append("crawl_page = ?")
+        params.append(int(max(crawl_page, 0)))
+    if crawl_total_pages is not None:
+        sets.append("crawl_total_pages = ?")
+        params.append(int(max(crawl_total_pages, 0)))
+    if crawl_complete is not None:
+        sets.append("crawl_complete = ?")
+        params.append(1 if crawl_complete else 0)
+    if crawl_note is not None:
+        sets.append("crawl_note = ?")
+        params.append(str(crawl_note)[:500])
+    if not sets:
+        return
+    params.append(sub_category)
+    conn.execute(
+        f"UPDATE curated_feed_state SET {', '.join(sets)} WHERE sub_category = ?",
+        params,
+    )
+
+
+def mark_curated_feed_error(
+    sub_category: str, message: str
+) -> None:
+    """Record a build failure without discarding the previously stored rows."""
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT INTO curated_feed_state
+               (sub_category, provider_status, item_count, built_at, last_error)
+               VALUES (?,'{}',0,?,?)
+               ON CONFLICT(sub_category) DO UPDATE SET last_error=excluded.last_error""",
+            (sub_category, now, str(message or "")[:500]),
+        )
+        conn.commit()
+
+
+def get_curated_feed_state(sub_category: str) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM curated_feed_state WHERE sub_category = ?",
+            (sub_category,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def query_curated_films(
+    sub_category: str,
+    *,
+    limit: Optional[int] = None,
+    offset: int = 0,
+    search: str = "",
+) -> List[Dict[str, Any]]:
+    """Return stored curated film rows for one sub-category, ranked by position."""
+    sql = "SELECT * FROM curated_films WHERE sub_category = ?"
+    params: List[Any] = [sub_category]
+    clean = str(search or "").strip()
+    if clean:
+        sql += " AND title LIKE ?"
+        params.append(f"%{clean}%")
+    sql += " ORDER BY (rank = 0), rank ASC, title COLLATE NOCASE ASC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([int(limit), int(max(offset, 0))])
+    with get_connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        for key in ("cast_json", "actresses_json", "genres_json", "metadata_json"):
+            raw = item.pop(key, None) or ("{}" if key == "metadata_json" else "[]")
+            try:
+                item[key[:-5] if key.endswith("_json") else key] = json.loads(raw)
+            except (TypeError, ValueError):
+                item[key[:-5] if key.endswith("_json") else key] = {} if key == "metadata_json" else []
+        out.append(item)
+    return out
+
+
+def count_curated_films(sub_category: str) -> int:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM curated_films WHERE sub_category = ?",
+            (sub_category,),
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+
+def get_curated_film(sub_category: str, film_key: str) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM curated_films WHERE sub_category = ? AND film_key = ?",
+            (sub_category, film_key),
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    for key in ("cast_json", "actresses_json", "genres_json", "metadata_json"):
+        default = "{}" if key == "metadata_json" else "[]"
+        try:
+            item[key[:-5] if key.endswith("_json") else key] = json.loads(item.get(key) or default)
+        except (TypeError, ValueError):
+            item[key[:-5] if key.endswith("_json") else key] = {} if key == "metadata_json" else []
+    return item
+
+
+def update_curated_film_metadata(
+    sub_category: str, film_key: str, patch: Dict[str, Any]
+) -> None:
+    """Merge lazily-fetched detail fields into one stored curated film row.
+
+    Used when a user opens a title whose list page did not expose director,
+    cast, duration or overview (film-adult detail pages).  Only allowlisted
+    columns are written; the row is never re-identified.
+    """
+    if not isinstance(patch, dict) or not patch:
+        return
+    columns: List[str] = []
+    params: List[Any] = []
+    if "overview" in patch:
+        columns.append("overview = ?")
+        params.append(str(patch.get("overview") or "")[:4000])
+    if "director" in patch:
+        columns.append("director = ?")
+        params.append(str(patch.get("director") or "")[:400])
+    if "cast" in patch:
+        columns.append("cast_json = ?")
+        params.append(json.dumps(list(patch.get("cast") or [])[:24], ensure_ascii=False))
+    if "genres" in patch:
+        columns.append("genres_json = ?")
+        params.append(json.dumps(list(patch.get("genres") or [])[:16], ensure_ascii=False))
+    if "duration_sec" in patch:
+        columns.append("duration_sec = ?")
+        params.append(int(patch.get("duration_sec") or 0))
+    if "rating" in patch:
+        columns.append("rating = ?")
+        params.append(float(patch.get("rating") or 0.0))
+    if "age_rating" in patch:
+        columns.append("age_rating = ?")
+        params.append(str(patch.get("age_rating") or "")[:40])
+    if not columns:
+        return
+    columns.append("updated_at = ?")
+    params.append(datetime.now().isoformat(timespec="seconds"))
+    params.extend([sub_category, film_key])
+    with get_connection() as conn:
+        conn.execute(
+            f"UPDATE curated_films SET {', '.join(columns)} "
+            "WHERE sub_category = ? AND film_key = ?",
+            params,
+        )
+        conn.commit()
+
+
 def migrate_dual_subtitle_schema(conn: Optional[sqlite3.Connection] = None) -> None:
     """Add non-destructive per-language subtitle storage and migrate legacy slots."""
     own_conn = conn is None
@@ -2883,6 +3399,8 @@ def get_telemetry_stats() -> Dict[str, Any]:
                 SUM(CASE WHEN has_subtitle = 1 THEN 1 ELSE 0 END) AS has_subtitle_count,
                 SUM(CASE WHEN has_subtitle = 0 THEN 1 ELSE 0 END) AS missing_subtitle_count,
                 SUM(CASE WHEN content_category = 'uncategorized' THEN 1 ELSE 0 END) AS uncategorized_count,
+                SUM(CASE WHEN poster_status IN ('found', 'manual') THEN 1 ELSE 0 END) AS has_poster_count,
+                SUM(CASE WHEN content_category = 'indo' THEN 1 ELSE 0 END) AS indo_count,
                 SUM(CASE WHEN content_category = 'jav' THEN 1 ELSE 0 END) AS jav_count,
                 SUM(CASE WHEN content_category = 'english_adult' THEN 1 ELSE 0 END) AS english_adult_count,
                 SUM(CASE WHEN content_category = 'general_movie' THEN 1 ELSE 0 END) AS general_count,

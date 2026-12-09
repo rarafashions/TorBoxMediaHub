@@ -1,10 +1,12 @@
+import hashlib
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
-from flask import Flask, request
+from flask import Flask, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 import database_manager as db
 import classification_engine as class_eng
@@ -136,9 +138,43 @@ from webdl_service import (
     _webdl_submit,
 )
 
-APP_VERSION = "v1.12.9"  # single source of truth; templates render this
+APP_VERSION = "v1.5"  # single source of truth; templates render this
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def _compute_asset_version(base_dir: str) -> str:
+    """Content-derived cache buster for /static assets.
+
+    APP_VERSION only changes on a release, but static JS/CSS change far more
+    often. Versioned static responses are cached ``immutable`` for a year, so a
+    stale APP_VERSION would pin browsers to an old controller forever. Hash the
+    front-end sources instead, so any edit yields a new ``?v=`` automatically.
+    """
+    watch_dirs = (
+        os.path.join(base_dir, "static", "ui"),
+        os.path.join(base_dir, "static", "your-videos"),
+    )
+    watch_files = (os.path.join(base_dir, "static", "favicon.ico"),)
+    digest = hashlib.sha256()
+    paths = list(watch_files)
+    for directory in watch_dirs:
+        for root, _dirs, files in os.walk(directory):
+            for name in sorted(files):
+                if name.endswith((".js", ".css", ".html")):
+                    paths.append(os.path.join(root, name))
+    for path in sorted(set(paths)):
+        if not os.path.isfile(path):
+            continue
+        digest.update(os.path.relpath(path, base_dir).replace(os.sep, "/").encode("utf-8"))
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                digest.update(chunk)
+    return f"{APP_VERSION}-{digest.hexdigest()[:12]}"
+
+
+ASSET_VERSION = _compute_asset_version(BASE_DIR)
+
 app = Flask(
     __name__,
     template_folder=os.path.join(BASE_DIR, "templates"),
@@ -149,22 +185,87 @@ from roxxy_download_engine import localdl_bp
 app.register_blueprint(localdl_bp)
 
 
+@app.context_processor
+def _inject_asset_version():
+    """Expose the content-derived cache buster to every template."""
+    return {"asset_version": ASSET_VERSION}
+
+
 app.before_request(_guard_cross_site_writes)
+
+
+@app.before_request
+def _api_request_timer():
+    if request.path.startswith("/api/"):
+        request.environ["tbh.request_started"] = time.perf_counter()
+
+
+@app.errorhandler(Exception)
+def _api_exception_handler(error):
+    """Keep uncaught API failures JSON-shaped without exposing internals."""
+    if request.path.startswith("/api/"):
+        if isinstance(error, HTTPException):
+            status = error.code or 500
+            message = error.description or error.name
+        else:
+            status = 500
+            app.logger.exception("Unhandled API error: %s", error)
+            message = "Kesalahan internal server."
+        return jsonify({"ok": False, "error": message}), status
+    raise error
+
+
+@app.after_request
+def _api_response_metrics(response):
+    """Expose lightweight API timing and response-size diagnostics."""
+    if request.path.startswith("/api/"):
+        started = request.environ.get("tbh.request_started")
+        if started is not None:
+            response.headers["X-TMH-Response-Time-Ms"] = str(round((time.perf_counter() - started) * 1000, 2))
+        # Never materialize a streamed body to measure it: calling
+        # ``calculate_content_length()`` on a generator response drains the
+        # whole stream (for a video, the entire file) into memory before the
+        # first byte reaches the client, so playback only starts after the
+        # full download. ``content_length`` reads the header instead and stays
+        # ``None`` when the length is genuinely unknown.
+        response.headers["X-TMH-Response-Bytes"] = str(response.content_length or 0)
+    return response
+
+
+@app.after_request
+def _api_response_contract(response):
+    """Normalize JSON API responses to stable {ok: bool} contract."""
+    if not request.path.startswith("/api/") or not response.is_json:
+        return response
+    try:
+        payload = response.get_json(silent=True)
+        if isinstance(payload, dict) and "ok" not in payload:
+            payload = {"ok": response.status_code < 400, **payload}
+            response.set_data(app.json.dumps(payload))
+            response.content_type = "application/json"
+    except Exception:
+        app.logger.exception("API response contract normalization failed")
+    return response
 
 
 @app.after_request
 def _static_cache_headers(response):
     """Cache versioned assets for a year; keep unversioned files short-lived.
 
-    Templates append ``?v={{ app_version }}`` to JS/CSS, so those responses can
-    be marked immutable. Logos and favicons without a version stay on a short
-    cache to keep upgrades visible.
+    Templates append ``?v={{ asset_version }}`` to JS/CSS: the version is
+    derived from the front-end source contents (``ASSET_VERSION``), so it
+    changes the moment any JS/CSS changes. Those responses are safe to cache
+    ``immutable`` for a year. Logos and favicons without a version stay on a
+    short cache to keep upgrades visible. HTML pages are never cached, so the
+    version pointers they carry are always fresh.
     """
     if request.path.startswith("/static/"):
         if request.args.get("v"):
             response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
         elif "Cache-Control" not in response.headers:
             response.headers["Cache-Control"] = "public, max-age=300"
+    elif response.headers.get("Content-Type", "").split(";")[0].strip() == "text/html":
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return response
 
 # The workers live in separate modules; keep their log lines on the app logger.
@@ -565,6 +666,7 @@ import routes_smart
 import routes_subtitle_quality
 import routes_movies
 import routes_trakt
+import routes_curated
 
 _ROUTE_DEPENDENCIES = (
     (routes_pages, (
@@ -658,10 +760,19 @@ for _route_blueprint in (
     routes_subtitle_quality.bp,
     routes_movies.bp,
     routes_trakt.bp,
+    routes_curated.bp,
 ):
     app.register_blueprint(_route_blueprint)
 
 del _route_blueprint, _route_module, _route_name, _route_names, _ROUTE_DEPENDENCIES
+
+# Initialize schema during application startup, not only CLI execution. This
+# prevents fresh test/runtime databases from reaching routes without settings.
+try:
+    db.init_db()
+except Exception as exc:
+    app.logger.exception("Database startup initialization failed: %s", exc)
+    raise
 
 
 if __name__ == "__main__":
