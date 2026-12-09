@@ -511,6 +511,7 @@ def _stream_card(site_id: str, title: str, url: str) -> Dict[str, Any]:
         "quality": quality,
         "behaviorHints": {"filename": filename},
         "playable": True,
+        "is_hls": is_hls,
         # aria2c downloads a plain MP4; an HLS manifest needs yt-dlp/ffmpeg.
         "route_hint": "yt_dlp_candidate" if is_hls else "aria2_candidate",
         "site": site_id,

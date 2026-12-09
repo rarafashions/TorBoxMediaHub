@@ -75,9 +75,14 @@ def _generate_m3u_content(
 
     for idx, it in enumerate(items):
         unique_key = str(it.get("unique_key") or "").strip()
-        if remote_base_url and unique_key:
-            # Stable URL: the redirect route resolves local files and fresh
-            # TorBox URLs at playback time, so the M3U never expires.
+        media_id = it.get("id")
+        if remote_base_url and media_id is not None:
+            # Stable, opaque URL: the redirect resolves local files and fresh
+            # TorBox URLs at playback time, so the M3U never expires and never
+            # leaks the server's local file path or import key.
+            resolved_uris[idx] = f"{remote_base_url.rstrip('/')}/stream/id/{int(media_id)}"
+        elif remote_base_url and unique_key:
+            # Fallback for rows that somehow lack an id.
             resolved_uris[idx] = f"{remote_base_url.rstrip('/')}/stream/{quote(unique_key, safe='')}"
         elif it.get("source_type") == "local":
             if remote_base_url:

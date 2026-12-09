@@ -224,7 +224,10 @@ def api_playlist_download_remote(playlist_id: int):
     return Response(
         content,
         mimetype="audio/x-mpegurl",
-        headers={"Content-Disposition": f'attachment; filename="{pl["file_name"]}"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{pl["file_name"]}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

@@ -198,20 +198,16 @@ def api_media_poster_load_error(media_id: int):
     return jsonify({"ok": True})
 
 
-@bp.route("/stream/<path:unique_key>", methods=["GET"])
-def stream_redirect(unique_key: str):
-    """Stable playback URL for generated M3U files.
+def _stream_redirect_location(item: Dict[str, Any]) -> Optional[str]:
+    """Resolve a playback target for ``/stream/*``.
 
-    TorBox signed URLs expire, so playlists should point at this route instead
-    of embedding them. Local media redirects to the range-capable file route;
-    cloud media resolves a fresh signed URL on every playback.
+    Local media goes to the range-capable file route; cloud media resolves a
+    fresh signed URL on every playback because TorBox links expire. Returning
+    ``None`` means no usable target.
     """
-    item = db.get_media_item_by_unique_key(unique_key)
-    if not item:
-        return ("Media not found", 404)
     media_id = int(item["id"])
     if item.get("source_type") == "local":
-        return redirect(f"/api/media/{media_id}/stream")
+        return f"/api/media/{media_id}/stream"
 
     settings = db.get_settings()
     torbox_key = (settings.get("torbox_api_key") or "").strip()
@@ -226,9 +222,55 @@ def stream_redirect(unique_key: str):
         ) or ""
     if not target:
         target = item.get("stream_url") or ""
+
+    # A redirect is only safe to http(s). Reject javascript:, file:, data: and
+    # any other scheme a compromised/stale row could carry.
+    if not isinstance(target, str):
+        return None
+    parsed = urlparse(target)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return target
+
+
+def _stream_redirect_response(item: Dict[str, Any]) -> Response:
+    """Build the 302 (or error) response shared by every ``/stream/*`` route."""
+    target = _stream_redirect_location(item)
     if not target:
-        return ("Stream URL unavailable", 502)
-    return redirect(target, code=302)
+        return Response("Stream URL unavailable", status=502, mimetype="text/plain")
+    # Never cache the redirect: the signed TorBox target expires within minutes,
+    # and a cached 302 would replay an expired link.
+    response = redirect(target, code=302)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.route("/stream/id/<int:media_id>", methods=["GET"])
+def stream_redirect_by_id(media_id: int):
+    """Stable playback URL keyed by opaque media id.
+
+    This is the form embedded in generated M3U files: it never exposes the
+    server's local file path or import key, and it survives a re-scan that
+    rebuilds ``unique_key`` for the same row.
+    """
+    item = db.get_media_item(media_id)
+    if not item:
+        return Response("Media not found", status=404, mimetype="text/plain")
+    return _stream_redirect_response(item)
+
+
+@bp.route("/stream/<path:unique_key>", methods=["GET"])
+def stream_redirect(unique_key: str):
+    """Legacy key-based playback URL kept for M3U files generated before v1.5.
+
+    TorBox signed URLs expire, so playlists should point at this route family
+    instead of embedding them. Local media redirects to the range-capable file
+    route; cloud media resolves a fresh signed URL on every playback.
+    """
+    item = db.get_media_item_by_unique_key(unique_key)
+    if not item:
+        return Response("Media not found", status=404, mimetype="text/plain")
+    return _stream_redirect_response(item)
 
 
 @bp.route("/api/media/<int:media_id>/stream", methods=["GET"])
@@ -388,7 +430,10 @@ def api_media_remote_m3u(media_id: int):
     return Response(
         content,
         mimetype="audio/x-mpegurl",
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}.m3u"'},
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}.m3u"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
