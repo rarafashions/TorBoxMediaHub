@@ -4,6 +4,10 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+
+- **Discovery downloads lost their cover when the feed row carried it as `thumb` instead of `poster_url` (e.g. JAV releases like `FC2-PPV-…`).** The detail modal displayed the cover (its painters fall back across both keys) but the download metadata builders read only one key, so `/api/torbox/add-cached` received an empty `poster_url` and the imported Library item ended up without a cover. Fixed in three places: `release_public` now resolves `poster_url or thumb` server-side, `feedDownloadMeta`/`finderDownloadMeta`/`finderSendSource` fall back across both keys, and the feed detail response refreshes `meta.poster` so a cover resolved during the source check (TMDB poster, provider thumb) is carried into the torrent/NZB submission.
+
 ## [v1.5.1] - 2026-12-09
 
 ### Added

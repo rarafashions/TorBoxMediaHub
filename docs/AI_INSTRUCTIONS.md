@@ -41,7 +41,7 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh: **1.229 OK** (lihat bagian 4) |
+| Tes | `tests/test_*.py` | Baseline penuh: **1.231 OK** (lihat bagian 4) |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -92,7 +92,7 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline saat dokumen ini ditulis: **1.229 OK**. Jika jumlah turun atau ada failure
+- Baseline saat dokumen ini ditulis: **1.231 OK**. Jika jumlah turun atau ada failure
   yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan "perbaiki" tes
   agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan
@@ -152,6 +152,10 @@ python -m unittest discover -s tests
 - **Rate limit crawl Film Kurasi** — `?force=1`/`?more=1` dibatasi `CRAWL_RATE_LIMIT`
   (6/menit per klien) karena keduanya memicu crawl jaringan; buka cache tanpa flag tetap
   tanpa batas. Jangan hapus batas ini tanpa alasan yang disepakati.
+- **Cover unduhan dari Discovery Hub** — cover bisa datang sebagai `thumb` (feed katalog)
+  atau `poster_url` (site search/detail). Semua pembangun metadata unduhan wajib memakai
+  fallback `poster_url || thumb` (dan sebaliknya); kalau hanya satu kunci dibaca, modal
+  tetap menampilkan cover tetapi item Library hasil impor kehilangan cover.
 
 ---
 
