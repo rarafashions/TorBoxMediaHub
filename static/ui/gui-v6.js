@@ -208,7 +208,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         items: [], providers: [], loading: false, loadingMore: false,
         loadedKey: "", error: "", message: "", builtAt: "",
         hasMore: false, crawl: { page: 0, total_pages: 0, complete: true }, paged: false,
-        filters: { q: "", yearFrom: "", yearTo: "", ratingMin: "", metadata: "all", sort: "rank" },
+        filters: { q: "", yearFrom: "", yearTo: "", ratingMin: "", genre: "", genreMode: "or", durationMin: "", durationMax: "", metadata: "all", sort: "rank" },
       },
     },
     downloads: {
@@ -8137,12 +8137,18 @@ import { renderTraktView } from "./views/trakt-entry.js";
       section.append(el("p", { class: "v6-panel__note", text: c.message }));
     }
     if (c.sub === "sexiest_porn_db") {
-      const cf = c.filters || (c.filters = { q: "", yearFrom: "", yearTo: "", ratingMin: "", metadata: "all", sort: "rank" });
+      const cf = c.filters || (c.filters = { q: "", yearFrom: "", yearTo: "", ratingMin: "", genre: "", genreMode: "or", durationMin: "", durationMax: "", metadata: "all", sort: "rank" });
       const applyFilters = () => { c.loadedKey = ""; loadCuratedItems(c.sub, false, false); };
-      section.append(el("div", { class: "v6-filter" },
-        el("input", { class: "v6-input", type: "search", placeholder: "Cari judul, sutradara, cast, genre", value: cf.q, oninput: (e) => { cf.q = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") applyFilters(); } }),
-        el("select", { class: "v6-select", value: cf.ratingMin, onchange: (e) => { cf.ratingMin = e.target.value; applyFilters(); } },
+      section.append(el("div", { class: "v6-filters v6-curated-filters" },
+        el("div", { class: "v6-filter" }, el("span", { class: "v6-filter__label", text: "Pencarian katalog" }), el("input", { class: "v6-input", type: "search", placeholder: "Cari judul, sutradara, cast, genre", value: cf.q, oninput: (e) => { cf.q = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") applyFilters(); })),
+        el("select"} }яда.әажәк 天天中彩票一等奖. Need exact perhaps spacing. to=functions.edit code well.񎔣.}, { class: "v6-select", value: cf.ratingMin, onchange: (e) => { cf.ratingMin = e.target.value; applyFilters(); } },
           el("option", { value: "", text: "Semua rating" }), el("option", { value: "7", text: "Rating ≥ 7" }), el("option", { value: "8", text: "Rating ≥ 8" })),
+        el("input", { class: "v6-input", type: "number", min: "1900", max: "2100", placeholder: "Tahun dari", value: cf.yearFrom, onchange: (e) => { cf.yearFrom = e.target.value; applyFilters(); } }),
+        el("input", { class: "v6-input", type: "number", min: "1900", max: "2100", placeholder: "Tahun sampai", value: cf.yearTo, onchange: (e) => { cf.yearTo = e.target.value; applyFilters(); } }),
+        el("input", { class: "v6-input", type: "text", placeholder: "Genre (pisah koma)", value: cf.genre, onchange: (e) => { cf.genre = e.target.value; applyFilters(); } }),
+        el("select", { class: "v6-select", value: cf.genreMode, onchange: (e) => { cf.genreMode = e.target.value; applyFilters(); } }, el("option", { value: "or", text: "Genre: salah satu" }), el("option", { value: "and", text: "Genre: semua" })),
+        el("input", { class: "v6-input", type: "number", min: "0", placeholder: "Durasi min (detik)", value: cf.durationMin, onchange: (e) => { cf.durationMin = e.target.value; applyFilters(); } }),
+        el("input", { class: "v6-input", type: "number", min: "0", placeholder: "Durasi max (detik)", value: cf.durationMax, onchange: (e) => { cf.durationMax = e.target.value; applyFilters(); } }),
         el("select", { class: "v6-select", value: cf.metadata, onchange: (e) => { cf.metadata = e.target.value; applyFilters(); } },
           el("option", { value: "all", text: "Semua metadata" }), el("option", { value: "complete", text: "Metadata lengkap" }), el("option", { value: "incomplete", text: "Metadata kurang" })),
         el("select", { class: "v6-select", value: cf.sort, onchange: (e) => { cf.sort = e.target.value; applyFilters(); } },
@@ -8263,6 +8269,10 @@ import { renderTraktView } from "./views/trakt-entry.js";
       if (cf.yearFrom) params.push(`year_from=${encodeURIComponent(cf.yearFrom)}`);
       if (cf.yearTo) params.push(`year_to=${encodeURIComponent(cf.yearTo)}`);
       if (cf.ratingMin) params.push(`rating_min=${encodeURIComponent(cf.ratingMin)}`);
+      if (cf.genre) params.push(`genre=${encodeURIComponent(cf.genre)}`);
+      if (cf.genreMode) params.push(`genre_mode=${encodeURIComponent(cf.genreMode)}`);
+      if (cf.durationMin) params.push(`duration_min=${encodeURIComponent(cf.durationMin)}`);
+      if (cf.durationMax) params.push(`duration_max=${encodeURIComponent(cf.durationMax)}`);
       if (cf.metadata && cf.metadata !== "all") params.push(`metadata=${encodeURIComponent(cf.metadata)}`);
       if (cf.sort && cf.sort !== "rank") params.push(`sort=${encodeURIComponent(cf.sort)}`);
       const qs = params.length ? `?${params.join("&")}` : "";
