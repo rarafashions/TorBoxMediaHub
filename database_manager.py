@@ -3216,27 +3216,29 @@ def update_curated_film_metadata(
         return
     columns: List[str] = []
     params: List[Any] = []
-    if "overview" in patch:
-        columns.append("overview = ?")
-        params.append(str(patch.get("overview") or "")[:4000])
-    if "director" in patch:
-        columns.append("director = ?")
-        params.append(str(patch.get("director") or "")[:400])
-    if "cast" in patch:
-        columns.append("cast_json = ?")
-        params.append(json.dumps(list(patch.get("cast") or [])[:24], ensure_ascii=False))
-    if "genres" in patch:
-        columns.append("genres_json = ?")
-        params.append(json.dumps(list(patch.get("genres") or [])[:16], ensure_ascii=False))
-    if "duration_sec" in patch:
-        columns.append("duration_sec = ?")
-        params.append(int(patch.get("duration_sec") or 0))
-    if "rating" in patch:
-        columns.append("rating = ?")
-        params.append(float(patch.get("rating") or 0.0))
-    if "age_rating" in patch:
-        columns.append("age_rating = ?")
-        params.append(str(patch.get("age_rating") or "")[:40])
+    # Enrichment is fill-only: source data must never erase a value already
+    # captured from a catalogue page, source resolver, or manual edit.
+    if "overview" in patch and patch.get("overview"):
+        columns.append("overview = CASE WHEN overview = '' THEN ? ELSE overview END")
+        params.append(str(patch.get("overview"))[:4000])
+    if "director" in patch and patch.get("director"):
+        columns.append("director = CASE WHEN director = '' THEN ? ELSE director END")
+        params.append(str(patch.get("director"))[:400])
+    if "cast" in patch and patch.get("cast"):
+        columns.append("cast_json = CASE WHEN cast_json IN ('', '[]') THEN ? ELSE cast_json END")
+        params.append(json.dumps(list(patch.get("cast"))[:24], ensure_ascii=False))
+    if "genres" in patch and patch.get("genres"):
+        columns.append("genres_json = CASE WHEN genres_json IN ('', '[]') THEN ? ELSE genres_json END")
+        params.append(json.dumps(list(patch.get("genres"))[:16], ensure_ascii=False))
+    if "duration_sec" in patch and int(patch.get("duration_sec") or 0) > 0:
+        columns.append("duration_sec = CASE WHEN duration_sec = 0 THEN ? ELSE duration_sec END")
+        params.append(int(patch.get("duration_sec")))
+    if "rating" in patch and float(patch.get("rating") or 0.0) > 0:
+        columns.append("rating = CASE WHEN rating = 0 THEN ? ELSE rating END")
+        params.append(float(patch.get("rating")))
+    if "age_rating" in patch and patch.get("age_rating"):
+        columns.append("age_rating = CASE WHEN age_rating = '' THEN ? ELSE age_rating END")
+        params.append(str(patch.get("age_rating"))[:40])
     if not columns:
         return
     columns.append("updated_at = ?")

@@ -6,6 +6,8 @@ from task_state import TASK_MGR
 from torbox_sync import _sync_torbox_cloud_worker
 import threading
 
+import curated_films
+
 bp = Blueprint("tasks", __name__)
 
 
@@ -49,6 +51,22 @@ def api_task_batch_enrich():
     if not TASK_MGR.start("batch_enrich", "Starting metadata, poster & duration enrichment..."):
         return jsonify({"ok": False, "error": "Another background task is already running."}), 409
     threading.Thread(target=_batch_enrich_worker, args=(force,), daemon=True).start()
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@bp.route("/api/tasks/batch-enrich-film-adult", methods=["POST"])
+def api_task_batch_enrich_film_adult():
+    if not TASK_MGR.start("batch_enrich_film_adult", "Starting film-adult catalogue enrichment..."):
+        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
+
+    def worker():
+        try:
+            count = curated_films.bulk_enrich_film_adult()
+            TASK_MGR.finish(f"film-adult enrichment completed: {count} items updated.")
+        except Exception as exc:
+            TASK_MGR.finish(f"film-adult enrichment failed: {exc}")
+
+    threading.Thread(target=worker, daemon=True).start()
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 

@@ -6,6 +6,9 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ### Added
 
+- **Film-adult catalog metadata enrichment.** `film-adult.video` catalog crawl remains separate from detail enrichment. After catalog pages are loaded, a dedicated background task fills missing overview, director, cast, genres, duration, and rating without overwriting existing catalog or source metadata. The Film Kurasi `Porn DB` chip exposes `Enrich metadata katalog`.
+
+
 - **CI workflow (`.github/workflows/ci.yml`) — backlog #10 closed.** The full test suite now runs automatically on every push to `main`, every pull request, and manual dispatch, on both `ubuntu-latest` and `windows-latest` with Python 3.12 and the `requirements.txt` dependencies. The Windows leg keeps the Windows-only guardrail test honest; the Ubuntu leg additionally runs `node --check` over every script under `static/` and `templates/`. `TBH_DATA_DIR` points at `${{ runner.temp }}` so generated DB/poster files never dirty the checkout.
 
 ### Fixed

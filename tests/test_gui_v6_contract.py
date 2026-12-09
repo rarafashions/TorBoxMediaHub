@@ -885,6 +885,8 @@ class GuiV6ContractTests(unittest.TestCase):
             # Film Kurasi: two main chips + sub-category chips from the curated feeds.
             "function renderCuratedFeeds(host)",
             'api("/api/curated/feeds")',
+            'batch-enrich-film-adult',
+            'Enrich metadata katalog',
             "api(`/api/curated/feeds/${encodeURIComponent(subId)}",
             "api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`)",
             'curated: true',

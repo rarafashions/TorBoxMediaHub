@@ -48,6 +48,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     scan: { path: "/api/tasks/scan-local", label: "Pemindaian folder lokal" },
     classify: { path: "/api/tasks/classify-pending", label: "Klasifikasi ulang" },
     enrich: { path: "/api/tasks/batch-enrich", label: "Enrich metadata" },
+    enrichFilmAdult: { path: "/api/tasks/batch-enrich-film-adult", label: "Enrich film-adult" },
     subtitle: { path: "/api/tasks/batch-subtitle", label: "Pencarian subtitle" },
   };
   const QUALITY_TOKENS = [
@@ -8046,7 +8047,12 @@ import { renderTraktView } from "./views/trakt-entry.js";
           text: (c.loading || c.loadingMore) ? "Memuat..." : "Segarkan feed",
           disabled: c.loading || c.loadingMore || !c.sub,
           onclick: () => loadCuratedItems(c.sub, true),
-        })
+        }),
+        c.sub === "sexiest_porn_db" ? el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Enrich metadata katalog",
+          disabled: c.loading || c.loadingMore,
+          onclick: () => runTask("enrichFilmAdult", "Enrich film-adult"),
+        }) : null
       )
     );
 

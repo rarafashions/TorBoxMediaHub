@@ -110,6 +110,7 @@ const TASK_ENDPOINTS = {
     scan: { path: "/api/tasks/scan-local", label: "Scan folder lokal", icon: ICON.folder },
     classify: { path: "/api/tasks/classify-pending", label: "Klasifikasi ulang", icon: ICON.spark },
     enrich: { path: "/api/tasks/batch-enrich", label: "Enrich metadata", icon: ICON.film },
+    enrichFilmAdult: { path: "/api/tasks/batch-enrich-film-adult", label: "Enrich film-adult", icon: ICON.film },
     subtitle: { path: "/api/tasks/batch-subtitle", label: "Cari subtitle", icon: ICON.list },
   };
 

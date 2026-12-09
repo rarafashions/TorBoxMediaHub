@@ -30,7 +30,7 @@ import json
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
@@ -1393,6 +1393,67 @@ def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dic
         },
         "metadata_status": {"source": "ok" if item.get("page_url") else "partial"},
     }
+
+
+def bulk_enrich_film_adult() -> int:
+    """Fill missing film-adult detail metadata after catalogue crawl completes.
+
+    This is separate from catalogue crawling. Existing fields stay untouched in
+    ``update_curated_film_metadata``; only rows with at least one missing field
+    are fetched.
+    """
+    from task_state import TASK_MGR
+
+    sub = sub_definition("sexiest_porn_db")
+    state = db.get_curated_feed_state(sub["id"]) or {}
+    if not bool(_as_int(state.get("crawl_complete"))):
+        raise CuratedFeedError(
+            "Selesaikan crawl film-adult sampai EOF sebelum menjalankan enrich metadata.",
+            409,
+        )
+    rows = db.query_curated_films(sub["id"])
+    targets = [
+        row for row in rows
+        if row.get("source") == "film_adult"
+        and row.get("page_url")
+        and (
+            not row.get("overview")
+            or not row.get("director")
+            or not row.get("cast")
+            or not row.get("genres")
+            or int(row.get("duration_sec") or 0) <= 0
+        )
+    ]
+    TASK_MGR.update(total=len(targets), current=0)
+    if not targets:
+        return 0
+
+    completed = 0
+    updated = 0
+    lock = threading.Lock()
+
+    def enrich(row: Dict[str, Any]) -> bool:
+        html_text, err = _fetch(str(row.get("page_url") or ""))
+        if err or not html_text:
+            return False
+        patch = _parse_film_adult_detail(html_text)
+        if not patch:
+            return False
+        db.update_curated_film_metadata(sub["id"], str(row.get("film_key") or ""), patch)
+        return True
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(enrich, row) for row in targets]
+        for future in as_completed(futures):
+            with lock:
+                completed += 1
+                if future.result():
+                    updated += 1
+                TASK_MGR.update(
+                    current=completed,
+                    message=f"Enrich film-adult ({completed}/{len(targets)})",
+                )
+    return updated
 
 
 def resolve_item_sources(
