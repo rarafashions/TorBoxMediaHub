@@ -98,6 +98,9 @@ python -m unittest discover -s tests
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan
   tes — baca ringkasan `OK`/`FAILED`-nya.
 - Setelah mengubah file JS front-end: `node --check static\ui\<file>.js`.
+- CI (`.github/workflows/ci.yml`) menjalankan suite yang sama otomatis pada setiap push ke
+  `main` dan setiap pull request, di `ubuntu-latest` dan `windows-latest`. Kalau push Anda
+  merah, baca log job — jangan mengandalkan run lokal saja.
 - Tes kontrak yang sering jadi penjaga regresi: `test_gui_v6_contract.py`,
   `test_api_contract.py`, `test_catalog_totals.py`, `test_curated_films.py`,
   `test_bootstrap_pagination_stream.py`.

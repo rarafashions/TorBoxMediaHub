@@ -4,6 +4,10 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- **CI workflow (`.github/workflows/ci.yml`) — backlog #10 closed.** The full test suite now runs automatically on every push to `main`, every pull request, and manual dispatch, on both `ubuntu-latest` and `windows-latest` with Python 3.12 and the `requirements.txt` dependencies. The Windows leg keeps the Windows-only guardrail test honest; the Ubuntu leg additionally runs `node --check` over every script under `static/` and `templates/`. `TBH_DATA_DIR` points at `${{ runner.temp }}` so generated DB/poster files never dirty the checkout.
+
 ### Fixed
 
 - **Discovery downloads lost their cover when the feed row carried it as `thumb` instead of `poster_url` (e.g. JAV releases like `FC2-PPV-…`).** The detail modal displayed the cover (its painters fall back across both keys) but the download metadata builders read only one key, so `/api/torbox/add-cached` received an empty `poster_url` and the imported Library item ended up without a cover. Fixed in three places: `release_public` now resolves `poster_url or thumb` server-side, `feedDownloadMeta`/`finderDownloadMeta`/`finderSendSource` fall back across both keys, and the feed detail response refreshes `meta.poster` so a cover resolved during the source check (TMDB poster, provider thumb) is carried into the torrent/NZB submission.

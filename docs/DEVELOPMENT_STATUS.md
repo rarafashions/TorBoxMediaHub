@@ -16,6 +16,11 @@
 - Crawl docstrings realigned with the non-destructive `force` behaviour
 - Release documentation realigned after the v1.5 tag
 
+## Post-v1.5.1 work
+
+- Discovery download cover regression fixed: catalog feeds expose the cover as `thumb`, download metadata now resolves `poster_url || thumb` server-side and in the UI
+- CI workflow (`.github/workflows/ci.yml`): the full suite runs on every push to `main` and every pull request, on `ubuntu-latest` and `windows-latest`, plus a `node --check` pass over all UI scripts
+
 ## Recent work
 
 - GUI v6 shared UI modules and modal stack
@@ -50,4 +55,5 @@ Release commit history (staged by module, never mixed):
 
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
+- CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.
