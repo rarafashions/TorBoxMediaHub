@@ -179,7 +179,10 @@ def release_public(item: Dict[str, Any]) -> Dict[str, Any]:
         "network": _safe_text(item.get("network"), 120),
         "date": _safe_text(item.get("date"), 10),
         "external_id": _safe_text(item.get("external_id"), 48),
-        "poster_url": _safe_https(item.get("poster_url")),
+        # Catalog feeds (adult_discovery) expose the cover as ``thumb`` only;
+        # release cards built from site search use ``poster_url``. Resolve both
+        # so a download never loses its cover because of the source shape.
+        "poster_url": _safe_https(item.get("poster_url") or item.get("thumb")),
         "url": _safe_https(item.get("url")),
         "metadata_endpoint": "jav"
         if release_category(item) == "jav"
