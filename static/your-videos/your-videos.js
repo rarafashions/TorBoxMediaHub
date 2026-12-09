@@ -15,7 +15,28 @@
     "all", "general_movie", "tv_show", "anime", "donghua",
     "indo", "english_adult", "jav",
   ];
-  const SORT_KEYS = new Set(["recent", "title", "year", "rating", "size"]);
+  const SORT_KEYS = new Set(["recent", "oldest", "title", "year", "rating", "runtime", "size", "metadata"]);
+  const SORT_PARAMS = {
+    recent: "newest",
+    oldest: "oldest",
+    title: "title_asc",
+    year: "year_desc",
+    rating: "rating_desc",
+    runtime: "runtime_desc",
+    size: "size_desc",
+    metadata: "metadata_desc",
+  };
+  const ADV_DEFAULTS = {
+    yearFrom: "", yearTo: "", ratingMin: "", genre: "", genreMode: "or",
+    director: "", cast: "", durationMin: "", durationMax: "", metadata: "all",
+  };
+  const WATCH_LABELS = {
+    watched: "Watched", unwatched: "Unwatched", in_progress: "In Progress",
+  };
+  const METADATA_LABELS = {
+    complete: "Metadata lengkap", incomplete: "Metadata belum lengkap",
+    poster: "Ada cover", no_poster: "Tanpa cover",
+  };
 
   const state = {
     items: [],
@@ -27,6 +48,11 @@
     search: "",
     sort: "recent",
     layout: "grid",
+    ...ADV_DEFAULTS,
+    total: 0,
+    facets: { total: 0, categories: {} },
+    fetchError: "",
+    fetchToken: 0,
     bulkMode: false,
     selectedIds: new Set(),
     activeDetailId: null,
@@ -121,48 +147,101 @@
     );
   }
 
-  /* --------------------------- Filtering & sorting ------------------------ */
+  /* --------------------------- Server-side filtering ---------------------- */
 
+  function serverParams() {
+    const p = new URLSearchParams();
+    p.set("playlist_scope", "all");
+    if (state.category !== "all") p.set("category", state.category);
+    if (state.source !== "all") p.set("source", state.source);
+    const q = state.search.trim();
+    if (q) p.set("search", q);
+    if (state.yearFrom) p.set("year_from", state.yearFrom);
+    if (state.yearTo) p.set("year_to", state.yearTo);
+    if (state.ratingMin) p.set("rating_min", state.ratingMin);
+    if (String(state.genre || "").trim()) {
+      p.set("genre", state.genre.trim());
+      p.set("genre_mode", state.genreMode === "and" ? "and" : "or");
+    }
+    if (String(state.director || "").trim()) p.set("director", state.director.trim());
+    if (String(state.cast || "").trim()) p.set("cast", state.cast.trim());
+    if (state.durationMin) p.set("duration_min", state.durationMin);
+    if (state.durationMax) p.set("duration_max", state.durationMax);
+    if (state.metadata !== "all") p.set("metadata", state.metadata);
+    p.set("sort_by", SORT_PARAMS[state.sort] || "newest");
+    p.set("compact", "1");
+    return p;
+  }
+
+  async function loadItems() {
+    const token = ++state.fetchToken;
+    state.fetchError = "";
+    if (!state.items.length) {
+      state.loading = true;
+      renderGrid();
+    }
+    try {
+      const response = await fetch(`/api/media?${serverParams().toString()}`, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      if (token !== state.fetchToken) return;
+      if (ctx && typeof ctx.isActive === "function" && !ctx.isActive()) return;
+      state.items = Array.isArray(data.items) ? data.items : [];
+      state.total = Number.isFinite(Number(data.total)) ? Number(data.total) : state.items.length;
+      state.loading = false;
+      renderAll();
+    } catch (error) {
+      if (token !== state.fetchToken) return;
+      state.loading = false;
+      if (state.items.length) {
+        if (ctx && typeof ctx.toast === "function") ctx.toast(error.message || "Gagal memuat filter.", "error");
+        return;
+      }
+      state.fetchError = error.message || "Gagal memuat pustaka.";
+      renderAll();
+    }
+  }
+
+  async function loadFacets() {
+    try {
+      const response = await fetch("/api/media/facets", {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      state.facets = {
+        total: Number(data.total) || 0,
+        categories: data.categories || {},
+      };
+      updateCategoryTelemetry();
+    } catch (_) {
+      /* facet counts are decorative; a failure must not block the library */
+    }
+  }
+
+  function facetCount(key) {
+    const categories = state.facets.categories || {};
+    if (key === "all") return state.facets.total || 0;
+    if (key === "indo") return (categories.indo || 0) + (categories.indo_movie || 0);
+    return categories[key] || 0;
+  }
+
+  /* Only two filters cannot be derived server-side: resolution (from the file
+     name) and watch progress. Everything else is filtered by the server. */
   function getFilteredItems() {
-    const query = state.search.trim().toLowerCase();
-    const list = state.items.filter((item) => {
-      if (!matchesCategory(item, state.category)) return false;
-      if (state.source !== "all" && item.source_type !== state.source) return false;
+    return state.items.filter((item) => {
       if (state.quality !== "all" && extractQuality(item) !== state.quality) return false;
-
       const watched = isWatched(item);
       const progress = getProgressPercent(item);
       if (state.watchStatus === "watched" && !watched) return false;
       if (state.watchStatus === "unwatched" && (watched || progress > 0)) return false;
       if (state.watchStatus === "in_progress" && (watched || progress <= 0)) return false;
-
-      if (query) {
-        const cast = Array.isArray(item.actresses) ? item.actresses.join(" ") : (item.actors || "");
-        const haystack = [item.title, item.file_name, cast, item.studio, item.code_id]
-          .filter(Boolean).join(" ").toLowerCase();
-        if (!haystack.includes(query)) return false;
-      }
       return true;
     });
-
-    const titleOf = (x) => String(x.title || x.file_name || "").toLowerCase();
-    list.sort((a, b) => {
-      switch (state.sort) {
-        case "title":
-          return titleOf(a).localeCompare(titleOf(b), "id");
-        case "year":
-          return (Number(b.year) || 0) - (Number(a.year) || 0) || titleOf(a).localeCompare(titleOf(b), "id");
-        case "rating":
-          return (Number(b.rating) || Number(b.rating_star) || 0) - (Number(a.rating) || Number(a.rating_star) || 0)
-            || titleOf(a).localeCompare(titleOf(b), "id");
-        case "size":
-          return (Number(b.file_size) || 0) - (Number(a.file_size) || 0);
-        default:
-          return String(b.updated_at || b.created_at || b.id)
-            .localeCompare(String(a.updated_at || a.created_at || a.id));
-      }
-    });
-    return list;
   }
 
   /* ------------------------------ Rendering ------------------------------ */
@@ -176,10 +255,10 @@
   }
 
   function updateCategoryTelemetry() {
-    if (dom.totalBadge) dom.totalBadge.textContent = state.items.length;
+    if (dom.totalBadge) dom.totalBadge.textContent = state.facets.total || 0;
     if (!dom.app) return;
     dom.app.querySelectorAll("[data-cat-count]").forEach((node) => {
-      node.textContent = state.items.filter((item) => matchesCategory(item, node.getAttribute("data-cat-count"))).length;
+      node.textContent = facetCount(node.getAttribute("data-cat-count"));
     });
   }
 
@@ -193,7 +272,16 @@
     }
     if (key === "source") return state.source === "cloud" ? "Cloud" : "Local";
     if (key === "quality") return state.quality;
-    if (key === "watchStatus") return state.watchStatus.replace("_", " ");
+    if (key === "watchStatus") return WATCH_LABELS[state.watchStatus] || state.watchStatus.replace("_", " ");
+    if (key === "ratingMin") return `Rating ≥ ${state.ratingMin}`;
+    if (key === "yearFrom") return `Tahun ≥ ${state.yearFrom}`;
+    if (key === "yearTo") return `Tahun ≤ ${state.yearTo}`;
+    if (key === "genre") return `Genre: ${state.genre} (${state.genreMode === "and" ? "semua" : "salah satu"})`;
+    if (key === "director") return `Sutradara: ${state.director}`;
+    if (key === "cast") return `Cast: ${state.cast}`;
+    if (key === "durationMin") return `Durasi ≥ ${state.durationMin}m`;
+    if (key === "durationMax") return `Durasi ≤ ${state.durationMax}m`;
+    if (key === "metadata") return METADATA_LABELS[state.metadata] || state.metadata;
     return "";
   }
 
@@ -205,6 +293,10 @@
     if (state.quality !== "all") chips.push({ key: "quality", label: `Resolution: ${state.quality}` });
     if (state.watchStatus !== "all") chips.push({ key: "watchStatus", label: `Status: ${chipLabel("watchStatus")}` });
     if (state.search.trim()) chips.push({ key: "search", label: `Search: "${state.search.trim()}"` });
+    ["ratingMin", "yearFrom", "yearTo", "genre", "director", "cast", "durationMin", "durationMax"].forEach((key) => {
+      if (state[key]) chips.push({ key, label: chipLabel(key) });
+    });
+    if (state.metadata !== "all") chips.push({ key: "metadata", label: chipLabel("metadata") });
 
     if (!chips.length) {
       dom.activeChips.hidden = true;
@@ -332,19 +424,34 @@
       renderSkeletons();
       return;
     }
+    if (state.fetchError) {
+      renderActiveChips();
+      dom.gridStatus.textContent = "Gagal memuat pustaka.";
+      dom.posterGrid.innerHTML = `
+        <div style="grid-column:1/-1;padding:56px 20px;text-align:center;color:var(--yv-text-secondary);">
+          <p style="margin:0 0 14px;">Pustaka gagal dimuat (${escapeHtml(state.fetchError)}).</p>
+          <button type="button" class="yv-btn yv-btn--primary" data-action="reload-items">Coba Lagi</button>
+        </div>
+      `;
+      return;
+    }
     const filtered = getFilteredItems();
     renderActiveChips();
     renderSpotlight(filtered);
 
-    dom.gridStatus.textContent = `Menampilkan ${filtered.length} dari ${state.items.length} video`;
+    const serverTotal = Number(state.total) || state.items.length;
+    dom.gridStatus.textContent = filtered.length === state.items.length
+      ? `Menampilkan ${filtered.length} dari ${serverTotal} video`
+      : `Menampilkan ${filtered.length} dari ${state.items.length} hasil (total ${serverTotal} video)`;
     dom.posterGrid.classList.toggle("is-list-view", state.layout === "list");
 
     if (!filtered.length) {
+      const libraryEmpty = !(state.facets && state.facets.total > 0);
       dom.posterGrid.innerHTML = `
         <div style="grid-column:1/-1;padding:56px 20px;text-align:center;color:var(--yv-text-secondary);">
-          ${state.items.length
-            ? "Tidak ada video yang cocok dengan filter saat ini. Ubah filter atau kata kunci pencarian."
-            : "Belum ada video di pustaka. Sinkronkan TorBox Cloud atau pindai folder lokal untuk memulai."}
+          ${libraryEmpty
+            ? "Belum ada video di pustaka. Sinkronkan TorBox Cloud atau pindai folder lokal untuk memulai."
+            : `Tidak ada video yang cocok dengan filter saat ini. <button type="button" class="yv-btn yv-btn--glass" data-action="reset-filters" style="margin-left:8px;">Reset filter</button>`}
           <div class="yv-hero-card__actions" style="justify-content:center;margin-top:16px;">
             <button type="button" class="yv-btn yv-btn--primary" data-action="sync">Sinkronkan Cloud</button>
             <button type="button" class="yv-btn yv-btn--glass" data-action="scan">Pindai Lokal</button>
@@ -443,6 +550,18 @@
     document.body.style.overflow = "hidden";
     const closeBtn = root.querySelector("#yv-drawer-close");
     if (closeBtn) closeBtn.focus();
+    // List rows are compact; fetch the rich detail once per item for the
+    // synopsis/cast section without shipping it for the whole library.
+    if (!item._detailed) {
+      fetch(`/api/media/${item.id}`, { headers: { Accept: "application/json" }, cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (!data || !data.item) return;
+          Object.assign(item, data.item, { _detailed: true });
+          if (state.activeDetailId === Number(item.id)) dom.drawerBody.innerHTML = drawerHtml(item);
+        })
+        .catch(() => {});
+    }
   }
 
   function closeDetailDrawer() {
@@ -506,10 +625,16 @@
       state.quality = "all";
       state.watchStatus = "all";
       state.search = "";
+      Object.assign(state, ADV_DEFAULTS);
       if (dom.searchInput) dom.searchInput.value = "";
       ctx.onSearch("");
       syncFilterUI();
-      renderGrid();
+      loadItems();
+      return;
+    }
+    if (action === "reload-items") {
+      loadItems();
+      return;
     }
   }
 
@@ -534,6 +659,10 @@
       btn.setAttribute("aria-pressed", String(active));
     });
     if (dom.sortSelect) dom.sortSelect.value = SORT_KEYS.has(state.sort) ? state.sort : "recent";
+    dom.app.querySelectorAll("[data-adv]").forEach((input) => {
+      const key = input.getAttribute("data-adv");
+      if (state[key] !== undefined && input.value !== String(state[key])) input.value = state[key];
+    });
   }
 
   /* ---------------------------- Event wiring ----------------------------- */
@@ -570,11 +699,18 @@
           state.search = "";
           if (dom.searchInput) dom.searchInput.value = "";
           ctx.onSearch("");
+          syncFilterUI();
+          loadItems();
+        } else if (Object.prototype.hasOwnProperty.call(ADV_DEFAULTS, key)) {
+          state[key] = ADV_DEFAULTS[key];
+          syncFilterUI();
+          loadItems();
         } else {
           state[key] = "all";
+          syncFilterUI();
+          if (key === "quality" || key === "watchStatus") renderGrid();
+          else loadItems();
         }
-        syncFilterUI();
-        renderGrid();
         return;
       }
 
@@ -583,16 +719,18 @@
         state.category = category.getAttribute("data-category");
         syncFilterUI();
         closeSidebarDrawer();
-        renderGrid();
+        loadItems();
         return;
       }
 
       const pill = event.target.closest("[data-filter] [data-value]");
       if (pill) {
         const group = pill.closest("[data-filter]");
-        state[group.getAttribute("data-filter")] = pill.getAttribute("data-value");
+        const key = group.getAttribute("data-filter");
+        state[key] = pill.getAttribute("data-value");
         syncFilterUI();
-        renderGrid();
+        if (key === "quality" || key === "watchStatus") renderGrid();
+        else loadItems();
         return;
       }
 
@@ -621,11 +759,24 @@
       }
       if (event.target === dom.sortSelect) {
         state.sort = event.target.value;
-        renderGrid();
+        loadItems();
+        return;
+      }
+      const advKey = event.target.getAttribute("data-adv");
+      if (advKey && Object.prototype.hasOwnProperty.call(ADV_DEFAULTS, advKey)) {
+        state[advKey] = event.target.value;
+        syncFilterUI();
+        loadItems();
       }
     });
 
     dom.app.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target.closest && event.target.closest("[data-adv]")) {
+        // Enter applies the advanced filter immediately (blur fires `change`).
+        event.preventDefault();
+        event.target.blur();
+        return;
+      }
       if (event.key !== "Enter" && event.key !== " ") return;
       const card = event.target.closest(".yv-card");
       if (!card || event.target !== card) return;
@@ -641,8 +792,8 @@
         timer = setTimeout(() => {
           state.search = value;
           ctx.onSearch(value);
-          renderGrid();
-        }, 150);
+          loadItems();
+        }, 300);
       });
     }
 
@@ -708,6 +859,13 @@
     if (dom.drawerClose) dom.drawerClose.addEventListener("click", closeDetailDrawer);
     if (dom.drawerOverlay) dom.drawerOverlay.addEventListener("click", closeDetailDrawer);
     if (dom.syncBtn) dom.syncBtn.addEventListener("click", () => ctx.sync());
+    if (dom.advancedToggle && dom.advancedBody) {
+      dom.advancedToggle.addEventListener("click", () => {
+        const open = dom.advancedBody.hidden;
+        dom.advancedBody.hidden = !open;
+        dom.advancedToggle.setAttribute("aria-expanded", String(open));
+      });
+    }
   }
 
   function openSidebarDrawer() {
@@ -756,6 +914,8 @@
     dom.bulkPlaylist = scope.querySelector("#yv-bulk-playlist");
     dom.bulkClear = scope.querySelector("#yv-bulk-clear");
     dom.sortSelect = scope.querySelector("#yv-sort-select");
+    dom.advancedToggle = scope.querySelector("#yv-advanced-toggle");
+    dom.advancedBody = scope.querySelector("#yv-advanced-body");
     dom.spotlightSection = scope.querySelector("#yv-spotlight-section");
     dom.spotlightTrack = scope.querySelector("#yv-spotlight-track");
     dom.gridStatus = scope.querySelector("#yv-grid-status");
@@ -821,6 +981,11 @@
       if (dom.searchInput && dom.searchInput.value !== state.search) dom.searchInput.value = state.search;
       syncFilterUI();
       renderAll();
+      // The bootstrap page is only a placeholder: the full library view is
+      // filtered server-side so the result never depends on which bootstrap
+      // pages happen to be loaded.
+      loadFacets();
+      loadItems();
     }).catch((error) => {
       if (token !== mountToken || !root) return;
       root.innerHTML = `<section id="yv-app" class="yv-shell"><main class="yv-main">${errorNode(error.message)}</main></section>`;
@@ -838,14 +1003,14 @@
       ctx = context;
       lastContext = ctx;
       if (typeof ctx.query === "string") state.search = ctx.query;
+      state.playlists = Array.isArray(ctx.playlists) ? ctx.playlists : [];
     }
-    state.items = Array.isArray(ctx && ctx.items) ? ctx.items : [];
-    state.playlists = Array.isArray(ctx && ctx.playlists) ? ctx.playlists : [];
     if (dom.app && dom.app.isConnected) {
       if (dom.searchInput && dom.searchInput.value !== state.search) {
         dom.searchInput.value = state.search;
       }
-      renderAll();
+      loadFacets();
+      loadItems();
     } else if (root) {
       mount(root, ctx);
     }
@@ -865,9 +1030,11 @@
   }
 
   function setSearch(value) {
-    state.search = String(value || "");
+    const next = String(value || "");
+    if (state.search === next) return;
+    state.search = next;
     if (dom.searchInput && dom.searchInput.value !== state.search) dom.searchInput.value = state.search;
-    if (dom.app) renderGrid();
+    if (dom.app) loadItems();
   }
 
   window.TorBoxYourVideos = {

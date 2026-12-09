@@ -2464,6 +2464,15 @@ def verify_subtitle_files() -> int:
     return cleared
 
 
+VALID_MEDIA_SORTS = {
+    "newest", "oldest", "title_asc", "title_desc", "year_desc", "year_asc",
+    "rating_desc", "rating_asc", "star_desc", "size_desc",
+    "runtime_desc", "runtime_asc", "metadata_desc",
+}
+VALID_MEDIA_METADATA = {"all", "complete", "incomplete", "poster", "no_poster"}
+VALID_GENRE_MODES = {"or", "and"}
+
+
 def _build_media_item_filters(
     search: str = "",
     source: str = "all",
@@ -2472,12 +2481,25 @@ def _build_media_item_filters(
     category: str = "all",
     watched_status: str = "all",
     genre: str = "",
+    genre_mode: str = "or",
     playlist_scope: str = "all",
     only_unassigned: bool = False,
     missing_subtitle_only: bool = False,
     classification_status: str = "all",
+    year_from: int = 0,
+    year_to: int = 0,
+    rating_min: float = 0.0,
+    director: str = "",
+    cast: str = "",
+    duration_min: int = 0,
+    duration_max: int = 0,
+    metadata: str = "all",
 ) -> Tuple[List[str], List[Any]]:
-    """Shared WHERE clause builder so list queries and counts never drift apart."""
+    """Shared WHERE clause builder so list queries and counts never drift apart.
+
+    ``duration_min``/``duration_max`` are in **minutes** (matching the
+    ``runtime`` column), not seconds.
+    """
     clauses = ["1=1"]
     params: List[Any] = []
 
@@ -2493,13 +2515,23 @@ def _build_media_item_filters(
     if search:
         like = f"%{search.strip()}%"
         clauses.append(
-            "(title LIKE ? OR series_title LIKE ? OR original_title LIKE ? OR code_id LIKE ? OR file_name LIKE ? OR parent_name LIKE ? OR actresses_json LIKE ? OR studio LIKE ? OR genres_json LIKE ?)"
+            "(title LIKE ? OR series_title LIKE ? OR original_title LIKE ? OR code_id LIKE ?"
+            " OR file_name LIKE ? OR parent_name LIKE ? OR actresses_json LIKE ? OR cast_json LIKE ?"
+            " OR director LIKE ? OR studio LIKE ? OR genres_json LIKE ?)"
         )
-        params.extend([like, like, like, like, like, like, like, like, like])
+        params.extend([like] * 11)
 
-    if genre and genre.strip():
-        clauses.append("genres_json LIKE ?")
-        params.append(f"%{genre.strip()}%")
+    # Genre multi-select with OR/AND.  Legacy single-value callers keep working
+    # because a single term under "or" reduces to the same substring match.
+    genre_terms = [g.strip() for g in (genre or "").split(",") if g.strip()]
+    if genre_terms:
+        like_terms = [f"%{g}%" for g in genre_terms]
+        if genre_mode == "and":
+            genre_clause = " AND ".join("genres_json LIKE ?" for _ in genre_terms)
+        else:
+            genre_clause = " OR ".join("genres_json LIKE ?" for _ in genre_terms)
+        clauses.append(f"({genre_clause})")
+        params.extend(like_terms)
 
     if source in ("cloud", "local"):
         clauses.append("source_type = ?")
@@ -2515,7 +2547,11 @@ def _build_media_item_filters(
     elif sub_status == "missing":
         clauses.append("has_subtitle = 0")
 
-    if category in VALID_CATEGORIES:
+    # The "indo" category groups ``indo`` and ``indo_movie`` together so the
+    # Your Videos sidebar entry matches both at once.
+    if category == "indo":
+        clauses.append("content_category IN ('indo', 'indo_movie')")
+    elif category in VALID_CATEGORIES:
         clauses.append("content_category = ?")
         params.append(category)
 
@@ -2523,10 +2559,55 @@ def _build_media_item_filters(
         clauses.append("is_watched = 1")
     elif watched_status == "unwatched":
         clauses.append("is_watched = 0")
+    elif watched_status == "in_progress":
+        clauses.append(
+            "is_watched = 0 AND COALESCE(watch_position_sec, 0) > 0 "
+            "AND COALESCE(watch_duration_sec, 0) > 0"
+        )
 
     if classification_status in VALID_CLASSIFICATION_STATUSES:
         clauses.append("classification_status = ?")
         params.append(classification_status)
+
+    if year_from:
+        clauses.append("year >= ?")
+        params.append(int(year_from))
+    if year_to:
+        clauses.append("year <= ?")
+        params.append(int(year_to))
+    if rating_min:
+        clauses.append("COALESCE(rating, 0) >= ?")
+        params.append(float(rating_min))
+    if duration_min:
+        clauses.append("COALESCE(runtime, 0) >= ?")
+        params.append(int(duration_min))
+    if duration_max:
+        clauses.append("COALESCE(runtime, 0) <= ?")
+        params.append(int(duration_max))
+    if director.strip():
+        clauses.append("director <> '' AND director LIKE ?")
+        params.append(f"%{director.strip()}%")
+    if cast.strip():
+        clauses.append("(actresses_json LIKE ? OR cast_json LIKE ?)")
+        like_cast = f"%{cast.strip()}%"
+        params.extend([like_cast, like_cast])
+
+    if metadata == "complete":
+        clauses.append(
+            "has_metadata = 1 AND plot <> '' AND director <> '' "
+            "AND genres_json NOT IN ('[]', '') AND runtime > 0 "
+            "AND COALESCE(local_poster_path, '') <> ''"
+        )
+    elif metadata == "incomplete":
+        clauses.append(
+            "NOT (has_metadata = 1 AND plot <> '' AND director <> '' "
+            "AND genres_json NOT IN ('[]', '') AND runtime > 0 "
+            "AND COALESCE(local_poster_path, '') <> '')"
+        )
+    elif metadata == "poster":
+        clauses.append("COALESCE(local_poster_path, '') <> ''")
+    elif metadata == "no_poster":
+        clauses.append("COALESCE(local_poster_path, '') = ''")
 
     return clauses, params
 
@@ -2539,12 +2620,21 @@ def query_media_items(
     category: str = "all",
     watched_status: str = "all",
     genre: str = "",
+    genre_mode: str = "or",
     sort_by: str = "newest",
     playlist_scope: str = "all",
     only_unassigned: bool = False,
     needs_enrichment: bool = False,
     missing_subtitle_only: bool = False,
     classification_status: str = "all",
+    year_from: int = 0,
+    year_to: int = 0,
+    rating_min: float = 0.0,
+    director: str = "",
+    cast: str = "",
+    duration_min: int = 0,
+    duration_max: int = 0,
+    metadata: str = "all",
     limit: Optional[int] = None,
     offset: int = 0,
 ) -> List[Dict[str, Any]]:
@@ -2561,20 +2651,40 @@ def query_media_items(
         category=category,
         watched_status=watched_status,
         genre=genre,
+        genre_mode=genre_mode,
         playlist_scope=playlist_scope,
         only_unassigned=only_unassigned,
         missing_subtitle_only=missing_subtitle_only,
         classification_status=classification_status,
+        year_from=year_from,
+        year_to=year_to,
+        rating_min=rating_min,
+        director=director,
+        cast=cast,
+        duration_min=duration_min,
+        duration_max=duration_max,
+        metadata=metadata,
     )
 
     sort_map = {
         "newest": "updated_at DESC, id DESC",
+        "oldest": "updated_at ASC, id ASC",
         "title_asc": "COALESCE(series_title, title) COLLATE NOCASE ASC, COALESCE(season_num, 1) ASC, COALESCE(episode_num, 0) ASC, title COLLATE NOCASE ASC",
+        "title_desc": "COALESCE(series_title, title) COLLATE NOCASE DESC, title COLLATE NOCASE DESC",
         "year_desc": "COALESCE(year, 0) DESC, title COLLATE NOCASE ASC",
-        "rating_desc": "COALESCE(rating, 0) DESC, title COLLATE NOCASE ASC",
+        "year_asc": "COALESCE(year, 0) ASC, title COLLATE NOCASE ASC",
+        "rating_desc": "COALESCE(rating, 0) DESC, COALESCE(rating_star, 0) DESC, title COLLATE NOCASE ASC",
+        "rating_asc": "COALESCE(rating, 0) ASC, title COLLATE NOCASE ASC",
         "star_desc": "COALESCE(rating_star, 0) DESC, COALESCE(rating, 0) DESC",
         "size_desc": "COALESCE(file_size, 0) DESC, id DESC",
         "runtime_desc": "COALESCE(runtime, 0) DESC, id DESC",
+        "runtime_asc": "COALESCE(runtime, 0) ASC, id ASC",
+        "metadata_desc": (
+            "((has_metadata = 1) + (COALESCE(plot, '') <> '') + (COALESCE(director, '') <> '') "
+            "+ (COALESCE(genres_json, '') NOT IN ('', '[]')) + (COALESCE(runtime, 0) > 0) "
+            "+ (COALESCE(local_poster_path, '') <> '')) DESC, COALESCE(rating, 0) DESC, "
+            "title COLLATE NOCASE ASC"
+        ),
     }
     order_clause = sort_map.get(sort_by, "updated_at DESC, id DESC")
 
@@ -2621,10 +2731,19 @@ def count_media_items(
     category: str = "all",
     watched_status: str = "all",
     genre: str = "",
+    genre_mode: str = "or",
     playlist_scope: str = "all",
     only_unassigned: bool = False,
     missing_subtitle_only: bool = False,
     classification_status: str = "all",
+    year_from: int = 0,
+    year_to: int = 0,
+    rating_min: float = 0.0,
+    director: str = "",
+    cast: str = "",
+    duration_min: int = 0,
+    duration_max: int = 0,
+    metadata: str = "all",
 ) -> int:
     """Count media rows matching the same filters used by ``query_media_items``."""
     clauses, params = _build_media_item_filters(
@@ -2635,10 +2754,19 @@ def count_media_items(
         category=category,
         watched_status=watched_status,
         genre=genre,
+        genre_mode=genre_mode,
         playlist_scope=playlist_scope,
         only_unassigned=only_unassigned,
         missing_subtitle_only=missing_subtitle_only,
         classification_status=classification_status,
+        year_from=year_from,
+        year_to=year_to,
+        rating_min=rating_min,
+        director=director,
+        cast=cast,
+        duration_min=duration_min,
+        duration_max=duration_max,
+        metadata=metadata,
     )
     sql = f"SELECT COUNT(*) FROM media_items WHERE {' AND '.join(clauses)}"
     with get_connection() as conn:

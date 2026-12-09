@@ -41,7 +41,45 @@ def api_media_list():
     pl_scope = request.args.get("playlist_scope", "unassigned")
     if request.args.get("only_unassigned") == "1":
         pl_scope = "unassigned"
-    items = db.query_media_items(
+
+    def _int_arg(name: str, default: int = 0) -> int:
+        raw = request.args.get(name)
+        if raw is None or str(raw).strip() == "":
+            return default
+        try:
+            return int(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ValueError(name)
+
+    def _float_arg(name: str, default: float = 0.0) -> float:
+        raw = request.args.get(name)
+        if raw is None or str(raw).strip() == "":
+            return default
+        try:
+            return float(str(raw).strip())
+        except (TypeError, ValueError):
+            raise ValueError(name)
+
+    try:
+        year_from = _int_arg("year_from")
+        year_to = _int_arg("year_to")
+        rating_min = _float_arg("rating_min")
+        duration_min = _int_arg("duration_min")
+        duration_max = _int_arg("duration_max")
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": f"Parameter tidak valid: {exc.args[0]}."}), 400
+
+    sort_by = request.args.get("sort_by", "newest")
+    metadata = request.args.get("metadata", "all")
+    genre_mode = request.args.get("genre_mode", "or")
+    if sort_by not in db.VALID_MEDIA_SORTS:
+        return jsonify({"ok": False, "error": f"Sort tidak valid: {sort_by}."}), 400
+    if metadata not in db.VALID_MEDIA_METADATA:
+        return jsonify({"ok": False, "error": f"Filter metadata tidak valid: {metadata}."}), 400
+    if genre_mode not in db.VALID_GENRE_MODES:
+        return jsonify({"ok": False, "error": f"Mode genre tidak valid: {genre_mode}."}), 400
+
+    filter_kwargs = dict(
         search=request.args.get("search", ""),
         source=request.args.get("source", "all"),
         meta_status=request.args.get("meta_status", "all"),
@@ -49,19 +87,60 @@ def api_media_list():
         category=request.args.get("category", "all"),
         watched_status=request.args.get("watched_status", "all"),
         genre=request.args.get("genre", ""),
-        sort_by=request.args.get("sort_by", "newest"),
+        genre_mode=genre_mode,
+        sort_by=sort_by,
         playlist_scope=pl_scope,
         classification_status=request.args.get("classification_status", "all"),
+        year_from=year_from,
+        year_to=year_to,
+        rating_min=rating_min,
+        director=request.args.get("director", ""),
+        cast=request.args.get("cast", ""),
+        duration_min=duration_min,
+        duration_max=duration_max,
+        metadata=metadata,
     )
+    try:
+        limit = int(request.args.get("limit") or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    limit = min(max(limit, 0), 500)
+    try:
+        offset = max(int(request.args.get("offset") or 0), 0)
+    except (TypeError, ValueError):
+        offset = 0
+
+    page_limit = limit if limit > 0 else None
+    items = db.query_media_items(**filter_kwargs, limit=page_limit, offset=offset)
     _attach_subtitle_track_summaries(items)
+    total = db.count_media_items(**{k: v for k, v in filter_kwargs.items() if k != "sort_by"})
+    has_more = page_limit is not None and (offset + len(items)) < total
+    # Compact mode drops heavy per-row fields (plot, cast, samples) that the
+    # grid never renders; the detail drawer lazy-loads them from /api/media/<id>.
+    compact = request.args.get("compact") == "1"
     return jsonify(
         {
             "ok": True,
-            "items": _public_items(items),
+            "items": _public_items(items, rich=not compact),
             "marks": db.get_media_tombstone_marks(),
             "stats": db.get_telemetry_stats(),
+            "total": total,
+            "limit": page_limit,
+            "offset": offset,
+            "has_more": has_more,
         }
     )
+
+
+@bp.route("/api/media/facets", methods=["GET"])
+def api_media_facets():
+    """Per-category counts for the Your Videos sidebar (cheap GROUP BY)."""
+    with db.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT content_category, COUNT(*) FROM media_items GROUP BY content_category"
+        ).fetchall()
+    categories = {str(row[0] or "uncategorized"): int(row[1]) for row in rows}
+    return jsonify({"ok": True, "total": sum(categories.values()), "categories": categories})
 
 
 @bp.route("/api/media/<int:media_id>/poster", methods=["GET"])

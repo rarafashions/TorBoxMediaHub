@@ -10,7 +10,16 @@
 >   Cinema, Vintage Archive, Fresh Discoveries, Database Cleanup), active chips,
 >   reset filter, dan tombol "Muat halaman berikutnya" (lokal) terpisah dari
 >   crawl. Render filter muncul bahkan saat hasil 0 agar user dapat menyesuaikan.
-> - Your Videos: **belum dimulai** — adaptor filter `media_items` Phase berikutnya.
+> - Your Videos: **selesai** — filter server-side via `GET /api/media` (search
+>   judul/file/sutradara/cast/genre, tahun, rating, genre OR/AND, durasi,
+>   sutradara, cast, kelengkapan metadata + cover, watched/in-progress, sumber,
+>   kategori dengan grup "indo"), sorting deterministik (rating, tahun, judul,
+>   durasi, terbaru/terlama, kelengkapan metadata), validasi `400`, dan facet
+>   counts per-kategori via `/api/media/facets`. Panel "Advanced Filters"
+>   expandable di sidebar v6, active chips per-filter, reset filter, dan payload
+>   ringkas (`compact=1`) — detail drawer lazy-loads data lengkap per-item.
+>   Filter dijalankan server-side; hanya resolusi (dari nama file) dan status
+>   putar tersisa client-side.
 > - Pemulihan katalog: katalog 6.170 film sempat terhapus saat suite test lama
 >   menulis ke DB produksi; dipulihkan dari freelist (6.164 film, metadata
 >   utuh). Suite test sekarang terisolasi via `tests/__init__.py` dan override

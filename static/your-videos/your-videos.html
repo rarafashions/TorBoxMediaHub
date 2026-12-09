@@ -144,6 +144,75 @@
         </div>
       </div>
     </div>
+
+    <!-- Advanced Filters (server-side) -->
+    <div class="yv-sidebar__filters yv-advanced-filters">
+      <button type="button" id="yv-advanced-toggle" class="yv-section-label yv-section-label--toggle" aria-expanded="false" aria-controls="yv-advanced-body">
+        <span>ADVANCED FILTERS</span>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+      <div id="yv-advanced-body" class="yv-advanced-body" hidden>
+        <div class="yv-adv-grid">
+          <label class="yv-adv-field">
+            <span>Rating min</span>
+            <select class="yv-select" data-adv="ratingMin">
+              <option value="">Semua rating</option>
+              <option value="5">Rating ≥ 5</option>
+              <option value="6">Rating ≥ 6</option>
+              <option value="7">Rating ≥ 7</option>
+              <option value="8">Rating ≥ 8</option>
+              <option value="9">Rating ≥ 9</option>
+            </select>
+          </label>
+          <label class="yv-adv-field">
+            <span>Genre</span>
+            <input class="yv-input" type="text" data-adv="genre" placeholder="Pisahkan dengan koma">
+          </label>
+          <label class="yv-adv-field">
+            <span>Mode genre</span>
+            <select class="yv-select" data-adv="genreMode">
+              <option value="or">Salah satu cocok</option>
+              <option value="and">Semua wajib cocok</option>
+            </select>
+          </label>
+          <label class="yv-adv-field">
+            <span>Tahun dari</span>
+            <input class="yv-input" type="number" min="1900" max="2100" data-adv="yearFrom" placeholder="mis. 1990">
+          </label>
+          <label class="yv-adv-field">
+            <span>Tahun sampai</span>
+            <input class="yv-input" type="number" min="1900" max="2100" data-adv="yearTo" placeholder="mis. 2026">
+          </label>
+          <label class="yv-adv-field">
+            <span>Sutradara</span>
+            <input class="yv-input" type="text" data-adv="director" placeholder="mis. Christopher Nolan">
+          </label>
+          <label class="yv-adv-field">
+            <span>Cast</span>
+            <input class="yv-input" type="text" data-adv="cast" placeholder="mis. Rocco Siffredi">
+          </label>
+          <label class="yv-adv-field">
+            <span>Durasi min (menit)</span>
+            <input class="yv-input" type="number" min="0" max="1000" data-adv="durationMin" placeholder="mis. 60">
+          </label>
+          <label class="yv-adv-field">
+            <span>Durasi maks (menit)</span>
+            <input class="yv-input" type="number" min="0" max="1000" data-adv="durationMax" placeholder="mis. 120">
+          </label>
+          <label class="yv-adv-field">
+            <span>Metadata</span>
+            <select class="yv-select" data-adv="metadata">
+              <option value="all">Semua</option>
+              <option value="complete">Lengkap</option>
+              <option value="incomplete">Belum lengkap</option>
+              <option value="poster">Ada cover</option>
+              <option value="no_poster">Tanpa cover</option>
+            </select>
+          </label>
+        </div>
+        <button type="button" class="yv-btn yv-btn--ghost yv-adv-reset" data-action="reset-filters">Reset filter</button>
+      </div>
+    </div>
   </aside>
 
   <!-- 2. Main Scrollable Canvas -->
@@ -159,7 +228,7 @@
         <!-- Real-time Debounced Search Input -->
         <div class="yv-search">
           <svg class="yv-search__icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-          <input type="search" id="yv-search-input" class="yv-search__field" placeholder="Search titles, actors, studios, or filenames..." aria-label="Search library">
+          <input type="search" id="yv-search-input" class="yv-search__field" placeholder="Search titles, actors, directors, studios, or filenames..." aria-label="Search library">
           <kbd class="yv-search__kbd" aria-hidden="true">/</kbd>
         </div>
 
@@ -173,10 +242,13 @@
           <!-- Sort Dropdown -->
           <select id="yv-sort-select" class="yv-select" aria-label="Sort videos">
             <option value="recent">Recently Added</option>
+            <option value="oldest">Oldest Added</option>
             <option value="title">Title A–Z</option>
             <option value="year">Release Year</option>
             <option value="rating">Highest Rating</option>
+            <option value="runtime">Longest Runtime</option>
             <option value="size">File Size</option>
+            <option value="metadata">Metadata Completeness</option>
           </select>
 
           <!-- View Switcher Toggle -->
