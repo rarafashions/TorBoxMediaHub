@@ -18,12 +18,14 @@ operator explicitly listed and refuses anything but https for them.
 
 import http.client
 import ipaddress
+import json
 import os
+import re
 import socket
 import threading
 import time
 from typing import Dict, NamedTuple, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import requests
 
@@ -137,25 +139,69 @@ def _timeout_value(timeout, default: float = 12.0) -> float:
     return float(timeout or default)
 
 
+def _merge_query(target: str, params: Optional[dict]) -> str:
+    """Append ``params`` to a request target without double-encoding."""
+    if not params:
+        return target
+    pairs = []
+    for key, value in params.items():
+        if value is None:
+            continue
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                pairs.append((key, str(item)))
+        else:
+            pairs.append((key, str(value)))
+    if not pairs:
+        return target
+    encoded = urlencode(pairs)
+    joiner = "&" if "?" in target else "?"
+    return f"{target}{joiner}{encoded}"
+
+
 def fetch(
     url: str,
     headers: Optional[Dict[str, str]] = None,
     timeout=(6, 12),
     max_bytes: Optional[int] = None,
+    params: Optional[dict] = None,
+    force_pin: bool = False,
 ) -> FetchResult:
     """Fetch one URL hop. Pinned hosts go through DoH + pinned IP; other hosts
     fall back to a plain requests call so behaviour off the pin list is unchanged.
 
-    Redirects are never followed here; callers validate each hop themselves.
+    ``force_pin`` is used by ``fetch_response`` to retry a host that was not
+    pre-listed after its system-DNS request failed. Redirects are never followed;
+    callers validate each hop themselves.
     """
+    return _fetch_once(
+        url,
+        headers=headers,
+        timeout=timeout,
+        max_bytes=max_bytes,
+        params=params,
+        force_pin=force_pin,
+    )
+
+
+def _fetch_once(
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    timeout=(6, 12),
+    max_bytes: Optional[int] = None,
+    params: Optional[dict] = None,
+    force_pin: bool = False,
+) -> FetchResult:
     parsed = urlparse(str(url or ""))
     host = parsed.hostname or ""
     if not host:
         return FetchResult(error="invalid_url")
 
-    if not host_is_pinned(url):
+    if not force_pin and not host_is_pinned(url):
         try:
-            resp = requests.get(url, headers=headers, timeout=timeout, allow_redirects=False)
+            resp = requests.get(
+                url, params=params, headers=headers, timeout=timeout, allow_redirects=False
+            )
             content = resp.content or b""
             if max_bytes is not None and len(content) > max_bytes:
                 return FetchResult(error="too_large")
@@ -173,6 +219,7 @@ def fetch(
     target = parsed.path or "/"
     if parsed.query:
         target += "?" + parsed.query
+    target = _merge_query(target, params)
 
     last_error = "pinned_fetch_failed"
     for address in addresses:
@@ -208,3 +255,79 @@ def fetch(
                 except Exception:
                     pass
     return FetchResult(error=last_error)
+
+
+class PinnedResponse:
+    """requests.Response-shaped shim so existing body readers work unchanged."""
+
+    def __init__(self, result: FetchResult, url: str = ""):
+        self.status_code = int(result.status or 0)
+        self.headers = dict(result.headers or {})
+        self.content = result.content or b""
+        self.url = url
+        self.encoding = self._detect_encoding()
+
+    def _detect_encoding(self) -> str:
+        content_type = str(self.headers.get("Content-Type") or "")
+        match = re.search(r"charset=([\w.-]+)", content_type, re.I)
+        return match.group(1) if match else "utf-8"
+
+    @property
+    def text(self) -> str:
+        try:
+            return self.content.decode(self.encoding or "utf-8", "replace")
+        except LookupError:
+            return self.content.decode("utf-8", "replace")
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 400
+
+    def iter_content(self, chunk_size: int = 65536):
+        for start in range(0, len(self.content), max(1, chunk_size)):
+            yield self.content[start:start + chunk_size]
+
+    def json(self):
+        return json.loads(self.text)
+
+    def close(self):
+        pass
+
+
+# Failures that mean "the system resolver sent us somewhere wrong" rather than
+# "the site is down". A pinned retry is the right answer for these.
+_PIN_RETRY_ERRORS = (requests.exceptions.SSLError, requests.exceptions.ConnectTimeout)
+
+
+def fetch_response(
+    url: str,
+    session=None,
+    timeout=(6, 12),
+    params: Optional[dict] = None,
+    max_bytes: Optional[int] = None,
+    **kwargs,
+):
+    """``session.get`` that transparently retries through DoH when the local
+    resolver is hijacked.
+
+    Existing callers keep their normal request path; only a TLS/timeout failure
+    that looks like a sinkhole triggers the pinned retry, so working hosts pay
+    nothing and untouched providers behave exactly as before.
+    """
+    caller = session if session is not None else requests
+    try:
+        return caller.get(url, params=params, timeout=timeout, **kwargs)
+    except _PIN_RETRY_ERRORS as exc:
+        if urlparse(str(url or "")).scheme.lower() != "https":
+            raise
+        result = fetch(
+            url,
+            headers=kwargs.get("headers"),
+            params=params,
+            timeout=timeout,
+            max_bytes=max_bytes,
+            force_pin=True,
+        )
+        if result.error or not result.status:
+            raise exc
+        return PinnedResponse(result, url)

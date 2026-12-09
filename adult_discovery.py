@@ -42,6 +42,7 @@ import requests
 from bs4 import BeautifulSoup
 from requests.exceptions import RequestException, SSLError, Timeout
 
+import dns_pin
 import adult_providers as providers
 
 LOGGER = logging.getLogger(__name__)
@@ -394,8 +395,11 @@ def _fetch(url: str, params: Optional[Dict[str, Any]], provider: str, accept: st
     while True:
         _wait_turn(provider)
         try:
-            response = HTTP_SESSION.get(
+            # fetch_response keeps the normal request path and only retries
+            # through DoH when the ISP resolver hijacks the provider's DNS.
+            response = dns_pin.fetch_response(
                 url,
+                session=HTTP_SESSION,
                 params=params,
                 headers={
                     "User-Agent": USER_AGENT,
@@ -404,6 +408,7 @@ def _fetch(url: str, params: Optional[Dict[str, Any]], provider: str, accept: st
                 },
                 timeout=timeout,
                 stream=True,
+                max_bytes=MAX_BODY_BYTES,
             )
         except SSLError:
             return {"ok": False, "code": "ssl_error"}

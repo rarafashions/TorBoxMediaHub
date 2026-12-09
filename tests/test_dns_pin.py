@@ -203,6 +203,20 @@ class PinnedFetchTests(unittest.TestCase):
         self.assertEqual(result.status, 302)
         self.assertEqual(result.headers["Location"], "https://film-adult.video/moved.webp")
 
+    def test_fetch_forwards_params_to_pinned_target(self):
+        fake = self._fake_pinned(
+            _FakePinnedBody(status=200, headers={}, chunks=[b"ok", b""])
+        )
+        result = dns_pin.fetch(
+            "https://film-adult.video/api/search?existing=1",
+            params={"q": "a b", "page": 2},
+        )
+        self.assertEqual(result.content, b"ok")
+        conn = fake.instances[0]
+        self.assertIn("existing=1", conn.requested[1])
+        self.assertIn("q=a+b", conn.requested[1])
+        self.assertIn("page=2", conn.requested[1])
+
     def test_next_ip_is_tried_after_connection_failure(self):
         class _FlakyConnection(_FakePinnedConnection):
             def __init__(self, hostname, ip, timeout=12.0):
@@ -219,6 +233,97 @@ class PinnedFetchTests(unittest.TestCase):
         self.assertEqual(result.content, b"ok")
         self.assertEqual(len(_FlakyConnection.instances), 1)
         self.assertEqual(_FlakyConnection.instances[0].ip, "172.67.210.235")
+
+
+class FetchResponseTests(unittest.TestCase):
+    """session.get wrapper: normal path untouched, pinned retry on sinkhole."""
+
+    class _Session:
+        def __init__(self, response=None, error=None):
+            self.response = response
+            self.error = error
+            self.calls = []
+
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            if self.error:
+                raise self.error
+            return self.response
+
+    def test_plain_success_is_returned_unchanged(self):
+        import requests as requests_mod
+        response = requests_mod.Response()
+        response.status_code = 200
+        response._content = b"hi"
+        session = self._Session(response=response)
+        out = dns_pin.fetch_response("https://cdn.example.com/a.jpg", session=session)
+        self.assertIs(out, response)
+        self.assertEqual(len(session.calls), 1)
+
+    def test_ssl_error_triggers_pinned_retry(self):
+        from requests.exceptions import SSLError
+        session = self._Session(error=SSLError("certificate verify failed"))
+        result = dns_pin.FetchResult(status=200, headers={"Content-Type": "text/html"}, content=b"<html>")
+        with patch.object(dns_pin, "fetch", return_value=result) as pinned:
+            out = dns_pin.fetch_response("https://blocked.example/", session=session, max_bytes=1000)
+        self.assertEqual(out.status_code, 200)
+        self.assertEqual(out.content, b"<html>")
+        self.assertTrue(out.ok)
+        self.assertIn(b"html", b"".join(out.iter_content(10)))
+        self.assertEqual(out.text, "<html>")
+        pinned.assert_called_once()
+        self.assertTrue(pinned.call_args.kwargs["force_pin"])
+
+    def test_connect_timeout_triggers_pinned_retry(self):
+        from requests.exceptions import ConnectTimeout
+        session = self._Session(error=ConnectTimeout("sinkhole dropped"))
+        result = dns_pin.FetchResult(status=200, headers={}, content=b"page")
+        with patch.object(dns_pin, "fetch", return_value=result):
+            out = dns_pin.fetch_response("https://blocked.example/", session=session)
+        self.assertEqual(out.content, b"page")
+
+    def test_plain_timeout_is_not_retried(self):
+        from requests.exceptions import Timeout
+        session = self._Session(error=Timeout("slow"))
+        with patch.object(dns_pin, "fetch") as pinned:
+            with self.assertRaises(Timeout):
+                dns_pin.fetch_response("https://slow.example/", session=session)
+        pinned.assert_not_called()
+
+    def test_failed_pinned_retry_reraises_original(self):
+        from requests.exceptions import SSLError
+        session = self._Session(error=SSLError("bad"))
+        with patch.object(dns_pin, "fetch", return_value=dns_pin.FetchResult(error="dns_lookup_failed")):
+            with self.assertRaises(SSLError):
+                dns_pin.fetch_response("https://blocked.example/", session=session)
+
+    def test_http_url_is_never_pinned(self):
+        from requests.exceptions import SSLError
+        session = self._Session(error=SSLError("bad"))
+        with patch.object(dns_pin, "fetch") as pinned:
+            with self.assertRaises(SSLError):
+                dns_pin.fetch_response("http://blocked.example/", session=session)
+        pinned.assert_not_called()
+
+    def test_params_are_forwarded_to_pinned_fetch(self):
+        from requests.exceptions import SSLError
+        session = self._Session(error=SSLError("bad"))
+        result = dns_pin.FetchResult(status=200, headers={}, content=b"")
+        with patch.object(dns_pin, "fetch", return_value=result) as pinned:
+            dns_pin.fetch_response(
+                "https://blocked.example/api", session=session, params={"q": "x", "page": 1}
+            )
+        self.assertEqual(pinned.call_args.kwargs["params"], {"q": "x", "page": 1})
+
+
+class ParamsMergeTests(unittest.TestCase):
+    def test_merge_query_encodes_and_preserves_existing(self):
+        self.assertEqual(
+            dns_pin._merge_query("/api/search?existing=1", {"q": "a b", "page": 2}),
+            "/api/search?existing=1&q=a+b&page=2",
+        )
+        self.assertEqual(dns_pin._merge_query("/path", None), "/path")
+        self.assertEqual(dns_pin._merge_query("/path", {"skip": None}), "/path")
 
 
 if __name__ == "__main__":

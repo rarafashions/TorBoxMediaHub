@@ -4599,9 +4599,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
   function adultCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
-      ? String(item.thumb || item.poster_url)
-      : "";
+    const thumb = proxiedImage(item.thumb || item.poster_url || "");
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
@@ -4962,9 +4960,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
   function finderCard(item) {
     const title = item.title || "Tanpa judul";
-    const posterValue = /^https:\/\//i.test(String(item.poster_url || item.background_url || ""))
-      ? String(item.poster_url || item.background_url)
-      : "";
+    const posterValue = proxiedImage(item.poster_url || item.background_url || "");
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
@@ -5535,9 +5531,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
   function paintFinderDetail(host, item, detail, error, availability, sources, ctx) {
     const merged = Object.assign({}, item, detail || {});
     const title = merged.title || "Tanpa judul";
-    const posterValue = /^https:\/\//i.test(String(merged.poster_url || merged.background_url || ""))
-      ? String(merged.poster_url || merged.background_url)
-      : "";
+    const posterValue = proxiedImage(merged.poster_url || merged.background_url || "");
     const poster = el("div", { class: "v6-detail__poster" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
@@ -6679,9 +6673,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
   function indoCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
-      ? String(item.thumb || item.poster_url)
-      : "";
+    const thumb = proxiedImage(item.thumb || item.poster_url || "");
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
@@ -6928,7 +6920,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
   }
 
   function paintIndoSiteDetail(host, modal, item, streamData, streamError, downloadMeta, ctx) {
-    const posterValue = String(item.poster_url || item.thumb || "").trim();
+    const posterValue = proxiedImage(item.poster_url || item.thumb || "");
     const description = String(item.description || "").trim();
     const duration = durationLabel(item.duration_sec);
 
@@ -7112,14 +7104,14 @@ import { renderTraktView } from "./views/trakt-entry.js";
       .map((tag) => String(tag).trim())
       .filter(Boolean);
     const uniqueTags = [...new Set(tags)];
-    const posterValue = String(page.poster || merged.poster || merged.thumb || "").trim();
+    const posterValue = proxiedImage(page.poster || merged.poster || merged.thumb || "");
     const description = String(page.description || tpdb.plot || merged.description || "").trim();
     const duration = durationLabel(merged.duration_sec || page.duration_sec);
 
     const poster = el("div", { class: "v6-detail__poster" },
       el("div", { class: "v6-card__fallback", text: initials(merged.title) })
     );
-    if (/^https:\/\//i.test(posterValue)) {
+    if (posterValue) {
       const img = el("img", { src: posterValue, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
       img.addEventListener("error", () => img.remove());
       poster.append(img);
@@ -8514,6 +8506,15 @@ function selectCuratedSub(subId) {
       return `/api/discover/poster-proxy?url=${encodeURIComponent(raw)}`;
     }
     return raw;
+  }
+
+  // Adult and Indo thumbnails live on tube/scraper hosts whose DNS the ISP
+  // sinkholes just as aggressively as the catalogue; route every cover on
+  // those surfaces through the local proxy so the grid never goes dark.
+  function proxiedImage(url) {
+    const raw = String(url || "").trim();
+    if (!/^https?:\/\//i.test(raw)) return "";
+    return `/api/discover/poster-proxy?url=${encodeURIComponent(raw)}`;
   }
 
   function feedCard(item) {
@@ -11611,7 +11612,7 @@ function selectCuratedSub(subId) {
     const source = String(meta._roxxySource || state.roxxy.source || "");
     const sourceLabel = ROXXY_SOURCE_LABELS[source] || source || "Roxxy";
     const category = roxxyCategoryForSource(source);
-    const posterValue = /^https:\/\//i.test(String(meta.poster || "")) ? String(meta.poster) : "";
+    const posterValue = proxiedImage(meta.poster || "");
     const description = String(meta.description || "").trim();
     const runtime = typeof meta.runtime === "number"
       ? roxxyCardRuntime({ runtime: meta.runtime })

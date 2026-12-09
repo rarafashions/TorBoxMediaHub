@@ -45,6 +45,7 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
+import dns_pin
 import adult_registry
 import platform_support
 
@@ -644,7 +645,7 @@ def _adapter_fetch(page_url: str, site: Dict[str, Any]) -> Dict[str, Any]:
     }
     for _ in range(ADAPTER_MAX_REDIRECTS + 1):
         try:
-            response = requests.get(
+            response = dns_pin.fetch_response(
                 current,
                 headers=headers,
                 timeout=(6, ADAPTER_TIMEOUT_SECONDS),

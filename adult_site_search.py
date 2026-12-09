@@ -35,6 +35,7 @@ from urllib.parse import urlencode, urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup
 
+import dns_pin
 import adult_registry
 import adult_streams
 
@@ -473,8 +474,11 @@ def _fetch(url: str, site: Dict[str, Any]) -> Dict[str, Any]:
     site_id = str(site.get("id") or "")
     _wait_turn(site_id)
     try:
-        response = HTTP_SESSION.get(
+        # Self-healing fetch: plain request first, DoH-pinned retry only when
+        # the local resolver returns a sinkhole (TLS failure / connect timeout).
+        response = dns_pin.fetch_response(
             url,
+            session=HTTP_SESSION,
             headers={
                 "User-Agent": USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml;q=0.9",
@@ -482,6 +486,7 @@ def _fetch(url: str, site: Dict[str, Any]) -> Dict[str, Any]:
             },
             timeout=HTTP_TIMEOUT,
             stream=True,
+            max_bytes=MAX_BODY_BYTES,
         )
     except requests.exceptions.SSLError:
         return {"ok": False, "code": "ssl_error"}

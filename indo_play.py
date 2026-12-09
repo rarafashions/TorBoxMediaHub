@@ -20,6 +20,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from flask import Response, jsonify, stream_with_context
 
+import dns_pin
 import adult_site_search as base
 import indo_media
 import indo_sites
@@ -95,7 +96,9 @@ def rewrite_manifest(site_id: str, base_url: str, text: str) -> str:
 def _fetch(site_id: str, url: str, headers: Dict[str, str]) -> requests.Response:
     current = url
     for _ in range(_MAX_HOPS):
-        resp = requests.get(
+        # fetch_response keeps the plain request path and retries through DoH
+        # only when the ISP resolver sinkholes the CDN/site host.
+        resp = dns_pin.fetch_response(
             current,
             headers=headers,
             stream=True,

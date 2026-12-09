@@ -685,9 +685,16 @@ def api_discover_poster_proxy():
                 return abort(403)
             if not _poster_host_allowed(urlparse(current_url).hostname or ""):
                 return abort(403)
-            resp = session.get(
-                current_url, headers=headers, timeout=(6, 12),
-                allow_redirects=False, stream=True,
+            # fetch_response retries a non-listed host through DoH when its
+            # system-DNS request lands on a sinkhole (TLS failure / timeout).
+            resp = dns_pin.fetch_response(
+                current_url,
+                session=session,
+                headers=headers,
+                timeout=(6, 12),
+                allow_redirects=False,
+                stream=True,
+                max_bytes=_PROXY_IMAGE_MAX_BYTES,
             )
             if resp.status_code in (301, 302, 303, 307, 308):
                 location = (resp.headers.get("Location") or "").strip()

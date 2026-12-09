@@ -648,7 +648,14 @@ def download_poster_image_result(
             response = _PinnedPosterResponse(pinned.status, pinned.headers, pinned.content)
             break
         try:
-            response = HTTP_SESSION.get(current_url, timeout=(5, 12), allow_redirects=False, stream=True)
+            response = dns_pin.fetch_response(
+                current_url,
+                session=HTTP_SESSION,
+                timeout=(5, 12),
+                allow_redirects=False,
+                stream=True,
+                max_bytes=15 * 1024 * 1024,
+            )
         except Exception as exc:
             last_error = f"Poster request failed: {type(exc).__name__}."
             response = None
