@@ -8097,7 +8097,6 @@ import { renderTraktView } from "./views/trakt-entry.js";
       section.append(subChips);
     }
 
-    const activeSub = (subs.find((row) => row.id === c.sub)) || subs[0];
     if (activeSub) {
       const parts = [activeSub.label];
       if (activeSub.item_count) parts.push(`${numberLabel(activeSub.item_count)} film`);
