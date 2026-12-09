@@ -199,6 +199,15 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(public["poster_url"], "")
         self.assertEqual(public["url"], "")
 
+    def test_release_public_falls_back_to_the_thumb_cover(self):
+        # Catalog feeds expose the cover as ``thumb`` only. A release built from
+        # that shape must still carry its cover into the download payload.
+        item = _jav_release()
+        item.pop("poster_url", None)
+        item["thumb"] = "https://cdn.example/jav-cover.jpg"
+        public = adult_availability.release_public(item)
+        self.assertEqual(public["poster_url"], "https://cdn.example/jav-cover.jpg")
+
 
 class ResolveTests(unittest.TestCase):
     def _payload(self, cached=None, failure=None):

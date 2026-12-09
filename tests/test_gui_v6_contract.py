@@ -906,6 +906,20 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("renderCuratedFeeds(host)", movie_render)
         self.assertNotIn("adultGateNode", movie_render)
 
+    def test_discovery_download_metadata_keeps_cover_fallbacks(self):
+        # A cover can arrive as ``thumb`` (catalog feeds) or ``poster_url``
+        # (site search / detail). The download metadata must resolve both, or
+        # the modal shows a cover while the imported Library item loses it.
+        for needle in (
+            "function feedDownloadMeta(item)",
+            "String(item.thumb || item.poster_url || \"\")",
+            "detail.poster_url || detail.thumb",
+            "String(merged.poster_url || merged.thumb || \"\")",
+            "meta.poster = resolvedPoster",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+
     def test_roxxy_posters_reveal_only_on_hover_or_keyboard_focus(self):
         base = re.search(r"\.v6-poster-card__media img\s*\{([^}]*)\}", self.css)
         self.assertIsNotNone(base, "native Roxxy poster image rule is missing")
