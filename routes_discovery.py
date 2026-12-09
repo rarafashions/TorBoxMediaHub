@@ -16,6 +16,7 @@ from werkzeug.exceptions import HTTPException
 import adult_nzb_discovery as adult_nzb
 import database_manager as db
 import discovery_indexers as disc_idx
+import dns_pin
 import hashlib
 import metadata_engine as meta_eng
 import os
@@ -575,6 +576,46 @@ def api_discover_top10():
     return jsonify(payload)
 
 
+def _serve_poster_bytes(data, content_type, cache_dir, url_hash):
+    """Validate, cache, and serve a poster body shared by both proxy paths."""
+    if "image" not in content_type and "octet-stream" not in content_type:
+        return abort(415)
+    if len(data) < 256:
+        return abort(404)
+    ext = ".webp" if "webp" in content_type else (".png" if "png" in content_type else ".jpg")
+    out_file = os.path.join(cache_dir, f"{url_hash}{ext}")
+    with open(out_file, "wb") as handle:
+        handle.write(data)
+    return send_file(out_file, mimetype=content_type.split(";")[0], max_age=86400)
+
+
+def _serve_pinned_poster(raw_url, headers, cache_dir, url_hash):
+    """Poster fetch for DNS-hijacked hosts: each hop revalidated, then DoH-pinned."""
+    current_url = raw_url
+    for _hop in range(_PROXY_MAX_REDIRECTS + 1):
+        allowed, _reason = meta_eng._poster_url_is_public(current_url)
+        if not allowed:
+            return abort(403)
+        if not _poster_host_allowed(urlparse(current_url).hostname or ""):
+            return abort(403)
+        result = dns_pin.fetch(
+            current_url, headers=headers, timeout=(6, 12), max_bytes=_PROXY_IMAGE_MAX_BYTES
+        )
+        if result.error:
+            return abort(413 if result.error == "too_large" else 502)
+        if result.status in (301, 302, 303, 307, 308):
+            location = (result.headers.get("Location") or "").strip()
+            if not location:
+                return abort(502)
+            current_url = urljoin(current_url, location)
+            continue
+        if result.status != 200:
+            return abort(404)
+        content_type = (result.headers.get("Content-Type") or "image/jpeg").lower()
+        return _serve_poster_bytes(result.content, content_type, cache_dir, url_hash)
+    return abort(502)
+
+
 @bp.route("/api/discover/poster-proxy", methods=["GET"])
 def api_discover_poster_proxy():
     """
@@ -626,6 +667,11 @@ def api_discover_poster_proxy():
         "Referer": referer,
     }
 
+    # DNS-hijacked catalogue hosts (ISP block pages) are fetched server-side
+    # through DoH + a pinned address; the browser only ever sees this proxy.
+    if dns_pin.host_is_pinned(raw_url):
+        return _serve_pinned_poster(raw_url, headers, cache_dir, url_hash)
+
     current_url = raw_url
     resp = None
     # One-shot session: poster hosts vary per cover, so keeping them in the shared
@@ -672,11 +718,7 @@ def api_discover_poster_proxy():
         if len(data) < 256:
             return abort(404)
 
-        ext = ".webp" if "webp" in content_type else (".png" if "png" in content_type else ".jpg")
-        out_file = os.path.join(cache_dir, f"{url_hash}{ext}")
-        with open(out_file, "wb") as f:
-            f.write(data)
-        return send_file(out_file, mimetype=content_type.split(";")[0], max_age=86400)
+        return _serve_poster_bytes(data, content_type, cache_dir, url_hash)
     except HTTPException:
         raise
     except (RequestException, Timeout):

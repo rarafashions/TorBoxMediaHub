@@ -208,5 +208,80 @@ class PosterProxyRouteTests(unittest.TestCase):
         self.assertTrue(self.session.closed)
 
 
+class PinnedPosterProxyTests(unittest.TestCase):
+    """DNS-hijacked catalogue hosts are served through dns_pin, not requests."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cache_patch = patch.object(tbh.db, "CACHE_DIR", tmp.name)
+        cache_patch.start()
+        self.addCleanup(cache_patch.stop)
+        self.session = _FakeSession()
+        session_patch = patch.object(tbh.requests, "Session", return_value=self.session)
+        session_patch.start()
+        self.addCleanup(session_patch.stop)
+        self.client = tbh.app.test_client()
+
+    def _get(self, url):
+        from urllib.parse import quote
+        return self.client.get(f"/api/discover/poster-proxy?url={quote(url, safe='')}")
+
+    def test_pinned_host_is_served_via_dns_pin(self):
+        import dns_pin
+        body = b"x" * 512
+        result = dns_pin.FetchResult(
+            status=200,
+            headers={"Content-Type": "image/webp", "Content-Length": str(len(body))},
+            content=body,
+        )
+        with _resolving_to("104.21.77.178"), \
+                patch.object(dns_pin, "fetch", return_value=result) as pinned_fetch:
+            res = self._get("https://film-adult.video/uploads/a.webp")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.mimetype, "image/webp")
+        pinned_fetch.assert_called_once()
+        self.assertEqual(self.session.calls, [])
+
+    def test_pinned_oversize_maps_to_413(self):
+        import dns_pin
+        result = dns_pin.FetchResult(status=0, error="too_large")
+        with _resolving_to("104.21.77.178"), \
+                patch.object(dns_pin, "fetch", return_value=result):
+            res = self._get("https://film-adult.video/uploads/a.webp")
+        self.assertEqual(res.status_code, 413)
+        self.assertEqual(self.session.calls, [])
+
+    def test_pinned_redirect_to_loopback_is_blocked(self):
+        import dns_pin
+        result = dns_pin.FetchResult(
+            status=302,
+            headers={"Location": "http://169.254.169.254/latest/meta-data/"},
+        )
+        def resolve(host, port, *args, **kwargs):
+            ip = "169.254.169.254" if host == "169.254.169.254" else "104.21.77.178"
+            return [(2, 1, 6, "", (ip, port))]
+
+        with patch("socket.getaddrinfo", side_effect=resolve), \
+                patch.object(dns_pin, "fetch", return_value=result) as pinned_fetch:
+            res = self._get("https://film-adult.video/uploads/a.webp")
+        self.assertEqual(res.status_code, 403)
+        pinned_fetch.assert_called_once()
+        self.assertEqual(self.session.calls, [])
+
+    def test_pinned_html_response_is_rejected(self):
+        import dns_pin
+        result = dns_pin.FetchResult(
+            status=200,
+            headers={"Content-Type": "text/html"},
+            content=b"<html>" + b"x" * 512,
+        )
+        with _resolving_to("104.21.77.178"), \
+                patch.object(dns_pin, "fetch", return_value=result):
+            res = self._get("https://film-adult.video/uploads/a.webp")
+        self.assertEqual(res.status_code, 415)
+        self.assertEqual(self.session.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

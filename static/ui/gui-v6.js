@@ -8504,11 +8504,25 @@ function selectCuratedSub(subId) {
     }
   }
 
+  // Covers from DNS-hijacked catalogue hosts are served through the local
+  // poster proxy (the server resolves them via DoH + a pinned address), so an
+  // ISP block page cannot black out the grid. Everything else stays hotlinked.
+  function displayImageUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    if (/^https:\/\/film-adult\.video\//i.test(raw)) {
+      return `/api/discover/poster-proxy?url=${encodeURIComponent(raw)}`;
+    }
+    return raw;
+  }
+
   function feedCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
-      ? String(item.thumb || item.poster_url)
-      : "";
+    const thumb = displayImageUrl(
+      /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
+        ? String(item.thumb || item.poster_url)
+        : ""
+    );
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
@@ -8585,9 +8599,11 @@ function selectCuratedSub(subId) {
     const modal = openModal(item.title || "Discovery Feed", box, () => { ctx.alive = false; });
     const meta = feedDownloadMeta(item);
     const isMovie = item.media_type === "movie";
-    const posterValue = /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
-      ? String(item.thumb || item.poster_url)
-      : "";
+    const posterValue = displayImageUrl(
+      /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
+        ? String(item.thumb || item.poster_url)
+        : ""
+    );
     const poster = el("div", { class: "v6-detail__poster" },
       el("div", { class: "v6-card__fallback", text: initials(item.title) })
     );

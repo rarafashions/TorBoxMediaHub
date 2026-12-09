@@ -922,6 +922,33 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
 
+    def test_curated_covers_route_hijacked_hosts_through_poster_proxy(self):
+        """Porn DB covers live on film-adult.video.
+
+        An ISP DNS sinkhole otherwise serves a block page for every cover. Only
+        that host is routed through the local poster proxy (server-side DoH +
+        pinned address); the import hint keeps the original URL because the
+        server downloads it itself.
+        """
+        for needle in (
+            "function displayImageUrl(url)",
+            "/api/discover/poster-proxy?url=${encodeURIComponent(raw)}",
+            r"/^https:\/\/film-adult\.video\//i",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        feed_card = self.js.split("function feedCard(item)", 1)[1]
+        self.assertIn("displayImageUrl(", feed_card.split("function feedDownloadMeta", 1)[0])
+        open_item = self.js.split("function openFeedItem(item)", 1)[1].split(
+            "function paintFeedItem", 1
+        )[0]
+        self.assertIn("displayImageUrl(", open_item)
+        # Import metadata must keep the real URL for the server-side download.
+        download_meta = self.js.split("function feedDownloadMeta(item)", 1)[1].split(
+            "function openFeedItem", 1
+        )[0]
+        self.assertNotIn("displayImageUrl(", download_meta)
+
     def test_roxxy_posters_reveal_only_on_hover_or_keyboard_focus(self):
         base = re.search(r"\.v6-poster-card__media img\s*\{([^}]*)\}", self.css)
         self.assertIsNotNone(base, "native Roxxy poster image rule is missing")

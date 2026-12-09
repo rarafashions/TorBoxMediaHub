@@ -16,6 +16,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from bs4 import BeautifulSoup
+import dns_pin
 import indo_keyword_engine as indo_eng
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -577,6 +578,21 @@ def _read_poster_response(response: Any, max_bytes: int = 15 * 1024 * 1024) -> T
     return content, None
 
 
+class _PinnedPosterResponse:
+    """Minimal response shim so pinned fetches reuse the shared poster tail."""
+
+    def __init__(self, status_code: int, headers: Dict[str, str], content: bytes):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.content = content or b""
+
+    def iter_content(self, chunk_size=65536):  # noqa: ARG002 - requests-shaped API
+        yield self.content
+
+    def close(self):
+        pass
+
+
 def download_poster_image_result(
     poster_url: Optional[str], unique_key: str, force_download: bool = False
 ) -> Dict[str, Any]:
@@ -608,6 +624,29 @@ def download_poster_image_result(
         allowed, validation_error = _poster_url_is_public(current_url)
         if not allowed:
             return {"local_poster_path": None, "poster_status": "invalid_url", "poster_error": validation_error}
+        if dns_pin.host_is_pinned(current_url):
+            # ISP DNS sinkholes cannot serve the cover; fetch through DoH + a
+            # pinned address, then reuse the shared validation/read tail below.
+            pinned = dns_pin.fetch(
+                current_url,
+                headers=dict(HTTP_SESSION.headers),
+                timeout=(5, 12),
+                max_bytes=15 * 1024 * 1024,
+            )
+            if pinned.error:
+                last_error = f"Poster request failed: {pinned.error}."
+                response = None
+                break
+            if pinned.status in (301, 302, 303, 307, 308):
+                location = pinned.headers.get("Location")
+                if not location:
+                    last_error = "Poster host returned a redirect without a destination."
+                    response = None
+                    break
+                current_url = urljoin(current_url, location)
+                continue
+            response = _PinnedPosterResponse(pinned.status, pinned.headers, pinned.content)
+            break
         try:
             response = HTTP_SESSION.get(current_url, timeout=(5, 12), allow_redirects=False, stream=True)
         except Exception as exc:

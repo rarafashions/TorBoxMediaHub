@@ -37,6 +37,7 @@ import requests
 
 import adult_availability
 import database_manager as db
+import dns_pin
 import movie_feeds
 
 CURATED_TTL_SECONDS = 12 * 60 * 60.0
@@ -207,10 +208,24 @@ def _lock_for(sub_id: str) -> threading.Lock:
         return lock
 
 
+_PAGE_MAX_BYTES = 8 * 1024 * 1024
+
+
 def _fetch(url: str, timeout: int = 25) -> Tuple[str, str]:
     """Return ``(html, error_code)``; never raises."""
     if not re.match(r"^https?://", str(url or ""), re.I):
         return "", "invalid_url"
+    # Catalogue hosts whose DNS is hijacked by ISP sinkholes are fetched through
+    # DoH + a pinned address; the crawl itself stays identical for other hosts.
+    if dns_pin.host_is_pinned(url):
+        result = dns_pin.fetch(
+            url, headers=dict(HEADERS), timeout=(6, timeout), max_bytes=_PAGE_MAX_BYTES
+        )
+        if result.error:
+            return "", result.error
+        if result.status != 200:
+            return "", f"http_{result.status}"
+        return result.content.decode("utf-8", "replace"), ""
     try:
         resp = SESSION.get(url, timeout=timeout)
     except Exception as exc:
