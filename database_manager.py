@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import platform
+import sys
 
 import platform_support
 import re
@@ -15,7 +16,35 @@ from urllib.parse import urlsplit
 LOGGER = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.abspath(os.environ.get("TBH_DATA_DIR") or BASE_DIR)
+
+
+def _resolve_data_dir(environ=None, test_mode=None) -> str:
+    """Resolve the data directory.
+
+    Precedence:
+    1. explicit ``TBH_DATA_DIR`` (developer intent, CI runners);
+    2. an automatic throwaway directory when running under a test runner —
+       a stray ``DELETE`` in a test must never touch the live database, no
+       matter which test module imported this file first;
+    3. the project root (production default).
+
+    Exposed as a function so tests can verify the policy without mutating
+    module globals.
+    """
+    environ = os.environ if environ is None else environ
+    override = environ.get("TBH_DATA_DIR")
+    if override:
+        return os.path.abspath(override)
+    if test_mode is None:
+        test_mode = "unittest" in sys.modules or "pytest" in sys.modules
+    if test_mode:
+        import tempfile
+
+        return tempfile.mkdtemp(prefix="tbh-tests-")
+    return BASE_DIR
+
+
+DATA_DIR = _resolve_data_dir()
 
 DB_DIR = os.path.join(DATA_DIR, "database")
 BACKUP_DIR = os.path.join(DATA_DIR, "backups")
