@@ -6,6 +6,8 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ### Added
 
+- **Film Kurasi Porn DB filters.** Added server-side safe filtering for local `film-adult.video` catalog by search, year, rating, genre, duration, metadata completeness, and deterministic sorting. Porn DB UI now exposes search, rating, metadata, and sorting controls without triggering a network crawl.
+
 - **Film-adult catalog metadata enrichment.** `film-adult.video` catalog crawl remains separate from detail enrichment. After catalog pages are loaded, a dedicated background task fills missing overview, director, cast, genres, duration, and rating without overwriting existing catalog or source metadata. The Film Kurasi `Porn DB` chip exposes `Enrich metadata katalog`.
 
 

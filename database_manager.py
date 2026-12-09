@@ -3149,15 +3149,50 @@ def query_curated_films(
     limit: Optional[int] = None,
     offset: int = 0,
     search: str = "",
+    year_from: int = 0,
+    year_to: int = 0,
+    rating_min: float = 0.0,
+    genre: str = "",
+    genre_mode: str = "or",
+    duration_min: int = 0,
+    duration_max: int = 0,
+    metadata: str = "all",
+    sort_by: str = "rank",
 ) -> List[Dict[str, Any]]:
-    """Return stored curated film rows for one sub-category, ranked by position."""
+    """Return curated rows using safe, read-only catalog filters."""
     sql = "SELECT * FROM curated_films WHERE sub_category = ?"
     params: List[Any] = [sub_category]
     clean = str(search or "").strip()
     if clean:
-        sql += " AND title LIKE ?"
-        params.append(f"%{clean}%")
-    sql += " ORDER BY (rank = 0), rank ASC, title COLLATE NOCASE ASC"
+        sql += " AND (title LIKE ? OR overview LIKE ? OR director LIKE ? OR cast_json LIKE ? OR genres_json LIKE ?)"
+        params.extend([f"%{clean}%"] * 5)
+    if year_from:
+        sql += " AND year >= ?"; params.append(int(year_from))
+    if year_to:
+        sql += " AND year <= ?"; params.append(int(year_to))
+    if rating_min:
+        sql += " AND rating >= ?"; params.append(float(rating_min))
+    if duration_min:
+        sql += " AND duration_sec >= ?"; params.append(int(duration_min))
+    if duration_max:
+        sql += " AND duration_sec <= ?"; params.append(int(duration_max))
+    genres = [g.strip().casefold() for g in str(genre or "").split(",") if g.strip()]
+    if genres:
+        joiner = " AND " if str(genre_mode).lower() == "and" else " OR "
+        sql += " AND (" + joiner.join("lower(genres_json) LIKE ?" for _ in genres) + ")"
+        params.extend(f"%{value}%" for value in genres)
+    if metadata == "complete":
+        sql += " AND overview <> '' AND director <> '' AND cast_json <> '[]' AND genres_json <> '[]' AND duration_sec > 0 AND poster_url <> ''"
+    elif metadata == "incomplete":
+        sql += " AND (overview = '' OR director = '' OR cast_json = '[]' OR genres_json = '[]' OR duration_sec = 0 OR poster_url = '')"
+    order_map = {
+        "rating_desc": "rating DESC, year DESC, title COLLATE NOCASE ASC",
+        "year_desc": "year DESC, title COLLATE NOCASE ASC",
+        "title_asc": "title COLLATE NOCASE ASC",
+        "duration_desc": "duration_sec DESC, title COLLATE NOCASE ASC",
+        "rank": "(rank = 0), rank ASC, title COLLATE NOCASE ASC",
+    }
+    sql += " ORDER BY " + order_map.get(sort_by, order_map["rank"])
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
         params.extend([int(limit), int(max(offset, 0))])

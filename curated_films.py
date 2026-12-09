@@ -1180,14 +1180,16 @@ def feed_payload(
     force: bool = False,
     search: str = "",
     more: bool = False,
+    **filters: Any,
 ) -> Dict[str, Any]:
     result = ensure_sub(sub_id, force=force, more=more)
     sub = result["sub"]
     state = result.get("state") or {}
     paged = bool(result.get("paged"))
     raw = result.get("items")
-    if raw is None:
-        rows = db.query_curated_films(sub["id"], search=search)
+    has_filters = bool(str(search or "").strip() or any(value not in (None, "", 0, 0.0, "all", "rank") for value in filters.values()))
+    if raw is None or has_filters:
+        rows = db.query_curated_films(sub["id"], search=search, **filters)
         items = [_db_row_to_item(sub, row) for row in rows]
     else:
         clean = str(search or "").strip().lower()
@@ -1415,7 +1417,7 @@ def bulk_enrich_film_adult() -> int:
     targets = [
         row for row in rows
         if row.get("source") == "film_adult"
-        and row.get("page_url")
+        and (row.get("source_url") or row.get("page_url"))
         and (
             not row.get("overview")
             or not row.get("director")
@@ -1433,7 +1435,8 @@ def bulk_enrich_film_adult() -> int:
     lock = threading.Lock()
 
     def enrich(row: Dict[str, Any]) -> bool:
-        html_text, err = _fetch(str(row.get("page_url") or ""))
+        detail_url = str(row.get("source_url") or row.get("page_url") or "")
+        html_text, err = _fetch(detail_url)
         if err or not html_text:
             return False
         patch = _parse_film_adult_detail(html_text)

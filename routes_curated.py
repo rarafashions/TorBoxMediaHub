@@ -83,6 +83,15 @@ def api_curated_feed_items(sub_id):
             force=force,
             search=request.args.get("q") or "",
             more=more,
+            year_from=request.args.get("year_from", 0, type=int),
+            year_to=request.args.get("year_to", 0, type=int),
+            rating_min=request.args.get("rating_min", 0.0, type=float),
+            genre=request.args.get("genre") or "",
+            genre_mode=request.args.get("genre_mode") or "or",
+            duration_min=request.args.get("duration_min", 0, type=int),
+            duration_max=request.args.get("duration_max", 0, type=int),
+            metadata=request.args.get("metadata") or "all",
+            sort_by=request.args.get("sort") or "rank",
         )
     except curated_films.CuratedFeedError as exc:
         return jsonify({"ok": False, "error": str(exc)}), exc.status

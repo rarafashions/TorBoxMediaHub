@@ -208,6 +208,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         items: [], providers: [], loading: false, loadingMore: false,
         loadedKey: "", error: "", message: "", builtAt: "",
         hasMore: false, crawl: { page: 0, total_pages: 0, complete: true }, paged: false,
+        filters: { q: "", yearFrom: "", yearTo: "", ratingMin: "", metadata: "all", sort: "rank" },
       },
     },
     downloads: {
@@ -8135,6 +8136,19 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (c.message) {
       section.append(el("p", { class: "v6-panel__note", text: c.message }));
     }
+    if (c.sub === "sexiest_porn_db") {
+      const cf = c.filters || (c.filters = { q: "", yearFrom: "", yearTo: "", ratingMin: "", metadata: "all", sort: "rank" });
+      const applyFilters = () => { c.loadedKey = ""; loadCuratedItems(c.sub, false, false); };
+      section.append(el("div", { class: "v6-filter" },
+        el("input", { class: "v6-input", type: "search", placeholder: "Cari judul, sutradara, cast, genre", value: cf.q, oninput: (e) => { cf.q = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") applyFilters(); } }),
+        el("select", { class: "v6-select", value: cf.ratingMin, onchange: (e) => { cf.ratingMin = e.target.value; applyFilters(); } },
+          el("option", { value: "", text: "Semua rating" }), el("option", { value: "7", text: "Rating ≥ 7" }), el("option", { value: "8", text: "Rating ≥ 8" })),
+        el("select", { class: "v6-select", value: cf.metadata, onchange: (e) => { cf.metadata = e.target.value; applyFilters(); } },
+          el("option", { value: "all", text: "Semua metadata" }), el("option", { value: "complete", text: "Metadata lengkap" }), el("option", { value: "incomplete", text: "Metadata kurang" })),
+        el("select", { class: "v6-select", value: cf.sort, onchange: (e) => { cf.sort = e.target.value; applyFilters(); } },
+          el("option", { value: "rank", text: "Urutan katalog" }), el("option", { value: "rating_desc", text: "Rating tertinggi" }), el("option", { value: "year_desc", text: "Terbaru" }), el("option", { value: "title_asc", text: "Judul A-Z" }))
+      ));
+    }
     const grid = el("div", { class: "v6-grid" });
     c.items.forEach((item) => grid.append(feedCard(item)));
     section.append(grid);
@@ -8244,6 +8258,13 @@ import { renderTraktView } from "./views/trakt-entry.js";
       const params = [];
       if (force) params.push("force=1");
       if (more) params.push("more=1");
+      const cf = c.filters || {};
+      if (cf.q) params.push(`q=${encodeURIComponent(cf.q)}`);
+      if (cf.yearFrom) params.push(`year_from=${encodeURIComponent(cf.yearFrom)}`);
+      if (cf.yearTo) params.push(`year_to=${encodeURIComponent(cf.yearTo)}`);
+      if (cf.ratingMin) params.push(`rating_min=${encodeURIComponent(cf.ratingMin)}`);
+      if (cf.metadata && cf.metadata !== "all") params.push(`metadata=${encodeURIComponent(cf.metadata)}`);
+      if (cf.sort && cf.sort !== "rank") params.push(`sort=${encodeURIComponent(cf.sort)}`);
       const qs = params.length ? `?${params.join("&")}` : "";
       const data = await api(`/api/curated/feeds/${encodeURIComponent(subId)}${qs}`);
       if (c.sub !== subId) return;
