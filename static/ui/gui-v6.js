@@ -1,4 +1,11 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
+import { renderSeriesView } from "./views/series-entry.js";
+import { renderDownloadsView } from "./views/downloads-entry.js";
+import { renderSettingsView } from "./views/settings-entry.js";
+import { renderIntelligenceView } from "./views/intelligence-entry.js";
+import { renderStatsView } from "./views/stats-entry.js";
+import { renderPlaylistsView } from "./views/playlists-entry.js";
+import { renderTraktView } from "./views/trakt-entry.js";
 
 /* ==========================================================================
    TorBox Media Hub — GUI v6 Modern Cinema Catalog (Zero-CDN)
@@ -124,6 +131,12 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     bootError: "",
     items: [],
     marks: [],
+    // Server-side catalog totals. state.items holds only the first page(s) of
+    // the catalog, so display aggregates must come from these counters.
+    catalogTotal: 0,
+    catalogLoaded: 0,
+    catalogHasMore: false,
+    catalogLoading: false,
     playlists: [],
     stats: null,
     env: null,
@@ -187,6 +200,13 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
           q: "", loading: false, loaded: false, results: [],
           providers: [], warnings: [], error: "", message: "",
         },
+      },
+      curated: {
+        main: "general_movies", sub: "",
+        mains: [], mainsLoaded: false, mainsLoading: false, mainsError: "",
+        items: [], providers: [], loading: false, loadingMore: false,
+        loadedKey: "", error: "", message: "", builtAt: "",
+        hasMore: false, crawl: { page: 0, total_pages: 0, complete: true }, paged: false,
       },
     },
     downloads: {
@@ -747,6 +767,11 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     } catch (_) { /* file:// or old browser */ }
     render();
     if (view === "downloads") startDownloadsPoll();
+    if (view === "series") {
+      // Series grouping needs the whole catalog: drain remaining pages once,
+      // then re-render so all series and episodes are accounted for.
+      ensureFullCatalog().then(() => { if (state.view === "series") render(); });
+    }
     if (view === "trakt") {
       loadTraktStatus().then(() => {
         if (traktConnected()) loadTraktFeed(false);
@@ -763,6 +788,15 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
       const data = await api("/api/bootstrap?playlist_scope=all&limit=250");
       state.bootError = "";
       state.items = Array.isArray(data.items) ? data.items : [];
+      // The catalog is paginated: `items` is only the first page. Keep the
+      // server-side total so displays never report the page length as the size
+      // of the whole catalog.
+      const serverTotal = Number(data.total);
+      state.catalogTotal = Number.isFinite(serverTotal) && serverTotal >= 0
+        ? serverTotal
+        : state.items.length;
+      state.catalogHasMore = Boolean(data.has_more);
+      state.catalogLoaded = state.items.length;
       state.marks = Array.isArray(data.marks) ? data.marks : [];
       state.playlists = Array.isArray(data.playlists) ? data.playlists : [];
       state.stats = data.stats || null;
@@ -2045,6 +2079,167 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     return sortLibraryItems(state.items.filter(passesLibraryFilters));
   }
 
+  /* ---------------------- Catalog totals (paginated) ---------------------- */
+
+  // `/api/bootstrap` is paginated: state.items holds only the pages fetched so
+  // far. Headline numbers (total, cloud, watched, subtitle coverage, poster
+  // coverage) therefore come from the server aggregates in state.stats, and
+  // only fall back to counting loaded rows when the server sent no stats.
+  const CATEGORY_STAT_KEYS = {
+    general_movie: "general_count",
+    tv_show: "series_count",
+    anime: "anime_count",
+    donghua: "donghua_count",
+    jav: "jav_count",
+    indo: "indo_count",
+    indo_movie: "indo_movie_count",
+    english_adult: "english_adult_count",
+    uncategorized: "uncategorized_count",
+  };
+
+  function serverHas(key) {
+    const stats = state.stats;
+    return Boolean(stats) && stats[key] !== undefined && stats[key] !== null;
+  }
+
+  function localCount(pred) {
+    let n = 0;
+    for (const item of state.items) if (pred(item)) n += 1;
+    return n;
+  }
+
+  function catalogTotals() {
+    const count = (key, fallback) => (serverHas(key) ? Number(state.stats[key]) || 0 : fallback());
+    const catCount = (cat) => {
+      const key = CATEGORY_STAT_KEYS[cat];
+      return key ? count(key, () => localCount((x) => (x.content_category || "uncategorized") === cat)) : 0;
+    };
+    const total = count("total", () => state.items.length);
+    const movieCount = catCount("general_movie") + catCount("indo_movie");
+    const seriesCount = catCount("tv_show") + catCount("anime") + catCount("donghua");
+    const adultCount = catCount("jav") + catCount("english_adult");
+    const indoCount = catCount("indo") + catCount("indo_movie");
+    return {
+      fromServer: serverHas("total"),
+      total,
+      // `loaded` is how many rows the browser actually has; `total` is the
+      // whole catalog. Never present `loaded` as the catalog size.
+      loaded: state.items.length,
+      hasMore: state.catalogHasMore,
+      cloud: count("cloud_count", () => localCount((x) => x.source_type === "cloud")),
+      local: count("local_count", () => localCount((x) => x.source_type === "local")),
+      movie: movieCount,
+      series: seriesCount,
+      adult: adultCount,
+      indo: indoCount,
+      watched: count("watched_count", () => localCount((x) => truthyFlag(x.is_watched))),
+      hasMeta: count("has_metadata_count", () => localCount((x) => truthyFlag(x.has_metadata))),
+      hasSub: count("has_subtitle_count", () => localCount((x) => truthyFlag(x.has_subtitle))),
+      hasPoster: count("has_poster_count", () => localCount((x) => truthyFlag(x.has_poster))),
+      uncategorized: count("uncategorized_count", () => localCount((x) => !x.content_category || x.content_category === "uncategorized")),
+    };
+  }
+
+  function catalogCategoryCounts() {
+    const out = {};
+    for (const cat of Object.keys(CATEGORY_STAT_KEYS)) {
+      const key = CATEGORY_STAT_KEYS[cat];
+      const value = serverHas(key)
+        ? Number(state.stats[key]) || 0
+        : localCount((x) => (x.content_category || "uncategorized") === cat);
+      if (value > 0) out[cat] = value;
+    }
+    return out;
+  }
+
+  // True when any Library filter narrows the loaded rows. The category chip is
+  // part of that set: a category view must report the category size, not the
+  // whole catalog.
+  function hasActiveLibraryFilters() {
+    const f = state.library.filters;
+    return Boolean(
+      String(state.q || "").trim()
+      || (state.cat && state.cat !== "all")
+      || (f.scope && f.scope !== "all")
+      || (f.source && f.source !== "all")
+      || (f.quality && f.quality !== "all")
+      || (f.watched && f.watched !== "all")
+      || (f.sub && f.sub !== "all")
+      || (f.subq && f.subq !== "all")
+      || (f.meta && f.meta !== "all")
+      || (f.poster && f.poster !== "all")
+      || (f.review && f.review !== "all")
+    );
+  }
+
+  // Appends the next catalog page. Filters are applied client-side, so extra
+  // pages simply extend state.items and the Library grid grows with them.
+  async function loadMoreCatalog() {
+    if (state.catalogLoading || !state.catalogHasMore) return;
+    state.catalogLoading = true;
+    render();
+    try {
+      const offset = state.items.length;
+      const data = await api(`/api/bootstrap?playlist_scope=all&limit=250&offset=${offset}`);
+      const incoming = Array.isArray(data.items) ? data.items : [];
+      const seen = new Set(state.items.map((x) => Number(x.id)));
+      for (const item of incoming) {
+        const id = Number(item.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        state.items.push(item);
+      }
+      if (Number.isFinite(Number(data.total))) state.catalogTotal = Number(data.total);
+      state.catalogHasMore = Boolean(data.has_more) && incoming.length > 0;
+      state.catalogLoaded = state.items.length;
+      if (data.stats) state.stats = data.stats;
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      state.catalogLoading = false;
+      render();
+    }
+  }
+
+  // Views that group or aggregate client-side (Series) need the whole catalog,
+  // not just the first page. This drains the remaining pages once, then renders.
+  let catalogDrain = null;
+  async function ensureFullCatalog() {
+    if (!state.catalogHasMore) return;
+    if (catalogDrain) return catalogDrain;
+    state.catalogLoading = true;
+    catalogDrain = (async () => {
+      try {
+        let guard = 0;
+        while (state.catalogHasMore && guard < 40) {
+          guard += 1;
+          const offset = state.items.length;
+          const data = await api(`/api/bootstrap?playlist_scope=all&limit=250&offset=${offset}`);
+          const incoming = Array.isArray(data.items) ? data.items : [];
+          const seen = new Set(state.items.map((x) => Number(x.id)));
+          let added = 0;
+          for (const item of incoming) {
+            const id = Number(item.id);
+            if (seen.has(id)) continue;
+            seen.add(id);
+            state.items.push(item);
+            added += 1;
+          }
+          if (Number.isFinite(Number(data.total))) state.catalogTotal = Number(data.total);
+          state.catalogHasMore = Boolean(data.has_more) && incoming.length > 0 && added > 0;
+          state.catalogLoaded = state.items.length;
+          if (data.stats) state.stats = data.stats;
+        }
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        state.catalogLoading = false;
+        catalogDrain = null;
+      }
+    })();
+    return catalogDrain;
+  }
+
   function renderPagination(host, totalItems) {
     const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
     if (state.page > totalPages) state.page = totalPages;
@@ -2054,7 +2249,12 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
         disabled: state.page <= 1,
         onclick: () => { state.page--; render(); window.scrollTo({ top: 0, behavior: "smooth" }); },
       }),
-      el("span", { class: "v6-pagination__info", text: `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} item` }),
+      el("span", {
+        class: "v6-pagination__info",
+        text: state.catalogHasMore && !hasActiveLibraryFilters()
+          ? `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} dari ${numberLabel(state.catalogTotal)} item`
+          : `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} item`,
+      }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Berikutnya",
         disabled: state.page >= totalPages,
@@ -2298,9 +2498,10 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
   let heroSlideIndex = 0;
 
   function heroSlides() {
-    const total = state.items.length;
-    const cloud = state.items.filter((x) => x.source_type === "cloud").length;
-    const subs = state.items.filter((x) => truthyFlag(x.has_subtitle)).length;
+    const t = catalogTotals();
+    const total = t.total;
+    const cloud = t.cloud;
+    const subs = t.hasSub;
     return [
       {
         theme: "tmh",
@@ -2577,11 +2778,12 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
   }
 
   function homeExploreHub() {
-    const total = state.items.length;
-    const cloud = state.items.filter((x) => x.source_type === "cloud").length;
-    const local = total - cloud;
-    const watched = state.items.filter((x) => truthyFlag(x.is_watched)).length;
-    const withSub = state.items.filter((x) => truthyFlag(x.has_subtitle)).length;
+    const t = catalogTotals();
+    const total = t.total;
+    const cloud = t.cloud;
+    const local = t.local;
+    const watched = t.watched;
+    const withSub = t.hasSub;
 
     const statChip = (value, label, note, onclick) => el("button", {
       class: "v6-chip v6-chip--stat", type: "button", onclick,
@@ -2595,8 +2797,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     );
 
     const catOrder = ["general_movie", "tv_show", "anime", "donghua", "jav", "indo", "indo_movie", "english_adult", "uncategorized"];
+    const catCounts = catalogCategoryCounts();
     const cats = catOrder
-      .map((cat) => ({ cat, count: state.items.filter((x) => (x.content_category || "uncategorized") === cat).length }))
+      .map((cat) => ({ cat, count: catCounts[cat] || 0 }))
       .filter((c) => c.count > 0);
 
     const catTile = ({ cat, count }) => el("button", {
@@ -3028,16 +3231,16 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
       if (!knownIds.has(id)) state.library.selection.delete(id);
     }
 
-    const total = state.items.length;
-    const stats = state.stats || {};
-    const withMeta = Number(stats.has_metadata_count ?? state.items.filter((x) => truthyFlag(x.has_metadata)).length) || 0;
-    const withSub = Number(stats.has_subtitle_count ?? state.items.filter((x) => truthyFlag(x.has_subtitle)).length) || 0;
-    const movieCount = state.items.filter((x) => ["general_movie", "indo_movie"].includes(x.content_category)).length;
-    const seriesCount = state.items.filter((x) => ["tv_show", "anime", "donghua"].includes(x.content_category)).length;
-    const adultCount = state.items.filter((x) => ["jav", "english_adult"].includes(x.content_category)).length;
-    const indoCount = state.items.filter((x) => ["indo", "indo_movie"].includes(x.content_category)).length;
-    const watchedCount = state.items.filter((x) => truthyFlag(x.is_watched)).length;
-    const uncategorizedCount = Number(stats.uncategorized_count ?? state.items.filter((x) => !x.content_category || x.content_category === "uncategorized").length) || 0;
+    const t = catalogTotals();
+    const total = t.total;
+    const withMeta = t.hasMeta;
+    const withSub = t.hasSub;
+    const movieCount = t.movie;
+    const seriesCount = t.series;
+    const adultCount = t.adult;
+    const indoCount = t.indo;
+    const watchedCount = t.watched;
+    const uncategorizedCount = t.uncategorized;
     host.append(el("div", { class: "v6-stat-grid" },
       statTile(numberLabel(total), "Total katalog", `${numberLabel(movieCount)} film · ${numberLabel(seriesCount)} serial`),
       statTile(numberLabel(withMeta), "Metadata lengkap", `${numberLabel(Math.max(0, total - withMeta))} belum`),
@@ -3052,9 +3255,23 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     const pageItems = list.slice(start, start + PAGE_SIZE);
     state.library.pageIds = pageItems.map((item) => Number(item.id));
 
+    // Header count: when filters narrow the loaded rows, show that count (it is
+    // an exact client-side filter). With no extra filters active and only part
+    // of the catalog loaded, show the server total so the header never reads
+    // smaller than the library actually is.
+    const filteredHeaderCount = state.catalogHasMore && !hasActiveLibraryFilters()
+      ? state.catalogTotal
+      : list.length;
+
     appendAll(host,
       el("div", { class: "v6-section-head" },
-        el("h2", { class: "v6-section-title", text: `Katalog (${numberLabel(list.length)})` }),
+        el("h2", { class: "v6-section-title", text: `Katalog (${numberLabel(filteredHeaderCount)})` }),
+        state.catalogHasMore
+          ? el("span", {
+              class: "v6-panel__note",
+              text: `${numberLabel(state.items.length)} dari ${numberLabel(state.catalogTotal)} item dimuat`,
+            })
+          : null,
         state.q ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Hapus pencarian", onclick: () => { state.q = ""; const input = document.getElementById("v6-search-input"); if (input) input.value = ""; state.page = 1; render(); } }) : null,
         el("button", {
           class: "v6-btn v6-btn--sm" + (state.library.selectMode ? " v6-btn--primary" : ""),
@@ -3083,6 +3300,16 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
       list.length ? el("div") : null
     );
     if (list.length) renderPagination(host, list.length);
+    if (state.catalogHasMore) {
+      host.append(el("div", { class: "v6-load-more" },
+        el("button", {
+          class: "v6-btn", type: "button",
+          text: state.catalogLoading ? "Memuat..." : `Muat lebih banyak (${numberLabel(state.catalogTotal - state.items.length)} item)`,
+          disabled: state.catalogLoading,
+          onclick: () => loadMoreCatalog(),
+        })
+      ));
+    }
   }
 
   /* ------------------------------ Your Videos ----------------------------- */
@@ -3362,99 +3589,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     );
   }
 
+  /* Trakt rendering migrated to views/trakt-entry.js. */
   function renderTrakt(host) {
-    const t = state.trakt;
-    const header = el("div", { class: "v6-section-head" },
-      el("h1", { class: "v6-section-title", text: "Trakt" }),
-      el("span", { class: "v6-chip v6-chip--static", text: t.status.username ? `@${t.status.username}` : "Belum terhubung" }),
-      el("span", { style: "flex:1 1 auto" }),
-      t.status.connected
-        ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: disconnectTrakt })
-        : null,
-      t.status.connected
-        ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: () => loadTraktFeed(true) })
-        : null
-    );
-    host.append(header);
-
-    if (!t.status.connected) {
-      const needsClient = !t.status.configured;
-      host.append(el("div", { class: "v6-panel v6-panel--cta" },
-        el("h2", { class: "v6-panel__title", text: "Hubungkan akun Trakt" }),
-        el("p", { class: "v6-panel__note", text: needsClient
-          ? "Simpan Trakt Client ID di Pengaturan > Trakt terlebih dahulu. Setelah itu hubungkan akun untuk memuat Recommended, Watchlist, dan Liked Lists."
-          : "Masuk dengan akun Trakt untuk memuat Recommended, Watchlist, dan Liked Lists sebagai feed di aplikasi ini." }),
-        el("div", { class: "v6-inline" },
-          needsClient
-            ? el("button", { class: "v6-btn", type: "button", text: "Buka Pengaturan", onclick: () => showView("settings") })
-            : el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Hubungkan Trakt", onclick: connectTrakt }),
-          el("button", { class: "v6-btn", type: "button", text: "Periksa status", onclick: async () => { await loadTraktStatus(); render(); } })
-        )
-      ));
-      return;
-    }
-
-    const tabs = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Feed Trakt" });
-    TRAKT_FEEDS.forEach(([key, label]) => {
-      const active = t.tab === key;
-      tabs.append(el("button", {
-        class: "v6-chip" + (active ? " is-active" : ""),
-        type: "button", role: "tab", text: label,
-        "aria-selected": active ? "true" : "false",
-        onclick: () => {
-          if (t.tab === key) return;
-          t.tab = key;
-          t.listItems = [];
-          t.listSlug = "";
-          loadTraktFeed(false);
-        },
-      }));
-    });
-    host.append(tabs);
-
-    if (t.error) {
-      host.append(emptyState("Feed Trakt tidak dapat dimuat", t.error, [
-        el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadTraktFeed(true) }),
-      ]));
-      return;
-    }
-    if (t.loading && !t.items.length) {
-      host.append(el("p", { class: "v6-panel__empty", text: "Memuat feed Trakt..." }));
-      return;
-    }
-
-    if (t.tab === "liked") {
-      if (!t.items.length) {
-        host.append(emptyState("Belum ada daftar yang disukai", "Sukai daftar di Trakt agar muncul di sini."));
-        return;
-      }
-      if (t.listSlug) {
-        const items = t.listItems;
-        host.append(el("div", { class: "v6-section-head" },
-          el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "← Semua daftar", onclick: () => { t.listSlug = ""; t.listItems = []; render(); } }),
-          t.listLoading ? el("span", { class: "v6-panel__note", text: "Memuat item..." }) : null
-        ));
-        if (t.listError) {
-          host.append(emptyState("Item daftar tidak dapat dimuat", t.listError));
-        } else if (!t.listLoading && !items.length) {
-          host.append(emptyState("Daftar kosong", "Daftar ini belum berisi film atau serial."));
-        } else if (items.length) {
-          host.append(el("div", { class: "v6-grid" }, ...items.map(traktCardNode)));
-        }
-        return;
-      }
-      host.append(el("div", { class: "v6-grid v6-grid--lists" }, ...t.items.map(traktListCardNode)));
-      return;
-    }
-
-    if (!t.items.length) {
-      host.append(emptyState(
-        t.tab === "watchlist" ? "Watchlist kosong" : "Belum ada rekomendasi",
-        "Tambahkan judul di Trakt atau tonton lebih banyak agar rekomendasi muncul."
-      ));
-      return;
-    }
-    host.append(el("div", { class: "v6-grid" }, ...t.items.map(traktCardNode)));
+    return renderTraktView(host, traktContext());
   }
 
   /* ------------------------------- Discovery ------------------------------ */
@@ -3746,10 +3883,7 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     render();
     if (d.tab === "mainstream") return;
     if (d.tab === "movies") {
-      const f = d.feeds;
-      if (f.feedId !== MOVIE_FEED_ID) { f.feedId = MOVIE_FEED_ID; f.loadedKey = ""; }
-      loadFeedDefinitions(false);
-      loadFeedItems(MOVIE_FEED_ID, false);
+      loadCuratedFeeds(false);
       return;
     }
     const a = d.adult;
@@ -7885,7 +8019,256 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
 
   function renderMovies(host) {
     movieSearchPanel(host);
-    renderFeeds(host, true);
+    renderCuratedFeeds(host);
+  }
+
+  function curatedMain(mains, mainId) {
+    return (mains || []).find((row) => row && row.id === mainId) || null;
+  }
+
+  function renderCuratedFeeds(host) {
+    const c = state.discover.curated;
+    if (!c.mainsLoaded && !c.mainsLoading && !c.mainsError) loadCuratedFeeds(false);
+
+    const activeMain = curatedMain(c.mains, c.main);
+    const section = el("section", { class: "v6-tool" },
+      el("div", { class: "v6-section-head" },
+        el("h2", { class: "v6-section-title", text: "Film Kurasi" }),
+        el("span", {
+          class: "v6-panel__note",
+          text: activeMain ? activeMain.subtitle : "Feed film dari situs kurasi terpilih.",
+        }),
+        el("span", { style: "flex:1 1 auto" }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: (c.loading || c.loadingMore) ? "Memuat..." : "Segarkan feed",
+          disabled: c.loading || c.loadingMore || !c.sub,
+          onclick: () => loadCuratedItems(c.sub, true),
+        })
+      )
+    );
+
+    if (c.mainsError) {
+      section.append(el("p", { class: "v6-panel__note", text: c.mainsError }));
+      host.append(section);
+      return;
+    }
+    if (!c.mains.length) {
+      section.append(el("p", { class: "v6-panel__empty", text: "Memuat daftar kurasi..." }));
+      host.append(section);
+      return;
+    }
+
+    // Chip 1: main categories (General Movies / Sexiest Movies of all time).
+    const mainChips = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Kategori Film Kurasi" });
+    c.mains.forEach((main) => {
+      const active = c.main === main.id;
+      mainChips.append(el("button", {
+        class: "v6-chip" + (active ? " is-active" : ""), type: "button", role: "tab",
+        text: main.title, "aria-selected": active ? "true" : "false",
+        onclick: () => selectCuratedMain(main.id),
+      }));
+    });
+    section.append(mainChips);
+
+    // Chip 2: sub-categories of the active main category.
+    const subs = (activeMain && activeMain.subs) || [];
+    if (subs.length) {
+      const subChips = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Sub-kategori Film Kurasi" });
+      subs.forEach((sub) => {
+        const active = c.sub === sub.id;
+        subChips.append(el("button", {
+          class: "v6-chip" + (active ? " is-active" : ""), type: "button", role: "tab",
+          text: sub.title, "aria-selected": active ? "true" : "false",
+          title: `${sub.label} - ${sub.item_count || 0} film`,
+          onclick: () => selectCuratedSub(sub.id),
+        }));
+      });
+      section.append(subChips);
+    }
+
+    const activeSub = (subs.find((row) => row.id === c.sub)) || subs[0];
+    if (activeSub) {
+      const parts = [activeSub.label];
+      if (activeSub.item_count) parts.push(`${numberLabel(activeSub.item_count)} film`);
+      if (activeSub.paged || activeSub.crawl_total_pages) {
+        const cp = activeSub.crawl_page || 0;
+        const ct = activeSub.crawl_total_pages || 0;
+        if (ct) parts.push(`crawl halaman ${cp}/${ct}` + (activeSub.crawl_complete ? " selesai" : ""));
+      }
+      section.append(el("p", {
+        class: "v6-panel__note",
+        text: parts.join(" - ") + (activeSub.last_error ? ` (${activeSub.last_error})` : ""),
+      }));
+    }
+
+    if (c.error) {
+      section.append(emptyState("Feed kurasi gagal dimuat", c.error, [
+        el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadCuratedItems(c.sub, true) }),
+      ]));
+      host.append(section);
+      return;
+    }
+    if (c.loading && !c.items.length) {
+      section.append(el("p", { class: "v6-panel__empty", text: "Mengambil daftar film dari situs kurasi..." }));
+      host.append(section);
+      return;
+    }
+    if (!c.items.length) {
+      section.append(emptyState(
+        "Tidak ada film",
+        c.message || "Sumber kurasi tidak mengembalikan film untuk sub-kategori ini.",
+        [el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadCuratedItems(c.sub, true) })]
+      ));
+      host.append(section);
+      return;
+    }
+
+    if (c.message) {
+      section.append(el("p", { class: "v6-panel__note", text: c.message }));
+    }
+    const grid = el("div", { class: "v6-grid" });
+    c.items.forEach((item) => grid.append(feedCard(item)));
+    section.append(grid);
+
+    if (c.hasMore) {
+      section.append(el("div", { class: "v6-panel__empty", style: "text-align:center" },
+        el("button", {
+          class: "v6-btn", type: "button",
+          text: c.loadingMore ? "Mengambil batch berikutnya..." : "Muat lebih banyak film",
+          disabled: c.loadingMore,
+          onclick: () => loadCuratedItems(c.sub, false, true),
+        }),
+        el("p", {
+          class: "v6-panel__note",
+          style: "margin-top:6px",
+          text: "Batch berikutnya diambil dari sumber asli dan disimpan permanen di katalog lokal.",
+        })
+      ));
+    }
+
+    const failed = (c.providers || []).filter((row) => row && row.status && row.status !== "ok");
+    if (failed.length) {
+      section.append(el("p", {
+        class: "v6-panel__note",
+        text: `Sebagian sumber tidak dapat dimuat: ${failed.map((row) => `${row.label || row.id || "sumber"} (${row.status})`).join(", ")}.`,
+      }));
+    }
+    host.append(section);
+  }
+
+  function curatedSurfaceActive() {
+    return state.view === "discover" && state.discover.tab === "movies";
+  }
+
+  function selectCuratedMain(mainId) {
+    const c = state.discover.curated;
+    if (c.main === mainId) return;
+    c.main = mainId;
+    c.items = [];
+    c.loadedKey = "";
+    c.error = "";
+    c.message = "";
+    const main = curatedMain(c.mains, mainId);
+    const first = main && main.subs && main.subs.length ? main.subs[0].id : "";
+    c.sub = first;
+    if (first) loadCuratedItems(first, false);
+    if (curatedSurfaceActive()) render();
+  }
+
+  function selectCuratedSub(subId) {
+    const c = state.discover.curated;
+    if (c.sub === subId && c.loadedKey === subId) return;
+    c.sub = subId;
+    c.loadedKey = "";
+    c.items = [];
+    c.error = "";
+    c.message = "";
+    loadCuratedItems(subId, false);
+  }
+
+  async function loadCuratedFeeds(force) {
+    const c = state.discover.curated;
+    if (c.mainsLoading) return;
+    if (c.mainsLoaded && !force) return;
+    c.mainsLoading = true;
+    c.mainsError = "";
+    try {
+      const data = await api("/api/curated/feeds");
+      c.mains = Array.isArray(data.mains) ? data.mains : [];
+      c.mainsLoaded = true;
+      const main = curatedMain(c.mains, c.main) || c.mains[0];
+      if (main) {
+        c.main = main.id;
+        const sub = (main.subs || []).find((row) => row.id === c.sub) || (main.subs || [])[0];
+        c.sub = sub ? sub.id : "";
+        if (c.sub) loadCuratedItems(c.sub, false);
+      }
+    } catch (err) {
+      c.mainsError = err.message || "Daftar kurasi tidak dapat dimuat.";
+    } finally {
+      c.mainsLoading = false;
+      if (curatedSurfaceActive()) render();
+    }
+  }
+
+  async function loadCuratedItems(subId, force, more) {
+    const c = state.discover.curated;
+    if (!subId) return;
+    if (more) {
+      if (c.loading || c.loadingMore || !c.hasMore) return;
+    } else if (c.loading && c.loadedKey === subId && !force) {
+      return;
+    }
+    c.sub = subId;
+    if (more) {
+      c.loadingMore = true;
+    } else {
+      c.loading = true;
+    }
+    c.error = "";
+    if (!more && (force || c.loadedKey !== subId)) {
+      c.items = [];
+      c.message = "";
+    }
+    if (curatedSurfaceActive()) render();
+    try {
+      const params = [];
+      if (force) params.push("force=1");
+      if (more) params.push("more=1");
+      const qs = params.length ? `?${params.join("&")}` : "";
+      const data = await api(`/api/curated/feeds/${encodeURIComponent(subId)}${qs}`);
+      if (c.sub !== subId) return;
+      const incoming = (Array.isArray(data.items) ? data.items : [])
+        .map((row) => (row && typeof row === "object" ? { ...row, curated: true } : row));
+      c.items = incoming;
+      c.providers = Array.isArray(data.providers) ? data.providers : [];
+      c.message = String(data.message || "");
+      c.builtAt = (data.cache_state && data.cache_state.built_at) || "";
+      c.hasMore = !!data.has_more;
+      c.paged = !!((data.feed && data.feed.paged));
+      c.crawl = data.crawl || { page: 0, total_pages: 0, complete: !c.hasMore };
+      c.loadedKey = subId;
+      // Refresh the stored counts for the sub-category label.
+      const main = curatedMain(c.mains, c.main);
+      const sub = main && (main.subs || []).find((row) => row.id === subId);
+      if (sub) {
+        sub.item_count = c.items.length;
+        sub.crawl_page = c.crawl.page;
+        sub.crawl_total_pages = c.crawl.total_pages;
+        sub.crawl_complete = c.crawl.complete;
+      }
+    } catch (err) {
+      if (c.sub !== subId) return;
+      c.error = err.message || "Feed kurasi tidak dapat dimuat.";
+      if (!more) c.items = [];
+    } finally {
+      if (c.sub === subId) {
+        c.loading = false;
+        c.loadingMore = false;
+      }
+      if (curatedSurfaceActive()) render();
+    }
   }
 
   function movieSearchPanel(host) {
@@ -8033,6 +8416,7 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
 
   function feedDownloadMeta(item) {
     const isMovie = item.media_type === "movie";
+    const category = item.category === "english_adult" ? "english_adult" : "general_movie";
     const base = {
       name: item.title || "Discovery Feed",
       description: isMovie
@@ -8041,7 +8425,7 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
       poster: /^https:\/\//i.test(String(item.thumb || "")) ? String(item.thumb) : "",
       external_id: item.id || "",
     };
-    if (isMovie) {
+    if (isMovie && category === "general_movie") {
       // A curated movie stays in the general_movie category; sending the adult
       // selector here would mis-file it into English Adult.
       return { ...base, _metadataSource: "tmdb", category: "general_movie" };
@@ -8098,7 +8482,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
             year: item.year || 0,
             nzb: true,
           }))
-          : await api(`/api/adult/feeds/${encodeURIComponent(item.feed || state.discover.feeds.feedId)}/${encodeURIComponent(item.id)}/sources`);
+          : item.curated
+            ? await api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`)
+            : await api(`/api/adult/feeds/${encodeURIComponent(item.feed || state.discover.feeds.feedId)}/${encodeURIComponent(item.id)}/sources`);
         if (!ctx.alive) return;
         paintFeedItem(box, sourceHost, data, meta, ctx, modal);
       } catch (err) {
@@ -8172,7 +8558,7 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
       const facts = [];
       if (data.year) facts.push(String(data.year));
       if (Number(data.tomato_score) > 0) facts.push(`Tomatometer ${Number(data.tomato_score)}%`);
-      if (Number(data.rating) > 0) facts.push(`TMDB ${Number(data.rating).toFixed(1)}`);
+      if (Number(data.rating) > 0) facts.push(`${data.rating_source || "TMDB"} ${Number(data.rating).toFixed(1)}`);
       if (data.director) facts.push(`Sutradara ${data.director}`);
       if (data.cast && data.cast.length) facts.push(`Pemain ${data.cast.slice(0, 4).join(", ")}`);
       if (facts.length) {
@@ -9007,90 +9393,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     );
   }
 
+  /* Series rendering migrated to views/series-entry.js. */
   function renderSeries(host) {
-    const all = seriesGroups();
-    const q = String(state.seriesQuery || "").trim().toLowerCase();
-    let groups = all.filter((g) => state.seriesCat === "all" || g.category === state.seriesCat);
-    if (q) groups = groups.filter((g) => g.title.toLowerCase().includes(q));
-    if (state.seriesGaps) groups = groups.filter((g) => g.missing > 0);
-
-    const scoped = all.filter((g) => state.seriesCat === "all" || g.category === state.seriesCat);
-    const totalSeasons = scoped.reduce((sum, g) => sum + g.seasonCount, 0);
-    const totalEpisodes = scoped.reduce((sum, g) => sum + g.total, 0);
-    const totalMissing = scoped.reduce((sum, g) => sum + g.missing, 0);
-    const completeCount = scoped.filter((g) => g.missing === 0).length;
-
-    const head = el("div", { class: "v6-serie-head" },
-      el("div", { class: "v6-serie-head__text" },
-        el("p", { class: "v6-serie-head__eyebrow", text: "KOLEKSI SERIAL" }),
-        el("h1", { class: "v6-serie-head__title", text: "Serial" }),
-        el("p", {
-          class: "v6-serie-head__note",
-          text: `${numberLabel(scoped.length)} serial \u00B7 ${numberLabel(totalSeasons)} season \u00B7 ${numberLabel(totalEpisodes)} episode terdeteksi`,
-        })
-      ),
-      el("div", { class: "v6-serie-head__stats" },
-        el("span", { class: "v6-serie-stat" },
-          el("em", { text: numberLabel(completeCount) }),
-          el("span", { text: "Lengkap" })
-        ),
-        el("span", { class: "v6-serie-stat v6-serie-stat--warn" },
-          el("em", { text: numberLabel(totalMissing) }),
-          el("span", { text: "Episode hilang" })
-        )
-      )
-    );
-    host.append(head);
-
-    const chips = el("div", { class: "v6-chips v6-serie-chips" });
-    [["all", "Semua serial"], ["tv_show", "Serial TV"], ["anime", "Anime"], ["donghua", "Donghua"]].forEach(([k, lbl]) => {
-      const count = all.filter((g) => k === "all" || g.category === k).length;
-      chips.append(el("button", {
-        class: "v6-chip" + (state.seriesCat === k ? " is-active" : ""),
-        type: "button",
-        onclick: () => { state.seriesCat = k; render(); window.scrollTo({ top: 0, behavior: "smooth" }); },
-      },
-        el("span", { text: lbl }),
-        el("span", { class: "v6-chip__count", text: numberLabel(count) })
-      ));
-    });
-    chips.append(el("button", {
-      class: "v6-chip v6-chip--toggle" + (state.seriesGaps ? " is-active" : ""),
-      type: "button",
-      "aria-pressed": state.seriesGaps ? "true" : "false",
-      onclick: () => { state.seriesGaps = !state.seriesGaps; render(); },
-      text: "Hanya yang tidak lengkap",
-    }));
-    host.append(chips);
-
-    if (q) {
-      host.append(el("div", { class: "v6-serie-filterbar" },
-        el("span", { class: "v6-panel__note", text: `Filter judul: "${state.seriesQuery}"` }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Hapus filter",
-          onclick: () => {
-            state.seriesQuery = "";
-            const input = document.getElementById("v6-search-input");
-            if (input) input.value = "";
-            render();
-          },
-        })
-      ));
-    }
-
-    if (!groups.length) {
-      host.append(emptyState(
-        state.seriesGaps ? "Semua serial lengkap" : "Belum ada serial",
-        state.seriesGaps
-          ? "Tidak ada celah episode terdeteksi pada filter ini."
-          : "Serial TV, anime, dan donghua yang punya judul seri atau nomor episode muncul di sini."
-      ));
-      return;
-    }
-
-    const grid = el("div", { class: "v6-grid v6-grid--series" });
-    groups.forEach((g) => grid.append(seriesCard(g)));
-    host.append(grid);
+    return renderSeriesView(host, seriesContext());
   }
 
   /* ------------------------------- Playlists ------------------------------ */
@@ -9320,57 +9625,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     return modal;
   }
 
+  /* Playlists rendering migrated to views/playlists-entry.js. */
   function renderPlaylists(host) {
-    host.append(el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: `Playlist (${numberLabel(state.playlists.length)})` }),
-      el("span", { class: "v6-panel__note", text: "Playlist dikelola dari sini dan dari Katalog (pilih item lalu buat playlist)." })
-    ));
-    if (!state.playlists.length) {
-      host.append(emptyState("Belum ada playlist", "Buka Katalog, aktifkan Pilih item, lalu buat playlist dari item yang dipilih."));
-      return;
-    }
-    const list = el("div", { class: "v6-rowlist" });
-    state.playlists.forEach((pl) => {
-      const count = Array.isArray(pl.items) ? pl.items.length : Number(pl.item_count) || 0;
-      list.append(row(
-        pl.name || "Tanpa Nama",
-        `${numberLabel(count)} item · ${pl.file_name || "M3U belum dibuat"}`,
-        [
-          el("button", {
-            class: "v6-btn v6-btn--sm", type: "button", text: "Kelola",
-            onclick: () => openPlaylistManager(pl),
-          }),
-          el("button", {
-            class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Putar",
-            disabled: count === 0,
-            onclick: async () => {
-              try {
-                const res = await api(`/api/playlists/${pl.id}/play`, jsonBody({}));
-                toast(res.message || "Memutar playlist");
-              } catch (err) { toast(err.message); }
-            },
-          }),
-          el("a", { class: "v6-btn v6-btn--sm", href: `/api/playlists/${pl.id}/download`, text: "M3U" }),
-          el("button", {
-            class: "v6-btn v6-btn--sm", type: "button", text: "Hapus",
-            onclick: async () => {
-              if (!await confirmDialog({
-                title: "Hapus playlist",
-                message: `Hapus playlist "${pl.name}"?`,
-                confirmLabel: "Hapus playlist",
-              })) return;
-              try {
-                await api(`/api/playlists/${pl.id}`, { method: "DELETE" });
-                toast("Playlist dihapus");
-                await refreshBootstrap(false);
-                render();
-              } catch (err) { toast(err.message); }
-            },
-          }),
-        ]
-      ));
-    });
-    host.append(list);
+    return renderPlaylistsView(host, playlistsContext());
   }
 
   /* ------------------------------- Downloads ------------------------------ */
@@ -9569,63 +9826,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     );
   }
 
+  /* Downloads rendering migrated to views/downloads-entry.js. */
   function renderDownloads(host) {
-    if (!state.downloads.lastLoaded && !state.downloads.loading) loadDownloads();
-
-    const d = state.downloads;
-    const task = d.task || state.task || {};
-    const queue = Array.isArray(d.queue) ? d.queue : [];
-    const library = Array.isArray(d.library) ? d.library : [];
-    const watch = d.watch || {};
-    const activeCount = Number(watch.active_count || 0);
-    const localActive = queue.filter((job) => ["queued", "downloading", "starting"].includes(String(job.status || "").toLowerCase())).length;
-    const localFailed = queue.filter((job) => String(job.status || "").toLowerCase() === "failed").length;
-    const running = Boolean(task && task.running);
-
-    host.append(dashWrap(
-      dashHead(
-        "Unduhan",
-        "TorBox Cloud, unduhan lokal, dan antrean Library dalam satu layar.",
-        [
-          el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: () => loadDownloads() }),
-        ]
-      ),
-      d.error ? el("p", { class: "v6-panel__note", text: d.error }) : null,
-      miniStats(
-        miniStat(numberLabel(activeCount), "TorBox aktif", "Cloud queue"),
-        miniStat(numberLabel(localActive), "Lokal aktif", `${numberLabel(queue.length)} job`),
-        miniStat(numberLabel(localFailed), "Lokal gagal", `${numberLabel(library.length)} Library`),
-        miniStat(running ? "Jalan" : "Idle", "Tugas latar", task.task_type || "tidak ada")
-      ),
-      dashGrid(
-        dashCol(
-          panel("Tugas latar", [pill(running ? "downloading" : "idle")], el("div", null,
-            el("p", { class: "v6-panel__note", text: (task && task.message) || "Tidak ada tugas latar yang berjalan." }),
-            Number(task.total) > 0
-              ? el("div", { class: "v6-meterline" },
-                progressBar(pct(task.current || 0, task.total)),
-                el("span", { class: "v6-meterline__val", text: `${numberLabel(task.current || 0)}/${numberLabel(task.total)}` }))
-              : null,
-            el("div", { class: "v6-chips", style: "margin:10px 0 0" },
-              ...Object.entries(TASKS).map(([key, cfg]) => el("button", {
-                class: "v6-btn v6-btn--sm", type: "button", text: cfg.label,
-                disabled: running, onclick: () => runTask(key),
-              }))
-            )
-          ), running ? "aktif" : ""),
-          panel("Log tugas", [], (task && Array.isArray(task.logs) && task.logs.length)
-            ? el("pre", { class: "v6-task-log", text: task.logs.slice(-14).join("\n") })
-            : el("p", { class: "v6-panel__empty", text: "Belum ada log tugas." }))
-        ),
-        dashCol(
-          torboxPanel(),
-          libraryQueuePanel()
-        ),
-        dashCol(
-          localQueuePanel()
-        )
-      )
-    ));
+    return renderDownloadsView(host, downloadsContext());
   }
 
   /* ----------------------------- Intelligence ----------------------------- */
@@ -9665,172 +9868,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     showView("library");
   }
 
+  /* Intelligence rendering migrated to views/intelligence-entry.js. */
   function renderIntelligence(host) {
-    const intel = state.intelligence;
-    if (!intel.data && !intel.loading) { loadIntelligence(false); return; }
-    const data = intel.data || {};
-
-    if (intel.loading && !intel.data) {
-      host.append(el("p", { class: "v6-panel__empty", text: "Memuat data Library Intelligence..." }));
-      return;
-    }
-    if (intel.error) {
-      host.append(emptyState("Library Intelligence tidak dapat dimuat", intel.error));
-      return;
-    }
-
-    const tags = (data.tags || []).slice(0, 80);
-    const tagChips = el("div", { class: "v6-chips" });
-    tags.forEach((entry) => tagChips.append(el("button", {
-      class: "v6-chip", type: "button", title: `Tampilkan ${entry.count} video dengan tag ${entry.tag}`,
-      onclick: () => openLibrarySearch(entry.tag),
-    }, `${entry.tag} (${numberLabel(entry.count)})`)));
-
-    const searches = (data.searches || []).slice(0, 25);
-    const searchRows = searches.map((entry, index) => {
-      const node = row(
-        `${index + 1}. ${entry.keyword}`,
-        `${numberLabel(entry.search_count || 1)} pencarian · terakhir dari ${entry.last_source || "library"}`,
-        pill(entry.search_count || 1)
-      );
-      node.tabIndex = 0;
-      node.setAttribute("role", "button");
-      node.setAttribute("aria-label", `Ulangi pencarian ${entry.keyword}`);
-      node.style.cursor = "pointer";
-      node.addEventListener("click", () => openLibrarySearch(entry.keyword));
-      node.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        openLibrarySearch(entry.keyword);
-      });
-      return node;
-    });
-
-    const related = (data.related || []).slice(0, 20);
-    const relatedRows = related.map((entry) => row(
-      `${entry.title || entry.series_title || "Tanpa judul"}${entry.year ? ` (${entry.year})` : ""}`,
-      entry.shared_tag ? `Kemiripan: ${entry.shared_tag}` : (entry.genres || []).slice(0, 3).join(" · "),
-      el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Buka",
-        onclick: () => {
-          const item = state.items.find((x) => Number(x.id) === Number(entry.id));
-          if (item) openMediaDetail(item);
-          else openLibrarySearch(entry.title || "");
-        },
-      })
-    ));
-
-    const deletionData = intel.deletions || {};
-    const deleteTotals = deletionData.totals || {};
-    const tombstoneStats = deletionData.tombstones || {};
-    const periodDays = deletionData.window_days || 7;
-    const recentDeletions = (deletionData.recent || []).slice(0, 20);
-    const tombstoneFailures = (deletionData.tombstone_failures || []).slice(0, 10);
-    const storageLabel = (value) => (value === "local" ? "Local Disk" : value === "cloud" ? "TorBox Cloud" : "Sumber tidak dikenal");
-    const deletionRows = recentDeletions.map((entry) => {
-      const status = ["deleted", "skipped", "failed"].includes(entry.status) ? entry.status : "failed";
-      const statusText = status === "deleted" ? "Dihapus" : status === "skipped" ? "Dilewati" : "Gagal";
-      const detail = [
-        storageLabel(entry.source_type),
-        discoveryDateLabel(entry.created_at),
-        entry.playlist_id ? `Playlist #${entry.playlist_id}` : "",
-        entry.error || "",
-      ].filter(Boolean).join(" · ");
-      return row(
-        entry.title || entry.file_name || `Media #${entry.media_id || "?"}`,
-        detail,
-        el("span", { class: `v6-pill v6-pill--${status}`, text: statusText.toUpperCase() })
-      );
-    });
-    const sourceRows = (deletionData.by_source || []).map((entry) => row(
-      storageLabel(entry.source),
-      `${numberLabel(entry.deleted)} dihapus · ${numberLabel(entry.skipped)} dilewati · ${numberLabel(entry.failed)} gagal`,
-      el("span", { class: "v6-row__sub", text: numberLabel(entry.total) })
-    ));
-    const failureRows = tombstoneFailures.map((entry) => row(
-      entry.title || entry.file_name || `Media #${entry.media_id || "?"}`,
-      `${discoveryDateLabel(entry.created_at)} · ${entry.error || "Tombstone tidak tersimpan"}`,
-      el("span", { class: "v6-pill v6-pill--failed", text: "TOMBSTONE" })
-    ));
-    const tombstoneRecent = (deletionData.tombstone_recent || []).slice(0, 10);
-    const tombstoneRows = tombstoneRecent.map((entry) => row(
-      entry.title || entry.file_name || "Tanpa judul",
-      [
-        storageLabel(entry.source_type),
-        discoveryRemovalReason(entry.delete_reason),
-        discoveryDateLabel(entry.deleted_at),
-      ].filter(Boolean).join(" · "),
-      el("span", { class: "v6-pill v6-pill--deleted", text: "RIWAYAT" })
-    ));
-
-    host.append(dashWrap(
-      dashHead(
-        "Library Intelligence",
-        `Tag, pencarian teratas, dan laporan penghapusan ${numberLabel(periodDays)} hari terakhir.`,
-        [
-          el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", disabled: intel.loading, onclick: () => loadIntelligence(true) }),
-          el("button", {
-            class: "v6-btn v6-btn--sm", type: "button", text: "Hapus riwayat",
-            disabled: !(data.searches || []).length,
-            onclick: async () => {
-              if (!await confirmDialog({
-                title: "Hapus riwayat pencarian",
-                message: "Hapus seluruh riwayat pencarian?",
-                confirmLabel: "Hapus riwayat",
-              })) return;
-              try {
-                await api("/api/library-intelligence/searches", { method: "DELETE" });
-                await loadIntelligence(true);
-                toast("Riwayat pencarian dihapus");
-              } catch (err) { toast(err.message); }
-            },
-          }),
-        ]
-      ),
-      miniStats(
-        miniStat(numberLabel(tags.length), "Tag genre", "dari metadata"),
-        miniStat(numberLabel(searches.length), "Kata kunci", "riwayat pencarian"),
-        miniStat(numberLabel(related.length), "Terkait", "rekomendasi"),
-        miniStat(numberLabel(deleteTotals.total), "File dihapus", `${numberLabel(periodDays)} hari`)
-      ),
-      dashGrid(
-        dashCol(
-          panel("Tag genre", [], tagChips.childElementCount
-            ? tagChips
-            : el("p", { class: "v6-panel__empty", text: "Belum ada tag genre pada metadata library." }), `${numberLabel(tags.length)} tag`),
-          panel("Terkait di Library", [], relatedRows.length
-            ? el("div", { class: "v6-rowlist" }, ...relatedRows)
-            : el("p", { class: "v6-panel__empty", text: "Belum ada rekomendasi terkait." }), `${numberLabel(related.length)} item`)
-        ),
-        dashCol(
-          panel("Pencarian teratas", [], searchRows.length
-            ? el("div", { class: "v6-rowlist" }, ...searchRows)
-            : el("p", { class: "v6-panel__empty", text: "Riwayat akan terisi saat Anda mencari dari Library, Discovery, atau Roxxy." }), `${numberLabel(searches.length)} kata kunci`),
-          panel("Laporan penghapusan media", [], el("div", null,
-            miniStats(
-              miniStat(numberLabel(deleteTotals.deleted), "File dihapus", "periode ini"),
-              miniStat(numberLabel(deleteTotals.skipped), "Dilewati", "storage tidak dipilih"),
-              miniStat(numberLabel(deleteTotals.failed), "Gagal", "hapus tidak tuntas")
-            ),
-            el("p", { class: "v6-panel__note", style: "margin:10px 0 0", text: `${numberLabel(deleteTotals.tombstone_failed)} tombstone gagal · ${numberLabel(tombstoneStats.total)} tombstone tersimpan` }),
-            sourceRows.length
-              ? el("div", { class: "v6-rowlist", style: "margin-top:8px" }, ...sourceRows)
-              : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "Belum ada aktivitas hapus media pada periode ini." })
-          ), `${numberLabel(deleteTotals.total)} aktivitas`)
-        ),
-        dashCol(
-          panel("Penghapusan terbaru", [], recentDeletions.length
-            ? el("div", { class: "v6-rowlist" }, ...deletionRows)
-            : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "Riwayat terisi setelah Anda menghapus file." }), `${numberLabel(recentDeletions.length)} terbaru`),
-          panel("Riwayat tombstone terbaru", [], tombstoneRows.length
-            ? el("div", { class: "v6-rowlist" }, ...tombstoneRows)
-            : el("p", { class: "v6-panel__empty", text: "Belum ada riwayat tombstone." }), `${numberLabel(tombstoneStats.total)} tersimpan`),
-          panel("Kegagalan tombstone", [], tombstoneFailures.length
-            ? el("div", { class: "v6-rowlist" }, ...failureRows)
-            : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "Tidak ada kegagalan tombstone." }), `${numberLabel(tombstoneFailures.length)} terbaru`)
-        )
-      )
-    ));
+    return renderIntelligenceView(host, intelligenceContext());
   }
 
   /* -------------------------------- Stats --------------------------------- */
@@ -9879,75 +9919,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     return el("div", { class: "v6-mini-stats" }, ...tiles.filter(Boolean));
   }
 
+  /* Stats rendering migrated to views/stats-entry.js. */
   function renderStats(host) {
-    const stats = state.stats || {};
-    const items = state.items;
-    const total = items.length;
-    const cloud = items.filter((x) => x.source_type === "cloud").length;
-    const local = items.filter((x) => x.source_type === "local").length;
-    const watched = items.filter((x) => Number(x.is_watched || 0)).length;
-    const poster = items.filter((x) => x.has_poster || posterUrl(x)).length;
-    const seriesRows = items.filter((x) => SERIES_CATEGORIES.has(x.content_category)).length;
-
-    const catCounts = {};
-    items.forEach((x) => { catCounts[x.content_category || "uncategorized"] = (catCounts[x.content_category || "uncategorized"] || 0) + 1; });
-    const maxCat = Math.max(1, ...Object.values(catCounts));
-    const bars = el("div", { class: "v6-bar-list" });
-    Object.entries(catCounts).sort((a, b) => b[1] - a[1]).forEach(([cat, count]) => {
-      bars.append(el("div", { class: "v6-bar" },
-        el("div", { class: "v6-bar__head" },
-          el("span", { text: CAT_LABELS[cat] || cat }),
-          el("span", { class: "v6-bar__value", text: numberLabel(count) })
-        ),
-        progressBar(pct(count, maxCat))
-      ));
-    });
-
-    const classification = [
-      ["Terklasifikasi otomatis", stats.classification_classified_count || 0],
-      ["Diklasifikasikan manual", stats.classification_manual_count || 0],
-      ["Perlu tinjauan", stats.classification_needs_review_count || 0],
-      ["Belum tercatat", stats.classification_pending_count || 0],
-    ];
-
-    host.append(
-      el("div", { class: "v6-section-head" },
-        el("h2", { class: "v6-section-title", text: "Statistik" }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: async () => { await refreshBootstrap(true); render(); } }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Backup database",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            try {
-              const data = await api("/api/db/backup", jsonBody({}));
-              toast(`Backup dibuat: ${data.backup_file || "ok"}`);
-            } catch (err) { toast(err.message); }
-            finally { btn.disabled = false; }
-          },
-        }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Klasifikasi ulang", onclick: () => runTask("classify") })
-      ),
-      el("div", { class: "v6-stat-grid" },
-        statTile(numberLabel(total), "Total item", `${numberLabel(seriesRows)} baris serial`),
-        statTile(numberLabel(cloud), "TorBox Cloud", `${Math.round(pct(cloud, total))}% katalog`),
-        statTile(numberLabel(local), "Lokal", `${Math.round(pct(local, total))}% katalog`),
-        statTile(numberLabel(watched), "Ditonton", `${Math.round(pct(watched, total))}% katalog`),
-        statTile(numberLabel(state.playlists.length), "Playlist", `${numberLabel(stats.assigned_to_playlist_count || 0)} item terdaftar`),
-        statTile(`${Number(stats.db_size_kb || 0).toFixed(0)} KB`, "Ukuran DB", "SQLite + WAL")
-      ),
-      el("div", { class: "v6-stats-wrap" },
-        panel("Distribusi kategori", [], bars.childElementCount ? bars : el("p", { class: "v6-panel__empty", text: "Belum ada data kategori." })),
-        panel("Kelengkapan data", [], el("div", { class: "v6-coverage" },
-          el("span", { class: "v6-coverage__item" }, el("strong", { text: `${Math.round(pct(poster, Math.max(1, total)))}%` }), "Cover tersedia"),
-          el("span", { class: "v6-coverage__item" }, el("strong", { text: numberLabel(total - poster) }), "Tanpa cover"),
-          el("span", { class: "v6-coverage__item" }, el("strong", { text: numberLabel(stats.available_for_playlist_count || 0) }), "Siap playlist")
-        )),
-        panel("Status klasifikasi", [], el("div", { class: "v6-rowlist" },
-          ...classification.map(([label, value]) => row(label, "", pill(value)))
-        ))
-      )
-    );
+    return renderStatsView(host, statsContext());
   }
 
   /* ------------------------------- Settings ------------------------------- */
@@ -10384,233 +10358,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     );
   }
 
+  /* Settings rendering migrated to views/settings-entry.js. */
   function renderSettings(host) {
-    const s = state.settings;
-    if (!s.data && !s.loading) { loadSettings(false); return; }
-    if (!s.data) {
-      host.append(el("p", { class: "v6-panel__empty", text: s.error || "Memuat pengaturan..." }));
-      return;
-    }
-
-    const cfg = s.data.settings || {};
-    const detected = Array.isArray(s.data.detected_players) ? s.data.detected_players : [];
-    const env = s.data.env || {};
-
-    const makeSaveBtn = () => el("button", {
-      class: "v6-btn v6-btn--primary", type: "button", text: s.saving ? "Menyimpan..." : "Simpan pengaturan",
-      disabled: s.saving, onclick: () => saveSettings(),
-    });
-
-    /* API keys */
-    const keyFields = [];
-    const tmdbInput = el("input", {
-      class: "v6-input", type: "password", autocomplete: "off",
-      placeholder: cfg.has_tmdb_api_key ? "Tersimpan — isi untuk mengganti" : "Belum diatur",
-      value: s.tmdbDraft || "",
-      oninput: (e) => { s.tmdbDraft = e.target.value; },
-    });
-    keyFields.push(keyFieldNode({
-      label: "TMDb API Key",
-      input: tmdbInput,
-      testButton: keyTestButton("tmdb_api_key", () => s.tmdbDraft, Boolean(cfg.has_tmdb_api_key)),
-      config: { cfg, setting: "tmdb_api_key", flag: "has_tmdb_api_key" },
-      hint: "Wajib untuk Discovery Film/Serial TV.",
-      docsUrl: TMDB_DOCS_URL,
-      docsLabel: "TMDb API Settings",
-    }));
-    SECRET_FIELDS.forEach((field) => {
-      const input = el("input", {
-        class: "v6-input", type: "password", autocomplete: "off",
-        placeholder: cfg[field.flag] ? "Tersimpan — isi untuk mengganti" : "Belum diatur",
-        value: s.keyDrafts[field.draft] || "",
-        oninput: (e) => { s.keyDrafts[field.draft] = e.target.value; },
-      });
-      keyFields.push(keyFieldNode({
-        label: field.label,
-        input,
-        testButton: keyTestButton(
-          field.setting,
-          () => s.keyDrafts[field.draft],
-          Boolean(cfg[field.flag]),
-          field.urlDraft ? () => s.indexerDrafts[field.urlDraft] : null
-        ),
-        config: { cfg, setting: field.setting, flag: field.flag },
-        hint: field.hint,
-        docsUrl: field.docs,
-        docsLabel: field.docsLabel,
-      }));
-    });
-
-    /* Configured indexers */
-    const newznabUrlInput = el("input", {
-      class: "v6-input", type: "text", value: s.indexerDrafts.newznabUrl || "",
-      placeholder: "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab",
-      oninput: (e) => { s.indexerDrafts.newznabUrl = e.target.value; },
-    });
-    const prowlarrUrlInput = el("input", {
-      class: "v6-input", type: "text", value: s.indexerDrafts.prowlarrUrl || "",
-      placeholder: "http://127.0.0.1:9696",
-      oninput: (e) => { s.indexerDrafts.prowlarrUrl = e.target.value; },
-    });
-
-    /* Player */
-    const playerSelect = el("select", { class: "v6-input" },
-      ...Object.entries(PLAYER_LABELS).map(([value, label]) => el("option", { value, text: label, selected: s.player === value }))
-    );
-    playerSelect.addEventListener("change", () => { s.player = playerSelect.value; render(); });
-
-    const pathInput = el("input", {
-      class: "v6-input", type: "text", value: s.playerPaths[s.player] || "",
-      placeholder: "Path executable atau klik Browse",
-      oninput: (e) => { s.playerPaths[s.player] = e.target.value; },
-    });
-    const customArgs = el("input", {
-      class: "v6-input", type: "text", value: s.customArgs || "",
-      placeholder: "--fullscreen (opsional)",
-      oninput: (e) => { s.customArgs = e.target.value; },
-    });
-    const detectedChips = detected.length
-      ? el("div", { class: "v6-chips" }, ...detected.map((p) => el("button", {
-        class: "v6-chip", type: "button", text: `${p.label}${p.path ? " · terdeteksi" : ""}`, title: p.path || "",
-        onclick: () => {
-          const type = ["vlc", "mpv", "custom"].includes(p.type) ? p.type : "custom";
-          s.player = type;
-          s.playerPaths[type] = p.path;
-          render();
-          toast(`Player dipakai: ${p.label}`);
-        },
-      })))
-      : el("p", { class: "v6-panel__note", text: "Tidak ada media player standar yang terdeteksi." });
-
-    const detectPlayers = async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      try {
-        const data = await api("/api/players/detect");
-        s.data.detected_players = Array.isArray(data.players) ? data.players : [];
-        s.data.default_paths = data.default_paths || s.data.default_paths;
-        const count = s.data.detected_players.length;
-        toast(count ? `${count} media player terdeteksi` : "Tidak ada player standar; tempel path manual");
-        render();
-      } catch (err) {
-        toast(err.message);
-        btn.disabled = false;
-      }
-    };
-
-    const scanArea = el("textarea", {
-      class: "v6-input v6-textarea", rows: 4, spellcheck: "false",
-      placeholder: "E:\\Media\\Movies\nD:\\Series",
-      oninput: (e) => { s.localPaths = e.target.value; },
-    });
-    scanArea.value = s.localPaths;
-
-    const downloadInput = el("input", {
-      class: "v6-input", type: "text", value: s.downloadPath || "",
-      placeholder: s.downloadDefault ? `Default: ${s.downloadDefault}` : "Path absolut folder tujuan",
-      oninput: (e) => { s.downloadPath = e.target.value; },
-    });
-    const downloadHint = s.downloadDefault
-      ? `Kosongkan untuk memakai default: ${s.downloadDefault}. Folder dibuat otomatis bila induknya ada.`
-      : "Gunakan path absolut. Folder dibuat otomatis bila induknya ada.";
-
-    host.append(dashWrap(
-      dashHead(
-        "Pengaturan",
-        "API key, indexer, pemutar, dan penyimpanan dalam satu layar.",
-        [makeSaveBtn()]
-      ),
-      dashGrid(
-        dashCol(
-          settingsPanel("API keys", "Nilai tersimpan hanya ditampilkan tersamarkan. Kolom kosong berarti key lama dipertahankan. Tautan \u2197 membuka halaman resmi tempat key dibuat.", keyFields)
-        ),
-        dashCol(
-          settingsPanel("Indexer terkonfigurasi", "URL dan API key dibaca server, jadi key tidak pernah dikirim ke browser. Isi URL dan API key berdua.", [
-            settingsField(
-              "URL Newznab / Jackett",
-              newznabUrlInput,
-              "Contoh Newznab: https://indexer.example/api · Contoh Jackett: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
-            ),
-            settingsField(
-              "URL Prowlarr",
-              prowlarrUrlInput,
-              "Base URL Prowlarr tanpa /api, misalnya http://127.0.0.1:9696. API key diisi di panel API keys."
-            ),
-          ]),
-          indexerHealthPanel(),
-          settingsPanel("Lingkungan runtime", "Set TBH_HOST=0.0.0.0 untuk akses LAN atau TBH_DATA_DIR untuk volume Docker.", [
-            el("div", { class: "v6-kv" },
-              el("span", { text: "Platform" }), el("strong", { text: `${env.os_platform || "-"} (${env.arch || "-"})` }),
-              el("span", { text: "Python" }), el("strong", { text: env.python_version || "-" }),
-              el("span", { text: "Mode" }), el("strong", { text: `${env.is_headless ? "Headless" : "Desktop"}${env.is_docker ? " · Docker" : ""}` }),
-              el("span", { text: "FFprobe" }), el("strong", { text: env.ffprobe_available ? "Terpasang" : "Tidak ada" }),
-              el("span", { text: "FFmpeg" }), el("strong", { text: env.ffmpeg_available ? "Terpasang" : "Tidak ada" }),
-              el("span", { text: "MPV" }), el("strong", { text: env.mpv_available ? "Terpasang" : "Tidak ada" }),
-              el("span", { text: "Bind host" }), el("strong", { text: `${env.host || "127.0.0.1"}:${env.port || 5050}` }),
-              el("span", { text: "Akses LAN" }),
-              env.lan_url
-                ? el("a", { href: env.lan_url, target: "_blank", rel: "noopener noreferrer", text: env.lan_url })
-                : el("strong", { text: "-" }),
-              el("span", { text: "Data dir" }), el("strong", { text: env.data_dir || "-" })
-            )
-          ])
-        ),
-        dashCol(
-          settingsPanel("Media player", "Player dan path executable yang dipakai saat memutar media.", [
-            settingsField("Pilihan player", playerSelect),
-            settingsField("Executable path", el("div", { class: "v6-inline" }, pathInput,
-              el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Browse", onclick: browsePlayerPath }),
-              el("button", {
-                class: "v6-btn v6-btn--sm", type: "button", text: "Browser server",
-                onclick: () => openFsBrowser("file", (path) => {
-                  s.playerPaths[s.player] = path;
-                  render();
-                  toast(`Path player dipilih: ${path}`);
-                }),
-              }),
-              el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reset", onclick: () => { const defaults = s.data.default_paths || {}; s.playerPaths[s.player] = defaults[s.player] || ""; render(); } })
-            )),
-            s.player === "custom" ? settingsField("Argumen tambahan", customArgs) : null,
-            el("div", { class: "v6-inline" },
-              el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Deteksi player", onclick: detectPlayers }),
-              detectedChips
-            ),
-          ]),
-          settingsPanel("Folder unduhan lokal (yt-dlp/aria2c)", "Satu folder tujuan untuk unduhan Discovery Hub dan Roxxy. Path divalidasi di server sebelum disimpan.", [
-            settingsField("Folder tujuan", el("div", { class: "v6-inline" }, downloadInput,
-              el("button", {
-                class: "v6-btn v6-btn--sm", type: "button", text: "Browser server",
-                onclick: () => openFsBrowser("dir", (path) => {
-                  s.downloadPath = path;
-                  render();
-                  toast(`Folder unduhan dipilih: ${path}`);
-                }),
-              }),
-              el("button", {
-                class: "v6-btn v6-btn--sm", type: "button", text: "Pakai default",
-                onclick: () => {
-                  s.downloadPath = "";
-                  render();
-                },
-              })
-            ), downloadHint),
-          ]),
-          settingsPanel("Pemindaian lokal & subtitle", "Path folder yang dipindai dan preferensi subtitle dua bahasa.", [
-            settingsField("Folder pemindaian lokal", scanArea, "Satu path per baris. Dipakai tombol Scan Lokal."),
-            el("div", { class: "v6-inline" },
-              el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "+ Browse Folder", onclick: browseLocalFolder }),
-              el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Browser server", onclick: () => openFsBrowser("dir", (path) => addLocalScanPath(path)) })
-            ),
-            el("label", { class: "v6-toggle-row" },
-              el("input", { type: "checkbox", checked: s.indonesian, onchange: (e) => { s.indonesian = e.target.checked; } }),
-              el("span", { text: "Aktifkan pencarian subtitle Indonesia" })
-            ),
-            el("p", { class: "v6-panel__note", text: `Subtitle — Complete ${numberLabel((s.data.subtitle_language_stats || {}).complete || 0)} · Ready ${numberLabel((s.data.subtitle_language_stats || {}).ready || 0)} · Partial ${numberLabel((s.data.subtitle_language_stats || {}).partial || 0)}` }),
-          ]),
-          settingsDbPanel()
-        )
-      )
-    ));
+    return renderSettingsView(host, settingsContext());
   }
 
   /* -------------------------------- Roxxy --------------------------------- */
@@ -11250,11 +11000,26 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
 
   let hlsScriptPromise = null;
 
+  function playbackUrlShape(raw) {
+    let url = String(raw || "");
+    // Indo-site proxy URLs carry the real media target percent-encoded in
+    // the ``url`` query param, so the raw proxy string hides the extension
+    // (``.mp4%3Flang%3Den`` never matches the plain-extension regexes). Only
+    // that one same-origin route is unwrapped; foreign links are left alone.
+    if (!url.includes("/api/adult/indo-site/stream?")) return url;
+    const match = url.match(/[?&]url=([^&]+)/i);
+    if (match) {
+      try { url = decodeURIComponent(match[1]); } catch (_) { /* keep proxy form */ }
+    }
+    return url;
+  }
+
   function playbackKind(result, stream) {
     if (result && result.is_hls === true) return "hls";
     if (result && result.is_hls === false && !result.hls_unknown) return "progressive";
     if (stream && stream.is_hls === true) return "hls";
-    const url = String((result && result.url) || (stream && stream.url) || "");
+    if (stream && stream.is_hls === false) return "progressive";
+    const url = playbackUrlShape((result && result.url) || (stream && stream.url) || "");
     if (/\.m3u8(?:[?#]|$)/i.test(url)) return "hls";
     if (/\.(?:mp4|m4v|webm|mov|mkv|avi|wmv|flv|mpd)(?:[?#]|$)/i.test(url)) return "progressive";
     const label = String((stream && (stream.name || stream.title)) || "");
@@ -11432,7 +11197,9 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     // same-origin proxy. VLC/MPV fetch the CDN directly and need no proxy.
     const proxyUrl = String((stream && stream.proxy_url) || "").trim();
     if (mode === "web" && proxyUrl) {
-      const kind = playbackKind(null, { url: proxyUrl });
+      // Detect from the full stream card: the proxy string hides the real
+      // target, so the is_hls flag and the original URL decide the kind.
+      const kind = playbackKind(null, stream);
       openRoxxyWebPlayer({
         ok: true,
         mode: "web",
@@ -12222,6 +11989,72 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
 
   /* ------------------------------- Rendering ------------------------------ */
 
+  /* ---------------- Migrated view contexts (shared primitives) ---------------- */
+
+  // Each migrated view receives an explicit context object built from the
+  // controller's shared state and primitives. Keep the surface explicit so a
+  // module cannot silently reach back into controller scope.
+  function seriesContext() {
+    return {
+      state, api, el, emptyState, jsonBody, mountAll, toast, openModal,
+      posterUrl, numberLabel, pct, pill, row, formatBytes, initials,
+      qualityLabel, truthyFlag, render, openBrowserPlayer, playExternal,
+      CAT_LABELS, SERIES_CATEGORIES,
+    };
+  }
+
+  function downloadsContext() {
+    return {
+      state, api, el, jsonBody, render, toast, panel, row, pill,
+      progressBar, numberLabel, pct, formatBytes, normalizeProgress,
+      syncTaskChip, startTaskWatch, runTask, loadDownloads,
+      TASKS, ROXXY_CANCELABLE, confirmDialog,
+      dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
+    };
+  }
+
+  function settingsContext() {
+    return {
+      state, api, el, jsonBody, render, toast, panel, row, numberLabel,
+      openModal, confirmDialog, refreshBootstrap, settingsField,
+      dashWrap, dashHead, dashGrid, dashCol,
+      SECRET_FIELDS, PLAYER_LABELS, TMDB_DOCS_URL,
+    };
+  }
+
+  function intelligenceContext() {
+    return {
+      state, api, el, render, toast, panel, row, pill, emptyState,
+      numberLabel, confirmDialog, openMediaDetail,
+      discoveryDateLabel, discoveryRemovalReason, recordSearch, showView,
+      dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
+    };
+  }
+
+  function statsContext() {
+    return {
+      state, api, el, jsonBody, toast, render, row, panel, pill,
+      statTile, progressBar, numberLabel, pct, posterUrl,
+      refreshBootstrap, runTask, SERIES_CATEGORIES, CAT_LABELS,
+      catalogTotals, catalogCategoryCounts,
+    };
+  }
+
+  function playlistsContext() {
+    return {
+      state, api, el, jsonBody, toast, render, row, emptyState, pill,
+      numberLabel, confirmDialog, openModal, refreshBootstrap,
+      formatBytes, CAT_LABELS,
+    };
+  }
+
+  function traktContext() {
+    return {
+      state, api, el, jsonBody, render, toast, emptyState, numberLabel,
+      confirmDialog, openDiscoverDetail, showView, initials,
+    };
+  }
+
   function render() {
     // The home hero owns a requestAnimationFrame loop; tear it down before the
     // viewport is replaced so SPA navigation cannot leak an animation frame.
@@ -12375,6 +12208,7 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     render();
     await refreshBootstrap(true);
     state.bootLoading = false;
+    if (state.view === "series") await ensureFullCatalog();
     await loadTraktStatus();
     render();
     handleTraktReturn();
@@ -12413,5 +12247,11 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
     } catch (_) { /* ignore */ }
   }
 
-  document.addEventListener("DOMContentLoaded", boot);
+  // gui-v6.js is injected as a module after DOMContentLoaded has fired, so the
+  // listener alone would never run. Start now when the DOM is already parsed.
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
+  } else {
+    boot();
+  }
 })();

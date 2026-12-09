@@ -10,9 +10,9 @@
 
   <!-- Design system v2: CSS/JS lokal, tanpa CDN, tetap berjalan offline.
        Cache-busting memakai versi aplikasi agar aset baru langsung dipakai. -->
-  <link rel="stylesheet" href="{{ url_for('static', filename='ui/tokens.css') }}?v={{ app_version }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='ui/components.css') }}?v={{ app_version }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='ui/app.css') }}?v={{ app_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/tokens.css') }}?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/components.css') }}?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/app.css') }}?v={{ asset_version }}">
 </head>
 
 <body class="v2 v2-app">
@@ -73,6 +73,6 @@
     <a href="/gui-preview-2" style="color:var(--text-2)">GUI v4</a>
   </footer>
 
-  <script type="module" src="{{ url_for('static', filename='ui/home.js') }}?v={{ app_version }}"></script>
+  <script type="module" src="{{ url_for('static', filename='ui/home.js') }}?v={{ asset_version }}"></script>
 </body>
 </html>

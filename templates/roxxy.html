@@ -1484,11 +1484,25 @@ function openDetail() {
 let roxxyHlsInstance = null;
 let roxxyHlsScriptPromise = null;
 
+function roxxyPlaybackUrlShape(raw) {
+  let url = String(raw || '');
+  // The Indo-site proxy hides the real target in a percent-encoded ``url``
+  // query param, so ``.mp4%3Flang%3Den`` would never match a plain extension.
+  // Only that one same-origin route is unwrapped; foreign links stay as-is.
+  if (!url.includes('/api/adult/indo-site/stream?')) return url;
+  const match = url.match(/[?&]url=([^&]+)/i);
+  if (match) {
+    try { url = decodeURIComponent(match[1]); } catch (e) { /* keep proxy form */ }
+  }
+  return url;
+}
+
 function roxxyPlaybackKind(result, stream) {
   if (result?.is_hls === true) return 'hls';
   if (result?.is_hls === false && !result.hls_unknown) return 'progressive';
   if (stream?.is_hls === true) return 'hls';
-  const url = String(result?.url || stream?.url || '');
+  if (stream?.is_hls === false) return 'progressive';
+  const url = roxxyPlaybackUrlShape(result?.url || stream?.url || '');
   if (/\.m3u8(?:[?#]|$)/i.test(url)) return 'hls';
   if (/\.(?:mp4|m4v|webm|mov|mkv|avi|wmv|flv|mpd)(?:[?#]|$)/i.test(url)) return 'progressive';
   return /\bhls\b/i.test(String(stream?.name || stream?.title || '')) ? 'hls' : 'unknown';

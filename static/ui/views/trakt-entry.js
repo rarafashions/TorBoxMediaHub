@@ -1,0 +1,84 @@
+/* Trakt view module (migrated from gui-v6.js with full parity). */
+export const TRAKT_VIEW = Object.freeze({ name: "trakt", fallback: "gui-v6.js", status: "migrated" });
+
+const TRAKT_FEEDS = [["recommended", "Recommended"], ["watchlist", "Watchlist"], ["liked", "Liked Lists"]];
+
+export function loadTraktStatus(ctx) {
+  const { state, api } = ctx;
+  return api("/api/trakt/status").then((data) => {
+    state.trakt.status = { configured: Boolean(data.configured), connected: Boolean(data.connected), username: data.username || "", expires_at: Number(data.expires_at) || 0 };
+  }).catch(() => { state.trakt.status = { configured: false, connected: false, username: "", expires_at: 0 }; });
+}
+
+export function loadTraktFeed(ctx, force) {
+  const { state, api, render } = ctx; const t = state.trakt;
+  if (!t.status.connected) return Promise.resolve();
+  const tab = t.tab;
+  if (!force && Array.isArray(t.cache[tab])) { t.items = t.cache[tab]; t.error = ""; t.listSlug = ""; t.listItems = []; render(); return Promise.resolve(); }
+  t.loading = true; t.error = ""; t.items = []; t.listSlug = ""; t.listItems = []; render();
+  return api(`/api/trakt/feeds?feed=${encodeURIComponent(tab)}&limit=${tab === "liked" ? 100 : 60}`).then((data) => {
+    if (t.tab !== tab) return; t.items = Array.isArray(data.results) ? data.results : []; t.cache[tab] = t.items; t.loadedTab = tab;
+  }).catch((err) => { if (t.tab === tab) { t.items = []; t.error = err.message; } }).finally(() => { if (t.tab === tab) { t.loading = false; render(); } });
+}
+
+function card(ctx, item) {
+  const { el, openDiscoverDetail, initials } = ctx;
+  const media = el("div", { class: "v6-card__media" }, el("div", { class: "v6-card__fallback", text: initials(item.title) }));
+  if (item.poster_url) { const img = el("img", { src: item.poster_url, alt: "", referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" }); img.addEventListener("error", () => img.remove()); media.append(img); }
+  media.append(el("div", { class: "v6-card__badges" }, el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }), Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null));
+  const open = () => openDiscoverDetail({ ...item, category: item.category || "general_movie" });
+  return el("article", { class: "v6-card", tabindex: "0", onclick: open, onkeydown: (e) => { if (e.key === "Enter") open(); } }, media, el("div", { class: "v6-card__body" }, el("h3", { class: "v6-card__title", text: item.title }), el("div", { class: "v6-card__sub" }, el("span", { text: item.year ? String(item.year) : "" }), item.genres?.length ? el("span", { text: item.genres.slice(0, 2).join(", ") }) : null)));
+}
+
+export function renderTraktView(host, ctx) {
+  const { state, el, api, jsonBody, toast, render, confirmDialog, showView, emptyState, numberLabel, openDiscoverDetail, initials } = ctx;
+  const t = state.trakt; const load = (force) => loadTraktFeed(ctx, force);
+  const loadList = (user, slug) => {
+    Object.assign(t, { listUser: user, listSlug: slug, listItems: [], listError: "", listLoading: true });
+    render();
+    const qs = new URLSearchParams({ user, slug, limit: "100" });
+    return api(`/api/trakt/list?${qs.toString()}`)
+      .then((data) => { t.listItems = Array.isArray(data.results) ? data.results : []; })
+      .catch((err) => { t.listError = err.message; })
+      .finally(() => { t.listLoading = false; render(); });
+  };
+  const listCard = (list) => el("article", {
+    class: "v6-card v6-card--list", tabindex: "0",
+    onclick: () => loadList(list.user, list.slug),
+    onkeydown: (e) => { if (e.key === "Enter") loadList(list.user, list.slug); },
+  }, el("div", { class: "v6-card__body" },
+    el("h3", { class: "v6-card__title", text: list.name }),
+    el("div", { class: "v6-card__sub" },
+      el("span", { text: list.user ? `@${list.user}` : "" }),
+      list.item_count != null ? el("span", { text: `${numberLabel(list.item_count)} item` }) : null
+    ),
+    list.description ? el("p", { class: "v6-panel__note", text: list.description }) : null
+  ));
+  const connect = () => api("/api/trakt/device/start", jsonBody({})).then((d) => { if (d?.authorize_url) { window.open(d.authorize_url, "_blank", "noopener"); toast("Selesaikan izin di halaman Trakt, lalu kembali ke tab ini."); } }).catch((e) => toast(e.message));
+  const disconnect = async () => { if (!await confirmDialog({ title: "Putuskan Trakt", message: "Putuskan koneksi Trakt? Token akan dihapus dari server.", confirmLabel: "Putuskan" })) return; try { await api("/api/trakt/disconnect", jsonBody({})); Object.assign(t, { items: [], loadedTab: "", cache: { recommended: null, watchlist: null, liked: null }, listItems: [], listSlug: "" }); await loadTraktStatus(ctx); toast("Koneksi Trakt diputuskan."); render(); } catch (e) { toast(e.message); } };
+  host.append(el("div", { class: "v6-section-head" }, el("h1", { class: "v6-section-title", text: "Trakt" }), el("span", { class: "v6-chip v6-chip--static", text: t.status.username ? `@${t.status.username}` : "Belum terhubung" }), el("span", { style: "flex:1 1 auto" }), t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: disconnect }) : null, t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: () => load(true) }) : null));
+  if (!t.status.connected) { const needs = !t.status.configured; host.append(el("div", { class: "v6-panel v6-panel--cta" }, el("h2", { class: "v6-panel__title", text: "Hubungkan akun Trakt" }), el("p", { class: "v6-panel__note", text: needs ? "Simpan Trakt Client ID di Pengaturan > Trakt terlebih dahulu. Setelah itu hubungkan akun untuk memuat Recommended, Watchlist, dan Liked Lists." : "Masuk dengan akun Trakt untuk memuat Recommended, Watchlist, dan Liked Lists sebagai feed di aplikasi ini." }), el("div", { class: "v6-inline" }, needs ? el("button", { class: "v6-btn", type: "button", text: "Buka Pengaturan", onclick: () => showView("settings") }) : el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Hubungkan Trakt", onclick: connect }), el("button", { class: "v6-btn", type: "button", text: "Periksa status", onclick: async () => { await loadTraktStatus(ctx); render(); } })))); return; }
+  const tabs = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Feed Trakt" }); TRAKT_FEEDS.forEach(([key, label]) => tabs.append(el("button", { class: "v6-chip" + (t.tab === key ? " is-active" : ""), type: "button", role: "tab", text: label, "aria-selected": t.tab === key ? "true" : "false", onclick: () => { if (t.tab !== key) { t.tab = key; t.listItems = []; t.listSlug = ""; load(false); } } }))); host.append(tabs);
+  if (t.error) { host.append(emptyState("Feed Trakt tidak dapat dimuat", t.error, [el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => load(true) })])); return; }
+  if (t.loading && !t.items.length) { host.append(el("p", { class: "v6-panel__empty", text: "Memuat feed Trakt..." })); return; }
+  if (t.tab === "liked") {
+    if (!t.items.length) { host.append(emptyState("Belum ada daftar yang disukai", "Sukai daftar di Trakt agar muncul di sini.")); return; }
+    if (t.listSlug) {
+      host.append(el("div", { class: "v6-section-head" },
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "\u2190 Semua daftar",
+          onclick: () => { t.listSlug = ""; t.listItems = []; render(); },
+        }),
+        t.listLoading ? el("span", { class: "v6-panel__note", text: "Memuat item..." }) : null
+      ));
+      if (t.listError) host.append(emptyState("Item daftar tidak dapat dimuat", t.listError));
+      else if (!t.listLoading && !t.listItems.length) host.append(emptyState("Daftar kosong", "Daftar ini belum berisi film atau serial."));
+      else if (t.listItems.length) host.append(el("div", { class: "v6-grid" }, ...t.listItems.map((item) => card({ el, openDiscoverDetail, initials }, item))));
+      return;
+    }
+    host.append(el("div", { class: "v6-grid v6-grid--lists" }, ...t.items.map(listCard)));
+    return;
+  }
+  if (!t.items.length) { host.append(emptyState(t.tab === "watchlist" ? "Watchlist kosong" : "Belum ada rekomendasi", "Tambahkan judul di Trakt atau tonton lebih banyak agar rekomendasi muncul.")); return; }
+  host.append(el("div", { class: "v6-grid" }, ...t.items.map((item) => card({ el, openDiscoverDetail, initials }, item))));
+}

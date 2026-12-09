@@ -7,10 +7,10 @@
   <title>TorBox Media Hub {{ app_version }} · GUI v5</title>
 
   <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='ui/tokens.css') }}?v={{ app_version }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='ui/components.css') }}?v={{ app_version }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='ui/app.css') }}?v={{ app_version }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='ui/gui-v5.css') }}?v={{ app_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/tokens.css') }}?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/components.css') }}?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/app.css') }}?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/gui-v5.css') }}?v={{ asset_version }}">
 </head>
 
 <body class="v2 v2-app v5-app">
@@ -132,6 +132,6 @@
       });
     })();
   </script>
-  <script type="module" src="{{ url_for('static', filename='ui/home.js') }}?v={{ app_version }}"></script>
+  <script type="module" src="{{ url_for('static', filename='ui/home.js') }}?v={{ asset_version }}"></script>
 </body>
 </html>

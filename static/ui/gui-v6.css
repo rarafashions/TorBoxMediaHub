@@ -806,6 +806,13 @@ h1, h2, h3, h4 {
   margin: 0 8px;
 }
 
+/* "Muat lebih banyak" keeps the Library honest about a paginated catalog. */
+.v6-load-more {
+  margin: 18px 0 6px;
+  display: flex;
+  justify-content: center;
+}
+
 /* ----------------------------- Roxxy Native ----------------------------- */
 
 .v6-roxxy-toolbar {

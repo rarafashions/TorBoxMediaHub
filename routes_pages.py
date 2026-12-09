@@ -7,9 +7,7 @@ bp = Blueprint("pages", __name__)
 
 @bp.route("/")
 def index():
-    """Wajah utama: GUI v6. Deep link lama /?discover=1 tetap diarahkan ke UI lama."""
-    if request.args.get("discover"):
-        return redirect(url_for("pages.index", **request.args))
+    """GUI v6 default; discovery deep links stay on this shell."""
     return render_template("home_v6.html", app_version=APP_VERSION)
 
 
