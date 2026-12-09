@@ -8,7 +8,7 @@ import { renderPlaylistsView } from "./views/playlists-entry.js";
 import { renderTraktView } from "./views/trakt-entry.js";
 
 /* ==========================================================================
-   TorBox Media Hub — GUI v6 Modern Cinema Catalog (Zero-CDN)
+   TorBox Media Hub â€” GUI v6 Modern Cinema Catalog (Zero-CDN)
    --------------------------------------------------------------------------
    Contract rules:
    - Every /api/... path in this file must exist in app.py. The test
@@ -313,7 +313,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       ? task : (download && (download.running || download.status === "downloading") ? download : null);
     const value = active ? Number(active.progress ?? active.percent ?? active.percentage) : NaN;
     const label = Number.isFinite(value) ? ` ${Math.round(Math.max(0, Math.min(100, value)))}%` : "";
-    document.title = pendingApi > 0 ? `◌${label} ${baseTitle}` : (active ? `▶${label} ${baseTitle}` : baseTitle);
+    document.title = pendingApi > 0 ? `â—Œ${label} ${baseTitle}` : (active ? `â–¶${label} ${baseTitle}` : baseTitle);
   }
 
   function setApiBusy(delta) {
@@ -547,8 +547,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
       const date = discoveryDateLabel(removed.deleted_at);
       return el("span", {
         class: "v6-badge v6-badge--was",
-        text: `WAS IN LIBRARY${removed.count > 1 ? ` (${removed.count})` : ""}${date ? ` · ${date}` : ""}`,
-        title: `${discoveryRemovalReason(removed.delete_reason)}${date ? ` · ${date}` : ""}`,
+        text: `WAS IN LIBRARY${removed.count > 1 ? ` (${removed.count})` : ""}${date ? ` Â· ${date}` : ""}`,
+        title: `${discoveryRemovalReason(removed.delete_reason)}${date ? ` Â· ${date}` : ""}`,
       });
     }
     return null;
@@ -873,7 +873,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const current = Number(task.current) || 0;
     const p = total > 0 ? `${Math.round(pct(current, total))}%` : "";
     const label = task.message || task.task_type || "Tugas berjalan";
-    chip.textContent = `${label}${p ? ` · ${p}` : ""}`;
+    chip.textContent = `${label}${p ? ` Â· ${p}` : ""}`;
     chip.title = label;
   }
 
@@ -1025,12 +1025,12 @@ import { renderTraktView } from "./views/trakt-entry.js";
       return;
     }
     const tracks = Array.isArray(result.tracks) ? result.tracks : [];
-    const nodes = [el("p", { class: "v6-panel__note", text: `Status: ${AUDIT_STATUS_LABEL[result.status] || result.status || "-"} · ${numberLabel(tracks.length)} track` })];
+    const nodes = [el("p", { class: "v6-panel__note", text: `Status: ${AUDIT_STATUS_LABEL[result.status] || result.status || "-"} Â· ${numberLabel(tracks.length)} track` })];
     tracks.forEach((track) => {
-      const issues = Array.isArray(track.issues) && track.issues.length ? ` · ${numberLabel(track.issues.length)} catatan` : "";
+      const issues = Array.isArray(track.issues) && track.issues.length ? ` Â· ${numberLabel(track.issues.length)} catatan` : "";
       nodes.push(el("p", {
         class: "v6-panel__note",
-        text: `${String(track.language || "?").toUpperCase()} · ${track.source === "embedded" ? "embedded" : "file"} · ${AUDIT_STATUS_LABEL[track.status] || track.status || "-"}${issues}`,
+        text: `${String(track.language || "?").toUpperCase()} Â· ${track.source === "embedded" ? "embedded" : "file"} Â· ${AUDIT_STATUS_LABEL[track.status] || track.status || "-"}${issues}`,
       }));
     });
     host.replaceChildren(...nodes);
@@ -1088,7 +1088,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       }
       return row(
         PROCESS_STAGE_LABEL[event.stage] || event.stage || "Proses",
-        [event.message, event.source ? `Sumber: ${event.source}` : "", event.created_at || ""].filter(Boolean).join(" · "),
+        [event.message, event.source ? `Sumber: ${event.source}` : "", event.created_at || ""].filter(Boolean).join(" Â· "),
         trailing
       );
     }));
@@ -1112,8 +1112,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
       return;
     }
     host.replaceChildren(...rows.map((entry) => row(
-      `${CAT_LABELS[entry.previous_category] || entry.previous_category || "?"} → ${CAT_LABELS[entry.new_category] || entry.new_category || "?"}`,
-      [entry.created_at || "", entry.note || ""].filter(Boolean).join(" · "),
+      `${CAT_LABELS[entry.previous_category] || entry.previous_category || "?"} â†’ ${CAT_LABELS[entry.new_category] || entry.new_category || "?"}`,
+      [entry.created_at || "", entry.note || ""].filter(Boolean).join(" Â· "),
       el("span", { class: "v6-panel__note", text: entry.changed_by || "system" })
     )));
   }
@@ -1138,7 +1138,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     for (let i = 1; i <= 5; i += 1) {
       const star = el("button", {
         class: "v6-star" + (i <= current ? " is-on" : ""),
-        type: "button", "aria-label": `${i} bintang`, text: "★",
+        type: "button", "aria-label": `${i} bintang`, text: "â˜…",
         onclick: async (e) => {
           const btn = e.currentTarget;
           btn.disabled = true;
@@ -1264,7 +1264,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       href: `https://www.youtube.com/watch?v=${key}`,
       target: "_blank", rel: "noopener noreferrer",
     });
-    openModal(item.trailer_name || `Trailer — ${item.title || item.file_name}`,
+    openModal(item.trailer_name || `Trailer â€” ${item.title || item.file_name}`,
       el("div", { class: "v6-trailer" }, frame, note, el("div", { class: "v6-inline" }, link)));
   }
 
@@ -1322,7 +1322,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
             const match = entries.find((entry) => entry.key === key
               || `${entry.kind || ""}:${entry.item_id || ""}` === key);
             torboxStatusLine.textContent = match
-              ? `${match.library_message || match.download_state || match.library_stage || "Aktif"}${match.progress != null ? ` · ${Number(match.progress).toFixed(1)}%` : ""}`
+              ? `${match.library_message || match.download_state || match.library_stage || "Aktif"}${match.progress != null ? ` Â· ${Number(match.progress).toFixed(1)}%` : ""}`
               : "Tidak ada tugas aktif di monitor. Item ini tersimpan sebagai sumber TorBox Cloud.";
           } catch (err) {
             torboxStatusLine.textContent = `Status TorBox gagal dibaca: ${err.message}`;
@@ -1402,7 +1402,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (item.content_category) facts.push(CAT_LABELS[item.content_category] || item.content_category);
     if (item.file_size) facts.push(formatBytes(item.file_size));
     if (item.source_type) facts.push(item.source_type === "cloud" ? "TorBox Cloud" : "Lokal");
-    if (item.rating) facts.push(`★ ${item.rating}`);
+    if (item.rating) facts.push(`â˜… ${item.rating}`);
     const code = item.code_id || item.jav_code || item.movie_code;
     if (code) facts.push(String(code));
     if (item.quality) facts.push(String(item.quality));
@@ -1703,7 +1703,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         nodes.push(el("div", { class: "v6-tagrow" }, ...mine.map((pl) => el("span", { class: "v6-tag" },
           el("span", { text: pl.name || "Playlist" }),
           el("button", {
-            class: "v6-tag__x", type: "button", text: "×",
+            class: "v6-tag__x", type: "button", text: "Ã—",
             "aria-label": `Hapus dari ${pl.name || "playlist"}`,
             onclick: async (e) => {
               const btn = e.currentTarget;
@@ -1870,7 +1870,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       ? el("div", { class: "v6-richmeta" },
         item.rating
           ? el("span", { class: "v6-tmdbbadge", title: "Rating TMDB" },
-            el("span", { class: "v6-tmdbbadge__star", text: "★" }),
+            el("span", { class: "v6-tmdbbadge__star", text: "â˜…" }),
             el("span", { text: Number(item.rating).toFixed(1) }),
             el("span", { class: "v6-tmdbbadge__label", text: "TMDB" }))
           : null,
@@ -1884,7 +1884,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const info = el(
       "div",
       null,
-      el("p", { style: "color:var(--v6-text-muted);font-size:13px;margin:0 0 8px", text: facts.join(" · ") }),
+      el("p", { style: "color:var(--v6-text-muted);font-size:13px;margin:0 0 8px", text: facts.join(" Â· ") }),
       richMeta,
       ratingStars(item, () => { if (state.library.sort === "rating") render(); }),
       el("p", { style: "font-size:13.5px;line-height:1.55;color:#cbd5e1", text: item.plot || "Belum ada sinopsis." }),
@@ -2254,8 +2254,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
       el("span", {
         class: "v6-pagination__info",
         text: state.catalogHasMore && !hasActiveLibraryFilters()
-          ? `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} dari ${numberLabel(state.catalogTotal)} item`
-          : `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} item`,
+          ? `Halaman ${state.page} dari ${totalPages} Â· ${numberLabel(totalItems)} dari ${numberLabel(state.catalogTotal)} item`
+          : `Halaman ${state.page} dari ${totalPages} Â· ${numberLabel(totalItems)} item`,
       }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Berikutnya",
@@ -2418,7 +2418,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         el("div", { class: "v6-card__sub" },
           el("span", { text: item.year ? String(item.year) : "" }),
           Number(item.rating) > 0
-            ? el("span", { text: `★ ${Number(item.rating).toFixed(1)}` })
+            ? el("span", { text: `â˜… ${Number(item.rating).toFixed(1)}` })
             : el("span", { text: item.provider_name || "TMDb" })
         )
       )
@@ -2509,7 +2509,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         theme: "tmh",
         accent: "#00a8e1",
         image: "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1920&q=80",
-        badge: "TORBOX MEDIA HUB • ZERO-DOWNLOAD STREAMING",
+        badge: "TORBOX MEDIA HUB â€¢ ZERO-DOWNLOAD STREAMING",
         stats: [
           ["Katalog", numberLabel(total)],
           ["Cloud", numberLabel(cloud)],
@@ -2517,19 +2517,19 @@ import { renderTraktView } from "./views/trakt-entry.js";
           ["Subtitle", numberLabel(subs)],
         ],
         title: "Streaming cloud-to-local, tanpa unduh dan tanpa menunggu.",
-        copy: "TMH memutar media langsung dari TorBox Cloud lewat API streaming — nol unduhan dan nol duplikasi penyimpanan. Subtitle terlacak otomatis, progres tonton tersimpan, Trakt mengisi rekomendasi, dan playlist .m3u siap diputar di VLC maupun MPV.",
-        points: ["Direct API Streaming", "Subtitle Otomatis", "Integrasi Trakt", "Playlist .m3u · VLC & MPV"],
+        copy: "TMH memutar media langsung dari TorBox Cloud lewat API streaming â€” nol unduhan dan nol duplikasi penyimpanan. Subtitle terlacak otomatis, progres tonton tersimpan, Trakt mengisi rekomendasi, dan playlist .m3u siap diputar di VLC maupun MPV.",
+        points: ["Direct API Streaming", "Subtitle Otomatis", "Integrasi Trakt", "Playlist .m3u Â· VLC & MPV"],
         actions: [
           { label: "Buka Library", primary: true, view: "library" },
           { label: "Pengaturan", view: "settings" },
         ],
-        note: "Self-hosted · Seluruh kredensial tetap tersimpan di server Anda",
+        note: "Self-hosted Â· Seluruh kredensial tetap tersimpan di server Anda",
       },
       {
         theme: "torbox",
         accent: "#22d3ee",
         image: "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=1920&q=80",
-        badge: "TORBOX CLOUD • +7 DAYS BONUS",
+        badge: "TORBOX CLOUD â€¢ +7 DAYS BONUS",
         stats: [["Cache", "Instant"], ["Torrent", "Server-side"], ["Usenet", "Supported"], ["Bandwidth", "Unlimited"]],
         title: "Mesin di balik streaming instan Anda.",
         copy: "TorBox Cloud mengunduh torrent dan usenet di sisi server, lalu menyajikannya ke TMH sebagai cache yang siap streaming dalam hitungan detik. Penyimpanan lokal tetap lega, tidak perlu VPN, dan tidak ada seeding yang membebani koneksi rumah.",
@@ -2538,22 +2538,22 @@ import { renderTraktView } from "./views/trakt-entry.js";
           { label: "Klaim +7 Days Bonus", primary: true, href: "https://bit.ly/TorBox7DaysAdditions" },
           { label: "Buat Akun TorBox", href: "https://bit.ly/TorBox7DaysAdditions" },
         ],
-        note: "Tautan afiliasi · Akun dan langganan TorBox diperlukan untuk fitur terkait",
+        note: "Tautan afiliasi Â· Akun dan langganan TorBox diperlukan untuk fitur terkait",
       },
       {
         theme: "roxxy",
         accent: "#f472b6",
         image: "https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?auto=format&fit=crop&w=1920&q=80",
-        badge: "ROXXY HUB • CURATED VIDEO FEEDS",
+        badge: "ROXXY HUB â€¢ CURATED VIDEO FEEDS",
         stats: [["Feeds", "18+"], ["Katalog", "Kurasi"], ["Sumber", "Multi"], ["Alur", "Cloud / Lokal"]],
         title: "Kurasi video feed tanpa batas, mulus dengan pemutar Anda.",
-        copy: "Roxxy Hub menghadirkan feed video terkurasi — JAV, English Adult, OnlyFans, Donghua, hingga film Indonesia — langsung di dalam TMH. Pilih sumber, tinjau detail, lalu lanjutkan ke alur unduhan atau pemutaran yang Anda pakai sehari-hari.",
+        copy: "Roxxy Hub menghadirkan feed video terkurasi â€” JAV, English Adult, OnlyFans, Donghua, hingga film Indonesia â€” langsung di dalam TMH. Pilih sumber, tinjau detail, lalu lanjutkan ke alur unduhan atau pemutaran yang Anda pakai sehari-hari.",
         points: ["Multiple Feeds", "Smart Curation", "Discovery Terintegrasi", "Cloud atau Lokal"],
         actions: [
           { label: "Jelajahi Roxxy Feeds", primary: true, href: "https://bit.ly/VideoFeeds" },
           { label: "Buka di TMH", view: "roxxy" },
         ],
-        note: "Tautan afiliasi · Ketersediaan katalog bergantung pada Roxxy dan sumbernya",
+        note: "Tautan afiliasi Â· Ketersediaan katalog bergantung pada Roxxy dan sumbernya",
       },
     ];
   }
@@ -2615,7 +2615,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         class: "v6-hcar__slide",
         role: "group",
         "aria-roledescription": "slide",
-        "aria-label": `${index + 1} dari ${slides.length} — ${slide.badge}`,
+        "aria-label": `${index + 1} dari ${slides.length} â€” ${slide.badge}`,
       },
         media,
         el("div", { class: "v6-hcar__content" },
@@ -2652,12 +2652,12 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
     const prevBtn = el("button", {
       class: "v6-hcar__nav v6-hcar__nav--prev", type: "button",
-      "aria-label": "Slide sebelumnya", text: "‹",
+      "aria-label": "Slide sebelumnya", text: "â€¹",
       onclick: () => go(active - 1),
     });
     const nextBtn = el("button", {
       class: "v6-hcar__nav v6-hcar__nav--next", type: "button",
-      "aria-label": "Slide berikutnya", text: "›",
+      "aria-label": "Slide berikutnya", text: "â€º",
       onclick: () => go(active + 1),
     });
 
@@ -2811,7 +2811,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       el("span", { class: "v6-cat-card__label", text: CAT_LABELS[cat] || cat }),
       el("span", { class: "v6-cat-card__right" },
         el("span", { class: "v6-cat-card__count", text: `${numberLabel(count)}` }),
-        el("span", { class: "v6-cat-card__arrow", "aria-hidden": "true", text: "→" })
+        el("span", { class: "v6-cat-card__arrow", "aria-hidden": "true", text: "â†’" })
       )
     );
 
@@ -2821,7 +2821,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Buka Library", onclick: () => showView("library") })
       ),
       el("div", { class: "v6-home-statstrip" },
-        statChip(numberLabel(total), "Total item", `${numberLabel(cloud)} cloud · ${numberLabel(local)} lokal`, () => showView("stats")),
+        statChip(numberLabel(total), "Total item", `${numberLabel(cloud)} cloud Â· ${numberLabel(local)} lokal`, () => showView("stats")),
         statChip(numberLabel(watched), "Sudah ditonton", `${numberLabel(total - watched)} belum`, () => goLibrary({ filters: { watched: "watched" } })),
         statChip(numberLabel(withSub), "Punya subtitle", `${Math.round(pct(withSub, Math.max(1, total)))}% katalog`, () => goLibrary({ filters: { sub: "has" } })),
         statChip(numberLabel(state.playlists.length), "Playlist", "Kelola & putar", () => showView("playlists"))
@@ -2875,7 +2875,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
     const recent = state.items.slice().sort((a, b) => entryUpdated(b).localeCompare(entryUpdated(a)));
 
-    // Continue watching — the most actionable rail, right under the hero.
+    // Continue watching â€” the most actionable rail, right under the hero.
     const resume = recent
       .filter((x) => Number(x.watch_position_sec || 0) > 5 && !truthyFlag(x.is_watched))
       .slice(0, 14);
@@ -2887,7 +2887,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     // Newly added.
     appendAll(host, homeRail("Baru Ditambahkan", recent.slice(0, 14), () => goLibrary({ sort: "newest" })));
 
-    // Highest rated — only when ratings exist.
+    // Highest rated â€” only when ratings exist.
     const rated = state.items
       .filter((x) => entryStar(x) > 0)
       .sort((a, b) => entryStar(b) - entryStar(a))
@@ -2897,7 +2897,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     // Explore hub: compact stat chips + clickable category grid (replaces 9 per-category rails).
     host.append(homeExploreHub());
 
-    // Top 10 TMDb — discovery content closes the page.
+    // Top 10 TMDb â€” discovery content closes the page.
     appendAll(host, homeTop10Node());
   }
 
@@ -3087,7 +3087,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       ], f.source, (v) => update({ source: v }), "Filter sumber")),
       filterField("Kualitas", selectInput([
         ["all", "Semua kualitas"], ["2160", "4K / 2160p"], ["1440", "1440p"],
-        ["1080", "1080p"], ["720", "720p"], ["sd", "SD (≤576p)"], ["unknown", "Tanpa info"],
+        ["1080", "1080p"], ["720", "720p"], ["sd", "SD (â‰¤576p)"], ["unknown", "Tanpa info"],
       ], f.quality, (v) => update({ quality: v }), "Filter kualitas")),
       filterField("Status tonton", selectInput([
         ["all", "Semua"], ["unwatched", "Belum ditonton"], ["watched", "Sudah ditonton"],
@@ -3175,17 +3175,17 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const body = [
       el("p", {
         class: "v6-panel__note",
-        text: `Audit: ${numberLabel(audit.summary.audited || 0)} media · ${numberLabel(counts.healthy || 0)} sehat · ${numberLabel(counts.warning || 0)} perlu dicek · ${numberLabel(counts.invalid || 0)} bermasalah · ${numberLabel(counts.not_applicable || 0)} embedded · ${numberLabel(counts.not_available || 0)} tanpa track.`,
+        text: `Audit: ${numberLabel(audit.summary.audited || 0)} media Â· ${numberLabel(counts.healthy || 0)} sehat Â· ${numberLabel(counts.warning || 0)} perlu dicek Â· ${numberLabel(counts.invalid || 0)} bermasalah Â· ${numberLabel(counts.not_applicable || 0)} embedded Â· ${numberLabel(counts.not_available || 0)} tanpa track.`,
       }),
       el("p", {
         class: "v6-panel__note",
-        text: `Flag DB: ${numberLabel(audit.summary.db_has_subtitle_count || 0)} · media dengan track terverifikasi: ${numberLabel(audit.summary.verified_track_media_count || 0)} · selisih: ${numberLabel(audit.summary.db_flag_without_verified_tracks || 0)} flag-only, ${numberLabel(audit.summary.verified_tracks_without_db_flag || 0)} track-only.`,
+        text: `Flag DB: ${numberLabel(audit.summary.db_has_subtitle_count || 0)} Â· media dengan track terverifikasi: ${numberLabel(audit.summary.verified_track_media_count || 0)} Â· selisih: ${numberLabel(audit.summary.db_flag_without_verified_tracks || 0)} flag-only, ${numberLabel(audit.summary.verified_tracks_without_db_flag || 0)} track-only.`,
       }),
     ];
     if (flagged.length) {
       body.push(el("div", { class: "v6-rowlist" }, ...flagged.map((result) => {
         const tracks = Array.isArray(result.tracks) ? result.tracks : [];
-        const detail = tracks.map((track) => `${String(track.language || "?").toUpperCase()}: ${AUDIT_STATUS_LABEL[track.status] || track.status || "-"}`).join(" · ") || "Tidak ada track";
+        const detail = tracks.map((track) => `${String(track.language || "?").toUpperCase()}: ${AUDIT_STATUS_LABEL[track.status] || track.status || "-"}`).join(" Â· ") || "Tidak ada track";
         return row(
           result.title || `Media ${result.media_id}`,
           detail,
@@ -3244,7 +3244,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const watchedCount = t.watched;
     const uncategorizedCount = t.uncategorized;
     host.append(el("div", { class: "v6-stat-grid" },
-      statTile(numberLabel(total), "Total katalog", `${numberLabel(movieCount)} film · ${numberLabel(seriesCount)} serial`),
+      statTile(numberLabel(total), "Total katalog", `${numberLabel(movieCount)} film Â· ${numberLabel(seriesCount)} serial`),
       statTile(numberLabel(withMeta), "Metadata lengkap", `${numberLabel(Math.max(0, total - withMeta))} belum`),
       statTile(numberLabel(withSub), "Subtitle siap", `${Math.round(pct(withSub, Math.max(1, total)))}% katalog`),
       statTile(numberLabel(adultCount), "JAV & Adult", `${numberLabel(indoCount)} Indonesia`),
@@ -3554,7 +3554,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     }
     media.append(el("div", { class: "v6-card__badges" },
       el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
-      Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null
+      Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `â˜… ${Number(item.rating).toFixed(1)}` }) : null
     ));
     return el("article", {
       class: "v6-card",
@@ -3648,7 +3648,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
                   : `gangguan${entry.http_status ? ` HTTP ${entry.http_status}` : ""}`;
       return `${entry.provider || "sumber"}: ${label}`;
     });
-    return el("p", { class: "v6-panel__note", text: `Status sumber: ${parts.join(" · ")}` });
+    return el("p", { class: "v6-panel__note", text: `Status sumber: ${parts.join(" Â· ")}` });
   }
 
   function releaseRowNode(release, item, opts, modal) {
@@ -3673,7 +3673,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const cacheLabel = release.cached === true ? "CACHED" : (release.cached == null ? "CACHE ?" : (release.kind || "").toUpperCase());
     return row(
       release.title || "Rilis",
-      [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size || release.file_size)].filter(Boolean).join(" · "),
+      [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size || release.file_size)].filter(Boolean).join(" Â· "),
       el("button", {
         class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
         type: "button",
@@ -3748,7 +3748,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       }
       const summary = el("p", {
         class: "v6-panel__note",
-        text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(rows.length)} rilis ditemukan${rows.some((release) => release.cached == null) ? " · sebagian status cache tidak diketahui" : ""}.`,
+        text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(rows.length)} rilis ditemukan${rows.some((release) => release.cached == null) ? " Â· sebagian status cache tidak diketahui" : ""}.`,
       });
       const cacheNotice = data.cache_check_ok === false
         ? el("p", { class: "v6-panel__note", text: "Status cache TorBox tidak dapat diverifikasi; pilihan akan dikirim sebagai uncached." })
@@ -3796,7 +3796,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const badges = el("div", { class: "v6-tagrow" },
       el("span", { class: "v6-tag", text: CAT_LABELS[category] || "Media" }),
       item.year ? el("span", { class: "v6-tag", text: String(item.year) }) : null,
-      Number(item.rating) > 0 ? el("span", { class: "v6-tag", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
+      Number(item.rating) > 0 ? el("span", { class: "v6-tag", text: `â˜… ${Number(item.rating).toFixed(1)}` }) : null,
       item.episodes ? el("span", { class: "v6-tag", text: `${numberLabel(item.episodes)} episode` }) : null,
       discoveryBadgeNode(item)
     );
@@ -3982,7 +3982,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         );
         media.append(el("div", { class: "v6-card__badges" },
           el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
-          it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
+          it.rating ? el("span", { class: "v6-badge", text: `â˜… ${it.rating}` }) : null,
           discoveryBadgeNode(it)
         ));
         grid.append(el("article", {
@@ -4264,7 +4264,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       }),
       el("button", {
         class: "v6-btn v6-btn--primary", type: "button",
-        text: "Saya 18+ — tampilkan katalog",
+        text: "Saya 18+ â€” tampilkan katalog",
         onclick: approveAdultGate,
       })
     );
@@ -4300,10 +4300,10 @@ import { renderTraktView } from "./views/trakt-entry.js";
       ? "dinonaktifkan"
       : (ADULT_STATUS_LABEL[p.status] || p.status || "");
     const wait = Number(p.cooldown_seconds) > 0
-      ? ` · ${Math.ceil(Number(p.cooldown_seconds) / 60)} mnt`
+      ? ` Â· ${Math.ceil(Number(p.cooldown_seconds) / 60)} mnt`
       : "";
-    const rate = p.success_rate == null ? "—" : `${p.success_rate}%`;
-    const latency = Number(p.last_latency_ms) > 0 ? `${numberLabel(p.last_latency_ms)} ms` : "—";
+    const rate = p.success_rate == null ? "â€”" : `${p.success_rate}%`;
+    const latency = Number(p.last_latency_ms) > 0 ? `${numberLabel(p.last_latency_ms)} ms` : "â€”";
     const parts = [
       `berhasil ${rate}`,
       `latensi ${latency}`,
@@ -4328,7 +4328,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         el("span", { class: "v6-healthrow__label", text: p.label || p.id }),
         el("span", { class: "v6-tag", text: label + wait })
       ),
-      el("span", { class: "v6-healthrow__meta", text: parts.join(" · ") }),
+      el("span", { class: "v6-healthrow__meta", text: parts.join(" Â· ") }),
       toggle
     );
   }
@@ -4345,7 +4345,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const head = el("div", { class: "v6-health__head" },
       el("div", { class: "v6-inline" },
         el("h3", { class: "v6-tool__title", text: "Kesehatan sumber" }),
-        el("span", { class: "v6-panel__note", text: `${active} aktif · ${attention} bermasalah · ${off} nonaktif` })
+        el("span", { class: "v6-panel__note", text: `${active} aktif Â· ${attention} bermasalah Â· ${off} nonaktif` })
       ),
       el("div", { class: "v6-inline" },
         el("button", {
@@ -4444,8 +4444,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
       const status = ADULT_STATUS_LABEL[p.status] || p.status || "";
       providerOptions.push([p.id, `${p.label || p.id}${status ? ` (${status})` : ""}`]);
     });
-    providerOptions.push(["free_nzb", "NZB Gratis · Usenet TorBox"]);
-    providerOptions.push(["free_torrent", "Torrent Gratis · TorBox"]);
+    providerOptions.push(["free_nzb", "NZB Gratis Â· Usenet TorBox"]);
+    providerOptions.push(["free_torrent", "Torrent Gratis Â· TorBox"]);
 
     const providerSelect = selectInput(providerOptions, a.provider, (value) => {
       a.provider = value;
@@ -4628,12 +4628,12 @@ import { renderTraktView } from "./views/trakt-entry.js";
     media.append(badges);
 
     const sub = [];
-    if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
+    if (Number(item.rating) > 0) sub.push(`â˜… ${Number(item.rating).toFixed(1)}`);
     if (item.views) sub.push(`${numberLabel(item.views)} tayangan`);
     if (item.kind === "torrent") {
-      sub.push(`Seeds ${item.seeders == null ? "—" : numberLabel(item.seeders)}`);
-      sub.push(`Peers ${item.peers == null ? "—" : numberLabel(item.peers)}`);
-      sub.push(`Leech ${item.leechers == null ? "—" : numberLabel(item.leechers)}`);
+      sub.push(`Seeds ${item.seeders == null ? "â€”" : numberLabel(item.seeders)}`);
+      sub.push(`Peers ${item.peers == null ? "â€”" : numberLabel(item.peers)}`);
+      sub.push(`Leech ${item.leechers == null ? "â€”" : numberLabel(item.leechers)}`);
       if (item.health_ratio != null) sub.push(`Rasio ${item.health_ratio}`);
     }
     if (item.kind === "usenet" && item.published) sub.push(item.published);
@@ -4686,7 +4686,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       media,
       el("div", { class: "v6-card__body" },
         el("h3", { class: "v6-card__title", text: title }),
-        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" · ") })) : null,
+        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" Â· ") })) : null,
         releaseLink,
         canSend ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
@@ -4915,7 +4915,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       el("span", { class: "v6-registry-card__label", text: site.label }),
       el("span", {
         class: "v6-registry-card__meta",
-        text: [site.network, site.content_label, site.kind_label].filter(Boolean).join(" · "),
+        text: [site.network, site.content_label, site.kind_label].filter(Boolean).join(" Â· "),
       }),
       el("span", {
         class: "v6-registry-card__domain",
@@ -4949,8 +4949,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
     return el("span", {
       class: "v6-tag " + (inLibrary ? "v6-tag--ok" : wasInLibrary ? "v6-tag--warn" : ""),
       text: inLibrary
-        ? "✓ IN LIBRARY"
-        : wasInLibrary ? `WAS IN LIBRARY${date ? ` · ${date}` : ""}` : "NOT IN LIBRARY",
+        ? "âœ“ IN LIBRARY"
+        : wasInLibrary ? `WAS IN LIBRARY${date ? ` Â· ${date}` : ""}` : "NOT IN LIBRARY",
       title: inLibrary
         ? `Sudah ada di Library: ${matched.title || matched.file_name || "item"}`
         : wasInLibrary
@@ -4989,7 +4989,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     }
     const duration = durationLabel(item.duration_sec);
     if (duration) sub.push(duration);
-    if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
+    if (Number(item.rating) > 0) sub.push(`â˜… ${Number(item.rating).toFixed(1)}`);
 
     const open = () => openFinderDetail(item);
     const releaseLink = item.url ? el("a", {
@@ -5036,7 +5036,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
           onclick: send,
           onkeydown: (event) => event.stopPropagation(),
         }) : null,
-        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" · ") })) : null
+        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" Â· ") })) : null
       )
     );
   }
@@ -5049,7 +5049,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (row.seeders != null) parts.push(`Seed ${numberLabel(row.seeders)}`);
     if (row.leechers != null) parts.push(`Leech ${numberLabel(row.leechers)}`);
     if (row.published) parts.push(String(row.published).slice(0, 10));
-    return parts.join(" · ");
+    return parts.join(" Â· ");
   }
 
   function finderAvailabilityRow(row, mode, av) {
@@ -5096,7 +5096,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         av.data ? el("span", {
           class: "v6-panel__note",
           text: av.data.cache_state && av.data.cache_state.hit
-            ? `cache · ${numberLabel(av.data.cache_state.age_seconds || 0)} dtk`
+            ? `cache Â· ${numberLabel(av.data.cache_state.age_seconds || 0)} dtk`
             : `${numberLabel(av.data.elapsed_ms || 0)} ms`,
         }) : null
       )
@@ -5155,7 +5155,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
             .sort((a, b) => (a.rank || 0) - (b.rank || 0))
             .map((row) => `${numberLabel(row.rank || 0)}. ${row.label || row.id}`
               + (typeof row.count === "number" ? ` (${numberLabel(row.count)})` : ""))
-            .join(" → ")
+            .join(" â†’ ")
           + ". Trailer/sampel tidak dihitung sebagai video penuh.",
       }));
     }
@@ -5179,9 +5179,9 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (data.message) box.append(el("p", { class: "v6-panel__note", text: data.message }));
 
     const groups = [
-      finderAvailabilityGroup("1 · Cached di TorBox", "Paling cepat: langsung tersedia di akun TorBox.", data.torrents.cached, "cached", av),
-      finderAvailabilityGroup("2 · NZB lengkap", "Usenet lewat TorBox; file NZB diambil dari indexer.", data.nzb, "nzb", av),
-      finderAvailabilityGroup("3 · Torrent uncached", "TorBox akan mengunduh dari swarm.", data.torrents.uncached, "uncached", av),
+      finderAvailabilityGroup("1 Â· Cached di TorBox", "Paling cepat: langsung tersedia di akun TorBox.", data.torrents.cached, "cached", av),
+      finderAvailabilityGroup("2 Â· NZB lengkap", "Usenet lewat TorBox; file NZB diambil dari indexer.", data.nzb, "nzb", av),
+      finderAvailabilityGroup("3 Â· Torrent uncached", "TorBox akan mengunduh dari swarm.", data.torrents.uncached, "uncached", av),
       finderAvailabilityGroup("Status cache tidak diketahui", "Kirim sebagai uncached bila ingin tetap mencoba.", data.torrents.unknown, "uncached", av),
     ].filter(Boolean);
     if (groups.length) box.append(...groups);
@@ -5289,7 +5289,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       m.data
         ? el("span", {
           class: "v6-panel__note",
-          text: ` · ${numberLabel((m.data.counts || {}).cached || 0)} cached`,
+          text: ` Â· ${numberLabel((m.data.counts || {}).cached || 0)} cached`,
         })
         : null
     );
@@ -5349,7 +5349,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const av = {
       loading: m.loading, sending: m.sending, error: m.error, data: m.data,
       sent: m.sent,
-      label: m.data && m.data.query ? `Ketersediaan TorBox · ${m.data.query}` : "Ketersediaan TorBox",
+      label: m.data && m.data.query ? `Ketersediaan TorBox Â· ${m.data.query}` : "Ketersediaan TorBox",
       onCheck: (force) => runManualAvailability(Boolean(force)),
       onSend: (row, mode) => finderSendSource(row, mode, av, (m.data && m.data.release) || {}, render),
     };
@@ -5563,7 +5563,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         merged.date ? el("span", { class: "v6-tag", text: merged.date }) : null,
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
         Number(merged.rating) > 0
-          ? el("span", { class: "v6-tag", text: `★ ${Number(merged.rating).toFixed(1)}` })
+          ? el("span", { class: "v6-tag", text: `â˜… ${Number(merged.rating).toFixed(1)}` })
           : null,
         merged.external_id ? el("span", { class: "v6-tag", text: merged.external_id }) : null
       ),
@@ -5643,7 +5643,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const av = {
       loading: false, sending: "", error: "", data: null,
       sent: new Set(), onCheck: null, onSend: null,
-      label: `Ketersediaan TorBox · ${item.title || "rilis"}`,
+      label: `Ketersediaan TorBox Â· ${item.title || "rilis"}`,
     };
     const src = {
       loading: false, pageLoading: false, error: "", data: null,
@@ -5836,7 +5836,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         el("h2", { class: "v6-section-title", text: "Adults Media Finder" }),
         el("span", {
           class: "v6-panel__note",
-          text: `${numberLabel(f.sites.length)} situs · pencarian dari halaman resmi`,
+          text: `${numberLabel(f.sites.length)} situs Â· pencarian dari halaman resmi`,
         }),
         el("span", { style: "flex:1 1 auto" }),
         adultGateExitButton()
@@ -5890,7 +5890,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const visibleSites = finderVisibleSites();
     const siteOptions = [["", "Semua situs"]];
     visibleSites.forEach((site) => {
-      siteOptions.push([site.id, `${site.label} · ${site.network || site.kind_label}`]);
+      siteOptions.push([site.id, `${site.label} Â· ${site.network || site.kind_label}`]);
     });
     if (f.siteId && !visibleSites.some((site) => site.id === f.siteId)) f.siteId = "";
     const siteSelect = selectInput(siteOptions, f.siteId, (value) => {
@@ -5987,7 +5987,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       host.append(el("p", {
         class: "v6-panel__note",
         text: [activeSite.network, activeSite.content_label, (activeSite.domains || [])[0]]
-          .filter(Boolean).join(" · "),
+          .filter(Boolean).join(" Â· "),
       }));
       if (activeSite.source_label) {
         host.append(el("p", {
@@ -6223,7 +6223,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const p = f.paste || (f.paste = { url: "", loading: false, error: "", item: null, sending: false, result: "" });
     const input = el("input", {
       class: "v6-input", type: "url", value: p.url,
-      placeholder: "https://… .ts · .m3u8 · .mp4 · halaman hoster",
+      placeholder: "https://â€¦ .ts Â· .m3u8 Â· .mp4 Â· halaman hoster",
       "aria-label": "Tempel tautan video langsung (.ts, .m3u8, .mp4) atau halaman hoster",
     });
     input.addEventListener("input", () => { p.url = input.value; });
@@ -6240,7 +6240,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       class: "v6-btn", type: "button", text: "Kirim ke TorBox WebDL", disabled: true,
     });
     const localBtn = el("button", {
-      class: "v6-btn", type: "button", text: "Unduh lokal → MP4", disabled: true,
+      class: "v6-btn", type: "button", text: "Unduh lokal â†’ MP4", disabled: true,
     });
 
     const renderItem = (item) => {
@@ -6365,14 +6365,14 @@ import { renderTraktView } from "./views/trakt-entry.js";
         toast(`Unduhan gagal: ${err.message}`);
       } finally {
         localBtn.disabled = !p.item || !p.item.page_url;
-        localBtn.textContent = "Unduh lokal → MP4";
+        localBtn.textContent = "Unduh lokal â†’ MP4";
       }
     });
 
     renderItem(p.item);
 
     return el("details", { class: "v6-indo-paste" },
-      el("summary", { text: "Tempel tautan Facebook · hoster · direct URL" }),
+      el("summary", { text: "Tempel tautan Facebook Â· hoster Â· direct URL" }),
       el("div", { class: "v6-indo-paste__body" },
         el("label", { class: "v6-field" },
           el("span", { class: "v6-field__label", text: "Tautan video atau hoster" }),
@@ -6393,7 +6393,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const siteOptions = [["", "Semua situs"]];
     sites.forEach((site) => {
       const count = Array.isArray(site.categories) ? site.categories.length : 0;
-      siteOptions.push([site.id, count ? `${site.label} · ${count} kategori` : site.label]);
+      siteOptions.push([site.id, count ? `${site.label} Â· ${count} kategori` : site.label]);
     });
     const siteSelect = selectInput(siteOptions, c.site, (value) => {
       c.site = value;
@@ -6453,7 +6453,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const cat = site && Array.isArray(site.categories)
       ? site.categories.find((row) => row.id === categoryId)
       : null;
-    c.label = cat ? `${site.label} · ${cat.label}` : (site ? site.label : "Katalog");
+    c.label = cat ? `${site.label} Â· ${cat.label}` : (site ? site.label : "Katalog");
     render();
     try {
       const params = new URLSearchParams({
@@ -6483,7 +6483,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (!c.site || !c.cat) return null;
     const node = el("div", { class: "v6-indo-catalog" });
     node.append(el("div", { class: "v6-section-head" },
-      el("h3", { class: "v6-section-title", text: `Katalog · ${c.label}` }),
+      el("h3", { class: "v6-section-title", text: `Katalog Â· ${c.label}` }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Tutup katalog",
         onclick: () => {
@@ -6511,7 +6511,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     }
     node.append(el("p", {
       class: "v6-panel__note",
-      text: `${numberLabel(c.items.length)} kartu${c.hasMore ? " · masih ada halaman berikutnya" : ""}.`,
+      text: `${numberLabel(c.items.length)} kartu${c.hasMore ? " Â· masih ada halaman berikutnya" : ""}.`,
     }));
     const grid = el("div", { class: "v6-grid" });
     c.items.forEach((item) => grid.append(indoCard(item)));
@@ -6543,7 +6543,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       el("h2", { class: "v6-section-title", text: "Smart Indo Finder" }),
       el("span", {
         class: "v6-panel__note",
-        text: "Khusus situs video Indonesia · English Adult ada di tabnya sendiri",
+        text: "Khusus situs video Indonesia Â· English Adult ada di tabnya sendiri",
       }),
       el("span", { style: "flex:1 1 auto" }),
       adultGateExitButton()
@@ -6659,7 +6659,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
     host.append(el("p", {
       class: "v6-panel__note",
-      text: `${numberLabel(f.items.length)} hasil Indo${f.hasMore ? " · masih ada halaman berikutnya" : ""}.`,
+      text: `${numberLabel(f.items.length)} hasil Indo${f.hasMore ? " Â· masih ada halaman berikutnya" : ""}.`,
     }));
     const grid = el("div", { class: "v6-grid" });
     f.items.forEach((item) => grid.append(indoCard(item)));
@@ -6704,7 +6704,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (item.quality) badges.append(el("span", { class: "v6-badge", text: String(item.quality) }));
     if (Number(item.finder_score) > 0) {
       const score = Number(item.finder_score).toFixed(2);
-      const detail = Array.isArray(item.finder_reasons) ? item.finder_reasons.join(" · ") : "";
+      const detail = Array.isArray(item.finder_reasons) ? item.finder_reasons.join(" Â· ") : "";
       badges.append(el("span", {
         class: "v6-badge v6-badge--rank",
         text: `Skor ${score}`,
@@ -6726,7 +6726,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
     const sub = [];
     const libraryBadge = finderLibraryBadge(item, false);
-    if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
+    if (Number(item.rating) > 0) sub.push(`â˜… ${Number(item.rating).toFixed(1)}`);
     if (item.views) sub.push(`${numberLabel(item.views)} tayangan`);
     if (item.indo_finder && item.indo_finder.relaxed) sub.push("cocok dari judul");
 
@@ -6766,8 +6766,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const reasonLine = reasons.length
       ? el("p", {
         class: "v6-card__reason",
-        text: reasons.slice(0, 3).join(" · "),
-        title: reasons.join(" · "),
+        text: reasons.slice(0, 3).join(" Â· "),
+        title: reasons.join(" Â· "),
       })
       : null;
     const also = Array.isArray(item.also_on) ? item.also_on : [];
@@ -6780,14 +6780,14 @@ import { renderTraktView } from "./views/trakt-entry.js";
         ...shown.map((entry) => {
           const label = entry.site_label || entry.provider || "sumber";
           const meta = [entry.quality, entry.webdl === "ok" ? "WebDL" : entry.webdl]
-            .filter(Boolean).join(" · ");
+            .filter(Boolean).join(" Â· ");
           return el("a", {
             class: "v6-card__also-link",
             href: entry.page_url || "#",
             target: "_blank",
             rel: "noopener noreferrer",
             text: label,
-            title: `${meta || "kualitas belum diketahui"} · skor ${Number(entry.finder_score || 0).toFixed(2)}`,
+            title: `${meta || "kualitas belum diketahui"} Â· skor ${Number(entry.finder_score || 0).toFixed(2)}`,
             onclick: (event) => event.stopPropagation(),
             onkeydown: (event) => event.stopPropagation(),
           });
@@ -6812,7 +6812,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       el("div", { class: "v6-card__body" },
         el("h3", { class: "v6-card__title", text: title }),
         libraryBadge ? el("div", { class: "v6-tagrow" }, libraryBadge) : null,
-        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" · ") })) : null,
+        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" Â· ") })) : null,
         reasonLine,
         alsoRow,
         releaseLink,
@@ -6828,7 +6828,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
   function openAdultManualLink(provider) {
     const input = el("input", {
       class: "v6-input", type: "url",
-      placeholder: `https://… halaman ${provider.label || provider.id}`,
+      placeholder: `https://â€¦ halaman ${provider.label || provider.id}`,
       "aria-label": "URL halaman adult",
     });
     const note = el("p", {
@@ -7127,7 +7127,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const libraryNote = el("p", {
       class: "v6-panel__note",
       text: inLibrary.length
-        ? `Sudah ada di Library (${inLibrary.length}): ${inLibrary.map((it) => it.title || it.id).join(" · ")}`
+        ? `Sudah ada di Library (${inLibrary.length}): ${inLibrary.map((it) => it.title || it.id).join(" Â· ")}`
         : wasInLibrary.length
           ? `Pernah ada di Library${wasInLibrary[0].deleted_at ? ` sejak ${wasInLibrary[0].deleted_at}` : ""}. Unduh lagi untuk memasukkannya kembali.`
           : "Belum ada judul serupa di Library kategori English Adult.",
@@ -7154,7 +7154,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       el("div", { class: "v6-tagrow" },
         el("span", { class: "v6-tag", text: merged.site_label || merged.provider || "Adult" }),
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
-        Number(merged.rating) > 0 ? el("span", { class: "v6-tag", text: `★ ${Number(merged.rating).toFixed(1)}` }) : null,
+        Number(merged.rating) > 0 ? el("span", { class: "v6-tag", text: `â˜… ${Number(merged.rating).toFixed(1)}` }) : null,
         merged.views ? el("span", { class: "v6-tag", text: `${numberLabel(merged.views)} tayangan` }) : null,
         webdlTag
       ),
@@ -7237,7 +7237,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
           const progress = Number(job.progress);
           rows.push(row(
             job.title || label,
-            [label, job.download_state || job.library_stage || "", Number.isFinite(progress) && progress > 0 ? `${Math.round(normalizeProgress(progress))}%` : ""].filter(Boolean).join(" · "),
+            [label, job.download_state || job.library_stage || "", Number.isFinite(progress) && progress > 0 ? `${Math.round(normalizeProgress(progress))}%` : ""].filter(Boolean).join(" Â· "),
             pill(job.download_state || job.library_stage || "queued")
           ));
         });
@@ -7249,7 +7249,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         const progress = Number(job.progress);
         rows.push(row(
           job.title || "Unduhan lokal",
-          [`Lokal ${job.engine || ""}`, job.message || "", Number.isFinite(progress) ? `${Math.round(normalizeProgress(progress))}%` : ""].filter(Boolean).join(" · "),
+          [`Lokal ${job.engine || ""}`, job.message || "", Number.isFinite(progress) ? `${Math.round(normalizeProgress(progress))}%` : ""].filter(Boolean).join(" Â· "),
           pill(job.status || "queued")
         ));
       });
@@ -7395,7 +7395,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (!ctx.alive) return;
 
     const size = analysis.content_length ? formatBytes(analysis.content_length) : "";
-    const metaBits = [analysis.quality, size].filter(Boolean).join(" · ");
+    const metaBits = [analysis.quality, size].filter(Boolean).join(" Â· ");
     const engine = String(analysis.engine || "manual").replace("pending_http_inspection", "HTTP");
     if (engine) routeTag.textContent = engine;
 
@@ -7415,7 +7415,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
     const nodes = [el("p", {
       class: "v6-stream__engine",
-      text: `Rute: ${engine}${metaBits ? ` · ${metaBits}` : ""}`,
+      text: `Rute: ${engine}${metaBits ? ` Â· ${metaBits}` : ""}`,
     })];
     if (analysis.reason) nodes.push(el("p", { class: "v6-stream__reason", text: analysis.reason }));
     if (analysis.magnet) {
@@ -7628,7 +7628,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     });
 
     box.append(
-      el("p", { class: "v6-panel__note", text: [item.indexer_label || "NZB Indexer", adultFileSize(item), item.published].filter(Boolean).join(" · ") }),
+      el("p", { class: "v6-panel__note", text: [item.indexer_label || "NZB Indexer", adultFileSize(item), item.published].filter(Boolean).join(" Â· ") }),
       el("p", { class: "v6-panel__note", text: "Sumber unduhan: NZB Usenet. Tidak ada unduhan lokal atau WebDL pada hasil ini." }),
       note,
       el("div", { class: "v6-inline" }, submit),
@@ -7648,7 +7648,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
           ? "tanpa hasil"
           : `gangguan${entry.error ? ` (${entry.error})` : ""}`;
       return `${entry.provider}: ${label}`;
-    }).join(" · ");
+    }).join(" Â· ");
     const rows = Array.isArray(data.items) ? data.items : [];
     if (!rows.length) {
       host.replaceChildren(
@@ -7663,11 +7663,11 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (statusText) nodes.push(el("p", { class: "v6-panel__note", text: statusText }));
     rows.forEach((torrent) => {
       const counts = [
-        `Seeds ${torrent.seeders == null ? "—" : numberLabel(torrent.seeders)}`,
-        `Peers ${torrent.peers == null ? "—" : numberLabel(torrent.peers)}`,
-        `Leech ${torrent.leechers == null ? "—" : numberLabel(torrent.leechers)}`,
+        `Seeds ${torrent.seeders == null ? "â€”" : numberLabel(torrent.seeders)}`,
+        `Peers ${torrent.peers == null ? "â€”" : numberLabel(torrent.peers)}`,
+        `Leech ${torrent.leechers == null ? "â€”" : numberLabel(torrent.leechers)}`,
         ...(torrent.health_ratio != null ? [`Rasio ${torrent.health_ratio}`] : []),
-      ].join(" · ");
+      ].join(" Â· ");
       const send = el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Kirim torrent",
         onclick: async (event) => {
@@ -7707,7 +7707,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       });
       nodes.push(row(
         torrent.title || "Torrent",
-        [Array.isArray(torrent.sources) ? torrent.sources.join(" + ") : torrent.source || "Indexer", counts].filter(Boolean).join(" · "),
+        [Array.isArray(torrent.sources) ? torrent.sources.join(" + ") : torrent.source || "Indexer", counts].filter(Boolean).join(" Â· "),
         send
       ));
     });
@@ -7760,8 +7760,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
       }
     });
     box.append(
-      el("p", { class: "v6-panel__note", text: `${sources} · Torrent uncached` }),
-      el("p", { class: "v6-panel__note", text: values.join(" · ") }),
+      el("p", { class: "v6-panel__note", text: `${sources} Â· Torrent uncached` }),
+      el("p", { class: "v6-panel__note", text: values.join(" Â· ") }),
       el("p", { class: "v6-panel__note", text: "Angka swarm berasal dari indexer dan dapat berubah ketika TorBox terhubung ke torrent." }),
       el("div", { class: "v6-inline" }, send)
     );
@@ -8140,9 +8140,12 @@ import { renderTraktView } from "./views/trakt-entry.js";
       const cf = c.filters || (c.filters = { q: "", yearFrom: "", yearTo: "", ratingMin: "", genre: "", genreMode: "or", durationMin: "", durationMax: "", metadata: "all", sort: "rank" });
       const applyFilters = () => { c.loadedKey = ""; loadCuratedItems(c.sub, false, false); };
       section.append(el("div", { class: "v6-filters v6-curated-filters" },
-        el("div", { class: "v6-filter" }, el("span", { class: "v6-filter__label", text: "Pencarian katalog" }), el("input", { class: "v6-input", type: "search", placeholder: "Cari judul, sutradara, cast, genre", value: cf.q, oninput: (e) => { cf.q = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") applyFilters(); })),
-        el("select"} }яда.әажәк 天天中彩票一等奖. Need exact perhaps spacing. to=functions.edit code well.񎔣.}, { class: "v6-select", value: cf.ratingMin, onchange: (e) => { cf.ratingMin = e.target.value; applyFilters(); } },
-          el("option", { value: "", text: "Semua rating" }), el("option", { value: "7", text: "Rating ≥ 7" }), el("option", { value: "8", text: "Rating ≥ 8" })),
+        el("div", { class: "v6-filter" },
+          el("span", { class: "v6-filter__label", text: "Pencarian katalog" }),
+          el("input", { class: "v6-input", type: "search", placeholder: "Cari judul, sutradara, cast, genre", value: cf.q, oninput: (e) => { cf.q = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") applyFilters(); } })
+        ),
+        el("select", { class: "v6-select", value: cf.ratingMin, onchange: (e) => { cf.ratingMin = e.target.value; applyFilters(); } },
+          el("option", { value: "", text: "Semua rating" }), el("option", { value: "7", text: "Rating â‰¥ 7" }), el("option", { value: "8", text: "Rating â‰¥ 8" })),
         el("input", { class: "v6-input", type: "number", min: "1900", max: "2100", placeholder: "Tahun dari", value: cf.yearFrom, onchange: (e) => { cf.yearFrom = e.target.value; applyFilters(); } }),
         el("input", { class: "v6-input", type: "number", min: "1900", max: "2100", placeholder: "Tahun sampai", value: cf.yearTo, onchange: (e) => { cf.yearTo = e.target.value; applyFilters(); } }),
         el("input", { class: "v6-input", type: "text", placeholder: "Genre (pisah koma)", value: cf.genre, onchange: (e) => { cf.genre = e.target.value; applyFilters(); } }),
@@ -8892,7 +8895,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
               label,
               job.download_state || job.library_message || job.library_stage || "",
               Number.isFinite(progress) && progress > 0 && progress <= 1 ? `${Math.round(progress * 100)}%` : "",
-            ].filter(Boolean).join(" · "),
+            ].filter(Boolean).join(" Â· "),
             pill(job.library_stage === "skipped" || job.skipped ? "failed" : (job.download_state || job.library_stage || "idle"))
           ));
         });
@@ -8908,7 +8911,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const notes = Array.isArray(data.notes) ? data.notes : [];
     const nodes = [el("p", {
       class: "v6-panel__note",
-      text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} rilis · ${numberLabel(data.elapsed_ms || 0)} ms${notes.length ? ` · ${notes.join(" ")}` : ""}`,
+      text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} rilis Â· ${numberLabel(data.elapsed_ms || 0)} ms${notes.length ? ` Â· ${notes.join(" ")}` : ""}`,
     })];
     if (!groups.length) {
       nodes.push(el("p", {
@@ -8924,13 +8927,13 @@ import { renderTraktView } from "./views/trakt-entry.js";
       const label = entry.episode ? `Episode ${String(entry.episode).padStart(2, "0")}` : (entry.label || "Paket season");
       nodes.push(el("div", { class: "v6-section-head" },
         el("h3", { class: "v6-tool__title", text: label }),
-        el("span", { class: "v6-panel__note", text: `${numberLabel(entry.candidates.length)} rilis · ${numberLabel(entry.cached_count || 0)} cached` })
+        el("span", { class: "v6-panel__note", text: `${numberLabel(entry.candidates.length)} rilis Â· ${numberLabel(entry.cached_count || 0)} cached` })
       ));
       entry.candidates.slice(0, 8).forEach((release) => {
         const cacheLabel = release.cached === true ? "CACHED" : release.cached === false ? "UNCACHED" : "CACHE ?";
         nodes.push(row(
           release.title || "Rilis",
-          [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size)].filter(Boolean).join(" · "),
+          [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size)].filter(Boolean).join(" Â· "),
           el("button", {
             class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
             type: "button",
@@ -8975,7 +8978,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const rows = Array.isArray(data.results) ? data.results : [];
     const nodes = [el("p", {
       class: "v6-panel__note",
-      text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} diperiksa · ${data.is_pro ? "TorBox Pro (Torrent + Usenet)" : "TorBox Standard (Torrent)"}`,
+      text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} diperiksa Â· ${data.is_pro ? "TorBox Pro (Torrent + Usenet)" : "TorBox Standard (Torrent)"}`,
     })];
     if (!rows.length) {
       nodes.push(el("p", { class: "v6-panel__empty", text: "Tidak ada rilis yang cocok di indexer publik untuk episode yang belum ada." }));
@@ -8991,7 +8994,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
           release.source || "",
           release.episode ? `E${String(release.episode).padStart(2, "0")}` : "",
           formatBytes(release.size),
-        ].filter(Boolean).join(" · "),
+        ].filter(Boolean).join(" Â· "),
         el("button", {
           class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
           type: "button",
@@ -9411,7 +9414,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       class: "v6-card v6-serie",
       tabindex: "0",
       role: "button",
-      "aria-label": `${group.title} — ${metaLine}, ${seriesStatusLabel(status, group.missing)}`,
+      "aria-label": `${group.title} â€” ${metaLine}, ${seriesStatusLabel(status, group.missing)}`,
       onclick: () => openSeriesDetail(group),
       onkeydown: (event) => {
         if (event.target !== event.currentTarget) return;
@@ -9545,7 +9548,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
             item.year ? String(item.year) : "",
             formatBytes(item.file_size),
             playlistStorageLabel(item),
-          ].filter(Boolean).join(" · "),
+          ].filter(Boolean).join(" Â· "),
           [
             el("label", { class: "v6-check", title: "Pilih untuk hapus file fisik" }, select),
             removeBtn,
@@ -9570,7 +9573,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       const parts = [`${numberLabel(Number(data.deleted_count) || 0)} dihapus`];
       if (skipped.length) parts.push(`${numberLabel(skipped.length)} dilewati`);
       if (failed.length) parts.push(`${numberLabel(failed.length)} gagal`);
-      const notes = [`Hasil hapus fisik: ${parts.join(" · ")}.`];
+      const notes = [`Hasil hapus fisik: ${parts.join(" Â· ")}.`];
       if (data.m3u_regenerated) notes.push("M3U playlist sudah diperbarui.");
       if (data.m3u_error) notes.push(data.m3u_error);
       resultHost.replaceChildren(
@@ -9733,7 +9736,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     for (const item of active) {
       rows.push(row(
         item.title || "TorBox item",
-        [item.source_label, item.category, (item.kind || "").toUpperCase(), item.download_state || "queued"].filter(Boolean).join(" · "),
+        [item.source_label, item.category, (item.kind || "").toUpperCase(), item.download_state || "queued"].filter(Boolean).join(" Â· "),
         el("div", { class: "v6-row__meter" },
           progressBar(normalizeProgress(item.progress)),
           el("span", { class: "v6-meterline__val", text: `${Math.round(normalizeProgress(item.progress))}%` })
@@ -9743,14 +9746,14 @@ import { renderTraktView } from "./views/trakt-entry.js";
     for (const item of syncing) {
       rows.push(row(
         item.title || "TorBox item",
-        [item.source_label, item.category, item.library_stage || "import", item.library_message || "Menyiapkan Library..."].filter(Boolean).join(" · "),
+        [item.source_label, item.category, item.library_stage || "import", item.library_message || "Menyiapkan Library..."].filter(Boolean).join(" Â· "),
         pill("downloading")
       ));
     }
     for (const item of imported) {
       rows.push(row(
         item.title || "Item baru",
-        [item.source_label, item.category, item.library_message || "Baru diimpor ke Library"].filter(Boolean).join(" · "),
+        [item.source_label, item.category, item.library_message || "Baru diimpor ke Library"].filter(Boolean).join(" Â· "),
         item.library_stage === "skipped" || item.skipped ? pill("failed") : pill("completed")
       ));
     }
@@ -9831,7 +9834,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
           attempts ? `Percobaan ${attempts}/3` : "",
           job.library_status ? `Library: ${job.library_status}` : "",
           job.library_message || "",
-        ].filter(Boolean).join(" · "),
+        ].filter(Boolean).join(" Â· "),
         trailing
       );
     });
@@ -9855,7 +9858,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         },
       })],
       rows.length ? el("div", { class: "v6-rowlist" }, ...rows) : el("p", { class: "v6-panel__empty", text: "Belum ada unduhan lokal di sesi ini." }),
-      `${numberLabel(activeJobs.length)} aktif · ${numberLabel(failedJobs.length)} gagal · ${numberLabel(jobs.length)} job`
+      `${numberLabel(activeJobs.length)} aktif Â· ${numberLabel(failedJobs.length)} gagal Â· ${numberLabel(jobs.length)} job`
     );
   }
 
@@ -9863,7 +9866,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const tasks = Array.isArray(state.downloads.library) ? state.downloads.library : [];
     const rows = tasks.slice(0, 12).map((task) => row(
       task.title || task.file_name || "Tugas Library",
-      [task.jav_code || task.code_id || "", formatBytes(task.file_size), task.message || task.error_message || ""].filter(Boolean).join(" · "),
+      [task.jav_code || task.code_id || "", formatBytes(task.file_size), task.message || task.error_message || ""].filter(Boolean).join(" Â· "),
       pill(task.status || "idle")
     ));
     return panel(
@@ -10235,7 +10238,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
   function secretStatusText(cfg, setting, flag) {
     if (!cfg[flag]) return "Belum tersimpan";
     const len = Number(cfg[`${setting}_length`] || 0);
-    return len > 0 ? `Tersimpan · ${numberLabel(len)} karakter` : "Tersimpan";
+    return len > 0 ? `Tersimpan Â· ${numberLabel(len)} karakter` : "Tersimpan";
   }
 
   const INDEXER_STATUS_LABELS = {
@@ -10268,7 +10271,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         : (Array.isArray(row.missing) ? row.missing : []);
       if (missing.length) parts.push(`butuh ${missing.join(", ")}`);
     }
-    return parts.join(" · ");
+    return parts.join(" Â· ");
   }
 
   function indexerHealthRowNode(row) {
@@ -10311,7 +10314,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const note = h.error
       ? h.error
       : rows.length
-        ? `${numberLabel(rows.length)} indexer diperiksa · ${numberLabel(issues)} perlu perhatian.`
+        ? `${numberLabel(rows.length)} indexer diperiksa Â· ${numberLabel(issues)} perlu perhatian.`
         : "Status belum dimuat.";
     const body = rows.length
       ? el("div", { class: "v6-rowlist" }, ...rows.map(indexerHealthRowNode))
@@ -10361,7 +10364,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const busy = Boolean(s.busy);
     const backupRows = backups.slice(0, 12).map((backup) => row(
       backup.file_name || "-",
-      `${backup.created_at || "-"} · ${numberLabel(Math.round(Number(backup.size_kb) || 0))} KB`,
+      `${backup.created_at || "-"} Â· ${numberLabel(Math.round(Number(backup.size_kb) || 0))} KB`,
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Restore",
         disabled: busy,
@@ -10544,7 +10547,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       if (Number.isFinite(amount) && power !== undefined && amount > 0) return amount * (1024 ** power);
     }
     const description = String((item && item.description) || "");
-    const described = description.match(/(?:file\s*)?size\s*[:：]\s*([\d.,]+\s*(?:bytes?|[KMGT]i?B))/i);
+    const described = description.match(/(?:file\s*)?size\s*[:ï¼š]\s*([\d.,]+\s*(?:bytes?|[KMGT]i?B))/i);
     if (described) return roxxyFileSizeBytes({ size: described[1] });
     return 0;
   }
@@ -10861,7 +10864,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     return [
       roxxyCardYear(item),
       roxxyCardRuntime(item),
-      roxxyCardRating(item) ? `★ ${roxxyCardRating(item)}` : "",
+      roxxyCardRating(item) ? `â˜… ${roxxyCardRating(item)}` : "",
       roxxyFileSizeBytes(item) ? formatBytes(roxxyFileSizeBytes(item)) : "",
       episodes > 0 ? `${episodes} episode` : "",
     ].filter(Boolean);
@@ -10873,7 +10876,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     if (text.length <= limit) return text;
     const clipped = text.slice(0, limit + 1);
     const boundary = clipped.lastIndexOf(" ");
-    return `${clipped.slice(0, boundary > limit * 0.65 ? boundary : limit).trimEnd()}…`;
+    return `${clipped.slice(0, boundary > limit * 0.65 ? boundary : limit).trimEnd()}â€¦`;
   }
 
   function roxxyGridKeydown(event) {
@@ -10924,11 +10927,11 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const sourceLabel = item._roxxyCatalogName || ROXXY_SOURCE_LABELS[sourceKey] || sourceKey;
     const poster = /^https:\/\//i.test(String(item.poster || "")) ? String(item.poster) : "";
     const facts = roxxyFacts(item);
-    const genres = Array.isArray(item.genres) ? item.genres.filter(Boolean).slice(0, 2).join(" · ") : "";
+    const genres = Array.isArray(item.genres) ? item.genres.filter(Boolean).slice(0, 2).join(" Â· ") : "";
     const synopsis = roxxySynopsis(item, 190);
     const history = item.was_library_match || {};
     const historyDate = roxxyHistoryDate(history.deleted_at);
-    const historyTitle = `${roxxyHistoryReason(history.delete_reason)}${historyDate ? ` · ${historyDate}` : ""}`;
+    const historyTitle = `${roxxyHistoryReason(history.delete_reason)}${historyDate ? ` Â· ${historyDate}` : ""}`;
 
     const media = el("div", { class: "v6-poster-card__media" });
     if (poster) {
@@ -10947,11 +10950,11 @@ import { renderTraktView } from "./views/trakt-entry.js";
       el("span", { class: "v6-badge v6-poster-card__source", text: sourceLabel })
     );
     if (item.in_library) {
-      badges.append(el("span", { class: "v6-badge v6-badge--ok v6-poster-card__library", text: "✓ IN LIBRARY" }));
+      badges.append(el("span", { class: "v6-badge v6-badge--ok v6-poster-card__library", text: "âœ“ IN LIBRARY" }));
     } else if (item.was_in_library) {
       badges.append(el("span", {
         class: "v6-badge v6-badge--warn v6-poster-card__library",
-        text: `WAS IN LIBRARY${historyDate ? ` · ${historyDate}` : ""}`,
+        text: `WAS IN LIBRARY${historyDate ? ` Â· ${historyDate}` : ""}`,
         title: historyTitle,
       }));
     }
@@ -10966,7 +10969,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const body = el("div", { class: "v6-poster-card__body" },
       facts.length
         ? el("div", { class: "v6-poster-card__facts" }, ...facts.map((fact) => el("span", {
-          class: "v6-poster-card__fact" + (fact.startsWith("★") ? " is-rating" : ""),
+          class: "v6-poster-card__fact" + (fact.startsWith("â˜…") ? " is-rating" : ""),
           text: fact,
         })))
         : null,
@@ -10993,8 +10996,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
     return el("span", {
       class: "v6-tag " + (inLibrary ? "v6-tag--ok" : wasInLibrary ? "v6-tag--warn" : ""),
       text: inLibrary
-        ? "✓ IN LIBRARY"
-        : wasInLibrary ? `WAS IN LIBRARY${date ? ` · ${date}` : ""}` : "NOT IN LIBRARY",
+        ? "âœ“ IN LIBRARY"
+        : wasInLibrary ? `WAS IN LIBRARY${date ? ` Â· ${date}` : ""}` : "NOT IN LIBRARY",
       title: inLibrary
         ? `Sudah ada di Library: ${matched.title || matched.file_name || "item"}`
         : wasInLibrary
@@ -11310,7 +11313,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       : null;
     const status = el("p", { class: "v6-roxxy-player__status" });
     const buttons = [
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "▶ Web", title: "Putar di pemutar web dengan subtitle" }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "â–¶ Web", title: "Putar di pemutar web dengan subtitle" }),
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "VLC", title: "Buka di VLC" }),
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "MPV", title: "Buka di MPV" }),
     ];
@@ -11394,9 +11397,9 @@ import { renderTraktView } from "./views/trakt-entry.js";
           el("span", { class: "v6-episode__label", text: episode.label || "E?" }),
           el("span", { class: "v6-episode__title", text: episode.display_title || episode.title || "Tanpa judul episode" }),
           episode.in_library
-            ? el("span", { class: "v6-episode__flag is-ok", text: "✓", title: "Episode sudah ada di Library" })
+            ? el("span", { class: "v6-episode__flag is-ok", text: "âœ“", title: "Episode sudah ada di Library" })
             : episode.was_in_library
-              ? el("span", { class: "v6-episode__flag is-warn", text: "↺", title: "Episode pernah ada di Library" })
+              ? el("span", { class: "v6-episode__flag is-warn", text: "â†º", title: "Episode pernah ada di Library" })
               : null
         );
         return button;
@@ -11410,7 +11413,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       const episodeWithSeason = Object.assign({}, episode, {
         season_group: group ? group.season : (activeSeason && activeSeason.season),
       });
-      current.textContent = `Dipilih: ${episode.label || "episode"} · ${episode.in_library ? "sudah ada di Library" : "belum ada di Library"}`;
+      current.textContent = `Dipilih: ${episode.label || "episode"} Â· ${episode.in_library ? "sudah ada di Library" : "belum ada di Library"}`;
       paintEpisodes(group || activeSeason);
       await loadStreams(episodeWithSeason, roxxyDownloadMeta(meta, episodeWithSeason));
     };
@@ -11562,9 +11565,9 @@ import { renderTraktView } from "./views/trakt-entry.js";
           return;
         }
         const latest = pending[0];
-        const progress = latest.progress != null ? ` · ${Math.round(normalizeProgress(latest.progress))}%` : "";
+        const progress = latest.progress != null ? ` Â· ${Math.round(normalizeProgress(latest.progress))}%` : "";
         const stage = latest.library_message || latest.library_stage || latest.download_state || "aktif";
-        torboxLine.textContent = `${numberLabel(pending.length)} tugas aktif · ${latest.title || "TorBox item"} · ${stage}${progress}`;
+        torboxLine.textContent = `${numberLabel(pending.length)} tugas aktif Â· ${latest.title || "TorBox item"} Â· ${stage}${progress}`;
       } catch (err) {
         if (!ctx.alive) return;
         torboxLine.textContent = `Status TorBox tidak dapat dibaca: ${err.message}`;
@@ -11703,7 +11706,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         limits.submit_per_hour ? `Batas ${numberLabel(limits.submit_per_hour)} kiriman/jam` : "",
         limits.max_download_gb ? `maks ${numberLabel(limits.max_download_gb)} GB` : "",
         info.warning || "",
-      ].filter(Boolean).join(" · ");
+      ].filter(Boolean).join(" Â· ");
     }).catch((err) => {
       coverage.textContent = `Info hoster gagal dimuat: ${err.message}. Kiriman tetap dapat dicoba.`;
     });
@@ -11870,11 +11873,11 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
     const sourceOptions = ROXXY_SOURCES.map((source) => {
       const info = roxxySourceInfo(source.key);
-      return [source.key, `${source.label}${info.configured ? ` (${numberLabel(info.catalog_count || 0)} katalog)` : " — belum diatur"}`];
+      return [source.key, `${source.label}${info.configured ? ` (${numberLabel(info.catalog_count || 0)} katalog)` : " â€” belum diatur"}`];
     });
     const catalogOptions = roxxyActiveCatalogs().map((catalog) => [
       roxxyCatalogKey(catalog),
-      `${catalog.type} · ${catalog.name || catalog.id}`,
+      `${catalog.type} Â· ${catalog.name || catalog.id}`,
     ]);
     const catalogSelect = selectInput(
       catalogOptions.length ? catalogOptions : [["", "Tidak ada katalog"]],
@@ -11994,10 +11997,10 @@ import { renderTraktView } from "./views/trakt-entry.js";
         const catalog = roxxyCatalogByKey(key);
         const label = catalog ? (catalog.name || catalog.id) : key;
         return `${label}: ${numberLabel(status.count || 0)}${status.error ? " (gagal)" : ""}`;
-      }).join(" · ");
+      }).join(" Â· ");
       host.append(el("p", {
         class: "v6-panel__note",
-        text: `Pencarian semua katalog: ${done}/${entries.length} selesai${failed ? ` · ${failed} gagal` : ""} · ${detail}`,
+        text: `Pencarian semua katalog: ${done}/${entries.length} selesai${failed ? ` Â· ${failed} gagal` : ""} Â· ${detail}`,
       }));
     }
 
@@ -12154,7 +12157,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     window.addEventListener("online", updateNetworkState);
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) updateActivityTitle(state.task);
-      else if (state.task && state.task.running) document.title = `▶ ${baseTitle}`;
+      else if (state.task && state.task.running) document.title = `â–¶ ${baseTitle}`;
     });
     updateNetworkState();
     updateActivityTitle();
