@@ -117,8 +117,7 @@ function renderHome() {
       el(
         "div",
         { class: "quick-grid" },
-        quickTile(ICON.folder, "Library lengkap", "Filter kategori, sumber, subtitle, dan status tonton", () => setView("library")),
-        quickTile(ICON.tv, "Serial & episode", `${numberLabel(dfSeriesCount())} serial terdeteksi`, () => setView("series")),
+         quickTile(ICON.tv, "Serial & episode", `${numberLabel(dfSeriesCount())} serial terdeteksi`, () => setView("series")),
         quickTile(ICON.list, "Playlist", "Buat, tambah, unduh M3U, atau putar", () => setView("playlists")),
         quickTile(ICON.download, "Pusat unduhan", "Antrean lokal, TorBox, dan tugas latar", () => setView("downloads")),
         quickTile(ICON.search, "Discovery", "Film, serial, anime, donghua + English Adult 18+", () => setView("discover")),

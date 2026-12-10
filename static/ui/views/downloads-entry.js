@@ -35,7 +35,7 @@ export async function loadDownloadsView(ctx) {
 }
 
 function buildTorboxPanel(ctx) {
-  const { state, el, progressBar, normalizeProgress, numberLabel, panel, row, pill } = ctx;
+  const { state, el, progressBar, normalizeProgress, numberLabel, panel, row, pill, stageChips } = ctx;
   const data = state.downloads.watch;
   const active = data && Array.isArray(data.active) ? data.active : [];
   const syncing = data && Array.isArray(data.syncing) ? data.syncing : [];
@@ -52,17 +52,20 @@ function buildTorboxPanel(ctx) {
     ));
   }
   for (const item of syncing) {
+    const chips = stageChips(item.stages);
     rows.push(row(
       item.title || "TorBox item",
       [item.source_label, item.category, item.library_stage || "import", item.library_message || "Menyiapkan Library..."].filter(Boolean).join(" · "),
-      pill("downloading")
+      chips ? el("div", null, pill("running"), chips) : pill("running")
     ));
   }
   for (const item of imported) {
+    const skipped = item.library_stage === "skipped" || item.skipped;
+    const chips = stageChips(item.stages);
     rows.push(row(
       item.title || "Item baru",
       [item.source_label, item.category, item.library_message || "Baru diimpor ke Library"].filter(Boolean).join(" · "),
-      item.library_stage === "skipped" || item.skipped ? pill("failed") : pill("completed")
+      chips ? el("div", null, skipped ? pill("failed") : pill("completed"), chips) : (skipped ? pill("failed") : pill("completed"))
     ));
   }
   return panel(
@@ -77,7 +80,7 @@ function buildLocalQueuePanel(ctx) {
   const {
     state, el, progressBar, normalizeProgress, numberLabel,
     panel, row, pill, confirmDialog, api, jsonBody, toast,
-    ROXXY_CANCELABLE, loadDownloads,
+    ROXXY_CANCELABLE, loadDownloads, setButtonBusy,
   } = ctx;
   const jobs = Array.isArray(state.downloads.queue) ? state.downloads.queue : [];
   const activeJobs = jobs.filter((job) => ["queued", "downloading", "starting"].includes(String(job.status || "").toLowerCase()));
@@ -104,6 +107,7 @@ function buildLocalQueuePanel(ctx) {
               message: "Batalkan unduhan ini? Proses downloader dihentikan.",
               confirmLabel: "Batalkan unduhan",
             })) return;
+            setButtonBusy(btn, true);
             btn.disabled = true;
             try {
               await api(`/api/roxxy/local/cancel/${encodeURIComponent(job.id)}`, jsonBody({}));
@@ -111,6 +115,7 @@ function buildLocalQueuePanel(ctx) {
               loadDownloads();
             } catch (err) {
               toast(`Gagal membatalkan: ${err.message}`);
+              setButtonBusy(btn, false);
               btn.disabled = false;
             }
           },
@@ -122,6 +127,7 @@ function buildLocalQueuePanel(ctx) {
           text: attempts ? `Coba ulang (${attempts}/3)` : "Coba ulang",
           onclick: async (e) => {
             const btn = e.currentTarget;
+            setButtonBusy(btn, true);
             btn.disabled = true;
             try {
               await api(`/api/roxxy/local/retry/${job.id}`, jsonBody({}));
@@ -129,6 +135,7 @@ function buildLocalQueuePanel(ctx) {
               loadDownloads();
             } catch (err) {
               toast(err.message);
+              setButtonBusy(btn, false);
               btn.disabled = false;
             }
           },
@@ -236,7 +243,11 @@ export function renderDownloadsView(host, ctx) {
     ),
     dashGrid(
       dashCol(
-        panel("Tugas latar", [pill(running ? "downloading" : "idle")], el("div", null,
+        panel("Tugas latar", [running
+          ? el("span", { class: "v6-inline" },
+            el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+            pill("running"))
+          : pill("idle")], el("div", null,
           el("p", { class: "v6-panel__note", text: (task && task.message) || "Tidak ada tugas latar yang berjalan." }),
           Number(task.total) > 0
             ? el("div", { class: "v6-meterline" },

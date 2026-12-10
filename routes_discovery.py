@@ -11,6 +11,7 @@ from torbox_monitor import TORBOX_MONITOR
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Tuple
 from media_payloads import _public_items
+from download_service import DownloadRequestError, attach_request_envelope, standardize_source
 from urllib.parse import quote_plus, urljoin, urlparse
 from werkzeug.exceptions import HTTPException
 import adult_nzb_discovery as adult_nzb
@@ -798,14 +799,18 @@ def api_discover_search_cache():
 
     results: List[Dict[str, Any]] = []
     for c in torrent_cands:
-        results.append({
+        row = {
             **c,
             "cached": (c["hash"] in cached_torrent_hashes) if cache_verified else None,
-        })
+        }
+        row["source_card"] = standardize_source(row, channel="discovery")
+        results.append(row)
     for c in nzb_cands:
         # The MD5 here deduplicates NZB titles; it is not TorBox's NZB file hash,
         # so it cannot be used to assert cached/uncached status.
-        results.append({**c, "cached": None})
+        row = {**c, "cached": None}
+        row["source_card"] = standardize_source(row, channel="discovery")
+        results.append(row)
 
     def _res_score(r: Dict[str, Any]) -> int:
         t = (r.get("title") or "").lower()
@@ -1016,11 +1021,15 @@ def api_series_check_torbox_cache():
     results: List[Dict[str, Any]] = []
     for c in torrent_cands:
         is_cached = c["hash"] in cached_torrent_hashes
-        results.append({**c, "cached": is_cached})
+        row = {**c, "cached": is_cached}
+        row["source_card"] = standardize_source(row, channel="series")
+        results.append(row)
 
     for c in nzb_cands:
         is_cached = c["hash"] in cached_nzb_hashes
-        results.append({**c, "cached": is_cached})
+        row = {**c, "cached": is_cached}
+        row["source_card"] = standardize_source(row, channel="series")
+        results.append(row)
 
     missing_set = set(missing_episodes)
     results.sort(
@@ -1084,6 +1093,9 @@ def api_series_episode_search():
         tmdb_id = None
 
     result = _search_episode_release_candidates(series_title, category, season_num, episodes, tmdb_id=tmdb_id)
+    for episode_group in result.get("episodes") or []:
+        for candidate in episode_group.get("candidates") or []:
+            candidate["source_card"] = standardize_source(candidate, channel="series")
     result["elapsed_ms"] = int((time.time() - started) * 1000)
     return jsonify(result)
 
@@ -1096,6 +1108,14 @@ def api_torbox_add_cached():
     """
     payload = request.get_json(silent=True) or {}
     kind = (payload.get("kind") or "torrent").strip().lower()
+    try:
+        payload = attach_request_envelope(
+            payload,
+            source_type=kind,
+            surface="discovery",
+        )
+    except DownloadRequestError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
     cache_mode = str(payload.get("cache_mode") or "uncached").strip().lower()
     if cache_mode not in ("cached", "uncached"):
         cache_mode = "uncached"

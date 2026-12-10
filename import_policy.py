@@ -294,7 +294,9 @@ def _process_import_subtitles(
         usable = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)
         missing = dual_subs.plan_missing_languages(usable, indonesian_enabled=indonesian_enabled)
 
+    failure_reasons: List[str] = []
     for language in missing:
+        diagnostics: List[str] = []
         result = sub_eng.fetch_subtitle_for_language(
             item,
             language,
@@ -302,6 +304,7 @@ def _process_import_subtitles(
             torbox_sub_index=torbox_sub_index,
             opensubtitles_api_key=(settings.get("opensubtitles_api_key") or "").strip(),
             available_tracks=usable,
+            diagnostics=diagnostics,
         )
         if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
             db.upsert_media_subtitle(
@@ -315,13 +318,23 @@ def _process_import_subtitles(
             )
             known = db.get_media_subtitles(media_id)
             usable = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)
+        else:
+            failure_reasons.extend(diagnostics)
 
     languages = sorted({str(row.get("language") or "") for row in usable if row.get("language")})
     status = dual_subs.subtitle_status(usable, indonesian_enabled=indonesian_enabled)
     return {
         "languages": languages,
         "status": status,
-        "message": f"subtitle {status.lower()}: {'+'.join(lang.upper() for lang in languages) if languages else 'none'}",
+        "reasons": sorted(set(failure_reasons)),
+        "message": (
+            f"subtitle {status.lower()}: "
+            f"{'+'.join(lang.upper() for lang in languages) if languages else 'none'}"
+            + (
+                f" (alasan: {', '.join(sorted(set(failure_reasons)))})"
+                if failure_reasons else ""
+            )
+        ),
     }
 
 

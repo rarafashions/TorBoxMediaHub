@@ -1,4 +1,5 @@
-/* GUI v6 native module entry. Legacy controller remains fallback during parity migration. */
+/* GUI v6 application entry. The controller is the active v6 shell; retired
+   page shells are compatibility-only and are not loaded here. */
 import { V6_DOMAINS, V6_MIGRATION } from "./core/v6-domains.js";
 
 export { V6_DOMAINS, V6_MIGRATION };
@@ -19,8 +20,8 @@ export function loadGuiV6Fallback() {
   return script;
 }
 
-// Migration views: "downloads", "settings", "intelligence", "stats", "playlists", "series", "library", "trakt", "home", "discovery", "roxxy".
-// Keep GUI v6 fully functional while domains migrate one view at a time.
+// Native v6 views may still use shared controller helpers until extraction is
+// complete; no retired page shell is part of the runtime path.
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", loadGuiV6Fallback, { once: true });
 } else {

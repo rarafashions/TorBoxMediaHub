@@ -155,6 +155,36 @@ class SubtitleAccuracyTests(unittest.TestCase):
         self.assertIn("release_source_match", ranked[0][1]["reasons"])
         self.assertIn("release_group_match", ranked[0][1]["reasons"])
 
+    def test_validator_rejects_unrelated_provider_title(self):
+        ranked = sub_val.rank_candidates(
+            [{
+                "SubLanguageID": "en",
+                "MovieName": "Interstellar",
+                "MovieYear": 2014,
+                "MovieReleaseName": "Interstellar.2014.WEB-DL",
+            }],
+            title="Dune",
+            year=2024,
+            language="en",
+        )
+        self.assertEqual(ranked, [])
+
+    def test_validator_accepts_original_title_alias(self):
+        ranked = sub_val.rank_candidates(
+            [{
+                "SubLanguageID": "en",
+                "MovieName": "Spirited Away",
+                "MovieYear": 2001,
+                "MovieReleaseName": "Sen to Chihiro no Kamikakushi.2001",
+            }],
+            title="Spirited Away",
+            title_aliases=["Sen to Chihiro no Kamikakushi"],
+            year=2001,
+            language="en",
+        )
+        self.assertEqual(len(ranked), 1)
+        self.assertIn("title_match", ranked[0][1]["reasons"])
+
     def test_quality_audit_distinguishes_indonesian_from_malay_and_counts_frequency(self):
         with tempfile.TemporaryDirectory() as td:
             id_path = os.path.join(td, "sub_id.srt")

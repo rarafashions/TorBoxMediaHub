@@ -970,7 +970,7 @@ function renderCatalogCards(items, append = false) {
             ? '<div class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-black tracking-wide text-emerald-950 shadow-lg shadow-emerald-500/30">✓ IN LIBRARY</div>'
             : (m.was_in_library
               ? `<div class="absolute right-2 top-2 max-w-[72%] truncate inline-flex items-center gap-1 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-black tracking-wide text-amber-950 shadow-lg shadow-amber-500/30" title="${esc(historyTitle)}">${esc(historyLabel)}</div>`
-              : '')}
+               : '<div class="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-black tracking-wide text-slate-200 shadow-lg">NOT IN LIBRARY</div>')}
           <div class="pointer-events-none absolute inset-0 flex items-center justify-center bg-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100 group-focus-visible:opacity-100"><div class="flex h-12 w-12 items-center justify-center rounded-full bg-sky-500/90 text-slate-950 shadow-xl">▶</div></div>
           <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black via-black/85 to-transparent p-3 pt-10"><div class="line-clamp-2 text-sm font-bold leading-snug text-white group-hover:text-sky-300">${esc(m.name || 'Tanpa judul')}</div></div>
         </div>
@@ -1393,8 +1393,8 @@ function renderEpisodeBadge() {
   const match = selectedEpisode?.library_match || {};
   const wasMatch = selectedEpisode?.was_library_match || {};
   badge.textContent = inLibrary
-    ? '✓ EPISODE IN LIBRARY'
-    : (wasInLibrary ? `WAS IN LIBRARY${roxxyHistoryDate(wasMatch.deleted_at) ? ` · ${roxxyHistoryDate(wasMatch.deleted_at)}` : ''}` : 'EPISODE NOT IN LIBRARY');
+    ? 'IN LIBRARY'
+    : (wasInLibrary ? `WAS IN LIBRARY${roxxyHistoryDate(wasMatch.deleted_at) ? ` · ${roxxyHistoryDate(wasMatch.deleted_at)}` : ''}` : 'NOT IN LIBRARY');
   badge.className = 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide ' + (
     inLibrary
       ? 'bg-emerald-500 text-emerald-950 shadow-lg shadow-emerald-500/30'
@@ -1706,6 +1706,22 @@ function labelRoute(s) {
   return map[s.route_hint] || s.kind || 'stream';
 }
 
+function sourceFacts(s) {
+  const a = s || {};
+  const facts = [
+    a.suggested_filename || a.behaviorHints?.filename || a.filename ? `File: ${a.suggested_filename || a.behaviorHints?.filename || a.filename}` : '',
+    a.content_length ? `Ukuran: ${fmtBytes(a.content_length)}` : '',
+    a.quality ? `Kualitas: ${a.quality}` : '',
+    (window._roxxySubtitles || []).length ? `Subtitle: ${(window._roxxySubtitles || []).map(x => x.lang || x.language || x.langName).filter(Boolean).join(', ')}` : '',
+  ];
+  return facts.filter(Boolean).join(' · ');
+}
+
+function originalSourceUrl(s) {
+  const url = String(s?.original_url || s?.url || '').trim();
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
 function renderStreams(streams, subs) {
   stopWebPlayer();
   window._roxxyStreams = streams;
@@ -1731,12 +1747,16 @@ function renderStreams(streams, subs) {
         </span>
       </div>
       <div id="stream-analysis-${i}" class="mt-2.5 text-xs text-slate-400"></div>
+      <div id="stream-source-facts-${i}" class="mt-2 text-[11px] text-slate-400">${esc(sourceFacts(s))}</div>
+      ${originalSourceUrl(s) ? `<a class="mt-1 block truncate text-[11px] text-sky-300 hover:underline" href="${esc(originalSourceUrl(s))}" target="_blank" rel="noopener noreferrer nofollow" title="${esc(originalSourceUrl(s))}">Original URL</a>` : ''}
       <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
         ${/^https?:\/\//i.test(String(s.url || ''))
           ? `<button type="button" onclick="playStream(${i}, 'web')" class="rounded-lg border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] font-bold text-sky-300 transition hover:bg-sky-400 hover:text-slate-950" title="Putar di pemutar web dengan subtitle">▶ Web</button>
              <button type="button" onclick="playStream(${i}, 'vlc')" class="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-white/10" title="Buka di VLC">VLC</button>
              <button type="button" onclick="playStream(${i}, 'mpv')" class="rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-slate-200 transition hover:bg-white/10" title="Buka di MPV">MPV</button>`
-          : '<span class="text-[11px] text-slate-500">Pemutar langsung tidak tersedia untuk sumber ini.</span>'}
+          : `<button type="button" disabled class="cursor-not-allowed rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-500" title="Sumber torrent/NZB harus dikirim ke TorBox terlebih dahulu.">▶ Web</button>
+             <button type="button" disabled class="cursor-not-allowed rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-500" title="Sumber torrent/NZB harus dikirim ke TorBox terlebih dahulu.">VLC</button>
+             <button type="button" disabled class="cursor-not-allowed rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-500" title="Sumber torrent/NZB harus dikirim ke TorBox terlebih dahulu.">MPV</button>`}
       </div>
     </div>
   `).join('') || '<div class="rounded-xl border border-dashed border-white/10 p-6 text-center text-xs text-slate-500">Tidak ada stream tersedia untuk judul ini.</div>';
@@ -1958,6 +1978,17 @@ async function analyzeStream(i) {
     const a = j.analysis;
     window._roxxyAnalyses = window._roxxyAnalyses || {};
     window._roxxyAnalyses[i] = a;
+    const sourceFactsEl = $(`stream-source-facts-${i}`);
+    if (sourceFactsEl) {
+      const card = a.source_card || {};
+      sourceFactsEl.textContent = [
+        card.filename ? `File: ${card.filename}` : '',
+        card.size_bytes ? `Ukuran: ${fmtBytes(card.size_bytes)}` : '',
+        card.quality ? `Kualitas: ${card.quality}` : '',
+        Array.isArray(card.subtitle_languages) && card.subtitle_languages.length ? `Subtitle: ${card.subtitle_languages.join(', ')}` : '',
+        card.type === 'torrent' && card.tracker_count ? `Tracker: ${card.tracker_count}` : '',
+      ].filter(Boolean).join(' · ');
+    }
     const meta = [a.quality, fmtBytes(a.content_length)].filter(Boolean).join(' · ');
     const engineLabel = a.resolved
       ? `Engine: <span class="text-sky-400">${esc(a.engine)}</span>`

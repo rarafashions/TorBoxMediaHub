@@ -1,6 +1,6 @@
 """Adult catalog metadata and library matching helpers."""
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import database_manager as db
 
@@ -119,6 +119,49 @@ def annotate_adult_library(items: Any) -> List[Dict[str, Any]]:
             state.get("was_match"), history=True
         )
     return rows
+
+
+def annotate_title_library(items: Any, category: str) -> List[Dict[str, Any]]:
+    """Annotate external catalogue cards without merging provider databases."""
+    if not isinstance(items, list):
+        return []
+    try:
+        import roxxy_module as roxxy
+        index = roxxy._load_library_index()
+    except Exception:
+        roxxy = None
+        index = {}
+
+    def scoped(match: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(match, dict):
+            return None
+        return match if str(match.get("content_category") or "") == category else None
+
+    result: List[Dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        row = dict(item)
+        title = str(row.get("title") or row.get("name") or "").strip()
+        live_match = was_match = None
+        if roxxy:
+            try:
+                probe = roxxy._library_state_for_meta({"name": title, "title": title}, index)
+                live_match = scoped(probe.get("match"))
+                was_match = scoped(probe.get("was_match"))
+            except Exception:
+                pass
+        live = [live_match] if live_match else []
+        was = [was_match] if was_match else []
+        row["in_library"] = bool(live)
+        row["was_in_library"] = bool(was) and not live
+        row["library_state"] = "in_library" if live else ("was_in_library" if was else "not_in_library")
+        row["library_match"] = _adult_public_match(live[0]) if live else None
+        row["was_library_match"] = _adult_public_match(was[0], history=True) if was and not live else None
+        row["library_count"] = len(live)
+        row["was_library_count"] = len(was) if not live else 0
+        result.append(row)
+    return result
 
 
 _INDO_LIBRARY_CATEGORIES = ("indo", "indo_movie")

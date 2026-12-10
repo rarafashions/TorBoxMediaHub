@@ -36,6 +36,41 @@ def set_logger(value: logging.Logger) -> None:
     logger = value
 
 
+def _report_library_stage(
+    media_id: int,
+    monitor_key: str,
+    stage: str,
+    message: str,
+    status: str = "ok",
+    source: str = "torbox",
+) -> None:
+    """Publish an import stage to both the live Downloads monitor and history.
+
+    The monitor is ephemeral and powers the live Downloads checklist. The
+    process-events table is the durable source used by the media detail
+    timeline, so a completed auto-add remains explainable after the monitor
+    TTL or an application restart.
+    """
+    TORBOX_MONITOR.set_library_progress(monitor_key, stage, message, status)
+    try:
+        db.record_media_process_event(
+            int(media_id),
+            stage,
+            status,
+            message,
+            source=source,
+        )
+    except Exception as exc:
+        # Progress reporting must never make an otherwise successful import
+        # fail. The database helper already handles pre-migration snapshots.
+        logger.warning(
+            "Could not persist TorBox import stage: media_id=%s stage=%s error=%s",
+            media_id,
+            stage,
+            type(exc).__name__,
+        )
+
+
 def _unsupported_video_message(parent_title: str, files: List[Dict[str, Any]]) -> str:
     """Explain why a completed TorBox entry produced no Library import."""
     extensions: List[str] = []
@@ -56,7 +91,138 @@ def _unsupported_video_message(parent_title: str, files: List[Dict[str, Any]]) -
     return f"Tidak diimpor: tidak ada file video didukung ({detail}) - {title}."
 
 
-def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
+def _collect_parent_entries(
+    kind: str,
+    parent: Dict[str, Any],
+    discovered: List[Dict[str, Any]],
+    skipped_items: Dict[str, Dict[str, str]],
+    source_counts: Dict[str, int],
+    remote_inventory: Dict[str, Dict[str, Dict[str, Any]]],
+) -> bool:
+    """Convert one completed TorBox parent response into import candidates."""
+    if not isinstance(parent, dict):
+        return False
+    raw_pid = parent.get("id") or parent.get("web_id") or parent.get("webdl_id")
+    if raw_pid is None:
+        return False
+    pid = str(raw_pid)
+    download_present = parent.get("download_present") is not False
+    parent_inventory = remote_inventory[kind].setdefault(
+        pid,
+        {
+            "present": download_present,
+            "finished": True,
+            "file_inventory_complete": False,
+            "file_ids": set(),
+        },
+    )
+    if not download_present:
+        parent_inventory["present"] = False
+        return True
+    parent_inventory["finished"] = (
+        parent_inventory["finished"]
+        and parent.get("download_finished") is not False
+    )
+    parent_title = (parent.get("name") or parent.get("title") or "").strip()
+    raw_files = parent.get("files")
+    files_list = raw_files if isinstance(raw_files, list) else []
+    top_level_file = bool(
+        not files_list and (parent.get("short_name") or parent.get("name"))
+    )
+    if top_level_file:
+        files_list = [parent]
+    video_files = [
+        f for f in files_list
+        if isinstance(f, dict)
+        and _is_video_file(
+            f.get("short_name")
+            or os.path.basename(f.get("name") or f.get("filename") or "")
+        )
+    ]
+    parent_inventory["file_inventory_complete"] = (
+        parent_inventory["file_inventory_complete"]
+        or isinstance(raw_files, list)
+        or (top_level_file and len(video_files) == 1)
+    )
+    for video_file in video_files:
+        raw_fid = video_file.get("id")
+        parent_inventory["file_ids"].add(
+            str(raw_fid) if raw_fid is not None else "0"
+        )
+
+    if parent.get("download_finished") is False:
+        return True
+    if files_list and not video_files:
+        skip_key = f"{kind}:{pid}"
+        skipped_items[skip_key] = {
+            "title": parent_title or f"{kind} #{pid}",
+            "message": _unsupported_video_message(parent_title, files_list),
+        }
+        return True
+    single_video = len(video_files) == 1
+    for fobj in files_list:
+        if not isinstance(fobj, dict):
+            continue
+        raw_name = (
+            fobj.get("short_name")
+            or os.path.basename(fobj.get("name") or fobj.get("filename") or "")
+        )
+        if not raw_name or not _is_video_file(raw_name):
+            continue
+        raw_fid = fobj.get("id")
+        fid = str(raw_fid) if raw_fid is not None else "0"
+        try:
+            fsize = int(fobj.get("size") or fobj.get("size_bytes") or 0)
+        except (TypeError, ValueError):
+            fsize = 0
+        with _TORBOX_IMPORT_HINTS_LOCK:
+            import_hint = dict(_TORBOX_IMPORT_HINTS.get(f"{kind}:{pid}") or {})
+        if not import_hint:
+            try:
+                import_hint = db.get_torbox_import_hint(kind, pid)
+            except Exception:
+                import_hint = {}
+        hint_meta = import_hint.get("metadata") or {}
+        if not isinstance(hint_meta, dict):
+            hint_meta = {}
+        series_hint: Dict[str, Any] = {}
+        series_meta = hint_meta.get("series") or {}
+        if single_video and isinstance(series_meta, dict):
+            hint_title = str(series_meta.get("title") or "").strip()
+            try:
+                hint_season = int(series_meta.get("season") or 0)
+                hint_episode = int(series_meta.get("episode") or 0)
+            except (TypeError, ValueError):
+                hint_season = hint_episode = 0
+            if hint_title and hint_season > 0 and hint_episode > 0:
+                series_hint = {
+                    "title": hint_title[:300],
+                    "season": hint_season,
+                    "episode": hint_episode,
+                }
+        discovered.append({
+            "kind": kind,
+            "item_id": pid,
+            "file_id": fid,
+            "content_category": import_hint.get("content_category", "uncategorized"),
+            "poster_url": import_hint.get("poster_url", ""),
+            "hint_metadata": hint_meta.get("meta") or {},
+            "hint_subtitles": hint_meta.get("subtitles") or [],
+            "metadata_source": str((hint_meta.get("meta") or {}).get("_metadataSource") or ""),
+            "origin": _import_origin_label(hint_meta.get("meta") or {}, import_hint.get("content_category") or ""),
+            "series_hint": series_hint,
+            "parent_name": parent_title,
+            "file_name": raw_name,
+            "file_size": fsize,
+        })
+        source_counts[kind] += 1
+    return True
+
+
+def _sync_torbox_cloud_worker(
+    auto_enrich: bool = False,
+    incremental_entries: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """Import completed video files from TorBox Torrents, Usenet and Web Downloads."""
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
@@ -85,6 +251,9 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
     max_pages = 100
 
     for kind, ep in sources:
+        if incremental_entries:
+            # The monitor supplied the completed parent snapshots below.
+            continue
         offset = 0
         page_num = 0
         while page_num < max_pages:
@@ -124,135 +293,14 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
                     break
 
                 for parent in data_list:
-                    if not isinstance(parent, dict):
-                        continue
-                    raw_pid = parent.get("id") or parent.get("web_id") or parent.get("webdl_id")
-                    if raw_pid is None:
-                        continue
-                    pid = str(raw_pid)
-                    download_present = parent.get("download_present") is not False
-                    parent_inventory = remote_inventory[kind].setdefault(
-                        pid,
-                        {
-                            "present": download_present,
-                            "finished": True,
-                            "file_inventory_complete": False,
-                            "file_ids": set(),
-                        },
+                    _collect_parent_entries(
+                        kind,
+                        parent,
+                        discovered,
+                        skipped_items,
+                        source_counts,
+                        remote_inventory,
                     )
-                    if not download_present:
-                        parent_inventory["present"] = False
-                        continue
-                    parent_inventory["finished"] = (
-                        parent_inventory["finished"]
-                        and parent.get("download_finished") is not False
-                    )
-                    parent_title = (parent.get("name") or parent.get("title") or "").strip()
-
-                    raw_files = parent.get("files")
-                    files_list = raw_files if isinstance(raw_files, list) else []
-                    # Some WebDL responses expose a single file at the top level.
-                    top_level_file = bool(
-                        not files_list and (parent.get("short_name") or parent.get("name"))
-                    )
-                    if top_level_file:
-                        files_list = [parent]
-
-                    # The explicit season/episode from the series panel only
-                    # applies when the download is one video. A season pack must
-                    # keep per-file parsing instead of inheriting one episode.
-                    video_files = [
-                        f for f in files_list
-                        if isinstance(f, dict)
-                        and _is_video_file(
-                            f.get("short_name")
-                            or os.path.basename(f.get("name") or f.get("filename") or "")
-                        )
-                    ]
-                    parent_inventory["file_inventory_complete"] = (
-                        parent_inventory["file_inventory_complete"]
-                        or isinstance(raw_files, list)
-                        or (top_level_file and len(video_files) == 1)
-                    )
-                    for video_file in video_files:
-                        raw_fid = video_file.get("id")
-                        parent_inventory["file_ids"].add(
-                            str(raw_fid) if raw_fid is not None else "0"
-                        )
-
-                    # In-progress cloud downloads still prove that their parent
-                    # item exists, but their file inventory may not be final.
-                    if parent.get("download_finished") is False:
-                        continue
-                    if files_list and not video_files:
-                        # A completed download with only executables/archives is
-                        # not a playable Library item. Keep the reason so the
-                        # monitor and task summary can say what was skipped.
-                        skip_key = f"{kind}:{pid}"
-                        skipped_items[skip_key] = {
-                            "title": parent_title or f"{kind} #{pid}",
-                            "message": _unsupported_video_message(parent_title, files_list),
-                        }
-                        continue
-                    single_video = len(video_files) == 1
-
-                    for fobj in files_list:
-                        if not isinstance(fobj, dict):
-                            continue
-                        raw_name = (
-                            fobj.get("short_name")
-                            or os.path.basename(fobj.get("name") or fobj.get("filename") or "")
-                        )
-                        if not raw_name or not _is_video_file(raw_name):
-                            continue
-                        raw_fid = fobj.get("id")
-                        fid = str(raw_fid) if raw_fid is not None else "0"
-                        try:
-                            fsize = int(fobj.get("size") or fobj.get("size_bytes") or 0)
-                        except (TypeError, ValueError):
-                            fsize = 0
-
-                        with _TORBOX_IMPORT_HINTS_LOCK:
-                            import_hint = dict(_TORBOX_IMPORT_HINTS.get(f"{kind}:{pid}") or {})
-                        if not import_hint:
-                            try:
-                                import_hint = db.get_torbox_import_hint(kind, pid)
-                            except Exception:
-                                import_hint = {}
-                        hint_meta = import_hint.get("metadata") or {}
-                        if not isinstance(hint_meta, dict):
-                            hint_meta = {}
-                        series_hint: Dict[str, Any] = {}
-                        series_meta = hint_meta.get("series") or {}
-                        if single_video and isinstance(series_meta, dict):
-                            hint_title = str(series_meta.get("title") or "").strip()
-                            try:
-                                hint_season = int(series_meta.get("season") or 0)
-                                hint_episode = int(series_meta.get("episode") or 0)
-                            except (TypeError, ValueError):
-                                hint_season = hint_episode = 0
-                            if hint_title and hint_season > 0 and hint_episode > 0:
-                                series_hint = {
-                                    "title": hint_title[:300],
-                                    "season": hint_season,
-                                    "episode": hint_episode,
-                                }
-                        discovered.append({
-                            "kind": kind,
-                            "item_id": pid,
-                            "file_id": fid,
-                            "content_category": import_hint.get("content_category", "uncategorized"),
-                            "poster_url": import_hint.get("poster_url", ""),
-                            "hint_metadata": hint_meta.get("meta") or {},
-                            "hint_subtitles": hint_meta.get("subtitles") or [],
-                            "metadata_source": str((hint_meta.get("meta") or {}).get("_metadataSource") or ""),
-                            "origin": _import_origin_label(hint_meta.get("meta") or {}, import_hint.get("content_category") or ""),
-                            "series_hint": series_hint,
-                            "parent_name": parent_title,
-                            "file_name": raw_name,
-                            "file_size": fsize,
-                        })
-                        source_counts[kind] += 1
 
                 if len(data_list) < page_size:
                     source_complete[kind] = True
@@ -264,6 +312,53 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
                 break
         if not source_complete[kind] and page_num >= max_pages:
             errors.append(f"{kind}: pagination limit reached; missing-item reconciliation skipped")
+
+    # The monitor already fetched the completed parent response. Reuse it for
+    # auto-add instead of downloading every page of every TorBox inventory.
+    # This mode deliberately skips reconciliation; the full Sync Cloud action
+    # remains responsible for finding external additions and missing files.
+    if incremental_entries:
+        discovered.clear()
+        skipped_items.clear()
+        source_counts = {"torrent": 0, "usenet": 0, "webdl": 0}
+        remote_inventory = {"torrent": {}, "usenet": {}, "webdl": {}}
+        source_complete = {kind: False for kind in remote_inventory}
+        valid_incremental = True
+        for entry in incremental_entries:
+            kind = str(entry.get("kind") or "").strip().lower()
+            parent = entry.get("_remote")
+            if kind not in remote_inventory or not isinstance(parent, dict):
+                valid_incremental = False
+                break
+            # A completed parent without either an expanded file list or a
+            # top-level file cannot be imported safely; let the full sync
+            # obtain the authoritative inventory instead.
+            parent_name = parent.get("short_name") or parent.get("name") or ""
+            if not isinstance(parent.get("files"), list) and not (
+                parent.get("short_name")
+                or _is_video_file(os.path.basename(str(parent_name)))
+            ):
+                valid_incremental = False
+                break
+            if not _collect_parent_entries(
+                kind,
+                parent,
+                discovered,
+                skipped_items,
+                source_counts,
+                remote_inventory,
+            ):
+                valid_incremental = False
+                break
+        if not valid_incremental:
+            TASK_MGR.update(
+                log_line="Incremental auto-add snapshot incomplete; falling back to full sync."
+            )
+            return _sync_torbox_cloud_worker(auto_enrich=auto_enrich)
+        else:
+            TASK_MGR.update(
+                message=f"Incremental auto-add: {len(discovered)} completed video file(s)..."
+            )
 
     if skipped_items:
         for skip_key, skip_info in skipped_items.items():
@@ -416,9 +511,11 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
                 item = {}
             metadata_source = str(item.get("metadata_source") or entry.get("metadata_source") or "")
             category = str(item.get("content_category") or entry.get("content_category") or "")
-            TORBOX_MONITOR.set_library_progress(
-                key, "metadata",
+            _report_library_stage(
+                mid, key,
+                "metadata",
                 f"Metadata {metadata_source.upper()} tersimpan." if metadata_source else "Metadata belum tersedia; Enrich Meta bisa dijalankan manual.",
+                "ok" if metadata_source else "warn",
             )
             logger.info(
                 "Auto-import metadata: media_id=%s origin=%s category=%s metadata_source=%s hints=%s",
@@ -426,14 +523,27 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
                 "yes" if entry.get("hint_metadata") else "no",
             )
             if entry.get("hint_metadata"):
-                TORBOX_MONITOR.set_library_progress(key, "classification", "Menyimpan verdict klasifikasi dari metadata sumber…")
+                _report_library_stage(
+                    mid, key, "classification",
+                    f"Kategori: {category or 'belum ditentukan'}.",
+                    "ok" if category else "warn",
+                )
             if item.get("poster_url"):
-                TORBOX_MONITOR.set_library_progress(key, "cover", f"Menyimpan cover {metadata_source.upper() or source_label}…")
+                _report_library_stage(
+                    mid, key, "cover",
+                    f"Menyimpan cover {metadata_source.upper() or source_label}…",
+                    "run",
+                )
                 try:
                     cache_library_poster(mid, item)
                 except Exception as poster_exc:
                     logger.warning("Auto-import poster failed: media_id=%s error=%s", mid, type(poster_exc).__name__)
             cover_ok = bool((db.get_media_item(mid) or {}).get("local_poster_path"))
+            _report_library_stage(
+                mid, key, "cover",
+                "Cover tersimpan." if cover_ok else "Cover belum tersedia.",
+                "ok" if cover_ok else "warn",
+            )
             subtitle_note = ""
             if entry.get("hint_subtitles"):
                 if category == "indo":
@@ -449,7 +559,11 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
                         logger.warning("Auto-import Roxxy subtitles failed: media_id=%s error=%s", mid, type(sub_exc).__name__)
                         subtitle_note = "subtitle gagal diproses"
             if category not in ("indo", "indo_movie"):
-                TORBOX_MONITOR.set_library_progress(key, "subtitle", "Memeriksa subtitle tertanam dan melengkapi EN/ID yang belum ada…")
+                _report_library_stage(
+                    mid, key, "subtitle",
+                    "Memeriksa subtitle tertanam dan melengkapi EN/ID yang belum ada…",
+                    "run",
+                )
                 try:
                     item = db.get_media_item(mid) or item or {}
                     if item.get("source_type") == "cloud" and settings.get("torbox_api_key") and torbox_sub_index is None:
@@ -476,6 +590,12 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
                 subtitle_note = "subtitle: " + "+".join(language.upper() for language in subtitle_languages)
             elif not subtitle_note:
                 subtitle_note = "subtitle belum ditemukan"
+            _report_library_stage(
+                mid, key, "subtitle",
+                "Subtitle " + "+".join(language.upper() for language in subtitle_languages) + " berhasil."
+                if subtitle_languages else subtitle_note,
+                "ok" if subtitle_languages else "warn",
+            )
             import_notes = [
                 f"sumber: {source_label}",
                 f"metadata: {metadata_source or 'belum ada'}",
@@ -483,16 +603,24 @@ def _sync_torbox_cloud_worker(auto_enrich: bool = False) -> Dict[str, Any]:
                 subtitle_note,
             ]
             finalized[key] = subtitle_note
-            TORBOX_MONITOR.set_library_progress(
-                key,
-                "completed",
+            _report_library_stage(
+                mid, key,
+                "auto_add",
                 "Library terdaftar · " + " · ".join(import_notes) + ".",
+                "ok",
             )
         leftover = tracked_keys - set(finalized)
         if leftover:
-            TORBOX_MONITOR.set_library_progress(
-                leftover, "completed", "Library terdaftar (tanpa subtitle tambahan)."
-            )
+            for leftover_key in leftover:
+                # There is no media id for a leftover monitor key here, so it
+                # remains a live-only status; persisted auto_add was already
+                # recorded by upsert_media_item for imported rows.
+                TORBOX_MONITOR.set_library_progress(
+                    leftover_key,
+                    "auto_add",
+                    "Library terdaftar (tanpa subtitle tambahan).",
+                    "ok",
+                )
 
     summary = (
         f"TorBox sync completed: {len(discovered)} video files processed "

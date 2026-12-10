@@ -138,7 +138,7 @@ from webdl_service import (
     _webdl_submit,
 )
 
-APP_VERSION = "v1.5.1"  # single source of truth; templates render this
+APP_VERSION = "v1.6"  # single source of truth; templates render this
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -667,6 +667,7 @@ import routes_subtitle_quality
 import routes_movies
 import routes_trakt
 import routes_curated
+import routes_downloads
 
 _ROUTE_DEPENDENCIES = (
     (routes_pages, (
@@ -761,6 +762,7 @@ for _route_blueprint in (
     routes_movies.bp,
     routes_trakt.bp,
     routes_curated.bp,
+    routes_downloads.bp,
 ):
     app.register_blueprint(_route_blueprint)
 

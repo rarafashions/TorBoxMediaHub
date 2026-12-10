@@ -959,7 +959,7 @@ function renderEpisodeBadge() {
   const wasMatch = selectedEpisode?.was_library_match || {};
   badge.textContent = inLibrary
     ? 'âœ“ EPISODE IN LIBRARY'
-    : (wasInLibrary ? `WAS IN LIBRARY${roxxyHistoryDate(wasMatch.deleted_at) ? ` Â· ${roxxyHistoryDate(wasMatch.deleted_at)}` : ''}` : 'EPISODE NOT IN LIBRARY');
+    : (wasInLibrary ? `WAS IN LIBRARY${roxxyHistoryDate(wasMatch.deleted_at) ? ` Â· ${roxxyHistoryDate(wasMatch.deleted_at)}` : ''}` : 'NOT IN LIBRARY');
   badge.className = 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide ' + (
     inLibrary
       ? 'bg-emerald-500 text-emerald-950 shadow-lg shadow-emerald-500/30'
@@ -1138,7 +1138,7 @@ function renderMeta(m) {
   const matched = inLibrary ? (m.library_match || null) : null;
   const wasMatched = wasInLibrary ? (m.was_library_match || null) : null;
   badge.textContent = inLibrary
-    ? 'âœ“ IN LIBRARY'
+    ? 'IN LIBRARY'
     : (wasInLibrary ? `WAS IN LIBRARY${roxxyHistoryDate(wasMatched?.deleted_at) ? ` Â· ${roxxyHistoryDate(wasMatched.deleted_at)}` : ''}` : 'NOT IN LIBRARY');
   badge.className = 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-bold tracking-wide ' + (
     inLibrary
@@ -1271,6 +1271,16 @@ function labelRoute(s) {
   return map[s.route_hint] || s.kind || 'stream';
 }
 
+function sourceFacts(s) {
+  const facts = [
+    s?.suggested_filename || s?.behaviorHints?.filename || s?.filename ? `File: ${s.suggested_filename || s.behaviorHints?.filename || s.filename}` : '',
+    s?.content_length ? `Ukuran: ${fmtBytes(s.content_length)}` : '',
+    s?.quality ? `Kualitas: ${s.quality}` : '',
+    (window._roxxySubtitles || []).length ? `Subtitle: ${(window._roxxySubtitles || []).map(x => x.lang || x.language || x.langName).filter(Boolean).join(', ')}` : '',
+  ];
+  return facts.filter(Boolean).join(' · ');
+}
+
 function renderStreams(streams, subs) {
   stopWebPlayer();
   window._roxxyStreams = streams;
@@ -1296,6 +1306,7 @@ function renderStreams(streams, subs) {
         </span>
       </div>
       <div id="stream-analysis-${i}" class="mt-2.5 text-xs text-slate-400"></div>
+      <div class="mt-2 text-[11px] text-slate-400">${esc(sourceFacts(s))}</div>
       <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
         ${/^https?:\/\//i.test(String(s.url || ''))
           ? `<button type="button" onclick="playStream(${i}, 'web')" class="rounded-lg border border-sky-400/30 bg-sky-400/10 px-2.5 py-1 text-[11px] font-bold text-sky-300 transition hover:bg-sky-400 hover:text-slate-950" title="Putar di pemutar web dengan subtitle">â–¶ Web</button>
@@ -1523,6 +1534,17 @@ async function analyzeStream(i) {
     const a = j.analysis;
     window._roxxyAnalyses = window._roxxyAnalyses || {};
     window._roxxyAnalyses[i] = a;
+    const sourceFactsEl = document.getElementById(`stream-source-facts-${i}`);
+    if (sourceFactsEl) {
+      const card = a.source_card || {};
+      sourceFactsEl.textContent = [
+        card.filename ? `File: ${card.filename}` : '',
+        card.size_bytes ? `Ukuran: ${fmtBytes(card.size_bytes)}` : '',
+        card.quality ? `Kualitas: ${card.quality}` : '',
+        Array.isArray(card.subtitle_languages) && card.subtitle_languages.length ? `Subtitle: ${card.subtitle_languages.join(', ')}` : '',
+        card.type === 'torrent' && card.tracker_count ? `Tracker: ${card.tracker_count}` : '',
+      ].filter(Boolean).join(' · ');
+    }
     const meta = [a.quality, fmtBytes(a.content_length)].filter(Boolean).join(' Â· ');
     const engineLabel = a.resolved
       ? `Engine: <span class="text-sky-400">${esc(a.engine)}</span>`

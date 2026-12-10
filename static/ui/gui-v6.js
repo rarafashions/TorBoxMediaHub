@@ -6,6 +6,8 @@ import { renderIntelligenceView } from "./views/intelligence-entry.js";
 import { renderStatsView } from "./views/stats-entry.js";
 import { renderPlaylistsView } from "./views/playlists-entry.js";
 import { renderTraktView } from "./views/trakt-entry.js";
+import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "./components/source-display.js";
+import { libraryStatusNode } from "./components/library-status.js";
 
 /* ==========================================================================
    TorBox Media Hub — GUI v6 Modern Cinema Catalog (Zero-CDN)
@@ -107,7 +109,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     ["year", "Tahun terbaru"],
     ["rating", "Rating tertinggi"],
   ];
-  const ROXXY_CANCELABLE = new Set(["queued", "downloading", "starting"]);
+  const ROXXY_CANCELABLE = new Set(["queued", "downloading", "starting", "running"]);
   let roxxyPersistTimer = 0;
   const SECRET_FIELDS = [
     { draft: "torbox", setting: "torbox_api_key", flag: "has_torbox_api_key", label: "TorBox API Key", hint: "Wajib untuk Sync Cloud, cache check, dan streaming.", docs: "https://torbox.app/settings?section=account", docsLabel: "TorBox Settings" },
@@ -304,7 +306,11 @@ import { renderTraktView } from "./views/trakt-entry.js";
   }
 
   let pendingApi = 0;
-  let apiSpinner = null;
+  let pendingVisibleApi = 0;
+  let busyIndicator = null;
+  const cancellableRequests = new Set();
+  const clickBusyButtons = new Set();
+  let clickCandidates = [];
   const baseTitle = document.title;
 
   function updateActivityTitle(status) {
@@ -317,28 +323,199 @@ import { renderTraktView } from "./views/trakt-entry.js";
     document.title = pendingApi > 0 ? `◌${label} ${baseTitle}` : (active ? `▶${label} ${baseTitle}` : baseTitle);
   }
 
-  function setApiBusy(delta) {
+  function ensureBusyIndicator() {
+    if (busyIndicator && busyIndicator.isConnected) return busyIndicator;
+    busyIndicator = el("div", {
+      class: "v6-busy-indicator", role: "status", "aria-live": "polite",
+      "aria-label": "Permintaan sedang diproses",
+    },
+      el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: "Memproses…" }),
+      el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Batal pencarian",
+        title: "Batalkan operasi pencarian atau analisis yang sedang berjalan",
+        onclick: () => {
+          cancellableRequests.forEach((controller) => controller.abort());
+        },
+      })
+    );
+    document.body.append(busyIndicator);
+    return busyIndicator;
+  }
+
+  // Remember the button that started a request burst so its own ring can spin.
+  // Clicks that do not issue a request (tabs, modal openers) simply expire.
+  document.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target.closest("button") : null;
+    if (!target) return;
+    clickCandidates.push(target);
+    setTimeout(() => {
+      clickCandidates = clickCandidates.filter((button) => button !== target);
+    }, 1500);
+  }, true);
+
+  function clearClickBusyButtons() {
+    clickBusyButtons.forEach((button) => {
+      button.classList.remove("is-busy");
+      button.removeAttribute("aria-busy");
+    });
+    clickBusyButtons.clear();
+  }
+
+  function markClickBusyButton() {
+    const button = clickCandidates[clickCandidates.length - 1];
+    if (!button || !button.isConnected) return;
+    button.classList.add("is-busy");
+    button.setAttribute("aria-busy", "true");
+    clickBusyButtons.add(button);
+  }
+
+  // Explicit per-command spinner. Handlers can call setButtonBusy(btn, true)
+  // before an await and setButtonBusy(btn, false) in their finally block.
+  function setButtonBusy(button, busy) {
+    if (!button || !button.classList) return;
+    if (busy) {
+      button.classList.add("is-busy");
+      button.setAttribute("aria-busy", "true");
+    } else {
+      button.classList.remove("is-busy");
+      button.removeAttribute("aria-busy");
+    }
+  }
+
+  function setApiBusy(delta, silent) {
+    const before = pendingApi;
     pendingApi = Math.max(0, pendingApi + delta);
-    document.documentElement.classList.toggle("is-api-busy", pendingApi > 0);
+    if (!silent) {
+      pendingVisibleApi = Math.max(0, pendingVisibleApi + delta);
+    }
+    const busy = pendingVisibleApi > 0;
+    document.documentElement.classList.toggle("is-api-busy", busy);
+    if (busy) {
+      ensureBusyIndicator();
+      if (before === 0) markClickBusyButton();
+    } else {
+      clearClickBusyButtons();
+      clickCandidates = [];
+    }
     updateActivityTitle();
   }
 
+  // Per-endpoint request budgets. A catalogue crawl or provider scrape can take
+  // a minute; a status poll must never. ``opts.timeout`` (ms) overrides a rule.
+  const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
+  const REQUEST_TIMEOUT_RULES = [
+    [/^\/api\/(bootstrap|status|task\/status|torbox\/watch-status|torbox\/status|roxxy\/local\/queue|roxxy\/library-queue|roxxy\/local-status|adult\/download-status)/, 12000],
+    [/^\/api\/media\/[^/]+\/(enrich|subtitle|classification|poster\/retry)/, 90000],
+    [/^\/api\/media\/[^/]+\/poster(?:\?|$)/, 25000],
+    [/^\/api\/(subtitle-quality|tasks\/classify-pending)/, 120000],
+    [/^\/api\/curated\/feeds/, 120000],
+    [/^\/api\/(adult|roxxy)/, 60000],
+    [/^\/api\/(discover|movies|trakt)/, 25000],
+    [/^\/api\/(torbox|webdl)/, 45000],
+    [/^\/api\/(media|playlists|settings)/, 20000],
+  ];
+
+  function requestTimeoutMs(url, opts) {
+    if (opts && opts.timeout === 0) return 0;
+    if (opts && Number(opts.timeout) > 0) return Number(opts.timeout);
+    const path = String(url || "");
+    if (
+      /^\/api\/(discover|series|adult|curated|roxxy)\//.test(path)
+      && !/\/(webdl|local\/start|player\/play|add-cached|providers\/[^/]+\/toggle)/.test(path)
+    ) return 0;
+    for (const [pattern, ms] of REQUEST_TIMEOUT_RULES) {
+      if (pattern.test(path)) return ms;
+    }
+    return DEFAULT_REQUEST_TIMEOUT_MS;
+  }
+
+  function requestIsCancellable(url, opts) {
+    if (opts && opts.cancellable === false) return false;
+    if (opts && opts.cancellable === true) return true;
+    const path = String(url || "");
+    const method = String((opts && opts.method) || "GET").toUpperCase();
+    if (!/^\/api\/(discover|series|adult|curated|roxxy)\//.test(path)) return false;
+    if (method === "GET") return true;
+    return /search|episode-search|availability|sources|analy|streams|feeds/.test(path);
+  }
+
+  function requestMayRetry(opts) {
+    if (opts && typeof opts.retry === "boolean") return opts.retry;
+    // Mutations are never auto-retried: a timeout may still have been applied
+    // server-side, and a second POST can duplicate the side effect. GET/HEAD
+    // reads are safe to repeat once.
+    const method = String((opts && opts.method) || "GET").toUpperCase();
+    return method === "GET" || method === "HEAD";
+  }
+
+  function apiTimeoutLabel(url) {
+    const path = String(url || "");
+    if (/\/poster/.test(path)) return "Server gambar";
+    if (/curated/.test(path)) return "Kurasi katalog";
+    if (/adult|roxxy/.test(path)) return "Sumber media";
+    if (/enrich|subtitle/.test(path)) return "Proses metadata/subtitle";
+    if (/torbox|webdl/.test(path)) return "TorBox";
+    return "Server";
+  }
+
   async function api(url, opts) {
+    const options = opts || {};
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       throw new Error("Tidak ada koneksi jaringan. Periksa koneksi internet lalu coba lagi.");
     }
-    setApiBusy(1);
-    let res;
-    try {
-      res = await fetch(url, opts);
-    } catch (error) {
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
-        throw new Error("Koneksi terputus. Periksa jaringan lalu coba lagi.");
+    const { timeout: _timeout, retry: _retry, ...init } = options;
+    const timeoutMs = requestTimeoutMs(url, options);
+    const attempts = requestMayRetry(options) ? 2 : 1;
+    let res = null;
+    let lastError = null;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      setApiBusy(1);
+      try {
+        const externalSignal = options.signal || null;
+        const controller = externalSignal ? null : new AbortController();
+        const cancellable = Boolean(controller && requestIsCancellable(url, options));
+        if (cancellable) cancellableRequests.add(controller);
+        let timedOut = false;
+        const timer = timeoutMs > 0 && !externalSignal
+          ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs)
+          : null;
+        try {
+          res = await fetch(url, { ...init, signal: externalSignal || controller.signal });
+        } catch (error) {
+          if (externalSignal && externalSignal.aborted) {
+            lastError = new Error("Pencarian dibatalkan.");
+            lastError.cancelled = true;
+          } else if (typeof navigator !== "undefined" && navigator.onLine === false) {
+            lastError = new Error("Koneksi terputus. Periksa jaringan lalu coba lagi.");
+          } else if (timedOut) {
+            const seconds = Math.max(1, Math.round(timeoutMs / 1000));
+            const tries = attempts > 1 ? ` setelah ${attempts} percobaan` : "";
+            lastError = new Error(
+              `${apiTimeoutLabel(url)} tidak merespons dalam ${seconds} detik${tries}. ` +
+              "Periksa koneksi, lalu coba lagi."
+            );
+            lastError.timedOut = true;
+          } else {
+            lastError = new Error(
+              `Jaringan gagal menghubungi server: ${(error && error.message) || "permintaan gagal"}`
+            );
+          }
+          lastError.attempts = attempt;
+        } finally {
+          clearTimeout(timer);
+          if (cancellable) cancellableRequests.delete(controller);
+        }
+      } finally {
+        setApiBusy(-1);
       }
-      throw new Error(`Jaringan gagal menghubungi server: ${error.message || "permintaan gagal"}`);
-    } finally {
-      setApiBusy(-1);
+      if (res) break;
+      if (attempt < attempts) {
+        // One short backoff before the single automatic retry.
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
     }
+    if (!res) throw lastError || new Error("Permintaan gagal.");
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
       const err = new Error(data.error || `HTTP ${res.status}`);
@@ -552,16 +729,62 @@ import { renderTraktView } from "./views/trakt-entry.js";
         title: `${discoveryRemovalReason(removed.delete_reason)}${date ? ` · ${date}` : ""}`,
       });
     }
-    return null;
+    return el("span", {
+      class: "v6-badge",
+      text: "NOT IN LIBRARY",
+      title: "Belum ada judul serupa di Library",
+    });
   }
 
   const progressBar = sharedProgressBar;
 
+  // Status vocabulary across surfaces: queued/running/downloading/starting in
+  // flight, completed/ok/failed/cancelled terminal. Unknown statuses fall back
+  // to the neutral idle pill instead of silently collapsing into it.
+  const PILL_CLASS = {
+    queued: "queued", downloading: "downloading", running: "running", starting: "starting",
+    completed: "completed", ok: "ok", failed: "failed",
+    cancelled: "cancelled", canceled: "cancelled", skipped: "skipped", deleted: "deleted",
+    missing: "queued", pending: "queued", needs_review: "queued", info: "idle",
+  };
+
   function pill(status) {
     const normalized = String(status || "idle").toLowerCase();
-    const known = ["queued", "downloading", "completed", "failed", "ok", "idle"];
-    const cls = known.includes(normalized) ? normalized : "idle";
+    const cls = PILL_CLASS[normalized] || "idle";
     return el("span", { class: `v6-pill v6-pill--${cls}`, text: normalized.toUpperCase() });
+  }
+
+  // Per-stage checklist for downloads and background imports. The server sends
+  // an ordered ``stages`` array (metadata, cover, subtitle, completed…) with a
+  // status per entry, so the user can see "Meta berhasil · Subtitles berhasil ·
+  // Auto-add completed" instead of one line that only shows the latest step.
+  const STAGE_LABEL = {
+    download: "File", import: "Impor", importing: "Impor",
+    metadata: "Meta", classification: "Kategori", cover: "Cover",
+    subtitle: "Subtitles", auto_add: "Auto-add", completed: "Library",
+    skipped: "Dilewati", queued: "Antre",
+  };
+  const STAGE_STATUS_CLASS = {
+    ok: "ok", completed: "ok", success: "ok",
+    warn: "warn", missing: "warn", skipped: "warn",
+    failed: "fail", error: "fail",
+    run: "run", running: "run", pending: "run", queued: "run",
+  };
+
+  function stageChips(stages) {
+    const rows = Array.isArray(stages) ? stages.filter((row) => row && row.stage) : [];
+    if (!rows.length) return null;
+    return el("div", { class: "v6-stage-chips" }, ...rows.map((row) => {
+      const status = String(row.status || "ok").toLowerCase();
+      const cls = STAGE_STATUS_CLASS[status] || "";
+      const mark = cls === "ok" ? " ✓" : cls === "fail" ? " ✕" : cls === "warn" ? " !" : "";
+      const label = (STAGE_LABEL[row.stage] || row.stage) + mark;
+      return el("span", {
+        class: `v6-stage-chip${cls ? ` v6-stage-chip--${cls}` : ""}`,
+        text: label,
+        title: row.message || label,
+      });
+    }));
   }
 
   function videoQuality(item) {
@@ -1941,6 +2164,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
       }));
     }
     media.append(badges);
+    media.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
     const pos = Number(item.watch_position_sec || 0);
     const dur = Number(item.watch_duration_sec || 0);
     if (pos > 0 && dur > 0) {
@@ -2396,7 +2620,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
     }
     media.append(el("div", { class: "v6-card__badges" },
       el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` }),
-      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" })
+      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
+      discoveryBadgeNode({ ...item, category: item.category || "general_movie" })
     ));
 
     const open = () => openDiscoverDetail(item);
@@ -2804,14 +3029,13 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const cats = catOrder
       .map((cat) => ({ cat, count: catCounts[cat] || 0 }))
       .filter((c) => c.count > 0);
-
     const catTile = ({ cat, count }) => el("button", {
       class: "v6-cat-card", type: "button", onclick: () => goLibrary({ cat }),
       "aria-label": `${CAT_LABELS[cat] || cat}, ${numberLabel(count)} item`,
     },
       el("span", { class: "v6-cat-card__label", text: CAT_LABELS[cat] || cat }),
       el("span", { class: "v6-cat-card__right" },
-        el("span", { class: "v6-cat-card__count", text: `${numberLabel(count)}` }),
+        el("span", { class: "v6-cat-card__count", text: numberLabel(count) }),
         el("span", { class: "v6-cat-card__arrow", "aria-hidden": "true", text: "→" })
       )
     );
@@ -2819,7 +3043,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     return el("section", { class: "v6-home-explore" },
       el("div", { class: "v6-section-head" },
         el("h2", { class: "v6-section-title", text: "Jelajah Katalog" }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Buka Library", onclick: () => showView("library") })
+        el("span", { class: "v6-panel__note", text: "Pilih kategori untuk membuka hasil yang sudah difilter." })
       ),
       el("div", { class: "v6-home-statstrip" },
         statChip(numberLabel(total), "Total item", `${numberLabel(cloud)} cloud · ${numberLabel(local)} lokal`, () => showView("stats")),
@@ -2827,9 +3051,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         statChip(numberLabel(withSub), "Punya subtitle", `${Math.round(pct(withSub, Math.max(1, total)))}% katalog`, () => goLibrary({ filters: { sub: "has" } })),
         statChip(numberLabel(state.playlists.length), "Playlist", "Kelola & putar", () => showView("playlists"))
       ),
-      cats.length
-        ? el("div", { class: "v6-home-catgrid" }, ...cats.map(catTile))
-        : null
+      cats.length ? el("div", { class: "v6-home-catgrid" }, ...cats.map(catTile)) : null
     );
   }
 
@@ -2895,8 +3117,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
       .slice(0, 14);
     appendAll(host, homeRail("Rating Tertinggi", rated, () => goLibrary({ sort: "rating" })));
 
-    // Explore hub: compact stat chips + clickable category grid (replaces 9 per-category rails).
-    host.append(homeExploreHub());
+    // One compact category hub; the full catalogue remains in the Katalog tab.
+    appendAll(host, homeExploreHub());
 
     // Top 10 TMDb — discovery content closes the page.
     appendAll(host, homeTop10Node());
@@ -3555,7 +3777,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
     }
     media.append(el("div", { class: "v6-card__badges" },
       el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
-      Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null
+      Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
+      discoveryBadgeNode({ ...item, category: item.category || "general_movie" })
     ));
     return el("article", {
       class: "v6-card",
@@ -3720,7 +3943,8 @@ import { renderTraktView } from "./views/trakt-entry.js";
     }));
     if (note) note.textContent = "Pemeriksaan cache sedang berjalan.";
     try {
-      const data = await api("/api/discover/search-cache", jsonBody({
+      const data = await api("/api/discover/search-cache", {
+        ...jsonBody({
         query,
         category,
         tmdb_id: item.tmdb_id || null,
@@ -3728,7 +3952,11 @@ import { renderTraktView } from "./views/trakt-entry.js";
         year: item.year || null,
         season: SERIES_CATEGORIES.has(category) ? season : null,
         episode: SERIES_CATEGORIES.has(category) ? episode : null,
-      }));
+        }),
+        signal: opts.signal || undefined,
+        timeout: 0,
+        retry: false,
+      });
       const rows = Array.isArray(data.results) ? data.results : [];
       const statusNote = providerStatusNote(data.provider_status);
       const notices = (data.provider_notices || []).map((message) => el("p", { class: "v6-panel__note", text: message }));
@@ -3759,10 +3987,17 @@ import { renderTraktView } from "./views/trakt-entry.js";
         ...(statusNote ? [statusNote] : []),
         ...notices,
         ...(cacheNotice ? [cacheNotice] : []),
-        ...rows.slice(0, 30).map((release) => releaseRowNode(release, item, { ...opts, category, season, episode }, modal))
+         ...groupedSourceNodes(rows.slice(0, 30), (release) => releaseRowNode(
+           release, item, { ...opts, category, season, episode }, modal
+         ))
       );
       if (note) note.textContent = "Pilih rilis CACHED untuk impor instan, atau UNCACHED untuk unduh di TorBox lebih dulu.";
     } catch (err) {
+      if (err && (err.cancelled || err.name === "AbortError")) {
+        host.replaceChildren(el("p", { class: "v6-panel__note", text: "Pencarian dibatalkan." }));
+        if (note) note.textContent = "Pencarian dibatalkan.";
+        return;
+      }
       host.replaceChildren(el("p", { class: "v6-panel__empty", text: `Gagal mencari rilis: ${err.message}` }));
       if (note) note.textContent = "Pencarian rilis gagal. Coba lagi.";
     }
@@ -3770,9 +4005,19 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
   function openReleaseSearch(item, opts) {
     const options = opts || {};
-    const box = el("div", null, el("p", { class: "v6-panel__note", text: "Mencari rilis Torrent & NZB..." }));
+    let controller = new AbortController();
+    const host = el("div", null, el("p", { class: "v6-panel__note", text: "Mencari rilis Torrent & NZB..." }));
+    const cancel = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Batal",
+      onclick: () => controller.abort(),
+    });
+    const box = el("div", null, el("div", { class: "v6-inline" }, cancel), host);
     const modal = openModal(item.title || "Rilis", box);
-    runReleaseSearch(item, options, box, null, modal);
+    runReleaseSearch(item, { ...options, signal: controller.signal }, host, null, modal)
+      .finally(() => {
+        cancel.disabled = true;
+        controller = null;
+      });
   }
 
   function openDiscoverDetail(item) {
@@ -3804,20 +4049,33 @@ import { renderTraktView } from "./views/trakt-entry.js";
 
     const searchHost = el("div", { class: "v6-tool__result" });
     const note = el("p", { class: "v6-panel__note", text: "Rilis CACHED siap instan. UNCACHED tetap bisa dikirim, tetapi TorBox mengunduh lebih dulu sebelum impor ke Library." });
+    let searchController = null;
+    const cancelButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Batal",
+      hidden: true,
+      onclick: () => {
+        if (searchController) searchController.abort();
+      },
+    });
     const searchButton = el("button", {
       class: "v6-btn v6-btn--primary", type: "button", text: "Cari rilis",
       onclick: async (e) => {
         const btn = e.currentTarget;
-        btn.disabled = true;
-        try {
+         btn.disabled = true;
+         searchController = new AbortController();
+         cancelButton.hidden = false;
+         try {
           await runReleaseSearch(item, {
             category,
             season: isSeries ? Number(seasonInput.value) || 1 : 1,
-            episode: isSeries && episodeInput.value ? Number(episodeInput.value) : null,
-          }, searchHost, note, modal);
-        } finally {
-          btn.disabled = false;
-        }
+             episode: isSeries && episodeInput.value ? Number(episodeInput.value) : null,
+             signal: searchController.signal,
+           }, searchHost, note, modal);
+         } finally {
+           btn.disabled = false;
+           cancelButton.hidden = true;
+           searchController = null;
+         }
       },
     });
 
@@ -3831,7 +4089,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
             settingsField("Season", seasonInput),
             settingsField("Episode", episodeInput)
           ) : null,
-          el("div", { class: "v6-inline" }, searchButton)
+           el("div", { class: "v6-inline" }, searchButton, cancelButton)
         )
       ),
       el("div", { class: "v6-tool" },
@@ -4625,6 +4883,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const duration = durationLabel(item.duration_sec);
     if (duration) badges.append(el("span", { class: "v6-badge", text: duration }));
     media.append(badges);
+    badges.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
 
     const sub = [];
     if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
@@ -4945,16 +5204,14 @@ import { renderTraktView } from "./views/trakt-entry.js";
     const matched = inLibrary ? (item.library_match || {}) : {};
     const wasMatched = wasInLibrary ? (item.was_library_match || {}) : {};
     const date = roxxyHistoryDate(wasMatched.deleted_at);
-    return el("span", {
-      class: "v6-tag " + (inLibrary ? "v6-tag--ok" : wasInLibrary ? "v6-tag--warn" : ""),
-      text: inLibrary
-        ? "✓ IN LIBRARY"
-        : wasInLibrary ? `WAS IN LIBRARY${date ? ` · ${date}` : ""}` : "NOT IN LIBRARY",
-      title: inLibrary
-        ? `Sudah ada di Library: ${matched.title || matched.file_name || "item"}`
-        : wasInLibrary
-          ? `${roxxyHistoryReason(wasMatched.delete_reason)}${date ? ` (${date})` : ""}`
-          : "Belum ada di Library",
+    return libraryStatusNode({
+      ...item,
+      library_state: inLibrary ? "in_library" : wasInLibrary ? "was_in_library" : "not_in_library",
+      library_match: matched,
+      was_library_match: wasMatched,
+    }, {
+      baseClass: "v6-tag",
+      date,
     });
   }
 
@@ -5063,7 +5320,9 @@ import { renderTraktView } from "./views/trakt-entry.js";
     return el("div", { class: "v6-availability__row" },
       el("div", { class: "v6-availability__copy" },
         el("strong", { class: "v6-availability__title", text: row.title || "Sumber" }),
-        el("span", { class: "v6-panel__note", text: finderAvailabilityMeta(row) })
+        el("span", { class: "v6-panel__note", text: finderAvailabilityMeta(row) }),
+        sourceFactsNode(row, { bytesLabel: formatBytes, numberLabel }),
+        sourceLinkNode(row)
       ),
       el("button", {
         class: "v6-btn v6-btn--sm" + (mode === "cached" && !sent ? " v6-btn--primary" : ""),
@@ -6711,6 +6970,7 @@ import { renderTraktView } from "./views/trakt-entry.js";
         title: "Pemeriksaan HEAD menandai halaman rilis ini tidak tersedia (404/410).",
       }));
     }
+    badges.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
     const duration = durationLabel(item.duration_sec);
     if (duration) badges.append(el("span", { class: "v6-badge", text: duration }));
     const size = adultFileSize(item);
@@ -7283,11 +7543,15 @@ import { renderTraktView } from "./views/trakt-entry.js";
         text: "Setiap sumber dianalisis otomatis: Cached TorBox, Torrent/NZB ke TorBox, atau unduh lokal dengan yt-dlp/aria2c.",
       }));
       const queue = [];
-      streams.forEach((stream, index) => {
-        const entry = adultStreamCard(stream, index, downloadMeta, ctx, subtitleList, playerSubtitles);
-        list.append(entry.card);
-        queue.push(entry.analyze);
-      });
+       const entries = streams.map((stream, index) => {
+         const entry = adultStreamCard(stream, index, downloadMeta, ctx, subtitleList, playerSubtitles);
+         queue.push(entry.analyze);
+         return { stream, entry };
+       });
+       list.append(...groupedSourceNodes(entries.map(({ stream }) => stream), (stream) => {
+         const entry = entries.find((item) => item.stream === stream);
+         return entry ? entry.entry.card : null;
+       }));
       running = true;
       refreshButton.disabled = true;
       Promise.resolve(runAdultStreamAnalyses(queue, ctx)).finally(() => {
@@ -7410,6 +7674,11 @@ import { renderTraktView } from "./views/trakt-entry.js";
       class: "v6-stream__engine",
       text: `Rute: ${engine}${metaBits ? ` · ${metaBits}` : ""}`,
     })];
+    nodes.push(
+      sourceFactsNode(analysis.source_card || analysis, { bytesLabel: formatBytes, numberLabel }),
+      sourceLinkNode(analysis.source_card || analysis),
+      el("p", { class: "v6-panel__note", text: capabilityNote(analysis.source_card || analysis) })
+    );
     if (analysis.reason) nodes.push(el("p", { class: "v6-stream__reason", text: analysis.reason }));
     if (analysis.magnet) {
       nodes.push(el("p", {
@@ -8544,6 +8813,7 @@ function selectCuratedSub(subId) {
     if (isMovie && Number(item.tomato_score) > 0) {
       badges.append(el("span", { class: "v6-badge", text: `Tomat ${Number(item.tomato_score)}%` }));
     }
+    badges.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
     media.append(badges);
 
     const sub = [];
@@ -8760,32 +9030,26 @@ function selectCuratedSub(subId) {
       }));
     }
 
-    const cachedRows = Array.isArray(torrents.cached) ? torrents.cached : [];
-    const uncachedRows = Array.isArray(torrents.uncached) ? torrents.uncached : [];
-    const unknownRows = Array.isArray(torrents.unknown) ? torrents.unknown : [];
-    const nzbRows = Array.isArray(availability.nzb) ? availability.nzb : [];
-    if (cachedRows.length) {
-      sections.push(el("h3", { class: "v6-tool__title", text: "Cached TorBox" }));
-      cachedRows.slice(0, 6).forEach((row) => sections.push(feedSourceRow(row, "cached", meta, modal)));
-    }
-    if (nzbRows.length) {
-      sections.push(el("h3", { class: "v6-tool__title", text: "NZB Usenet" }));
-      nzbRows.slice(0, 6).forEach((row) => sections.push(feedSourceRow(row, "usenet", meta, modal)));
-    }
-    if (uncachedRows.length) {
-      sections.push(el("h3", { class: "v6-tool__title", text: "Torrent uncached" }));
-      uncachedRows.slice(0, 6).forEach((row) => sections.push(feedSourceRow(row, "uncached", meta, modal)));
-    }
-    if (unknownRows.length) {
-      sections.push(el("h3", { class: "v6-tool__title", text: "Torrent (status cache tidak pasti)" }));
-      unknownRows.slice(0, 4).forEach((row) => sections.push(feedSourceRow(row, "unknown", meta, modal)));
-    }
-
-    const streams = Array.isArray(data.streams) ? data.streams : [];
-    if (streams.length) {
-      sections.push(el("h3", { class: "v6-tool__title", text: "Sumber langsung" }));
-      streams.slice(0, 8).forEach((stream) => sections.push(feedStreamNode(stream, meta)));
-    }
+    const cachedRows = (Array.isArray(torrents.cached) ? torrents.cached : []).slice(0, 6)
+      .map((row) => ({ ...row, _source_kind: "torrent-cached" }));
+    const uncachedRows = (Array.isArray(torrents.uncached) ? torrents.uncached : []).slice(0, 6)
+      .map((row) => ({ ...row, _source_kind: "torrent-uncached" }));
+    const unknownRows = (Array.isArray(torrents.unknown) ? torrents.unknown : []).slice(0, 4)
+      .map((row) => ({ ...row, _source_kind: "torrent-uncached" }));
+    const nzbRows = (Array.isArray(availability.nzb) ? availability.nzb : []).slice(0, 6)
+      .map((row) => ({ ...row, _source_kind: "nzb" }));
+    const streams = (Array.isArray(data.streams) ? data.streams : []).slice(0, 8)
+      .map((stream) => ({
+        ...stream,
+        _source_kind: /yt[_-]?dl|aria/i.test(String(stream.route_hint || "")) ? "local" : "direct",
+      }));
+    const sourceRows = [...streams, ...cachedRows, ...uncachedRows, ...unknownRows, ...nzbRows];
+    sections.push(...groupedSourceNodes(sourceRows, (source) => {
+      if (source._source_kind === "direct" || source._source_kind === "local") return feedStreamNode(source, meta);
+      const kind = source._source_kind === "nzb" ? "usenet"
+        : source._source_kind === "torrent-cached" ? "cached" : "uncached";
+      return feedSourceRow(source, kind, meta, modal);
+    }));
     (data.stream_warnings || []).slice(0, 3).forEach((warn) => {
       if (!warn) return;
       sections.push(el("p", { class: "v6-panel__note", text: warn.message || String(warn) }));
@@ -8900,6 +9164,8 @@ function selectCuratedSub(subId) {
         el("div", { class: "v6-tagrow" }, el("span", { class: "v6-tag", text: label }))
       ),
       details.length ? el("p", { class: "v6-stream__file", text: details.join(" | ") }) : null,
+      sourceFactsNode(row, { bytesLabel: formatBytes, numberLabel }),
+      sourceLinkNode(row),
       el("div", { class: "v6-inline" }, button),
       status
     );
@@ -8908,6 +9174,29 @@ function selectCuratedSub(subId) {
   function feedStreamNode(stream, meta) {
     const tag = stream.route_hint === "yt_dlp_candidate" ? "yt-dlp" : "aria2c";
     const file = (stream.behaviorHints && stream.behaviorHints.filename) || stream.filename || "";
+    const card = stream.source_card || stream;
+    const sendStatus = el("p", { class: "v6-panel__note" });
+    const sendButton = card.webdl_supported
+      ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Kirim ke TorBox" })
+      : null;
+    if (sendButton) {
+      sendButton.addEventListener("click", async () => {
+        sendButton.disabled = true;
+        sendButton.textContent = "Mengirim...";
+        try {
+          const result = await api("/api/torbox/webdl/add", jsonBody({
+            url: card.original_url || stream.url,
+            title: stream.name || meta.name || "Direct Link",
+          }));
+          sendStatus.textContent = result.message || "Direct Link dikirim ke TorBox. Progress dipantau di status unduhan.";
+          sendButton.textContent = "Terkirim";
+        } catch (err) {
+          sendStatus.textContent = `Gagal mengirim ke TorBox: ${err.message}`;
+          sendButton.disabled = false;
+          sendButton.textContent = "Kirim ke TorBox";
+        }
+      });
+    }
     return el("div", { class: "v6-stream" },
       el("div", { class: "v6-stream__head" },
         el("p", { class: "v6-stream__name", text: stream.name || "Sumber langsung" }),
@@ -8917,6 +9206,11 @@ function selectCuratedSub(subId) {
         )
       ),
       file ? el("p", { class: "v6-stream__file", text: file }) : null,
+      sourceFactsNode(stream, { bytesLabel: formatBytes, numberLabel }),
+      sourceLinkNode(stream),
+      el("p", { class: "v6-panel__note", text: capabilityNote(stream) }),
+      el("div", { class: "v6-inline" }, sendButton),
+      sendStatus,
       roxxyPlayerBar(stream, meta, [])
     );
   }
@@ -9362,21 +9656,34 @@ function selectCuratedSub(subId) {
                   text: `Cari ${missing.length} episode hilang`,
                   onclick: async (e) => {
                     const btn = e.currentTarget;
+                    const controller = new AbortController();
+                    const cancel = el("button", {
+                      class: "v6-btn v6-btn--sm", type: "button", text: "Batal",
+                      onclick: () => controller.abort(),
+                    });
+                    btn.parentElement?.append(cancel);
                     btn.disabled = true;
                     searchHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Mencari TorBox cache, indexer, dan Roxxy..." }));
                     try {
-                      const res = await api("/api/series/episode-search", jsonBody({
+                      const res = await api("/api/series/episode-search", {
+                        ...jsonBody({
                         series_title: group.title,
                         category: group.category || "tv_show",
                         season: Number(data.active_season) || 1,
                         episodes: missing,
                         tmdb_id: data.tmdb_id || null,
-                      }));
+                        }),
+                        signal: controller.signal,
+                      });
                       renderEpisodeResults(searchHost, res, group, Number(data.active_season) || 1, refreshDownloads);
                     } catch (err) {
-                      searchHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
+                      searchHost.replaceChildren(el("p", {
+                        class: "v6-panel__empty",
+                        text: err?.cancelled || err?.name === "AbortError" ? "Pencarian dibatalkan." : err.message,
+                      }));
                     } finally {
                       btn.disabled = false;
+                      cancel.remove();
                     }
                   },
                 }),
@@ -11068,15 +11375,7 @@ function selectCuratedSub(subId) {
       el("span", { class: "v6-badge", text: item.jav_code || item.id || "Video" }),
       el("span", { class: "v6-badge v6-poster-card__source", text: sourceLabel })
     );
-    if (item.in_library) {
-      badges.append(el("span", { class: "v6-badge v6-badge--ok v6-poster-card__library", text: "✓ IN LIBRARY" }));
-    } else if (item.was_in_library) {
-      badges.append(el("span", {
-        class: "v6-badge v6-badge--warn v6-poster-card__library",
-        text: `WAS IN LIBRARY${historyDate ? ` · ${historyDate}` : ""}`,
-        title: historyTitle,
-      }));
-    }
+    badges.append(libraryStatusNode(item, { className: "v6-poster-card__library" }));
     media.append(
       badges,
       el("div", { class: "v6-poster-card__play", "aria-hidden": "true" }),
@@ -12177,8 +12476,8 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, jsonBody, render, toast, panel, row, pill,
       progressBar, numberLabel, pct, formatBytes, normalizeProgress,
-      syncTaskChip, startTaskWatch, runTask, loadDownloads,
-      TASKS, ROXXY_CANCELABLE, confirmDialog,
+      syncTaskChip, startTaskWatch, runTask, loadDownloads, setButtonBusy,
+      stageChips, TASKS, ROXXY_CANCELABLE, confirmDialog,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };
   }

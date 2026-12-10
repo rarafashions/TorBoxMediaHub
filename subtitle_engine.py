@@ -286,6 +286,7 @@ def find_local_sidecar_subtitle(video_path: Optional[str]) -> Optional[Tuple[str
     vid_base = os.path.basename(video_path)
     stem = os.path.splitext(vid_base)[0].lower()
     vid_ep_tag = _extract_ep_tag(stem)
+    from subtitle_match_validator import release_name_match_score
 
     best_match: Optional[Tuple[int, str, str]] = None
     try:
@@ -305,13 +306,16 @@ def find_local_sidecar_subtitle(video_path: Optional[str]) -> Optional[Tuple[str
                 if sub_ep_tag != vid_ep_tag:
                     continue
 
-            exact_stem_match = sub_stem == stem or sub_stem.startswith(f"{stem}.") or sub_stem.startswith(f"{stem}_") or sub_stem.startswith(f"{stem} ")
+            name_score, _name_reasons = release_name_match_score(stem, sub_stem)
+            exact_stem_match = sub_stem == stem
             contains_stem = stem in sub_stem
+            if name_score < 0.30:
+                continue
 
-            if exact_stem_match or contains_stem:
+            if exact_stem_match or contains_stem or name_score >= 0.55:
                 lang = _detect_lang_from_name(fn)
                 lang_prio = 0 if lang == "en" else (1 if lang == "id" else 2)
-                match_prio = 0 if exact_stem_match else 10
+                match_prio = 0 if exact_stem_match else max(1, int((1.0 - name_score) * 10))
                 total_prio = match_prio + lang_prio
                 if best_match is None or total_prio < best_match[0]:
                     best_match = (total_prio, full_p, lang)
@@ -377,6 +381,7 @@ def download_torbox_cloud_subtitle_from_index(
 
     vid_stem = os.path.splitext(item.get("file_name") or "")[0].lower()
     vid_ep_tag = _extract_ep_tag(vid_stem)
+    from subtitle_match_validator import release_name_match_score
     scored: List[Tuple[int, Dict[str, Any]]] = []
     for candidate in candidates:
         lang = _detect_lang_from_name(candidate.get("file_name", ""))
@@ -390,9 +395,11 @@ def download_torbox_cloud_subtitle_from_index(
         # differently-tagged subtitle from another episode in the same TorBox item.
         if vid_ep_tag and c_ep_tag != vid_ep_tag:
             continue
-        name_match = 0 if (vid_stem and (vid_stem in c_stem or c_stem in vid_stem)) else 1
+        name_score, _name_reasons = release_name_match_score(vid_stem, c_stem)
+        if name_score < 0.30:
+            continue
         lang_prio = 0 if lang == "en" else 1
-        scored.append((name_match * 10 + lang_prio, candidate))
+        scored.append((int((1.0 - name_score) * 100) + lang_prio, candidate))
 
     if not scored:
         return None
@@ -510,6 +517,29 @@ def _downloaded_subtitle_passes_audit(path: str, expected_language: str) -> bool
     return True
 
 
+def _subtitle_title_aliases(item: Dict[str, Any], primary_title: str = "") -> List[str]:
+    """Collect provider-safe title variants without sending release noise."""
+    values: List[str] = []
+    for key in (
+        "title", "series_title", "original_title", "original_name",
+        "name", "alternative_title", "aka",
+    ):
+        value = item.get(key)
+        if isinstance(value, (list, tuple, set)):
+            values.extend(str(entry).strip() for entry in value)
+        elif value:
+            values.append(str(value).strip())
+    for key in ("alternative_titles", "aliases", "aka_titles"):
+        value = item.get(key)
+        if isinstance(value, str):
+            values.extend(part.strip() for part in re.split(r"[|;/]", value))
+        elif isinstance(value, (list, tuple, set)):
+            values.extend(str(entry).strip() for entry in value)
+    if primary_title:
+        values.insert(0, str(primary_title).strip())
+    return list(dict.fromkeys(value[:300] for value in values if value))
+
+
 def _search_opensubtitles_api(
     query_title: str,
     dest_base_name: str,
@@ -611,12 +641,14 @@ def _search_opensubtitles_api(
     if not candidates:
         return None
 
+    title_aliases = _subtitle_title_aliases(media, query_title)
     try:
         from subtitle_match_validator import rank_candidates
 
         ranked = rank_candidates(
             candidates,
             title=query_title,
+            title_aliases=title_aliases,
             year=media.get("year"),
             season=season,
             episode=episode,
@@ -768,12 +800,14 @@ def _search_subtitledb(
     if not candidates:
         return None
 
+    title_aliases = _subtitle_title_aliases(media, query_title)
     try:
         from subtitle_match_validator import rank_candidates
 
         ranked = rank_candidates(
             candidates,
             title=query_title or title.get("name") or "",
+            title_aliases=title_aliases,
             year=media.get("year"),
             season=season,
             episode=episode,
@@ -846,6 +880,7 @@ def fetch_subtitle_for_language(
     torbox_sub_index: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
     opensubtitles_api_key: str = "",
     available_tracks: Optional[List[Dict[str, Any]]] = None,
+    diagnostics: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Fetch one explicitly requested language, reusing local/Cloud tracks before providers."""
     language = (language or "").strip().lower()
@@ -862,6 +897,8 @@ def fetch_subtitle_for_language(
                     "subtitle_source": row.get("subtitle_source", "local"),
                     "is_embedded": row.get("is_embedded", False),
                     "stream_index": row.get("stream_index")}
+    if diagnostics is not None:
+        diagnostics.append("local_or_embedded_not_found")
 
     category = item.get("content_category") or "uncategorized"
     digest = hashlib.sha256((item.get("unique_key") or str(item.get("id"))).encode()).hexdigest()[:20]
@@ -878,10 +915,14 @@ def fetch_subtitle_for_language(
         if cloud_result and cloud_result[1] == language:
             return {"subtitle_path": cloud_result[0], "subtitle_lang": language,
                     "subtitle_source": "torbox_cloud", "is_embedded": False}
+        if diagnostics is not None:
+            diagnostics.append("torbox_cloud_subtitle_not_found")
 
     # English Adult does not search public subtitle providers, but its local,
     # embedded and TorBox Cloud subtitle files are still eligible.
     if category == "english_adult":
+        if diagnostics is not None:
+            diagnostics.append("policy_english_adult_public_search_disabled")
         return None
 
     season = item.get("season_num")
@@ -893,9 +934,13 @@ def fetch_subtitle_for_language(
             if sc_result and sc_result[1] == language:
                 return {"subtitle_path": sc_result[0], "subtitle_lang": language,
                         "subtitle_source": "subtitlecat", "is_embedded": False}
+            if diagnostics is not None:
+                diagnostics.append("subtitlecat_no_match")
             # Prefer the stable catalog code to a potentially noisy JAV display title.
             title_q = code_id
         else:
+            if diagnostics is not None:
+                diagnostics.append("jav_code_missing")
             title_q = item.get("title") or item.get("file_name") or ""
     else:
         if season is not None or episode is not None:
@@ -903,14 +948,25 @@ def fetch_subtitle_for_language(
         else:
             title_q = item.get("title") or item.get("file_name") or ""
 
-    external_result = _search_external_subtitle(
-        title_q, dest_base, season=season, episode=episode,
-        target_language=language, item=item,
-        opensubtitles_api_key=opensubtitles_api_key,
-    )
+    try:
+        external_result = _search_external_subtitle(
+            title_q, dest_base, season=season, episode=episode,
+            target_language=language, item=item,
+            opensubtitles_api_key=opensubtitles_api_key,
+        )
+    except SubtitleProviderError:
+        if diagnostics is not None:
+            diagnostics.append("provider_error")
+        return None
     if external_result and external_result[1] == language:
         return {"subtitle_path": external_result[0], "subtitle_lang": language,
                 "subtitle_source": external_result[2], "is_embedded": False}
+    if diagnostics is not None:
+        diagnostics.append(
+            "opensubtitles_api_key_missing"
+            if not str(opensubtitles_api_key or "").strip()
+            else "provider_no_match"
+        )
     return None
 
 
@@ -1059,6 +1115,7 @@ def fetch_subtitle_for_item(
     torbox_api_key: str = "",
     torbox_sub_index: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
     opensubtitles_api_key: str = "",
+    diagnostics: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     digest = hashlib.sha256((item.get("unique_key") or str(item.get("id"))).encode()).hexdigest()[:20]
     dest_base = f"sub_{digest}"
@@ -1069,6 +1126,8 @@ def fetch_subtitle_for_item(
         sidecar = find_local_sidecar_subtitle(item.get("file_path"))
         if sidecar and sidecar[1] in ("en", "id"):
             return {"subtitle_path": sidecar[0], "subtitle_lang": sidecar[1], "subtitle_source": "local_sidecar"}
+        if diagnostics is not None:
+            diagnostics.append("local_or_embedded_not_found")
 
     # 2. Check subtitle file inside TorBox Cloud
     if item.get("source_type") == "cloud" and torbox_api_key:
@@ -1078,6 +1137,8 @@ def fetch_subtitle_for_item(
             tb_sub = find_torbox_cloud_subtitle_for_item(item, torbox_api_key)
         if tb_sub and tb_sub[1] in ("en", "id"):
             return {"subtitle_path": tb_sub[0], "subtitle_lang": tb_sub[1], "subtitle_source": "torbox_cloud"}
+        if diagnostics is not None:
+            diagnostics.append("torbox_cloud_subtitle_not_found")
 
     # 3. Check embedded subtitle stream (local file or TorBox Cloud)
     emb = check_embedded_subtitle(item, torbox_api_key=torbox_api_key)
@@ -1086,6 +1147,8 @@ def fetch_subtitle_for_item(
 
     # 4. Stop public search for English Adult
     if category == "english_adult":
+        if diagnostics is not None:
+            diagnostics.append("policy_english_adult_public_search_disabled")
         return None
 
     season = item.get("season_num")
@@ -1100,8 +1163,12 @@ def fetch_subtitle_for_item(
                 sc_res = _search_subtitlecat_jav(code_id, dest_base, target_language="id")
             if sc_res:
                 return {"subtitle_path": sc_res[0], "subtitle_lang": sc_res[1], "subtitle_source": "subtitlecat"}
+            if diagnostics is not None:
+                diagnostics.append("subtitlecat_no_match")
             title_q = code_id
         else:
+            if diagnostics is not None:
+                diagnostics.append("jav_code_missing")
             title_q = item.get("title") or item.get("file_name") or ""
     else:
         # 6. Movie / TV Show / Anime / Donghua
@@ -1110,16 +1177,27 @@ def fetch_subtitle_for_item(
         else:
             title_q = item.get("title") or item.get("file_name") or ""
 
-    external = _search_external_subtitle(
-        title_q, dest_base, season=season, episode=episode, target_language="en",
-        item=item, opensubtitles_api_key=opensubtitles_api_key,
-    )
-    if not external:
-        external = _search_external_subtitle(
-            title_q, dest_base, season=season, episode=episode, target_language="id",
-            item=item, opensubtitles_api_key=opensubtitles_api_key,
-        )
+    external = None
+    for target_language in ("en", "id"):
+        try:
+            external = _search_external_subtitle(
+                title_q, dest_base, season=season, episode=episode,
+                target_language=target_language, item=item,
+                opensubtitles_api_key=opensubtitles_api_key,
+            )
+        except SubtitleProviderError:
+            if diagnostics is not None:
+                diagnostics.append("provider_error")
+            raise
+        if external:
+            break
     if external:
         return {"subtitle_path": external[0], "subtitle_lang": external[1], "subtitle_source": external[2]}
 
+    if diagnostics is not None:
+        diagnostics.append(
+            "opensubtitles_api_key_missing"
+            if not str(opensubtitles_api_key or "").strip()
+            else "provider_no_match"
+        )
     return None

@@ -107,6 +107,37 @@ class TorboxSyncWorkerSkipTests(unittest.TestCase):
         self.assertIn("skipped", task_manager.message)
         self.assertIn("Avengers Doomsday", task_manager.message)
 
+    def test_incremental_completed_parent_skips_full_inventory_scan(self):
+        title = "New Movie 2026 1080p"
+        remote = {
+            "id": 987,
+            "name": title,
+            "download_finished": True,
+            "download_present": True,
+            "files": [{"id": 4, "short_name": f"{title}.exe", "size": 100}],
+        }
+        task_manager = _FakeTaskManager()
+        monitor = MagicMock()
+        with patch.object(torbox_sync.db, "get_settings", return_value={"torbox_api_key": "KEY"}), \
+                patch.object(torbox_sync.meta_eng.HTTP_SESSION, "get") as http_get, \
+                patch.object(torbox_sync.db, "get_connection", return_value=_FakeConnection()), \
+                patch.object(torbox_sync.db, "archive_media_items", return_value=0), \
+                patch.object(torbox_sync.db, "upsert_media_item") as upsert, \
+                patch.object(torbox_sync, "TASK_MGR", task_manager), \
+                patch.object(torbox_sync, "TORBOX_MONITOR", monitor):
+            result = torbox_sync._sync_torbox_cloud_worker(
+                auto_enrich=False,
+                incremental_entries=[{
+                    "kind": "torrent",
+                    "item_id": "987",
+                    "_remote": remote,
+                }],
+            )
+
+        http_get.assert_not_called()
+        self.assertIn("torrent:987", result["skipped"])
+        upsert.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

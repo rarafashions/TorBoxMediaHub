@@ -16,6 +16,7 @@ import adult_registry
 import adult_site_search
 import adult_streams
 import adult_torrent_discovery as adult_torrent
+from download_service import standardize_source
 import database_manager as db
 import indo_media
 import indo_play
@@ -889,6 +890,9 @@ def api_adult_indo_site_streams():
         )
     except indo_media.MediaError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
+    for stream in payload.get("streams") or []:
+        if isinstance(stream, dict):
+            stream["source_card"] = standardize_source(stream, channel="smart-indo-finder")
     return jsonify(payload)
 
 

@@ -500,10 +500,14 @@ def _batch_subtitle_worker() -> None:
 
             known = {r["language"]: r for r in dual_subs.filter_usable_subtitle_tracks(list(known.values()), db.CACHE_DIR)}
             missing = dual_subs.plan_missing_languages(list(known.values()), indonesian_enabled=indonesian_enabled)
+            failure_reasons = []
             for language in missing:
+                diagnostics = []
                 result = sub_eng.fetch_subtitle_for_language(
                     item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
-                    opensubtitles_api_key=opensubtitles_key, available_tracks=list(known.values())
+                    opensubtitles_api_key=opensubtitles_key,
+                    available_tracks=list(known.values()),
+                    diagnostics=diagnostics,
                 )
                 if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
                     db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
@@ -513,9 +517,13 @@ def _batch_subtitle_worker() -> None:
                     known[language] = result
                     downloaded_count += 1
                 else:
+                    failure_reasons.extend(diagnostics)
                     db.record_media_process_event(
                         media_id, "subtitle", "missing",
-                        f"Subtitle {language.upper()} tidak ditemukan di provider.",
+                        (
+                            f"Subtitle {language.upper()} tidak ditemukan. "
+                            f"Alasan: {', '.join(sorted(set(diagnostics))) or 'provider_no_match'}."
+                        ),
                         language=language,
                     )
             status = dual_subs.subtitle_status(list(known.values()), indonesian_enabled=indonesian_enabled)
@@ -523,7 +531,14 @@ def _batch_subtitle_worker() -> None:
                 found_count += 1
             TASK_MGR.update(current=processed + 1, total=total,
                 message=f"Dual subtitles ({processed + 1}/{total}): {item['file_name']} [{status}]",
-                log_line=f"{status}: {item['file_name']} | missing searched: {','.join(missing) or 'none'}")
+                log_line=(
+                    f"{status}: {item['file_name']} | missing searched: "
+                    f"{','.join(missing) or 'none'}"
+                    + (
+                        f" | reasons: {','.join(sorted(set(failure_reasons)))}"
+                        if failure_reasons else ""
+                    )
+                ))
         except Exception as exc:
             db.record_media_process_event(
                 media_id, "subtitle", "failed",

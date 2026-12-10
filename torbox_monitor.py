@@ -2,7 +2,7 @@
 
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import database_manager as db
 import metadata_engine as meta_eng
@@ -16,6 +16,7 @@ TORBOX_WATCH_POLL_SECONDS = 10
 # Recently imported entries stay readable for the series panel (which dedupes by
 # key) without growing the in-memory monitor forever.
 TORBOX_RECENT_IMPORT_TTL_SECONDS = 900
+TORBOX_MONITOR_TIMEOUT_SECONDS = 15
 
 # Phase 8.4.0: preserve Discovery category and poster across WebDL completion/import.
 _TORBOX_IMPORT_HINTS: Dict[str, Dict[str, Any]] = {}
@@ -36,6 +37,93 @@ def configure_import_runtime(
     global _sync_worker, _delete_media_physical
     _sync_worker = sync_worker
     _delete_media_physical = delete_media_physical
+
+
+def _fetch_monitored_states(
+    snapshot: Dict[str, Dict[str, Any]],
+    headers: Dict[str, str],
+) -> Dict[str, Dict[str, Any]]:
+    """Fetch only monitored TorBox parents, with a per-kind list fallback."""
+    endpoints = {
+        "torrent": "torrents/mylist",
+        "usenet": "usenet/mylist",
+        "webdl": "webdl/mylist",
+    }
+    states: Dict[str, Dict[str, Any]] = {}
+    watched_by_kind: Dict[str, List[Tuple[str, str]]] = {}
+    for key, entry in snapshot.items():
+        kind = str(entry.get("kind") or "").strip().lower()
+        item_id = key.split(":", 1)[1] if ":" in key else ""
+        if kind in endpoints and item_id:
+            watched_by_kind.setdefault(kind, []).append((key, item_id))
+
+    for kind, watched in watched_by_kind.items():
+        endpoint = f"{TORBOX_API_BASE}/{endpoints[kind]}"
+        fallback_to_list = False
+        seen_ids = set()
+        for key, item_id in watched:
+            if item_id in seen_ids:
+                continue
+            seen_ids.add(item_id)
+            try:
+                response = meta_eng.HTTP_SESSION.get(
+                    endpoint,
+                    headers=headers,
+                    params={"id": item_id, "bypass_cache": "true"},
+                    timeout=TORBOX_MONITOR_TIMEOUT_SECONDS,
+                )
+                if response.status_code != 200:
+                    fallback_to_list = True
+                    break
+                payload = response.json()
+                row = payload.get("data") if isinstance(payload, dict) else None
+                if not isinstance(row, dict):
+                    # A list response is accepted for compatibility with API
+                    # proxies that ignore the id parameter.
+                    if isinstance(row, list):
+                        row = next(
+                            (
+                                candidate for candidate in row
+                                if isinstance(candidate, dict)
+                                and str(candidate.get("id") or "") == item_id
+                            ),
+                            None,
+                        )
+                    if not isinstance(row, dict):
+                        fallback_to_list = True
+                        break
+                states[f"{kind}:{item_id}"] = row
+            except Exception:
+                fallback_to_list = True
+                break
+
+        if not fallback_to_list:
+            continue
+        try:
+            response = meta_eng.HTTP_SESSION.get(
+                endpoint,
+                headers=headers,
+                params={"bypass_cache": "true"},
+                timeout=TORBOX_MONITOR_TIMEOUT_SECONDS,
+            )
+            if response.status_code != 200:
+                continue
+            payload = response.json()
+            rows = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(rows, dict):
+                rows = [rows]
+            if not isinstance(rows, list):
+                continue
+            wanted = {item_id for _, item_id in watched}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                item_id = str(row.get("id") or "")
+                if item_id in wanted:
+                    states[f"{kind}:{item_id}"] = row
+        except Exception:
+            continue
+    return states
 
 
 def _forget_import_hints(keys: Any) -> None:
@@ -121,6 +209,7 @@ class TorboxDownloadMonitor:
                 "finished": False,
                 "library_stage": "",
                 "library_message": "",
+                "stages": [],
                 "added_at": time.time(),
             }
             with _TORBOX_IMPORT_HINTS_LOCK:
@@ -137,8 +226,15 @@ class TorboxDownloadMonitor:
                 self._thread_started = True
                 threading.Thread(target=self._loop, daemon=True).start()
 
-    def set_library_progress(self, keys: Any, stage: str, message: str) -> None:
-        """Update the import stage shown under a completed cloud download."""
+    def set_library_progress(self, keys: Any, stage: str, message: str, status: str = "ok") -> None:
+        """Update the import stage shown under a completed cloud download.
+
+        ``stages`` keeps an ordered per-stage history so the Downloads view can
+        show a checklist (Meta ✓ · Cover ✓ · Subtitles ✓ · Library ✓) instead of
+        a single line that only remembers the latest step. A repeated stage
+        replaces its earlier record so an in-progress "run" entry becomes the
+        final "ok"/"warn" result in place.
+        """
         wanted = {keys} if isinstance(keys, str) else set(keys or [])
         if not wanted:
             return
@@ -147,6 +243,14 @@ class TorboxDownloadMonitor:
                 if entry.get("key") in wanted:
                     entry["library_stage"] = stage
                     entry["library_message"] = message
+                    stages = entry.setdefault("stages", [])
+                    record = {"stage": stage, "message": message, "status": status}
+                    for index, existing in enumerate(stages):
+                        if existing.get("stage") == stage:
+                            stages[index] = record
+                            break
+                    else:
+                        stages.append(record)
 
     def status(self, consume_imported: bool = True) -> Dict[str, Any]:
         """Snapshot the monitor.
@@ -192,26 +296,7 @@ class TorboxDownloadMonitor:
             headers = {"Authorization": f"Bearer {api_key}"}
             torbox_state: Dict[str, Dict[str, Any]] = {}
 
-            for kind, ep in (("torrent", "torrents/mylist"), ("usenet", "usenet/mylist"), ("webdl", "webdl/mylist")):
-                if not any(v["kind"] == kind for v in snapshot.values()):
-                    continue
-                try:
-                    r = meta_eng.HTTP_SESSION.get(
-                        f"{TORBOX_API_BASE}/{ep}",
-                        headers=headers,
-                        params={"bypass_cache": "true"},
-                        timeout=15,
-                    )
-                    if r.status_code == 200:
-                        rows = r.json().get("data") or []
-                        if isinstance(rows, dict):
-                            rows = [rows]
-                        for row in rows:
-                            rid = str(row.get("id") or "")
-                            if rid:
-                                torbox_state[f"{kind}:{rid}"] = row
-                except Exception:
-                    continue
+            torbox_state = _fetch_monitored_states(snapshot, headers)
 
             completed_entries: List[Dict[str, Any]] = []
             with self._lock:
@@ -238,11 +323,19 @@ class TorboxDownloadMonitor:
                     if is_done:
                         entry["library_stage"] = "queued"
                         entry["library_message"] = "Menunggu impor ke Library…"
-                        completed_entries.append(dict(entry))
+                        completed_entry = dict(entry)
+                        # Keep the already-fetched parent response private for
+                        # the incremental sync worker. It is removed before
+                        # the entry is returned by the status API.
+                        completed_entry["_remote"] = dict(remote)
+                        completed_entries.append(completed_entry)
                         del self.watched_items[key]
 
                 if completed_entries:
-                    self.syncing_items.extend(completed_entries)
+                    self.syncing_items.extend(
+                        {key: value for key, value in entry.items() if key != "_remote"}
+                        for entry in completed_entries
+                    )
 
             if completed_entries:
                 imported_successfully = False
@@ -268,7 +361,10 @@ class TorboxDownloadMonitor:
                     try:
                         if _sync_worker is None or _delete_media_physical is None:
                             raise RuntimeError("TorBox import runtime is not configured.")
-                        sync_result = _sync_worker(auto_enrich=False) or {}
+                        sync_result = _sync_worker(
+                            auto_enrich=False,
+                            incremental_entries=completed_entries,
+                        ) or {}
                         skipped_items = sync_result.get("skipped") or {}
                         imported_successfully = True
                     except Exception as exc:
@@ -298,6 +394,7 @@ class TorboxDownloadMonitor:
                             ]
                             imported_at = time.time()
                             for imported_entry in completed_entries:
+                                imported_entry.pop("_remote", None)
                                 skip_info = skipped_items.get(imported_entry["key"]) or {}
                                 if skip_info:
                                     imported_entry["skipped"] = True

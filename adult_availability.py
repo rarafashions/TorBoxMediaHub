@@ -35,6 +35,7 @@ import adult_nzb_discovery as adult_nzb
 import adult_torrent_discovery as adult_torrent
 import metadata_engine as meta_eng
 from torbox_api import _check_torbox_cached_hashes
+from download_service import standardize_source
 
 MIN_QUERY_LEN = 2
 MAX_QUERY_LEN = 120
@@ -258,7 +259,7 @@ def _torrent_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]
     if not info_hash or not magnet or set(info_hash) == {"0"}:
         return None
     sources = [str(source) for source in item.get("sources") or [item.get("source")] if source]
-    return {
+    row = {
         "kind": "torrent",
         "hash": info_hash,
         "title": _safe_text(item.get("title")),
@@ -273,6 +274,8 @@ def _torrent_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]
         "match_score": score,
         "cached": None,
     }
+    row["source_card"] = standardize_source(row, channel="discovery-adult")
+    return row
 
 
 def _nzb_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]:
@@ -280,7 +283,7 @@ def _nzb_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]:
     item_id = str(item.get("nzb_item_id") or "").strip()
     if not indexer or not item_id:
         return None
-    return {
+    row = {
         "kind": "usenet",
         "hash": str(item.get("hash") or "").strip().lower(),
         "title": _safe_text(item.get("title")),
@@ -293,6 +296,8 @@ def _nzb_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]:
         "published": _safe_text(item.get("published"), 40),
         "match_score": score,
     }
+    row["source_card"] = standardize_source(row, channel="discovery-adult")
+    return row
 
 
 def _sort_torrents(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

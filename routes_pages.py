@@ -28,5 +28,5 @@ def index_gui_v6():
 
 @bp.route("/legacy")
 def index_legacy():
-    """UI lama: Discovery Hub, kurasi massal, dan antrean Needs Review."""
-    return render_template("index.html", app_version=APP_VERSION)
+    """Retired compatibility shell; redirect all traffic to GUI v6."""
+    return redirect(url_for("pages.index"), code=301)

@@ -2,12 +2,12 @@
 
 ## Current version
 
-- Release version: `v1.5.1` (matches `APP_VERSION` in `app.py` and the git tag)
+- Release version: `v1.6` (matches `APP_VERSION` in `app.py` and the git tag)
 - Previous release: `v1.5` (tag on commit `b32fca7`)
 - Default UI: GUI v6 at `/`
 - GUI v6 alias: `/gui-v6`
 - Retired UI aliases: `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5` redirect to `/`
-- Legacy UI: `/legacy`, retained temporarily for compatibility
+- Legacy UI: `/legacy`, compatibility redirect to GUI v6
 
 ## v1.5.1 stability work
 
@@ -25,7 +25,9 @@
 
 - GUI v6 shared UI modules and modal stack
 - GUI v6 native view migration: native entry modules now cover downloads, intelligence, playlists, series, settings, stats, and Trakt
-- Bridge modules remain for Discovery, Home, Library, and Roxxy; these still delegate rendering to `gui-v6.js`
+- Bridge modules remain for Discovery, Home, and Library; Roxxy's active surface is native in `gui-v6.js` and no longer embeds the standalone page
+- **UI foundation contract:** `docs/TMH_UI_CONTRACT.md` is now the active design/UX boundary. GUI v6 is the only development shell; retired v2-v5/legacy and standalone Roxxy pages receive compatibility or security fixes only. The active home no longer contains a duplicate catalogue browser, and standalone `/roxxy` redirects to GUI v6.
+- **Development roadmap:** `docs/TMH_DEVELOPMENT_ROADMAP.md` defines the phased migration from UI foundation through Roxxy parity, Your Videos, Trakt, legacy removal, and release QA.
 - `static/ui/core/v6-domains.js` is migration source of truth; `native` and `bridges` lists must match entry-module behavior
 - Content-derived asset cache buster: `?v={{ asset_version }}` hashes all JS/CSS under `static/ui` and `static/your-videos` at startup, so browser caches refresh after any front-end edit without bumping `APP_VERSION`
 - Stable playback redirects: `/stream/id/<media_id>` (opaque, used in generated M3U files) and legacy `/stream/<unique_key>`; both resolve fresh TorBox `requestdl` links at playback time, never cache the 302, and reject non-http(s) targets
@@ -34,11 +36,18 @@
 - Catalog totals come from server aggregates (`/api/bootstrap` `stats`), not the loaded page length; Library pages through the catalog with "Muat lebih banyak"
 - Bootstrap compact payload and media detail loading
 - Offline network handling and document-title task progress
+- Downloads UX hardening: visible request/button spinners, per-endpoint timeouts, one safe read retry, descriptive timeout errors, complete status pills, and durable TorBox import-stage checklist (`metadata`, `cover`, `subtitle`, `auto_add`)
+- TorBox auto-add uses an incremental fast path from the monitor's completed parent snapshot; monitor polling uses `mylist?id=...` with per-kind full-list fallback, while full paginated inventory reconciliation remains available through manual Sync Cloud and as an automatic fallback when the snapshot lacks file inventory
+- Subtitle matching now normalizes release names, supports original/alternate title aliases, rejects unrelated provider candidates, and records structured failure reasons in subtitle events/API responses
+- Comet ElfHosted integration audited against the current `/configure` + `/{b64config}/stream/...` API; requests now include a server-generated TorBox debrid config when the TorBox key is configured
+- Download unification first phase is active: shared request envelope/validation plus aggregated `/api/downloads` status; legacy submission routes remain intact for rollback safety
+- Source display standard is active across Discovery/Series/Adult/Roxxy; pre-import cards show safe public URLs and capability reasons, while TorBox direct stream links remain available only after import through the existing playback endpoint
+- The standard now covers all Discovery tabs: mainstream Film/Series/Anime/Donghua, Film Kurasi, English Adult 18+, Discovery Feeds 18+, Adults Media Finder, and Smart Indo Finder. Channel-specific search, provider allowlists, metadata providers, and adult gate behavior remain unchanged.
 - Retired duplicate preview routes
 
 ## Git state
 
-`v1.5` and `v1.5.1` are released: the working tree is clean and `main` plus both tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). New work starts on top of `v1.5.1` and is recorded under `Unreleased` in `docs/CHANGELOG.md` until the next tag.
+`v1.5`, `v1.5.1`, and `v1.6` are released and `main` plus the release tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). Subsequent work is recorded under `Unreleased` in `docs/CHANGELOG.md` for `v1.7`. Verify `git status` rather than relying on this historical release note.
 
 One versioning rule from now on: the git tag must equal `APP_VERSION` in `app.py`. Bump `APP_VERSION` in the same commit that finalizes a release, then tag that commit. The old `v1.xDT` / `v1.12.9` sync labels belong to commit messages only, never to `APP_VERSION` again.
 

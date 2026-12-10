@@ -1,4 +1,6 @@
 """Tests for expanded free public Torrent & NZB Discovery indexers."""
+import base64
+import json
 import unittest
 from unittest.mock import patch
 
@@ -150,6 +152,21 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["source"], "Comet")
         self.assertEqual(items[0]["seeders"], 33)
+
+    def test_comet_uses_torbox_config_path_without_leaking_key_in_result(self):
+        payload = {"streams": [{"infoHash": HASH_1, "title": "Movie.2025.1080p.WEB"}]}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            items = disc_idx.search_comet_stremio(
+                "tt1234567", media_type="movie", torbox_api_key="secret-key"
+            )
+        requested_url = get.call_args.args[0]
+        self.assertIn("/stream/movie/tt1234567.json", requested_url)
+        self.assertNotIn("secret-key", requested_url)
+        self.assertNotIn("secret-key", repr(items))
+        config_b64 = requested_url.split("comet.elfhosted.com/", 1)[1].split("/stream", 1)[0]
+        config = json.loads(base64.b64decode(config_b64).decode("utf-8"))
+        self.assertEqual(config["debridServices"][0]["service"], "torbox")
+        self.assertEqual(config["debridServices"][0]["apiKey"], "secret-key")
 
     def test_nzbking_html_parser_and_safe_download(self):
         html = b"""

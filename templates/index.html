@@ -73,8 +73,6 @@
         <button onclick="openDiscoveryModal()" id="tab-discover" class="action-lock-btn px-3 py-1.5 rounded-md text-xs font-semibold bg-gradient-to-r from-purple-600/90 to-indigo-600/90 hover:from-purple-500 hover:to-indigo-500 text-white border border-indigo-400/40 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-sm">
           <span>&#128269; Discover &amp; Search</span>
         </button>
-        <a href="/roxxy" class="px-3 py-1.5 rounded-md text-xs font-semibold bg-fuchsia-700/90 hover:bg-fuchsia-600 text-white border border-fuchsia-500/40">Video Feeds</a>
-        <a href="/" class="px-3 py-1.5 rounded-md text-xs font-semibold bg-emerald-700/90 hover:bg-emerald-600 text-white border border-emerald-500/40">GUI v6</a>
         <button onclick="switchTab('playlists')" id="tab-playlists" class="tab-btn action-lock-btn px-3 py-1.5 rounded-md text-xs font-semibold text-slate-400 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed">Playlists (<span id="nav-pl-count">0</span>)</button>
         <button onclick="switchTab('settings')" id="tab-settings" class="tab-btn action-lock-btn px-3 py-1.5 rounded-md text-xs font-semibold text-slate-400 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed">Settings &amp; DB</button>
       </nav>
@@ -1594,7 +1592,11 @@
                 <div class="absolute bottom-2 left-2 right-2">
                   <span class="inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-amber-500/95 text-amber-950 text-[10px] font-bold shadow" title="${escapeHtml(wasTitle)}">&#8634; ${escapeHtml(wasLabel)}</span>
                 </div>
-              ` : ""}
+              ` : `
+                <div class="absolute bottom-2 left-2 right-2">
+                  <span class="inline-block max-w-full truncate px-2 py-0.5 rounded-md bg-white/15 text-slate-200 text-[10px] font-bold shadow">NOT IN LIBRARY</span>
+                </div>
+              `}
             </div>
 
             <div class="p-2.5 flex-1 flex flex-col justify-between gap-1.5 min-h-[112px]">
@@ -4479,6 +4481,7 @@ function adultStreamEsc(value) {
                 ${plTagHtml}
                 ${classTagHtml}
                 ${qualityTagHtml}
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/90 text-slate-950">IN LIBRARY</span>
               </div>
 
               <label onclick="event.stopPropagation()" class="absolute top-2 right-2 w-6 h-6 rounded-md bg-slate-950/80 border border-slate-600 flex items-center justify-center cursor-pointer">

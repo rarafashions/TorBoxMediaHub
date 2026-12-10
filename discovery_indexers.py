@@ -8,6 +8,7 @@ key so those credentials never reach the browser.
 from __future__ import annotations
 
 import hashlib
+import base64
 import json
 import os
 import re
@@ -112,8 +113,8 @@ _PROVIDER_CATALOG: Tuple[Dict[str, Any], ...] = (
      "note": "The Pirate Bay via API publik.", "aliases": ("tpb_movie", "tpb")},
     {"id": "yts", "label": "YTS", "kind": "torrent", "needs": (), "premium": False,
      "note": "Katalog film YTS.", "aliases": ("yts_movie", "yts")},
-    {"id": "comet", "label": "Comet", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Stremio addon publik.", "aliases": ("comet_movie", "comet_series", "comet")},
+    {"id": "comet", "label": "Comet", "kind": "torrent", "needs": ("torbox_api_key",), "premium": False,
+     "note": "Comet ElfHosted memakai config URL TorBox per-request.", "aliases": ("comet_movie", "comet_series", "comet")},
     {"id": "nyaa", "label": "Nyaa", "kind": "torrent", "needs": (), "premium": False,
      "note": "Tracker anime publik.", "aliases": ("nyaa_broad", "nyaa")},
     {"id": "subsplease", "label": "SubsPlease", "kind": "torrent", "needs": (), "premium": False,
@@ -1037,8 +1038,9 @@ def search_comet_stremio(
     season: Optional[int] = None,
     episode: Optional[int] = None,
     fallback_title: str = "",
+    torbox_api_key: str = "",
 ) -> List[Dict[str, Any]]:
-    """Best-effort Stremio Comet public JSON stream lookup by IMDb/TMDb ID."""
+    """Best-effort Comet lookup, using a configured TorBox service when available."""
     sid = str(stremio_id or "").strip()
     if not sid:
         return []
@@ -1046,7 +1048,21 @@ def search_comet_stremio(
         target = f"{sid}:{int(season or 1)}:{int(episode or 1)}"
     else:
         target = sid
-    url = f"https://comet.elfhosted.com/stream/{media_type}/{target}.json"
+    # Comet stores provider credentials in the per-user Base64 config path.
+    # The public unconfigured endpoint cannot query TorBox and may return 403.
+    api_key = str(torbox_api_key or "").strip()
+    if api_key:
+        config = {
+            "debridServices": [{"service": "torbox", "apiKey": api_key}],
+            "enableTorrent": False,
+        }
+        config_b64 = base64.b64encode(
+            json.dumps(config, separators=(",", ":")).encode("utf-8")
+        ).decode("ascii")
+        path_prefix = f"/{config_b64}"
+    else:
+        path_prefix = ""
+    url = f"https://comet.elfhosted.com{path_prefix}/stream/{media_type}/{target}.json"
     resp = HTTP.get(url, timeout=TIMEOUT)
     if resp.status_code != 200:
         raise RuntimeError(f"HTTP {resp.status_code}")
@@ -2022,6 +2038,35 @@ def merge_torrent_candidates(candidates: Iterable[Dict[str, Any]]) -> List[Dict[
             val = raw.get(field)
             if val is not None and (existing.get(field) is None or val > existing.get(field)):
                 existing[field] = val
+        # Indexers often return the same hash with different tracker sets.
+        # Preserve the union so TorBox gets a better chance of finding peers.
+        merged_magnet = _merge_magnet_trackers(existing.get("magnet"), raw.get("magnet"))
+        if merged_magnet:
+            existing["magnet"] = merged_magnet
         if existing.get("seeders") is not None and existing.get("leechers") is not None:
             existing["health_ratio"] = round(existing["seeders"] / max(1, existing["leechers"]), 2)
     return list(by_hash.values())
+
+
+def _merge_magnet_trackers(left: Any, right: Any) -> str:
+    """Union tracker parameters without changing the torrent identity."""
+    first = str(left or "").strip()
+    second = str(right or "").strip()
+    if not first:
+        return second
+    if not second:
+        return first
+    try:
+        first_parts = urlparse(first)
+        second_parts = urlparse(second)
+        if first_parts.scheme.lower() != "magnet" or second_parts.scheme.lower() != "magnet":
+            return first
+        params = parse_qsl(first_parts.query, keep_blank_values=True)
+        seen = {value for key, value in params if key.lower() == "tr"}
+        for key, value in parse_qsl(second_parts.query, keep_blank_values=True):
+            if key.lower() == "tr" and value not in seen:
+                params.append(("tr", value))
+                seen.add(value)
+        return urlunparse(first_parts._replace(query=urlencode(params)))
+    except Exception:
+        return first

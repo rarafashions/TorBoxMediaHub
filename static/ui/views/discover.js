@@ -1,9 +1,10 @@
 /* TorBox Media Hub - module: views/discover.js (dipisah dari home.js) */
 import { compactSynopsis } from "../components/card.js";
+import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "../components/source-display.js";
 import { chipRow, field, selectNode } from "../components/controls.js";
 import { api, jsonBody, toast } from "../core/api.js";
 import { ADULT_GATE_KEY, ADULT_STATUS_LABEL, DISCOVER_CATEGORIES, DISCOVER_FEEDS, SERIES_CATEGORIES } from "../core/constants.js";
-import { discoverLibraryMatch, discoverTombstoneMatch, discoveryBadgeNode, formatLibraryDate, libraryBadgeNode, libraryHistoryReason, wasLibraryBadgeNode } from "../core/discovery-index.js";
+import { discoverLibraryMatch, discoverTombstoneMatch, discoveryBadgeNode, discoveryStatusNode, formatLibraryDate, libraryBadgeNode, libraryHistoryReason, wasLibraryBadgeNode } from "../core/discovery-index.js";
 import { ICON, el } from "../core/dom.js";
 import { bytesLabel, catLabel, categoryBadgeTone, initials, numberLabel } from "../core/format.js";
 import { confirmDialog, openModal } from "../core/modal.js";
@@ -353,8 +354,7 @@ function discoverCard(item) {
     }
     if (badges.childElementCount) frame.append(badges);
 
-    const libBadge = discoveryBadgeNode(item);
-    if (libBadge) frame.append(libBadge);
+    frame.append(discoveryStatusNode(item));
 
     const subParts = [];
     if (item.year) subParts.push(String(item.year));
@@ -534,6 +534,14 @@ function openDiscoverItem(item) {
       poster.append(img);
     }
 
+    let searchController = null;
+    const cancelButton = el("button", {
+      class: "btn btn--ghost btn--sm",
+      type: "button",
+      text: "Batal",
+      hidden: true,
+      onclick: () => searchController?.abort(),
+    });
     const controls = el(
       "div",
       { class: "discover-search" },
@@ -547,9 +555,16 @@ function openDiscoverItem(item) {
           const btn = ev.currentTarget;
           const season = isSeries ? Number(seasonInput.value) || 1 : 1;
           const episode = isSeries && episodeInput.value ? Number(episodeInput.value) : null;
-          runDiscoverReleaseSearch(item, { season, episode }, results, note, btn, modal);
+          searchController = new AbortController();
+          cancelButton.hidden = false;
+          runDiscoverReleaseSearch(item, { season, episode, signal: searchController.signal }, results, note, btn, modal)
+            .finally(() => {
+              cancelButton.hidden = true;
+              searchController = null;
+            });
         },
-      })
+      }),
+      cancelButton
     );
 
     const modal = openModal({
@@ -605,15 +620,18 @@ async function runDiscoverReleaseSearch(item, opts, host, note, button, modal) {
     try {
       const data = await api(
         "/api/discover/search-cache",
-        jsonBody({
+         {
+           ...jsonBody({
           query: item.search_query || item.title,
           category: item.category,
           tmdb_id: item.tmdb_id || null,
           year: item.year || null,
           season: SERIES_CATEGORIES.has(item.category) ? opts.season : null,
           episode: SERIES_CATEGORIES.has(item.category) ? opts.episode : null,
-        })
-      );
+           }),
+           signal: opts.signal || undefined,
+         }
+       );
       const rows = Array.isArray(data.results) ? data.results : [];
       const providerStates = Array.isArray(data.provider_status) ? data.provider_status : [];
       const providerStateNote = providerStates.length
@@ -652,10 +670,19 @@ async function runDiscoverReleaseSearch(item, opts, host, note, button, modal) {
       const cacheNotice = data.cache_check_ok === false
         ? el("p", { class: "search-panel__note disc-stream__note", text: "Status cache TorBox tidak dapat diverifikasi; pilihan akan dikirim sebagai uncached." })
         : null;
-      host.replaceChildren(summary, ...(providerStateNote ? [providerStateNote] : []), ...notices, ...(cacheNotice ? [cacheNotice] : []), ...rows.map((rel) => discoverReleaseRow(rel, item, opts, modal)).filter(Boolean));
+       host.replaceChildren(
+         summary,
+         ...(providerStateNote ? [providerStateNote] : []),
+         ...notices,
+         ...(cacheNotice ? [cacheNotice] : []),
+         ...groupedSourceNodes(rows, (rel) => discoverReleaseRow(rel, item, opts, modal))
+       );
       if (note) note.textContent = "Pilih rilis CACHED untuk impor instan, atau UNCACHED untuk unduh di TorBox lebih dulu.";
     } catch (err) {
-      host.replaceChildren(el("p", { class: "search-panel__note", text: `Gagal mencari rilis: ${err.message}` }));
+      host.replaceChildren(el("p", {
+        class: "search-panel__note",
+        text: err?.name === "AbortError" ? "Pencarian dibatalkan." : `Gagal mencari rilis: ${err.message}`,
+      }));
     } finally {
       if (button) {
         button.disabled = false;
@@ -691,6 +718,9 @@ function discoverReleaseRow(rel, item, opts, modal) {
           sizeText ? el("span", { class: "tag", text: sizeText }) : null
         ),
         el("p", { class: "disc-release__title", text: rel.title || "" })
+        , sourceFactsNode(rel, { bytesLabel, numberLabel })
+        , sourceLinkNode(rel)
+        , el("p", { class: "search-panel__note", text: capabilityNote(rel) })
       )
     );
     const add = el("button", {

@@ -460,6 +460,10 @@
   height: 11px;
 }
 
+.library-status { position:absolute; left:8px; bottom:8px; z-index:2; display:inline-flex; max-width:calc(100% - 16px); padding:3px 8px; border-radius:var(--radius-xs); background:rgba(255,255,255,.12); color:var(--text-2); font-size:9.5px; font-weight:800; letter-spacing:.04em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.library-status--in { background:rgba(63,185,80,.94); color:#06210a; }
+.library-status--was { background:rgba(245,158,11,.94); color:#2a1700; }
+
 .card__progress {
   position: absolute;
   left: 0;

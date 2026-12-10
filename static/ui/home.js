@@ -25,7 +25,6 @@ import { renderStats } from "./views/stats.js";
 import { renderSettings } from "./views/settings.js";
 import { renderLibraryIntelligence } from "./views/intelligence.js";
 import { renderDiscover } from "./views/discover.js";
-import { renderRoxxy } from "./views/roxxy.js";
 
 registerViews({
   home: renderHome,
@@ -37,7 +36,6 @@ registerViews({
   settings: renderSettings,
   intelligence: renderLibraryIntelligence,
   discover: renderDiscover,
-  roxxy: renderRoxxy,
 });
 
 document.addEventListener("DOMContentLoaded", () => {

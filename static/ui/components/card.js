@@ -5,6 +5,7 @@ import { catLabel, categoryBadgeTone, initials, runtimeLabel, truthyFlag } from 
 import { state } from "../core/state.js";
 import { toggleEntrySelection } from "../selection.js";
 import { openDetail, openSeries } from "../views/detail.js";
+import { libraryStatusNode } from "./library-status.js";
 function cardButton(entry, opts) {
     const options = opts || {};
     const visualPreview2 = document.body.classList.contains("v4-preview");
@@ -49,6 +50,7 @@ function cardButton(entry, opts) {
       badges.append(el("span", { class: "card__badge card__badge--cloud", text: "Cloud" }));
     }
     if (badges.childElementCount) frame.append(badges);
+    frame.append(libraryStatusNode(item));
 
     if (selectable && state.selectMode) {
       frame.append(el("span", { class: "card__select", text: selected ? "✓" : "", "aria-hidden": "true" }));

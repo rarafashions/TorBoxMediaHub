@@ -295,7 +295,7 @@
 .yv-search {
   position: relative;
   flex: 1 1 300px;
-  max-width: 480px;
+  max-width: 320px;
 }
 
 .yv-search__icon {
@@ -350,13 +350,34 @@
 }
 
 .yv-select {
-  padding: 8px 12px;
+  padding: 6px 10px;
   border-radius: 10px;
   border: 1px solid var(--yv-hairline);
   background: rgba(7, 9, 14, 0.78);
   color: var(--yv-text-primary);
   font-size: 0.82rem;
   cursor: pointer;
+}
+
+/* Your Videos is the premium home-theater surface: cards are artwork-first
+   and open their focused drawer instead of displaying a command toolbar. */
+.yv-card__list-actions,
+.yv-card__quick-row {
+  display: none !important;
+}
+.yv-card__overlay {
+  pointer-events: none;
+}
+.yv-card {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+.yv-card:hover,
+.yv-card:focus-visible {
+  transform: translateY(-4px);
+  border-color: rgba(0, 168, 225, 0.42);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.38);
 }
 
 .yv-segmented {

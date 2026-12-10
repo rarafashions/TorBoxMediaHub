@@ -1,6 +1,7 @@
 /* TorBox Media Hub - module: core/discovery-index.js (dipisah dari home.js) */
 import { ICON, el } from "./dom.js";
 import { state } from "./state.js";
+import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "../components/library-status.js";
 /* ------------------- Library match untuk Discovery --------------------- */
 
   let libraryIndexCache = null;
@@ -188,5 +189,13 @@ function discoveryBadgeNode(item, opts) {
     const was = discoverTombstoneMatch(item);
     if (was.count) return wasLibraryBadgeNode(was.count, opts, was);
     return null;
-  }
-export { buildDiscoveryIndex, discoverLibraryMatch, discoverTombstoneMatch, discoveryBadgeNode, discoveryLibraryIndex, discoveryTombstoneIndex, formatLibraryDate, libraryBadgeNode, libraryHistoryReason, libraryIndexCache, matchDiscoveryBucket, normalizeMatchText, tombstoneIndexCache, wasLibraryBadgeNode };
+}
+
+function discoveryStatusNode(item, opts) {
+    const lib = discoverLibraryMatch(item);
+    if (lib.count) return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), { ...(opts || {}), count: lib.count });
+    const was = discoverTombstoneMatch(item);
+    if (was.count) return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.WAS, { was_library_match: was }), { ...(opts || {}), count: was.count, date: was.deleted_at });
+    return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.NOT), opts);
+}
+export { buildDiscoveryIndex, discoverLibraryMatch, discoverTombstoneMatch, discoveryBadgeNode, discoveryStatusNode, discoveryLibraryIndex, discoveryTombstoneIndex, formatLibraryDate, libraryBadgeNode, libraryHistoryReason, libraryIndexCache, matchDiscoveryBucket, normalizeMatchText, tombstoneIndexCache, wasLibraryBadgeNode };

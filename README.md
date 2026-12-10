@@ -1,4 +1,4 @@
-# 🎬 TorBox Media Hub `v1.5.1`
+# 🎬 TorBox Media Hub `v1.6`
 ### Self-Hosted Stremio & Plex Alternative for TorBox — Discover, Check Instant Cache, Auto-Subtitles & Stream Directly to VLC, MPV & Android
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)

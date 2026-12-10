@@ -4,17 +4,30 @@
 
 ## Version
 
-Code current at `v1.5.1` (matches `APP_VERSION` and the `v1.5.1` release tag). The working tree is clean and both `main` and the release tags are pushed. New work is recorded in `docs/CHANGELOG.md` under `Unreleased` as you go; move the block under a version heading only when tagging.
+Code current at `v1.6` (matches `APP_VERSION` and the `v1.6` release tag). The working tree is clean and `main` plus the release tag are pushed. Development after this release is recorded in `docs/CHANGELOG.md` under `Unreleased` for `v1.7`.
 
 ## Current UI
 
-GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes redirect to `/`. `/legacy` remains temporary compatibility surface.
+GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes and `/legacy` redirect to `/` for bookmark compatibility.
 
 ## Completed
 
 - Compact `/api/bootstrap` list payload with detail fetch through `/api/media/<media_id>`.
 - Modal stack in GUI v6; Escape closes top modal first.
 - Task progress and API busy state in browser title.
+- Downloads UX: visible request/button spinners, endpoint-specific request deadlines, one safe GET/HEAD retry, descriptive timeout errors, complete status pills, and persistent TorBox import-stage checklist.
+- TorBox auto-import stages are written to the existing `media_process_events` table and mirrored in the live monitor: metadata, classification, cover, subtitle, and `auto_add`.
+- Tracked TorBox completions use the incremental auto-add path and per-item monitor polling; do not remove the full paginated sync because it remains responsible for external additions, missing-file reconciliation, and restart recovery.
+- Subtitle retrieval now uses normalized name matching and title aliases; preserve the `diagnostics` reason list when adding providers or changing subtitle UI messaging.
+- Comet is not a plain public `/stream/...` endpoint anymore. Keep the Base64 config path and TorBox `debridServices` payload in sync with ElfHosted/g0ldyy Comet; never log or expose the generated URL because it contains the TorBox API key.
+- The safe download-unification phase adds `download_service.py` and `GET /api/downloads`; keep existing TorBox/local route wrappers until the unified submit adapter has equivalent validation, idempotency, and failure coverage.
+- Source cards use `download_service.standardize_source()`. Do not expose magnet/NZB credentials or signed TorBox CDN URLs as "Original URL"; use the server playback endpoint after import for TorBox direct links.
+- The same source-card contract is consumed by curated films (`movie_feeds`), adult feeds (`adult_feeds`), Adults Media Finder (`adult_availability`), Smart Indo direct streams (`routes_adult`/`indo_media`), mainstream Discovery/Series, and Roxxy analysis. Keep channel-specific safety gates and provider restrictions in their original modules.
+- Discovery/Series source searches pass `timeout: 0` with an `AbortController`; do not reintroduce a short client timeout. The Cancel button is the intended user escape hatch for slow indexers.
+- `gui-v6.js` also registers cancellable `/api/discover`, `/api/series`, `/api/adult`, `/api/curated`, and `/api/roxxy` read/search requests in the global busy indicator. Mutating WebDL/local/player/add routes remain excluded from global cancellation.
+- Source grouping is centralized in `static/ui/components/source-display.js` (`groupedSourceNodes`). Keep source actions separate from grouping so cached/uncached ordering and capability messaging remain consistent across Discovery, Series, Adult feeds, and Roxxy.
+- Library-card state presentation is centralized in `static/ui/components/library-status.js`; `in_library` always wins over `was_in_library`, and cards without either flag explicitly show `NOT IN LIBRARY`. Keep `NEEDS REVIEW`, watched, and source badges separate from the Library-state badge.
+- Curated catalogue endpoints annotate `general_movie` and `english_adult` rows through `adult_service.annotate_title_library()`. Do not merge ThePornDB records into `media_items`; PornDB is an external catalogue and its state must remain a safe, title/category-scoped hint.
 - Offline detection and clear network errors.
 - V6 domain registry and native/bridge migration contract in `static/ui/core/v6-domains.js`.
 
@@ -22,7 +35,11 @@ GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes redirect to `
 
 Native entry modules: downloads, intelligence, playlists, series, settings, stats, Trakt.
 
-Bridge entry modules: Discovery, Home, Library, Roxxy. These preserve parity by delegating to legacy controller helpers. Do not mark bridge module native until helper ownership moves out of `gui-v6.js`.
+Bridge entry modules: Discovery, Home, Library. Roxxy is rendered natively by the v6 controller; the standalone page is retired and `/roxxy` redirects to `/`.
+
+The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
+implementation plan, dependencies, acceptance criteria, and release gates are
+documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
 ## Release history
 

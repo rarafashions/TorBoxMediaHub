@@ -27,6 +27,7 @@ import database_manager as db
 import classification_engine
 import platform_support
 import subtitle_engine
+from download_service import DownloadRequestError, canonicalize_request
 
 localdl_bp = Blueprint("roxxy_localdl", __name__)
 logger = logging.getLogger(__name__)
@@ -1438,6 +1439,18 @@ def api_local_start():
     data = request.get_json(silent=True) or {}
     stream = data.get("stream") or {}
     try:
+        meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+        canonicalize_request(
+            {
+                "title": meta.get("name") or meta.get("title") or stream.get("name"),
+                "category": meta.get("content_category") or "",
+                "metadata": meta,
+                "subtitles": data.get("subtitles") or [],
+                "stream": stream,
+            },
+            source_type="direct",
+            surface=str(meta.get("_roxxySource") or "roxxy"),
+        )
         url = _validate_http_url(stream.get("url") or "")
         info = _inspect(url)
         if info["engine"] not in {"yt-dlp", "aria2c"}:
@@ -1486,6 +1499,8 @@ def api_local_start():
         thread = threading.Thread(target=_run_job, args=(job_id, engine_name, info["url"], outdir, filename), daemon=True)
         thread.start()
         return jsonify({"ok": True, "job": {k:v for k,v in job.items() if k not in {"output_dir","pid","url","started_ts"}}, "inspection": {k:v for k,v in info.items() if k not in {"url"}}})
+    except DownloadRequestError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)[:250]}), 400
 

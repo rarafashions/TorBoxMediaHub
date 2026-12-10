@@ -15,6 +15,7 @@ from flask import Blueprint, jsonify, request
 
 import curated_films
 import database_manager as db
+from adult_service import annotate_title_library
 
 bp = Blueprint("curated_films", __name__)
 
@@ -143,6 +144,9 @@ def api_curated_feed_items(sub_id):
         )
     except curated_films.CuratedFeedError as exc:
         return jsonify({"ok": False, "error": str(exc)}), exc.status
+    sub = curated_films.sub_definition(sub_id)
+    category = str((sub or {}).get("category") or "general_movie")
+    payload["items"] = annotate_title_library(payload.get("items") or [], category)
     return jsonify(payload)
 
 

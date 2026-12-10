@@ -18,7 +18,8 @@ from urllib.parse import quote, urlparse
 from typing import Any, Dict, List, Optional
 
 import requests
-from flask import Blueprint, current_app, jsonify, render_template, request
+from flask import Blueprint, current_app, jsonify, redirect, request
+from download_service import standardize_source
 
 import database_manager as db
 
@@ -600,12 +601,8 @@ def _annotate_episodes(meta: Dict[str, Any], index: Dict[str, Dict[str, Any]]) -
 
 @roxxy_bp.get("/roxxy")
 def page():
-    return render_template(
-        "roxxy.html",
-        download_path=_effective_download_path(),
-        embed=request.args.get("embed") == "1",
-        visual2=request.args.get("visual") == "2",
-    )
+    """Retired standalone shell; Roxxy now lives natively in GUI v6."""
+    return redirect("/", code=301)
 
 
 @roxxy_bp.get("/api/roxxy/config")
@@ -1381,6 +1378,17 @@ def api_analyze_stream():
             analysis["inspect_error"] = str(exc)[:200]
 
     analysis["options"] = _stream_download_options(analysis, url)
+    analysis["source_card"] = standardize_source(
+        {
+            **stream,
+            **analysis,
+            "kind": "torrent" if analysis.get("magnet") else "usenet" if analysis.get("nzb_url") else "direct",
+            "url": url,
+            "size_bytes": analysis.get("content_length"),
+            "filename": analysis.get("suggested_filename") or stream.get("filename") or "",
+        },
+        channel="roxxy",
+    )
 
     # Never echo signed/forwarding URLs. The extracted magnet is returned only
     # to the authenticated local UI for explicit TorBox submission.

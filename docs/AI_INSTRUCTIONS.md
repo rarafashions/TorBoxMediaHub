@@ -34,7 +34,7 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 
 | Area | File utama | Catatan |
 | --- | --- | --- |
-| Entry & konstanta | `app.py` | `APP_VERSION = "v1.5.1"` sumber tunggal versi; tag git harus sama |
+| Entry & konstanta | `app.py` | `APP_VERSION = "v1.6"` sumber tunggal versi; tag git harus sama |
 | HTTP routes | `routes_*.py` (admin, adult, curated, discovery, media, movies, pages, playlists, smart, subtitle_quality, system, tasks, trakt) | Semua response `/api/*` memakai kontrak error JSON global |
 | Database | `database_manager.py` | SQLite; skema dibuat lewat fungsi `migrate_*_schema` saat startup |
 | Film Kurasi | `curated_films.py`, `routes_curated.py` | Parser offline + crawl incremental Porn DB |

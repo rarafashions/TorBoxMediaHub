@@ -5,6 +5,7 @@ rejects only explicit language/season/episode/year conflicts, and exposes reason
 """
 from __future__ import annotations
 import re
+from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 _WORD_RE = re.compile(r"[a-z0-9]+", re.I)
@@ -15,10 +16,51 @@ _SOURCE_GROUPS = {
     "dvd": {"dvdrip", "dvd", "dvdscr"},
     "cam": {"cam", "hdcam", "ts", "telesync", "tc"},
 }
+_NAME_NOISE = {
+    "2160p", "4k", "1080p", "720p", "576p", "480p", "360p",
+    "uhd", "fhd", "hd", "sd", "proper", "repack", "extended",
+    "uncut", "remastered", "limited", "complete", "season", "episode",
+    "web", "webdl", "webrip", "bluray", "brrip", "bdrip", "remux",
+    "hdtv", "pdtv", "dvdrip", "dvd", "cam", "hdcam", "ts", "tc",
+    "x264", "x265", "h264", "h265", "hevc", "av1", "aac", "ac3",
+    "dts", "truehd", "atmos", "hdr", "dv", "10bit", "8bit",
+    "multi", "dual", "audio", "dubbed", "sub", "subs", "subtitle",
+    "english", "indonesian", "indonesia", "eng", "ind", "en", "id",
+}
 
 
 def _tokens(value: Any) -> set[str]:
     return {x for x in _WORD_RE.findall(str(value or "").lower()) if len(x) > 1}
+
+
+def normalized_name_tokens(value: Any) -> set[str]:
+    """Return identity-bearing release tokens, excluding technical suffix noise."""
+    text = re.sub(
+        r"\.(?:mkv|mp4|avi|mov|webm|srt|ass|ssa|vtt|sub)$", "", str(value or "").strip(),
+        flags=re.I,
+    )
+    text = text.replace("web-dl", "webdl").replace("blu-ray", "bluray")
+    return {
+        token for token in _tokens(text)
+        if token not in _NAME_NOISE
+        and not re.fullmatch(r"\d{3,4}p", token)
+        and not re.fullmatch(r"(?:19|20)\d{2}", token)
+    }
+
+
+def release_name_match_score(expected: Any, candidate: Any) -> Tuple[float, List[str]]:
+    """Score two media/subtitle names after removing release-only decoration."""
+    wanted = normalized_name_tokens(expected)
+    got = normalized_name_tokens(candidate)
+    if not wanted or not got:
+        return 0.0, ["name_metadata_missing"]
+    overlap = len(wanted & got) / max(1, min(len(wanted), len(got)))
+    wanted_text = " ".join(sorted(wanted))
+    got_text = " ".join(sorted(got))
+    sequence = SequenceMatcher(None, wanted_text, got_text).ratio()
+    score = max(overlap, sequence)
+    reasons = ["name_match"] if score >= 0.55 else ["weak_name_match"]
+    return round(score, 3), reasons
 
 
 def _extract_source_family(value: Any) -> set[str]:
@@ -44,7 +86,8 @@ def _int_or_none(value: Any) -> Optional[int]:
         return None
 
 
-def evaluate_candidate(candidate: Dict[str, Any], *, title: str = "", year: Any = None,
+def evaluate_candidate(candidate: Dict[str, Any], *, title: str = "", title_aliases: Optional[Iterable[str]] = None,
+                       year: Any = None,
                        season: Any = None, episode: Any = None,
                        language: Optional[str] = None,
                        release_hint: str = "") -> Dict[str, Any]:
@@ -63,14 +106,22 @@ def evaluate_candidate(candidate: Dict[str, Any], *, title: str = "", year: Any 
     elif requested:
         reasons.append("language_unconfirmed")
 
-    wanted_tokens = _tokens(title)
+    title_values = [str(title or "").strip()]
+    title_values.extend(str(value).strip() for value in (title_aliases or []) if str(value).strip())
+    title_values = list(dict.fromkeys(value for value in title_values if value))
     release = " ".join(str(candidate.get(k) or "") for k in
-                        ("MovieReleaseName", "MovieName", "SeriesName", "SubFileName"))
+                       ("MovieReleaseName", "MovieName", "SeriesName", "SubFileName"))
     got_tokens = _tokens(release)
-    if wanted_tokens and got_tokens:
-        overlap = len(wanted_tokens & got_tokens) / max(1, len(wanted_tokens))
-        score += min(0.25, overlap * 0.25)
-        reasons.append("title_overlap" if overlap >= 0.5 else "weak_title_overlap")
+    if title_values and got_tokens:
+        matches = [
+            release_name_match_score(value, release)[0]
+            for value in title_values
+        ]
+        best_match = max(matches, default=0.0)
+        if best_match < 0.30:
+            return {"accepted": False, "confidence": 0.0, "reasons": ["title_mismatch"]}
+        score += min(0.25, best_match * 0.25)
+        reasons.append("title_match" if best_match >= 0.55 else "weak_title_overlap")
     else:
         reasons.append("title_metadata_missing")
 

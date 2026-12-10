@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import database_manager as db
 import metadata_engine as meta_eng
 import search_providers
+from download_service import standardize_source
 import torbox_api
 
 FEED_ID = "sexiest_all_time"
@@ -646,6 +647,7 @@ def _torrent_sources(
                 "seeders": max(0, _as_int(candidate.get("seeders"))),
                 "leechers": max(0, _as_int(candidate.get("leechers"))),
                 "size_bytes": size,
+                "original_url": str(candidate.get("url") or "")[:1000],
                 "sources": [
                     _text(candidate.get("source"), 80)
                 ] if candidate.get("source") else [],
@@ -656,6 +658,7 @@ def _torrent_sources(
                 ),
             }
         )
+        rows[-1]["source_card"] = standardize_source(rows[-1], channel="curated-film")
     return {"rows": rows, "cache_diag": cache_diag, "verified": verified}
 
 
@@ -703,6 +706,7 @@ def _nzb_sources(
                 "published": _text(candidate.get("published"), 40),
             }
         )
+        rows[-1]["source_card"] = standardize_source(rows[-1], channel="curated-film")
     return rows
 
 

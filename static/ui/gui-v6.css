@@ -189,7 +189,7 @@ h1, h2, h3, h4 {
 }
 
 .v6-search {
-  flex: 0 1 300px;
+  flex: 0 1 220px;
   min-width: 0;
   margin-left: 0;
   display: flex;
@@ -1635,6 +1635,102 @@ h1, h2, h3, h4 {
 .v6-pill--downloading { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); }
 .v6-pill--queued, .v6-pill--skipped { color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12); }
 .v6-pill--failed { color: #ffb3bf; border-color: rgba(244, 63, 94, 0.42); background: rgba(244, 63, 94, 0.14); }
+.v6-pill--running { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); }
+
+/* --------------------------- Activity spinner ---------------------------- */
+/* Any in-flight request toggles html.is-api-busy; the header chip shows a
+   rotating ring so the user always sees that a process is running. Individual
+   command buttons get the same ring through .v6-btn.is-busy. */
+
+@keyframes v6-spin { to { transform: rotate(360deg); } }
+
+.v6-spinner {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: v6-spin 700ms linear infinite;
+  box-sizing: border-box;
+}
+
+.v6-busy-indicator {
+  position: fixed;
+  top: calc(var(--v6-header-h, 64px) + 10px);
+  right: 16px;
+  z-index: 1200;
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #7dd3fc;
+  background: rgba(9, 12, 20, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+html.is-api-busy .v6-busy-indicator { display: inline-flex; }
+
+.v6-btn.is-busy { position: relative; pointer-events: none; }
+.v6-btn.is-busy::after {
+  content: "";
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-left: 8px;
+  vertical-align: -1px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: v6-spin 700ms linear infinite;
+  box-sizing: border-box;
+}
+
+/* ------------------------------ Stage chips ------------------------------ */
+/* Per-stage completion for downloads and background imports: Meta ✓,
+   Subtitles ✓, Auto-add ✓ on one compact row. */
+
+.v6-stage-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.v6-stage-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--v6-border);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--v6-text-muted);
+  white-space: nowrap;
+}
+
+.v6-stage-chip--ok { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.4); background: rgba(16, 185, 129, 0.12); }
+.v6-stage-chip--warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.4); background: rgba(245, 158, 11, 0.12); }
+.v6-stage-chip--fail { color: #ffb3bf; border-color: rgba(244, 63, 94, 0.42); background: rgba(244, 63, 94, 0.14); }
+.v6-stage-chip--run { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.12); }
+.v6-stage-chip--run::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: v6-spin 700ms linear infinite;
+  box-sizing: border-box;
+}
 
 .v6-task-chip {
   background: rgba(56, 189, 248, 0.12);
@@ -1938,6 +2034,7 @@ h1, h2, h3, h4 {
 
 .v6-input:focus { border-color: rgba(0, 168, 225, 0.6); background: rgba(255, 255, 255, 0.08); }
 .v6-input option { background: #11151f; color: var(--v6-text); }
+.v6-filter .v6-input, .v6-filter .v6-select { padding: 7px 10px; font-size: 12px; }
 
 .v6-select {
   width: 100%;
@@ -3796,6 +3893,10 @@ h1, h2, h3, h4 {
   }
   .v6-hcar__badge::before,
   .v6-skeleton::after,
+  .v6-spinner,
+  .v6-busy-indicator,
+  .v6-btn.is-busy::after,
+  .v6-stage-chip--run::before,
   .v6-toast {
     animation: none;
   }
@@ -3841,3 +3942,6 @@ h1, h2, h3, h4 {
   overflow: hidden;
 }
 
+.source-card__facts,.source-card__link{display:block;font-size:11px;color:var(--muted,#94a3b8);margin-top:6px;overflow-wrap:anywhere}.source-card__link{color:var(--accent,#38bdf8);text-decoration:none}.source-card__link:hover{text-decoration:underline}.v6-source-details{font-size:11px;color:var(--muted,#94a3b8)}
+.source-group{display:block;margin:10px 0;border:1px solid var(--v6-border,#263449);border-radius:10px;background:color-mix(in srgb,var(--v6-panel,#111827) 78%,transparent);overflow:hidden}.source-group__summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;cursor:pointer;list-style:none;font-size:12px;font-weight:700}.source-group__summary::-webkit-details-marker{display:none}.source-group__summary::before{content:"▸";color:var(--v6-text-muted,#94a3b8);transition:transform .15s}.source-group[open]>.source-group__summary::before{transform:rotate(90deg)}.source-group__title{flex:1}.source-group__toggle{font-size:10px;font-weight:500;color:var(--v6-text-muted,#94a3b8)}.source-group__body{display:flex;flex-direction:column;gap:8px;padding:0 10px 10px}.source-group>.source-group__body>.source-group{margin:0}.source-group--torrent{border-color:color-mix(in srgb,#38bdf8 30%,var(--v6-border,#263449))}
+.library-status{display:inline-flex;align-items:center;max-width:100%;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.1);color:var(--v6-text-muted,#cbd5e1);font-size:10px;font-weight:800;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.library-status--in{background:rgba(52,211,153,.9);color:#052e24}.library-status--was{background:rgba(245,158,11,.9);color:#422006}

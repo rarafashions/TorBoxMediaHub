@@ -24,6 +24,16 @@ class DualSubtitleEngineTests(unittest.TestCase):
             rows = engine.scan_local_sidecars(video)
             self.assertEqual({r['language'] for r in rows}, {'en', 'id'})
 
+    def test_local_sidecar_matches_release_with_different_technical_tags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = os.path.join(folder, 'Movie.Title.2026.1080p.WEB-DL.x265-GROUP.mkv')
+            open(video, 'wb').close()
+            subtitle = os.path.join(folder, 'Movie.Title.2026.en.srt')
+            with open(subtitle, 'wb') as f:
+                f.write(b'1\n00:00:01,000 --> 00:00:02,000\nSubtitle line\n')
+            rows = engine.scan_local_sidecars(video)
+            self.assertEqual(rows[0]['language'], 'en')
+
     def test_missing_languages_and_status(self):
         only_id = [{'language': 'id', 'verified': True}]
         self.assertEqual(engine.missing_languages(only_id), ['en'])

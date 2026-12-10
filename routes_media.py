@@ -700,9 +700,11 @@ def api_media_subtitle_language(media_id: int, language: str):
     settings = db.get_settings()
     torbox_key = (settings.get("torbox_api_key") or "").strip()
     opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    diagnostics = []
     try:
         result = sub_eng.fetch_subtitle_for_language(item, language, torbox_api_key=torbox_key,
-                                                     opensubtitles_api_key=opensubtitles_key)
+                                                     opensubtitles_api_key=opensubtitles_key,
+                                                     diagnostics=diagnostics)
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
                                       f"Provider subtitle tidak tersedia ({type(exc).__name__}).", language=language)
@@ -724,14 +726,18 @@ def api_media_subtitle_language(media_id: int, language: str):
         }), 500
 
     if not result or not result.get("subtitle_path") or result.get("subtitle_lang") != language:
+        reasons = sorted(set(diagnostics)) or ["provider_no_match"]
+        reason_text = ", ".join(reasons)
         db.record_media_process_event(media_id, "subtitle", "missing",
-                                      f"Subtitle {language.upper()} tidak ditemukan di provider.", language=language)
+                                      f"Subtitle {language.upper()} tidak ditemukan. Alasan: {reason_text}.",
+                                      language=language)
         label = "Inggris" if language == "en" else "Indonesia"
         hint = _subtitle_sources_hint(item)
         return jsonify({
             "ok": False,
             "language": language,
-            "error": f"Subtitle {label} tidak ditemukan. {hint}",
+            "error": f"Subtitle {label} tidak ditemukan. Alasan: {reason_text}. {hint}",
+            "reasons": reasons,
             "hint": hint,
             "retryable": True,
         }), 404
@@ -755,9 +761,11 @@ def api_media_subtitle_single(media_id: int):
     settings = db.get_settings()
     torbox_key = (settings.get("torbox_api_key") or "").strip()
     opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    diagnostics = []
     try:
         res = sub_eng.fetch_subtitle_for_item(item, torbox_api_key=torbox_key,
-                                             opensubtitles_api_key=opensubtitles_key)
+                                             opensubtitles_api_key=opensubtitles_key,
+                                             diagnostics=diagnostics)
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
                                       f"Provider subtitle tidak tersedia ({type(exc).__name__}).")
@@ -772,12 +780,17 @@ def api_media_subtitle_single(media_id: int):
         )
         return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
 
-    db.record_media_process_event(media_id, "subtitle", "missing", "Subtitle tidak ditemukan di provider.")
+    reasons = sorted(set(diagnostics)) or ["provider_no_match"]
+    db.record_media_process_event(
+        media_id, "subtitle", "missing",
+        f"Subtitle tidak ditemukan. Alasan: {', '.join(reasons)}.",
+    )
 
     hint = _subtitle_sources_hint(item)
     return jsonify({
         "ok": False,
-        "error": f"Subtitle tidak ditemukan. {hint}",
+        "error": f"Subtitle tidak ditemukan. Alasan: {', '.join(reasons)}. {hint}",
+        "reasons": reasons,
         "hint": hint,
         "retryable": True,
     }), 404

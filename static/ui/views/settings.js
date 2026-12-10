@@ -772,11 +772,6 @@ function renderSettings() {
         disabled: s.loading,
         onclick: refreshSettings,
       }),
-      el("a", {
-        class: "btn btn--ghost btn--sm",
-        href: "/legacy",
-        html: `${ICON.external}<span>UI lama</span>`,
-      }),
     ];
 
     if (!s.data) {

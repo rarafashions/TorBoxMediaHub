@@ -8,7 +8,8 @@
    mountAll(box,
           completeness,
           seasonBar,
-*/
+ */
+import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "../components/source-display.js";
 export const SERIES_VIEW = Object.freeze({
   name: "series",
   fallback: "gui-v6.js",
@@ -140,11 +141,12 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
       el("h3", { class: "v6-tool__title", text: label }),
       el("span", { class: "v6-panel__note", text: `${numberLabel(entry.candidates.length)} rilis · ${numberLabel(entry.cached_count || 0)} cached` })
     ));
-    entry.candidates.slice(0, 8).forEach((release) => {
+    const releaseNodes = entry.candidates.slice(0, 8).map((release) => {
       const cacheLabel = release.cached === true ? "CACHED" : release.cached === false ? "UNCACHED" : "CACHE ?";
-      nodes.push(row(
+      return row(
         release.title || "Rilis",
-        [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size)].filter(Boolean).join(" · "),
+         [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size)].filter(Boolean).join(" · "),
+         el("div", { class: "v6-source-details" }, sourceFactsNode(release, { bytesLabel: formatBytes, numberLabel }), sourceLinkNode(release), el("span", { text: capabilityNote(release) })),
         el("button", {
           class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
           type: "button",
@@ -179,8 +181,12 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
             }
           },
         })
-      ));
+      );
     });
+    nodes.push(...groupedSourceNodes(entry.candidates.slice(0, 8), (release) => {
+      const index = entry.candidates.slice(0, 8).indexOf(release);
+      return releaseNodes[index];
+    }));
   });
   host.replaceChildren(...nodes);
 }
@@ -206,7 +212,8 @@ function renderSeriesCacheResults(ctx, host, data, group, season, onSent) {
         release.source || "",
         release.episode ? `E${String(release.episode).padStart(2, "0")}` : "",
         formatBytes(release.size),
-      ].filter(Boolean).join(" · "),
+       ].filter(Boolean).join(" · "),
+        el("div", { class: "v6-source-details" }, sourceFactsNode(release, { bytesLabel: formatBytes, numberLabel }), sourceLinkNode(release), el("span", { text: capabilityNote(release) })),
       el("button", {
         class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
         type: "button",
@@ -476,21 +483,34 @@ export async function openSeriesDetailView(ctx, group) {
                 text: `Cari ${missing.length} episode hilang`,
                 onclick: async (e) => {
                   const btn = e.currentTarget;
+                  const controller = new AbortController();
+                  const cancel = el("button", {
+                    class: "v6-btn v6-btn--sm", type: "button", text: "Batal",
+                    onclick: () => controller.abort(),
+                  });
+                  btn.parentElement?.append(cancel);
                   btn.disabled = true;
                   searchHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Mencari TorBox cache, indexer, dan Roxxy..." }));
                   try {
-                    const res = await api("/api/series/episode-search", jsonBody({
+                    const res = await api("/api/series/episode-search", {
+                      ...jsonBody({
                       series_title: group.title,
                       category: group.category || "tv_show",
                       season: Number(data.active_season) || 1,
                       episodes: missing,
                       tmdb_id: data.tmdb_id || null,
-                    }));
+                      }),
+                      signal: controller.signal,
+                    });
                     renderEpisodeResults(ctx, searchHost, res, group, Number(data.active_season) || 1, refreshDownloads);
                   } catch (err) {
-                    searchHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
+                    searchHost.replaceChildren(el("p", {
+                      class: "v6-panel__empty",
+                      text: err?.cancelled || err?.name === "AbortError" ? "Pencarian dibatalkan." : err.message,
+                    }));
                   } finally {
                     btn.disabled = false;
+                    cancel.remove();
                   }
                 },
               }),

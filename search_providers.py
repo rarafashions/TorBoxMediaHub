@@ -253,6 +253,7 @@ def _search_universal_torrent_candidates(
     newznab_key = (settings.get("newznab_api_key") or "").strip()
     prowlarr_url = (settings.get("prowlarr_url") or "").strip()
     prowlarr_key = (settings.get("prowlarr_api_key") or "").strip()
+    torbox_key = (settings.get("torbox_api_key") or "").strip()
 
     clean_q = (query or "").strip()
     if not clean_q and not tmdb_id and not imdb_id:
@@ -323,7 +324,10 @@ def _search_universal_torrent_candidates(
             def _job_comet() -> List[Dict[str, Any]]:
                 out: List[Dict[str, Any]] = []
                 for sid in stremio_ids:
-                    out = disc_idx.search_comet_stremio(sid, media_type="movie", fallback_title=clean_q)
+                    out = disc_idx.search_comet_stremio(
+                        sid, media_type="movie", fallback_title=clean_q,
+                        torbox_api_key=torbox_key,
+                    )
                     if out:
                         break
                 return out
@@ -471,7 +475,10 @@ def _search_universal_torrent_candidates(
                 extra_jobs.append(("subsplease_anime", "SubsPlease", lambda: disc_idx.search_subsplease_feed(clean_q, limit=30)))
         stremio_id = imdb_id or (f"tmdb:{int(tmdb_id)}" if tmdb_id else "")
         if stremio_id:
-            extra_jobs.append(("comet_series", "Comet", lambda: disc_idx.search_comet_stremio(stremio_id, media_type="series", season=s_num, episode=ep0, fallback_title=clean_q)))
+            extra_jobs.append(("comet_series", "Comet", lambda: disc_idx.search_comet_stremio(
+                stremio_id, media_type="series", season=s_num, episode=ep0,
+                fallback_title=clean_q, torbox_api_key=torbox_key,
+            )))
 
         if extra_jobs:
             extra_items, extra_diag = disc_idx.run_provider_jobs(extra_jobs)

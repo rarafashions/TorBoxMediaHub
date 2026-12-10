@@ -25,6 +25,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import adult_availability
 import adult_discovery as adult_disc
 import adult_streams
+from download_service import standardize_source
+from adult_service import annotate_title_library
 import movie_feeds
 import smart_engine
 
@@ -185,6 +187,13 @@ def public_item(item: Dict[str, Any]) -> Dict[str, Any]:
         "site_label": str(item.get("site_label") or item.get("provider") or "")[:120],
         "webdl": str(item.get("webdl") or "unsupported"),
         "webdl_supported": str(item.get("webdl") or "") == "ok",
+        "library_state": str(item.get("library_state") or "not_in_library"),
+        "in_library": bool(item.get("in_library")),
+        "was_in_library": bool(item.get("was_in_library")),
+        "library_match": item.get("library_match"),
+        "was_library_match": item.get("was_library_match"),
+        "library_count": int(item.get("library_count") or 0),
+        "was_library_count": int(item.get("was_library_count") or 0),
     }
     if str(item.get("media_type") or "") == "movie":
         row.update({
@@ -473,9 +482,11 @@ def build_feed(feed_id: Any, force: bool = False, page: Any = 1) -> Dict[str, An
 def feed_public_payload(feed_id: Any, force: bool = False, page: Any = 1) -> Dict[str, Any]:
     """Public feed page: items are display-only rows with stable ids."""
     payload = build_feed(feed_id, force=force, page=page)
+    category = "general_movie" if str(feed_id) == "sexiest_all_time" else "english_adult"
+    items = annotate_title_library(payload.get("items") or [], category)
     return {
         **payload,
-        "items": [public_item(item) for item in payload.get("items") or []],
+        "items": [public_item(item) for item in items],
     }
 
 
@@ -627,6 +638,8 @@ def _direct_streams(item: Dict[str, Any], force: bool) -> Dict[str, Any]:
         for row in (payload.get("streams") or [])
         if isinstance(row, dict) and row.get("url")
     ][:MAX_STREAMS]
+    for stream in streams:
+        stream["source_card"] = standardize_source(stream, channel="discovery-feed")
     return {
         "ok": True,
         "streams": streams,

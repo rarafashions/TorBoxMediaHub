@@ -40,6 +40,7 @@ def scan_local_sidecars(video_path: str) -> List[Dict[str, Any]]:
         return []
     folder = os.path.dirname(video_path)
     video_stem = os.path.splitext(os.path.basename(video_path))[0].lower()
+    from subtitle_match_validator import release_name_match_score
     results: List[Dict[str, Any]] = []
     try:
         for name in os.listdir(folder):
@@ -53,7 +54,8 @@ def scan_local_sidecars(video_path: str) -> List[Dict[str, Any]]:
             if lang not in TARGET_LANGUAGES:
                 continue
             side_stem = os.path.splitext(name)[0].lower()
-            if side_stem != video_stem and not side_stem.startswith(video_stem + ".") and not side_stem.startswith(video_stem + "_") and not side_stem.startswith(video_stem + " "):
+            score, _reasons = release_name_match_score(video_stem, side_stem)
+            if score < 0.30:
                 continue
             results.append({"language": lang, "subtitle_path": path, "subtitle_source": "local_sidecar", "is_embedded": False, "verified": True})
     except OSError:

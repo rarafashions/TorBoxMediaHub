@@ -94,6 +94,17 @@ class Phase6B7RetrievalTests(unittest.TestCase):
         item = {'id': 7, 'source_type': 'remote', 'content_category': 'uncategorized', 'title': 'Unknown'}
         self.assertIsNone(se.fetch_subtitle_for_language(item, 'id'))
 
+    @patch('subtitle_engine._search_external_subtitle', return_value=None)
+    def test_fetch_reports_missing_opensubtitles_key_reason(self, search):
+        reasons = []
+        result = se.fetch_subtitle_for_language(
+            {'id': 70, 'source_type': 'remote', 'content_category': 'general_movie', 'title': 'Unknown'},
+            'en',
+            diagnostics=reasons,
+        )
+        self.assertIsNone(result)
+        self.assertIn('opensubtitles_api_key_missing', reasons)
+
     @patch('subtitle_engine._search_external_subtitle')
     @patch('subtitle_engine.download_torbox_cloud_subtitle_from_index', return_value=('/tmp/cloud_id.srt', 'id'))
     @patch('subtitle_engine.build_torbox_subtitle_index', return_value={('torrent', '77'): []})

@@ -391,9 +391,8 @@
             ${watched ? '<span class="yv-badge yv-badge--emerald">✓</span>' : ""}
           </div>
           <div class="yv-card__bl">
-            ${needsReview
-              ? '<span class="yv-badge yv-badge--amber">NEEDS REVIEW</span>'
-              : '<span class="yv-badge yv-badge--emerald">IN LIBRARY</span>'}
+            <span class="yv-badge yv-badge--emerald">IN LIBRARY</span>
+            ${needsReview ? '<span class="yv-badge yv-badge--amber">NEEDS REVIEW</span>' : ""}
           </div>
           <div class="yv-card__overlay">
             <div class="yv-card__quick-row">
@@ -511,9 +510,8 @@
           ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           ${formatBytes(item.file_size) ? `<span class="yv-badge">${formatBytes(item.file_size)}</span>` : ""}
           ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
-          <span class="yv-badge ${item.classification_status === "needs_review" ? "yv-badge--amber" : "yv-badge--emerald"}">
-            ${item.classification_status === "needs_review" ? "NEEDS REVIEW" : "IN LIBRARY"}
-          </span>
+           <span class="yv-badge yv-badge--emerald">IN LIBRARY</span>
+           ${item.classification_status === "needs_review" ? '<span class="yv-badge yv-badge--amber">NEEDS REVIEW</span>' : ""}
           ${progress > 0 ? `<span class="yv-badge">${progress}% ditonton</span>` : ""}
         </div>
         <p class="yv-drawer__synopsis">${escapeHtml(item.plot || "Belum ada sinopsis untuk item ini.")}</p>

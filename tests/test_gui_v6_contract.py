@@ -636,19 +636,13 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)
 
-    def test_legacy_gui_links_live_in_the_footer(self):
-        # The header nav now carries twelve primary views, so the links to the
-        # older GUIs belong in the footer instead of widening the header.
-        header = self.html.split('<header class="v6-header">', 1)[1].split("</header>", 1)[0]
+    def test_legacy_gui_links_are_removed_from_the_v6_shell(self):
+        # GUI v6 is the sole application shell. Retired routes remain only as
+        # server-side redirects for bookmarks; they are never exposed in UI.
+        shell = self.html
         for href in ('href="/v2"', 'href="/gui-preview-2"', 'href="/gui-v5"', 'href="/legacy"'):
             with self.subTest(href=href):
-                self.assertNotIn(href, header, "legacy GUI links must not sit in the header")
-        footer = self.html.split('<footer class="v6-footer">', 1)[1].split("</footer>", 1)[0]
-        self.assertIn('class="v6-footer__legacy"', footer)
-        for href in ('href="/v2"', 'href="/gui-preview-2"', 'href="/gui-v5"', 'href="/legacy"'):
-            with self.subTest(href=href):
-                self.assertIn(href, footer)
-        self.assertIn(".v6-footer__legacy a", self.css)
+                self.assertNotIn(href, shell)
         # The nav stays on one row and scrolls horizontally if it overflows.
         self.assertIn("overflow-x: auto", self.css)
 
@@ -1362,6 +1356,45 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
         for css_rule in (".v6-toast-host", ".v6-toast--error", ".v6-skeleton", "@keyframes v6-shimmer"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
+
+    def test_activity_spinner_timeout_and_stage_chips(self):
+        # Section 4 UX: a visible spinner for every async command, per-task
+        # request timeouts with one automatic GET retry, the full status
+        # vocabulary, and per-stage import chips on the Downloads view.
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "function setApiBusy(",
+            "function ensureBusyIndicator(",
+            "function setButtonBusy(",
+            "v6-busy-indicator",
+            "AbortController",
+            "REQUEST_TIMEOUT_RULES",
+            "function requestTimeoutMs(",
+            "function requestMayRetry(",
+            "attempts = requestMayRetry(options) ? 2 : 1",
+            "function stageChips(",
+            "const PILL_CLASS = {",
+            'cancelled: "cancelled"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # Mutations must never be auto-retried, only reads.
+        self.assertIn('return method === "GET" || method === "HEAD";', self.js)
+        # The Downloads view renders the stage checklist for import items.
+        self.assertIn("stageChips(item.stages)", downloads_entry)
+        self.assertIn("ROXXY_CANCELABLE, loadDownloads, setButtonBusy,", downloads_entry)
+        self.assertIn("setButtonBusy(btn, true)", downloads_entry)
+        for css_rule in (
+            "@keyframes v6-spin",
+            ".v6-busy-indicator",
+            "html.is-api-busy .v6-busy-indicator",
+            ".v6-btn.is-busy::after",
+            ".v6-stage-chip--ok",
+            ".v6-stage-chip--run",
+        ):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)
 

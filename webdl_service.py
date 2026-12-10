@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 import database_manager as db
 import metadata_engine as meta_eng
 import webdl_resolver as webdl
+from download_service import DownloadRequestError, attach_request_envelope
 from flask import current_app
 from import_policy import _sanitize_import_metadata, _sanitize_import_subtitles
 from manifest_policy import _apply_manifest_category_lock
@@ -143,6 +144,10 @@ def _webdl_submit(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
     Shared by the generic hoster route and the English Adult route so both use
     the same dedupe, hourly limit and error translation.
     """
+    try:
+        payload = attach_request_envelope(payload, source_type="webdl", surface="webdl")
+    except DownloadRequestError as exc:
+        return {"ok": False, "error": str(exc)}, 400
     provider = str(payload.get("provider") or "").strip()
     provider_id = str(payload.get("provider_id") or payload.get("id") or "").strip()
     raw_url = str(payload.get("url") or "").strip()

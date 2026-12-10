@@ -1,0 +1,109 @@
+# TMH UI/UX Contract
+
+Status: **active foundation for GUI v6**  
+Scope: Home, Katalog, Your Videos, Series, Discovery Hub, Video Feeds/Roxxy,
+Trakt, Playlist, Downloads, Intelligence, Settings, and all adult-gated
+surfaces.
+
+## Product boundary
+
+- GUI v6 is the only actively developed application shell.
+- v2, v3, v4, v5, `index.html`, and `templates/roxxy.html` are retired
+  compatibility surfaces. They must not receive new features.
+- Roxxy functionality is native inside the v6 `roxxy` view. `/roxxy` is not a
+  second application UI.
+- Adult provider boundaries, PornDB's separate catalogue, 18+ gates, and
+  source-specific safety rules remain intact.
+
+## Component contracts
+
+### Buttons
+
+Use shared v6 button classes and semantic roles:
+
+| Role | Visual meaning |
+| --- | --- |
+| Primary | Main next action |
+| Secondary | Supporting action |
+| Success | Completed/available/send cached |
+| Warning | Incomplete, uncertain, upgrade |
+| Danger | Delete, disconnect, destructive action |
+| Cancel | Abort an active operation; red outline/fill |
+
+Every async button must disable itself, show progress text, restore itself in
+`finally`, and expose the server error. Disabled buttons must explain why.
+
+### Status vocabulary
+
+Library state is exactly one of:
+
+- `IN LIBRARY`
+- `WAS IN LIBRARY`
+- `NOT IN LIBRARY`
+
+Other state families must not be mixed into Library badges:
+
+- watch: `UNWATCHED`, `IN PROGRESS`, `WATCHED`
+- source cache: `CACHED`, `UNCACHED`, `CACHE UNKNOWN`
+- operation: `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`
+
+### Video cards
+
+The compact order is poster, state badges, title, one metadata line, and one
+primary action. Secondary metadata belongs in hover/focus detail or the detail
+drawer. Do not put a paragraph of provider text inside a card.
+
+### Search and filters
+
+Search fields are compact by default and expand on focus. Filters use compact
+chips or small inline selects; large standalone form boxes are prohibited
+unless the field is multi-line or requires explanation.
+
+### Async operations
+
+Long operations use the shared operation contract: loading state, partial
+results, provider-level diagnostics, progress where available, and a visible
+red **Batal** control. User cancellation is not shown as a network failure.
+
+## Surface rules
+
+### Home
+
+Home is a cinematic dashboard: continue watching, recently added, smart rails,
+and discovery highlights. It must not duplicate the complete Katalog browser
+or expose a second Browse Katalog control.
+
+### Your Videos
+
+Your Videos is the premium/luxury home-theater surface. Cards are artwork-first
+and command-light: no action-button rows on cards. Filtering is limited to
+search, category, watched state, source, and compact advanced filters. Playback
+and editing actions belong in the focused detail drawer.
+
+### Discovery and Video Feeds
+
+Discovery cards use the shared Library state, source card, capability, and
+operation contracts. Direct Link, playback, torrents, NZB, and local engines
+retain their provider-specific rules but share presentation.
+
+### Trakt
+
+Trakt follows the existing `docs/TraktTV-Base-Design.md` cinema dashboard
+direction, while using TMH's shared card, badge, button, loading, and error
+contracts.
+
+## Accessibility and responsive requirements
+
+- Keyboard focus must be visible.
+- Modals trap focus and return focus to the opener.
+- Async changes use `aria-live` and `aria-busy`.
+- No status may rely on color alone.
+- Touch targets should be at least 44px.
+- Layouts are verified at 390px, 768px, and 1280px.
+
+## Migration rule
+
+New UI work goes into v6 modules/components only. A legacy surface may receive
+only a security, data-integrity, or compatibility fix. Before removing a
+retired route or file, confirm no active v6 route, redirect, test fixture, or
+API consumer still depends on its page shell.
