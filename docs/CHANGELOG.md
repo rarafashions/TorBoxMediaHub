@@ -4,7 +4,109 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-Development after the `v1.6` release is reserved for `v1.7`.
+Development after the `v1.7` release is reserved for `v1.8`.
+
+## [v1.7] - 2026-12-11
+
+### Added
+
+- **v1.7 UI foundation slice.** Extracted GUI v6 request timeout, retry,
+  cancellation, and timeout-label policy into the shared DOM-free
+  `static/ui/core/v6-request-policy.js` module. Added the shared
+  `runAsyncAction()` lifecycle helper and applied it to local download cancel
+  and retry actions.
+- **v1.7 UI inventory.** Added `docs/TMH_UI_INVENTORY.md` to track v6 view
+  ownership, shared component gaps, backend boundaries, and legacy removal
+  conditions.
+- **v1.7 UI foundation completion.** The shared API client now owns request
+  execution, while native Downloads, Settings, Playlists, Stats, Series,
+  Trakt, and Intelligence actions use the shared async lifecycle. Media
+  payload normalization covers Library, watch, operation, and source summary
+  states with contract fixtures and regression coverage.
+- **v1.7 Home/Library boundary slice.** Home and Katalog/Library now dispatch
+  through their native entry modules with explicit contexts. Existing hero,
+  rail, filter, pagination, and selection helpers remain behaviorally
+  unchanged while the next extraction slice moves their ownership out of the
+  controller.
+- **v1.7 Home/Library helper extraction.** The Home Explore Hub and Library
+  Filter Bar now live in `views/home-library-components.js` with injected
+  state and DOM dependencies; controller ownership is reduced without changing
+  filter or rail behavior.
+- **v1.7 Home rails extraction.** Smart rails, regular Home rails, and TMDb
+  Top 10 rails now use `views/home-rails.js` with injected controller
+  dependencies. Rail order, keyboard behavior, retry states, and discovery
+  detail actions remain unchanged.
+- **v1.7 Home Hero and Library badge fix.** The Hero carousel now uses
+  `views/home-hero.js`. Home cards sourced from the loaded Library catalog are
+  normalized to `IN LIBRARY`, preventing false `NOT IN LIBRARY` badges when the
+  payload omits an explicit library-state flag.
+- **v1.7 Your Videos lifecycle hardening.** Filter requests cancel stale
+  requests with `AbortController`, pending work is cancelled on view exit, and
+  watched/bulk actions now use the shared async-action lifecycle with visible
+  error handling.
+- **v1.7 Your Videos interaction lifecycle.** Retry mount, Sync/Scan actions,
+  detail/sidebar focus return, and bulk playlist creation now have explicit
+  busy, error, and accessibility behavior.
+- **v1.7 Your Videos responsive/parity audit.** Added responsive behavior for
+  390px, 768px, and 1280px targets plus a manual action parity matrix covering
+  playback, filters, drawer, Sync/Scan, retry, and bulk operations.
+- **v1.7 Roxxy catalog contract extraction.** Manifest normalization, catalog
+  identity, search capability, required genre, file-size parsing, and sorting
+  are now shared pure helpers used by native v6.
+- **v1.7 Roxxy metadata/stream contract extraction.** Episode download metadata,
+  playable subtitles, playback URL shaping, and stream-kind detection now use
+  shared native helpers.
+- **v1.7 Roxxy source action lifecycle.** WebDL submission and stream retry now
+  expose shared busy and error handling instead of ad-hoc button state.
+- **v1.7 Roxxy local queue and D1/D2/D3 visibility.** Cancel, retry, and
+  history-clear actions now use shared async lifecycle; Library queue rows show
+  the server-provided import stage checklist.
+- **v1.7 Roxxy native entry boundary.** GUI v6 now routes Roxxy through a
+  dedicated native entry module while retaining the standalone controller for
+  compatibility only.
+- **v1.7 Roxxy detail cancellation.** Closing a Roxxy detail modal now aborts
+  its metadata, TorBox status, and stream requests.
+- **v1.7 Roxxy action parity.** General WebDL submission and manifest-save
+  actions now use the shared async lifecycle with reliable busy/error cleanup.
+- **v1.7 Roxxy browser fix.** Stream loading and TorBox status now use the
+  modal-scoped cancellable request helper correctly.
+- **v1.7 Adult/Indo operation parity.** English Adult and Indo detail WebDL
+  actions now use the shared async lifecycle while retaining existing
+  provider gates and API routes.
+- **v1.7 Adult feed source actions.** Cached/uncached Torrent, NZB, and direct
+  WebDL submissions now share the async lifecycle and recover cleanly on error.
+- **v1.7 Smart Indo paste actions.** Link inspection, WebDL submission, and
+  local MP4 download now share the async lifecycle and recover cleanly on
+  error.
+- **v1.7 English Adult NZB actions.** NZB submission and alternate torrent
+  search now share the async lifecycle while retaining premium-indexer error
+  guidance.
+- **v1.7 Adult stream actions.** TorBox cached/uncached submission and local
+  yt-dlp/aria2c download now share the async lifecycle.
+- **v1.7 Adult utility actions.** Manual-link inspection and download-status
+  refresh now share the async lifecycle.
+- **v1.7 Adult/Indo catalogue-card actions.** Card WebDL submissions now share
+  the async lifecycle while retaining provider endpoint mapping and Library
+  status badges.
+- **v1.7 Adult discovery cache hardening.** Non-positive cache timestamps are
+  treated as expired so stale catalogue entries cannot leak into detail views.
+- **v1.7 Trakt retry actions.** Feed and liked-list failures now expose
+  explicit retry actions with shared busy/error cleanup.
+- **v1.7 Trakt cancellation.** Feed and liked-list requests are now aborted
+  when switching context or leaving the Trakt view.
+- **v1.7 Trakt status cancellation.** Connection-status refreshes now abort
+  stale requests during repeated refresh or navigation.
+- **v1.7 Trakt scope note.** Search and sync remain queued until the backend
+  exposes corresponding safe endpoints; no speculative API was added.
+- **v1.7 Async operation classification.** The shared v6 API client now
+  distinguishes cancellation from offline, timeout, network, and HTTP errors,
+  and skips retries after explicit cancellation.
+- **v1.7 Async operation observability.** Shared async actions now publish
+  `queued`, `running`, `completed`, `failed`, or `cancelled` state on the
+  action button and through an optional callback.
+- **v1.7 Provider timeout audit.** Provider GET requests now use the
+  endpoint-specific timeout table instead of an unbounded default, while
+  explicit `timeout: 0` overrides remain supported.
 
 ## [v1.6] - 2026-12-10
 
