@@ -17,15 +17,15 @@ export const V6_MIGRATION = Object.freeze({
     intelligence: "views/intelligence-entry.js",
     library: "views/library-entry.js",
     playlists: "views/playlists-entry.js",
-    roxxy: "views/roxxy-entry.js",
+    roxxy: "views/roxxy-native-entry.js",
     series: "views/series-entry.js",
     settings: "views/settings-entry.js",
     stats: "views/stats-entry.js",
     trakt: "views/trakt-entry.js",
   }),
-  // Views whose rendering now fully delegates to a native module. Home, library,
-  // discovery and roxxy still render from the controller (their entry modules are
-  // thin native bridges), so they are tracked in `native` but not `migrated`.
-  migrated: ["downloads", "intelligence", "playlists", "series", "settings", "stats", "trakt"],
+  // Home and Library now own the render boundary through explicit contexts.
+  // Their domain helpers remain in the controller during this incremental
+  // extraction; moving those helpers is the next safe slice.
+  migrated: ["downloads", "intelligence", "playlists", "series", "settings", "stats", "trakt", "home", "library"],
   native: ["downloads", "discovery", "intelligence", "playlists", "series", "settings", "stats", "trakt", "home", "library", "roxxy"],
 });

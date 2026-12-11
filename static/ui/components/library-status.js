@@ -1,17 +1,10 @@
 /* One library-state vocabulary for every video card surface. */
 import { el } from "../core/dom.js";
-
-export const LIBRARY_STATES = Object.freeze({
-  IN: "in_library",
-  WAS: "was_in_library",
-  NOT: "not_in_library",
-});
+import { LIBRARY_STATES, normalizeLibraryState } from "../core/media-contract.js";
+export { LIBRARY_STATES };
 
 export function libraryState(item) {
-  const row = item || {};
-  if (row.library_state === LIBRARY_STATES.IN || row.in_library === true) return LIBRARY_STATES.IN;
-  if (row.library_state === LIBRARY_STATES.WAS || row.was_in_library === true) return LIBRARY_STATES.WAS;
-  return LIBRARY_STATES.NOT;
+  return normalizeLibraryState(item);
 }
 
 export function libraryStatusLabel(item, { count = 0, date = "" } = {}) {

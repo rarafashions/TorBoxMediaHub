@@ -19,7 +19,7 @@ function playlistStorageLabel(item) {
 
 function openPlaylistManager(ctx, pl) {
   const {
-    state, el, row, pill, api, jsonBody, toast, confirmDialog,
+    state, el, row, pill, api, jsonBody, toast, confirmDialog, runAsyncAction,
     openModal, refreshBootstrap, render, numberLabel, formatBytes, CAT_LABELS,
   } = ctx;
   const box = el("div", { class: "v6-playlist-manager" });
@@ -184,33 +184,35 @@ function openPlaylistManager(ctx, pl) {
       confirmLabel: "Hapus permanen",
     })) return;
 
-    busy = true;
-    box.classList.add("is-busy");
     resultHost.replaceChildren();
-    syncToolbar();
     try {
-      const data = await api(`/api/playlists/${pl.id}/delete-physical`, jsonBody({
-        media_ids: chosen.map((item) => Number(item.id)),
-        delete_local: localBox.checked,
-        delete_remote: remoteBox.checked,
-      }));
-      renderDeleteResults(data);
-      const detailErrors = (Array.isArray(data.results) ? data.results : [])
-        .filter((entry) => !entry.ok)
-        .map((entry) => `${entry.title || `Media ${entry.media_id}`}: ${entry.error || "alasan tidak tersedia"}`);
-      if (detailErrors.length) toast(detailErrors.join(" | "), "error");
-      await reloadItems();
-      const failing = new Set(
-        (Array.isArray(data.results) ? data.results : [])
-          .filter((entry) => !entry.ok && !entry.skipped)
-          .map((entry) => Number(entry.media_id))
-      );
-      selection = new Set(items
-        .map((item) => Number(item.id))
-        .filter((id) => failing.has(id)));
-      renderList();
-      render();
-      toast(data.message || "Hapus fisik selesai.");
+      await runAsyncAction(deleteBtn, async () => {
+        busy = true;
+        box.classList.add("is-busy");
+        syncToolbar();
+        const data = await api(`/api/playlists/${pl.id}/delete-physical`, jsonBody({
+          media_ids: chosen.map((item) => Number(item.id)),
+          delete_local: localBox.checked,
+          delete_remote: remoteBox.checked,
+        }));
+        renderDeleteResults(data);
+        const detailErrors = (Array.isArray(data.results) ? data.results : [])
+          .filter((entry) => !entry.ok)
+          .map((entry) => `${entry.title || `Media ${entry.media_id}`}: ${entry.error || "alasan tidak tersedia"}`);
+        if (detailErrors.length) toast(detailErrors.join(" | "), "error");
+        await reloadItems();
+        const failing = new Set(
+          (Array.isArray(data.results) ? data.results : [])
+            .filter((entry) => !entry.ok && !entry.skipped)
+            .map((entry) => Number(entry.media_id))
+        );
+        selection = new Set(items
+          .map((item) => Number(item.id))
+          .filter((id) => failing.has(id)));
+        renderList();
+        render();
+        toast(data.message || "Hapus fisik selesai.");
+      }, { busyText: "Menghapus..." });
     } catch (err) {
       toast(err.message);
     } finally {
@@ -241,7 +243,7 @@ function openPlaylistManager(ctx, pl) {
 export function renderPlaylistsView(host, ctx) {
   const {
     state, el, row, emptyState, api, jsonBody, toast,
-    confirmDialog, refreshBootstrap, render, numberLabel,
+    confirmDialog, refreshBootstrap, render, numberLabel, runAsyncAction,
   } = ctx;
 
   host.append(el("div", { class: "v6-section-head" },

@@ -79,8 +79,8 @@ function buildTorboxPanel(ctx) {
 function buildLocalQueuePanel(ctx) {
   const {
     state, el, progressBar, normalizeProgress, numberLabel,
-    panel, row, pill, confirmDialog, api, jsonBody, toast,
-    ROXXY_CANCELABLE, loadDownloads, setButtonBusy,
+    panel, row, pill, stageChips, confirmDialog, api, jsonBody, toast,
+    ROXXY_CANCELABLE, loadDownloads, runAsyncAction,
   } = ctx;
   const jobs = Array.isArray(state.downloads.queue) ? state.downloads.queue : [];
   const activeJobs = jobs.filter((job) => ["queued", "downloading", "starting"].includes(String(job.status || "").toLowerCase()));
@@ -107,17 +107,15 @@ function buildLocalQueuePanel(ctx) {
               message: "Batalkan unduhan ini? Proses downloader dihentikan.",
               confirmLabel: "Batalkan unduhan",
             })) return;
-            setButtonBusy(btn, true);
-            btn.disabled = true;
-            try {
-              await api(`/api/roxxy/local/cancel/${encodeURIComponent(job.id)}`, jsonBody({}));
-              toast("Download dibatalkan.");
-              loadDownloads();
-            } catch (err) {
-              toast(`Gagal membatalkan: ${err.message}`);
-              setButtonBusy(btn, false);
-              btn.disabled = false;
-            }
+             try {
+               await runAsyncAction(btn, async () => {
+                 await api(`/api/roxxy/local/cancel/${encodeURIComponent(job.id)}`, jsonBody({}));
+                 toast("Download dibatalkan.");
+                 loadDownloads();
+               }, { busyText: "Membatalkan..." });
+             } catch (err) {
+               toast(`Gagal membatalkan: ${err.message}`);
+             }
           },
         })
         : null,
@@ -127,17 +125,15 @@ function buildLocalQueuePanel(ctx) {
           text: attempts ? `Coba ulang (${attempts}/3)` : "Coba ulang",
           onclick: async (e) => {
             const btn = e.currentTarget;
-            setButtonBusy(btn, true);
-            btn.disabled = true;
-            try {
-              await api(`/api/roxxy/local/retry/${job.id}`, jsonBody({}));
-              toast("Download dicoba ulang");
-              loadDownloads();
-            } catch (err) {
-              toast(err.message);
-              setButtonBusy(btn, false);
-              btn.disabled = false;
-            }
+             try {
+               await runAsyncAction(btn, async () => {
+                 await api(`/api/roxxy/local/retry/${job.id}`, jsonBody({}));
+                 toast("Download dicoba ulang");
+                 loadDownloads();
+               }, { busyText: "Mengulang..." });
+             } catch (err) {
+               toast(err.message);
+             }
           },
         })
         : null,
@@ -163,7 +159,7 @@ function buildLocalQueuePanel(ctx) {
     [el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: "Bersihkan riwayat",
       disabled: !jobs.length,
-      onclick: async () => {
+      onclick: async (event) => {
         if (!await confirmDialog({
           title: "Bersihkan riwayat",
           message: "Bersihkan riwayat unduhan lokal yang sudah selesai? Job aktif tetap dipertahankan.",
@@ -171,9 +167,11 @@ function buildLocalQueuePanel(ctx) {
           danger: false,
         })) return;
         try {
-          const data = await api("/api/roxxy/local/clear", jsonBody({}));
-          toast(`Riwayat dibersihkan (${data.removed || 0} job)`);
-          loadDownloads();
+          await runAsyncAction(event.currentTarget, async () => {
+            const data = await api("/api/roxxy/local/clear", jsonBody({}));
+            toast(`Riwayat dibersihkan (${data.removed || 0} job)`);
+            loadDownloads();
+          }, { busyText: "Membersihkan..." });
         } catch (err) { toast(err.message); }
       },
     })],
@@ -183,13 +181,16 @@ function buildLocalQueuePanel(ctx) {
 }
 
 function buildLibraryQueuePanel(ctx) {
-  const { state, el, formatBytes, numberLabel, panel, row, pill } = ctx;
+  const { state, el, formatBytes, numberLabel, panel, row, pill, stageChips } = ctx;
   const tasks = Array.isArray(state.downloads.library) ? state.downloads.library : [];
-  const rows = tasks.slice(0, 12).map((task) => row(
-    task.title || task.file_name || "Tugas Library",
-    [task.jav_code || task.code_id || "", formatBytes(task.file_size), task.message || task.error_message || ""].filter(Boolean).join(" · "),
-    pill(task.status || "idle")
-  ));
+  const rows = tasks.slice(0, 12).map((task) => {
+    const chips = stageChips(task.stages);
+    return row(
+      task.title || task.file_name || "Tugas Library",
+      [task.jav_code || task.code_id || "", formatBytes(task.file_size), task.message || task.error_message || ""].filter(Boolean).join(" · "),
+      chips ? el("div", null, pill(task.status || "idle"), chips) : pill(task.status || "idle")
+    );
+  });
   return panel(
     "Antrean Library (D1/D2/D3)",
     [],

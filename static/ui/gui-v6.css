@@ -21,6 +21,12 @@
   --v6-rose: #f43f5e;
   --v6-radius: 14px;
   --v6-radius-lg: 20px;
+  --v6-space-1: 4px;
+  --v6-space-2: 8px;
+  --v6-space-3: 12px;
+  --v6-space-4: 16px;
+  --v6-space-5: 20px;
+  --v6-space-6: 24px;
   --v6-shadow: 0 22px 48px rgba(0, 0, 0, 0.55);
   --v6-shadow-accent: 0 10px 28px rgba(0, 168, 225, 0.28);
   --v6-font: "Inter", "Inter var", "Segoe UI Variable Display", "Segoe UI", system-ui,
@@ -173,7 +179,20 @@ h1, h2, h3, h4 {
   padding: 7px 12px;
   border-radius: 10px;
   cursor: pointer;
+  min-height: 36px;
   transition: color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+
+/* Shared v6 touch target baseline for primary controls. */
+.v6-btn,
+.v6-chip,
+.v6-filter select,
+.v6-filter input {
+  min-height: 40px;
+}
+
+.v6-btn--sm {
+  min-height: 36px;
 }
 
 .v6-nav__btn:hover {

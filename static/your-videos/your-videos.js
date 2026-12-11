@@ -66,6 +66,9 @@
   let fragmentHtml = null;
   let fragmentPromise = null;
   let mountToken = 0;
+  let itemsController = null;
+  let detailFocusReturn = null;
+  let sidebarFocusReturn = null;
   let documentBound = false;
   let previousOverflow = "";
 
@@ -175,6 +178,9 @@
 
   async function loadItems() {
     const token = ++state.fetchToken;
+    if (itemsController) itemsController.abort();
+    itemsController = new AbortController();
+    const controller = itemsController;
     state.fetchError = "";
     if (!state.items.length) {
       state.loading = true;
@@ -184,6 +190,7 @@
       const response = await fetch(`/api/media?${serverParams().toString()}`, {
         headers: { Accept: "application/json" },
         cache: "no-store",
+        signal: controller.signal,
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
@@ -194,6 +201,7 @@
       state.loading = false;
       renderAll();
     } catch (error) {
+      if (error && error.name === "AbortError") return;
       if (token !== state.fetchToken) return;
       state.loading = false;
       if (state.items.length) {
@@ -537,9 +545,12 @@
     `;
   }
 
-  function openDetailDrawer(id) {
+  function openDetailDrawer(id, trigger) {
     const item = findItem(id);
     if (!item || !dom.drawerBody) return;
+    if (!state.activeDetailId) {
+      detailFocusReturn = trigger || document.activeElement;
+    }
     state.activeDetailId = Number(item.id);
     dom.drawerBody.innerHTML = drawerHtml(item);
     dom.drawerOverlay.hidden = false;
@@ -570,15 +581,20 @@
       document.body.style.overflow = previousOverflow;
       previousOverflow = "";
     }
+    const focusTarget = detailFocusReturn;
+    detailFocusReturn = null;
+    if (focusTarget && typeof focusTarget.focus === "function" && focusTarget.isConnected) {
+      focusTarget.focus();
+    }
   }
 
   /* ------------------------------ API actions ----------------------------- */
 
-  async function handleAction(action, id) {
+  async function handleAction(action, id, trigger) {
     const item = id ? findItem(id) : null;
 
     if (action === "detail") {
-      openDetailDrawer(id);
+      openDetailDrawer(id, trigger);
       return;
     }
     if (action === "play" && item) {
@@ -596,7 +612,12 @@
     if (action === "watched" && item) {
       const next = isWatched(item) ? 0 : 1;
       try {
-        await ctx.setWatched(item, next);
+        const operation = () => ctx.setWatched(item, next);
+        if (ctx.runAsyncAction && trigger) {
+          await ctx.runAsyncAction(trigger, operation, { busyText: "Menyimpan..." });
+        } else {
+          await operation();
+        }
         ctx.toast(next ? "Ditandai sudah ditonton" : "Ditandai belum ditonton");
         renderGrid();
         if (state.activeDetailId === Number(item.id)) openDetailDrawer(item.id);
@@ -610,11 +631,19 @@
       return;
     }
     if (action === "sync") {
-      ctx.sync();
+      if (ctx.runAsyncAction && trigger) {
+        await ctx.runAsyncAction(trigger, () => ctx.sync(), { busyText: "Memulai..." });
+      } else {
+        await ctx.sync();
+      }
       return;
     }
     if (action === "scan") {
-      ctx.scan();
+      if (ctx.runAsyncAction && trigger) {
+        await ctx.runAsyncAction(trigger, () => ctx.scan(), { busyText: "Memulai..." });
+      } else {
+        await ctx.scan();
+      }
       return;
     }
     if (action === "reset-filters") {
@@ -743,7 +772,13 @@
       const actionEl = event.target.closest("[data-action]");
       if (!actionEl) return;
       event.stopPropagation();
-      handleAction(actionEl.getAttribute("data-action"), actionEl.getAttribute("data-id"));
+      handleAction(
+        actionEl.getAttribute("data-action"),
+        actionEl.getAttribute("data-id"),
+        actionEl,
+      ).catch((error) => {
+        if (ctx && typeof ctx.toast === "function") ctx.toast(error.message || "Aksi gagal.", "error");
+      });
     });
 
     dom.app.addEventListener("change", (event) => {
@@ -819,15 +854,19 @@
       dom.bulkWatch.addEventListener("click", async () => {
         const selected = state.items.filter((item) => state.selectedIds.has(Number(item.id)));
         if (!selected.length) return;
-        const results = await Promise.allSettled(selected.map((item) => ctx.setWatched(item, 1)));
-        state.selectedIds.clear();
-        state.bulkMode = false;
-        syncBulkBar();
-        renderGrid();
-        const failed = results.filter((result) => result.status === "rejected").length;
-        ctx.toast(failed
-          ? `${selected.length - failed} diperbarui, ${failed} gagal.`
-          : `${selected.length} video ditandai ditonton.`);
+        const operation = async () => {
+          const results = await Promise.allSettled(selected.map((item) => ctx.setWatched(item, 1)));
+          state.selectedIds.clear();
+          state.bulkMode = false;
+          syncBulkBar();
+          renderGrid();
+          const failed = results.filter((result) => result.status === "rejected").length;
+          ctx.toast(failed
+            ? `${selected.length - failed} diperbarui, ${failed} gagal.`
+            : `${selected.length} video ditandai ditonton.`);
+        };
+        if (ctx.runAsyncAction) await ctx.runAsyncAction(dom.bulkWatch, operation, { busyText: "Menyimpan..." });
+        else await operation();
       });
     }
     if (dom.bulkPlaylist) {
@@ -838,25 +877,36 @@
         if (!ids.length) return;
         const name = window.prompt("Nama playlist baru:", "My Videos");
         if (!name || !name.trim()) return;
-        try {
+        const operation = async () => {
           await ctx.createPlaylist(name.trim(), ids);
           state.selectedIds.clear();
           state.bulkMode = false;
           syncBulkBar();
           renderGrid();
           ctx.toast(`Playlist "${name.trim()}" sedang dibuat`);
+        };
+        try {
+          if (ctx.runAsyncAction) {
+            await ctx.runAsyncAction(dom.bulkPlaylist, operation, { busyText: "Membuat..." });
+          } else {
+            await operation();
+          }
         } catch (err) {
           ctx.toast(err.message);
         }
       });
     }
 
-    if (dom.sidebarOpen) dom.sidebarOpen.addEventListener("click", openSidebarDrawer);
+    if (dom.sidebarOpen) dom.sidebarOpen.addEventListener("click", () => openSidebarDrawer(dom.sidebarOpen));
     if (dom.sidebarClose) dom.sidebarClose.addEventListener("click", closeSidebarDrawer);
     if (dom.backdrop) dom.backdrop.addEventListener("click", closeSidebarDrawer);
     if (dom.drawerClose) dom.drawerClose.addEventListener("click", closeDetailDrawer);
     if (dom.drawerOverlay) dom.drawerOverlay.addEventListener("click", closeDetailDrawer);
-    if (dom.syncBtn) dom.syncBtn.addEventListener("click", () => ctx.sync());
+    if (dom.syncBtn) dom.syncBtn.addEventListener("click", () => {
+      const operation = () => ctx.sync();
+      if (ctx.runAsyncAction) ctx.runAsyncAction(dom.syncBtn, operation, { busyText: "Memulai..." }).catch((error) => ctx.toast(error.message));
+      else operation().catch((error) => ctx.toast(error.message));
+    });
     if (dom.advancedToggle && dom.advancedBody) {
       dom.advancedToggle.addEventListener("click", () => {
         const open = dom.advancedBody.hidden;
@@ -866,8 +916,9 @@
     }
   }
 
-  function openSidebarDrawer() {
+  function openSidebarDrawer(trigger) {
     if (!dom.sidebar) return;
+    sidebarFocusReturn = trigger || document.activeElement;
     dom.sidebar.classList.add("is-open");
     if (dom.backdrop) dom.backdrop.hidden = false;
     if (dom.sidebarOpen) dom.sidebarOpen.setAttribute("aria-expanded", "true");
@@ -878,6 +929,11 @@
     dom.sidebar.classList.remove("is-open");
     if (dom.backdrop) dom.backdrop.hidden = true;
     if (dom.sidebarOpen) dom.sidebarOpen.setAttribute("aria-expanded", "false");
+    const focusTarget = sidebarFocusReturn;
+    sidebarFocusReturn = null;
+    if (focusTarget && typeof focusTarget.focus === "function" && focusTarget.isConnected) {
+      focusTarget.focus();
+    }
   }
 
   function ensureDocumentListeners() {
@@ -955,6 +1011,10 @@
 
   function mount(host, context) {
     const token = ++mountToken;
+    if (itemsController) {
+      itemsController.abort();
+      itemsController = null;
+    }
     root = host;
     ctx = context || lastContext || {};
     lastContext = ctx;
@@ -970,7 +1030,7 @@
     if (!root) return;
     root.innerHTML = '<div class="yv-skeleton" style="grid-column:1/-1;height:120px;" aria-hidden="true"></div>';
 
-    loadFragment().then((html) => {
+    return loadFragment().then((html) => {
       if (token !== mountToken || !root || !root.isConnected) return;
       if (ctx.isActive && !ctx.isActive()) return;
       root.innerHTML = html;
@@ -992,8 +1052,13 @@
     });
   }
 
-  function retryMount() {
-    if (lastContext && root) mount(root, lastContext);
+  function retryMount(trigger) {
+    if (!lastContext || !root) return Promise.resolve();
+    const operation = () => mount(root, lastContext);
+    if (lastContext.runAsyncAction && trigger) {
+      return lastContext.runAsyncAction(trigger, operation, { busyText: "Memuat..." });
+    }
+    return operation();
   }
 
   function refresh(context) {
@@ -1016,6 +1081,8 @@
 
   function closeOverlays(silent) {
     state.activeDetailId = null;
+    detailFocusReturn = null;
+    sidebarFocusReturn = silent ? null : sidebarFocusReturn;
     if (dom.drawerOverlay) dom.drawerOverlay.hidden = true;
     if (dom.drawer) dom.drawer.hidden = true;
     if (dom.sidebar) dom.sidebar.classList.remove("is-open");
@@ -1025,6 +1092,14 @@
       previousOverflow = "";
     }
     if (!silent && dom.sidebarOpen) dom.sidebarOpen.setAttribute("aria-expanded", "false");
+  }
+
+  function cancelPendingRequests() {
+    state.fetchToken += 1;
+    if (itemsController) {
+      itemsController.abort();
+      itemsController = null;
+    }
   }
 
   function setSearch(value) {
@@ -1039,6 +1114,7 @@
     mount,
     refresh,
     closeOverlays,
+    cancelPendingRequests,
     setSearch,
     retryMount,
   };
@@ -1047,6 +1123,8 @@
   // same delegated listener without exposing a second entry point.
   document.addEventListener("click", (event) => {
     const retry = event.target.closest('[data-action="retry-mount"]');
-    if (retry) retryMount();
+    if (retry) retryMount(retry).catch((error) => {
+      if (lastContext && typeof lastContext.toast === "function") lastContext.toast(error.message, "error");
+    });
   });
 })();

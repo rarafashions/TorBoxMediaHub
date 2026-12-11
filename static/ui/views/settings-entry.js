@@ -244,7 +244,7 @@ function settingsPanel(ctx, title, note, children, actions) {
 }
 
 function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
-  const { el, api, jsonBody, toast } = ctx;
+  const { el, api, jsonBody, toast, runAsyncAction } = ctx;
   return el("button", {
     class: "v6-btn v6-btn--sm", type: "button", text: "Uji",
     title: "Validasi key ini ke provider",
@@ -255,21 +255,20 @@ function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
         toast("Isi key baru dulu untuk diuji.");
         return;
       }
-      btn.disabled = true;
       try {
-        const probePayload = { setting, value };
-        if (urlOf) probePayload.url = String(urlOf() || "").trim();
-        const data = await api("/api/settings/test-key", jsonBody(probePayload));
-        const shapeNote = data.key_shape
-          ? ` Bentuk: ${data.key_shape}, ${data.key_length} karakter${data.cleaned ? " (input dibersihkan dulu)" : ""}.`
-          : "";
-        if (data.valid === true) toast((data.message || "Key valid.") + shapeNote);
-        else if (data.valid === false) toast((data.message || "Key ditolak.") + shapeNote);
-        else toast((data.message || "Key belum dapat dipastikan.") + shapeNote);
+        await runAsyncAction(btn, async () => {
+          const probePayload = { setting, value };
+          if (urlOf) probePayload.url = String(urlOf() || "").trim();
+          const data = await api("/api/settings/test-key", jsonBody(probePayload));
+          const shapeNote = data.key_shape
+            ? ` Bentuk: ${data.key_shape}, ${data.key_length} karakter${data.cleaned ? " (input dibersihkan dulu)" : ""}.`
+            : "";
+          if (data.valid === true) toast((data.message || "Key valid.") + shapeNote);
+          else if (data.valid === false) toast((data.message || "Key ditolak.") + shapeNote);
+          else toast((data.message || "Key belum dapat dipastikan.") + shapeNote);
+        }, { busyText: "Menguji..." });
       } catch (err) {
         toast(err.message);
-      } finally {
-        btn.disabled = false;
       }
     },
   });
@@ -545,17 +544,17 @@ export function renderSettingsView(host, ctx) {
 
   const detectPlayers = async (e) => {
     const btn = e.currentTarget;
-    btn.disabled = true;
     try {
-      const data = await api("/api/players/detect");
-      s.data.detected_players = Array.isArray(data.players) ? data.players : [];
-      s.data.default_paths = data.default_paths || s.data.default_paths;
-      const count = s.data.detected_players.length;
-      toast(count ? `${count} media player terdeteksi` : "Tidak ada player standar; tempel path manual");
-      render();
+      await runAsyncAction(btn, async () => {
+        const data = await api("/api/players/detect");
+        s.data.detected_players = Array.isArray(data.players) ? data.players : [];
+        s.data.default_paths = data.default_paths || s.data.default_paths;
+        const count = s.data.detected_players.length;
+        toast(count ? `${count} media player terdeteksi` : "Tidak ada player standar; tempel path manual");
+        render();
+      }, { busyText: "Mendeteksi..." });
     } catch (err) {
       toast(err.message);
-      btn.disabled = false;
     }
   };
 

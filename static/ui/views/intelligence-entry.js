@@ -45,7 +45,7 @@ function openLibrarySearch(ctx, keyword) {
 export function renderIntelligenceView(host, ctx) {
   const {
     state, el, row, panel, pill, emptyState, api, confirmDialog, toast,
-    numberLabel, openMediaDetail, discoveryDateLabel, discoveryRemovalReason,
+    numberLabel, openMediaDetail, discoveryDateLabel, discoveryRemovalReason, runAsyncAction,
     dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
   } = ctx;
   const intel = state.intelligence;
@@ -150,21 +150,25 @@ export function renderIntelligenceView(host, ctx) {
       "Library Intelligence",
       `Tag, pencarian teratas, dan laporan penghapusan ${numberLabel(periodDays)} hari terakhir.`,
       [
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", disabled: intel.loading, onclick: () => loadIntelligenceView(ctx, true) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", disabled: intel.loading, onclick: async (e) => {
+          await runAsyncAction(e.currentTarget, () => loadIntelligenceView(ctx, true), { busyText: "Memuat..." });
+        } }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Hapus riwayat",
           disabled: !(data.searches || []).length,
-          onclick: async () => {
+           onclick: async (e) => {
             if (!await confirmDialog({
               title: "Hapus riwayat pencarian",
               message: "Hapus seluruh riwayat pencarian?",
               confirmLabel: "Hapus riwayat",
             })) return;
-            try {
-              await api("/api/library-intelligence/searches", { method: "DELETE" });
-              await loadIntelligenceView(ctx, true);
-              toast("Riwayat pencarian dihapus");
-            } catch (err) { toast(err.message); }
+             try {
+               await runAsyncAction(e.currentTarget, async () => {
+                 await api("/api/library-intelligence/searches", { method: "DELETE" });
+                 await loadIntelligenceView(ctx, true);
+                 toast("Riwayat pencarian dihapus");
+               }, { busyText: "Menghapus..." });
+             } catch (err) { toast(err.message); }
           },
         }),
       ]

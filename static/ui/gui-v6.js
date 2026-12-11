@@ -5,9 +5,31 @@ import { renderSettingsView } from "./views/settings-entry.js";
 import { renderIntelligenceView } from "./views/intelligence-entry.js";
 import { renderStatsView } from "./views/stats-entry.js";
 import { renderPlaylistsView } from "./views/playlists-entry.js";
-import { renderTraktView } from "./views/trakt-entry.js";
+import { renderTraktView, cancelTraktRequests } from "./views/trakt-entry.js";
+import { renderHomeView } from "./views/home-entry.js";
+import { renderLibraryView } from "./views/library-entry.js";
+import { renderHomeExplore, renderLibraryFilters } from "./views/home-library-components.js";
+import { renderHomeRail, renderSmartHome, renderHomeTop10 } from "./views/home-rails.js";
+import { renderHomeHero as renderHomeHeroModule } from "./views/home-hero.js";
+import { renderRoxxyView } from "./views/roxxy-native-entry.js";
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "./components/source-display.js";
 import { libraryStatusNode } from "./components/library-status.js";
+import { runAsyncAction } from "./components/async-action.js";
+import { createV6ApiClient } from "./core/v6-api-client.js";
+import {
+  normalizeRoxxyManifest,
+  roxxyCatalogKey as sharedRoxxyCatalogKey,
+  roxxySupportsSearch as sharedRoxxySupportsSearch,
+  roxxyRequiredGenre as sharedRoxxyRequiredGenre,
+  roxxyFileSizeBytes as sharedRoxxyFileSizeBytes,
+  sortRoxxyItems as sharedSortRoxxyItems,
+} from "./views/roxxy-catalog.js";
+import {
+  roxxyDownloadMeta as sharedRoxxyDownloadMeta,
+  roxxyPlayableSubtitles as sharedRoxxyPlayableSubtitles,
+  playbackUrlShape as sharedPlaybackUrlShape,
+  playbackKind as sharedPlaybackKind,
+} from "./views/roxxy-playback.js";
 
 /* ==========================================================================
    TorBox Media Hub — GUI v6 Modern Cinema Catalog (Zero-CDN)
@@ -308,10 +330,10 @@ import { libraryStatusNode } from "./components/library-status.js";
   let pendingApi = 0;
   let pendingVisibleApi = 0;
   let busyIndicator = null;
-  const cancellableRequests = new Set();
   const clickBusyButtons = new Set();
   let clickCandidates = [];
   const baseTitle = document.title;
+  let apiClient = null;
 
   function updateActivityTitle(status) {
     const task = status || state.task || {};
@@ -335,7 +357,7 @@ import { libraryStatusNode } from "./components/library-status.js";
         class: "v6-btn v6-btn--sm", type: "button", text: "Batal pencarian",
         title: "Batalkan operasi pencarian atau analisis yang sedang berjalan",
         onclick: () => {
-          cancellableRequests.forEach((controller) => controller.abort());
+          if (apiClient) apiClient.cancelCancellable();
         },
       })
     );
@@ -401,132 +423,11 @@ import { libraryStatusNode } from "./components/library-status.js";
     updateActivityTitle();
   }
 
-  // Per-endpoint request budgets. A catalogue crawl or provider scrape can take
-  // a minute; a status poll must never. ``opts.timeout`` (ms) overrides a rule.
-  const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
-  const REQUEST_TIMEOUT_RULES = [
-    [/^\/api\/(bootstrap|status|task\/status|torbox\/watch-status|torbox\/status|roxxy\/local\/queue|roxxy\/library-queue|roxxy\/local-status|adult\/download-status)/, 12000],
-    [/^\/api\/media\/[^/]+\/(enrich|subtitle|classification|poster\/retry)/, 90000],
-    [/^\/api\/media\/[^/]+\/poster(?:\?|$)/, 25000],
-    [/^\/api\/(subtitle-quality|tasks\/classify-pending)/, 120000],
-    [/^\/api\/curated\/feeds/, 120000],
-    [/^\/api\/(adult|roxxy)/, 60000],
-    [/^\/api\/(discover|movies|trakt)/, 25000],
-    [/^\/api\/(torbox|webdl)/, 45000],
-    [/^\/api\/(media|playlists|settings)/, 20000],
-  ];
-
-  function requestTimeoutMs(url, opts) {
-    if (opts && opts.timeout === 0) return 0;
-    if (opts && Number(opts.timeout) > 0) return Number(opts.timeout);
-    const path = String(url || "");
-    if (
-      /^\/api\/(discover|series|adult|curated|roxxy)\//.test(path)
-      && !/\/(webdl|local\/start|player\/play|add-cached|providers\/[^/]+\/toggle)/.test(path)
-    ) return 0;
-    for (const [pattern, ms] of REQUEST_TIMEOUT_RULES) {
-      if (pattern.test(path)) return ms;
-    }
-    return DEFAULT_REQUEST_TIMEOUT_MS;
-  }
-
-  function requestIsCancellable(url, opts) {
-    if (opts && opts.cancellable === false) return false;
-    if (opts && opts.cancellable === true) return true;
-    const path = String(url || "");
-    const method = String((opts && opts.method) || "GET").toUpperCase();
-    if (!/^\/api\/(discover|series|adult|curated|roxxy)\//.test(path)) return false;
-    if (method === "GET") return true;
-    return /search|episode-search|availability|sources|analy|streams|feeds/.test(path);
-  }
-
-  function requestMayRetry(opts) {
-    if (opts && typeof opts.retry === "boolean") return opts.retry;
-    // Mutations are never auto-retried: a timeout may still have been applied
-    // server-side, and a second POST can duplicate the side effect. GET/HEAD
-    // reads are safe to repeat once.
-    const method = String((opts && opts.method) || "GET").toUpperCase();
-    return method === "GET" || method === "HEAD";
-  }
-
-  function apiTimeoutLabel(url) {
-    const path = String(url || "");
-    if (/\/poster/.test(path)) return "Server gambar";
-    if (/curated/.test(path)) return "Kurasi katalog";
-    if (/adult|roxxy/.test(path)) return "Sumber media";
-    if (/enrich|subtitle/.test(path)) return "Proses metadata/subtitle";
-    if (/torbox|webdl/.test(path)) return "TorBox";
-    return "Server";
-  }
-
-  async function api(url, opts) {
-    const options = opts || {};
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      throw new Error("Tidak ada koneksi jaringan. Periksa koneksi internet lalu coba lagi.");
-    }
-    const { timeout: _timeout, retry: _retry, ...init } = options;
-    const timeoutMs = requestTimeoutMs(url, options);
-    const attempts = requestMayRetry(options) ? 2 : 1;
-    let res = null;
-    let lastError = null;
-    for (let attempt = 1; attempt <= attempts; attempt += 1) {
-      setApiBusy(1);
-      try {
-        const externalSignal = options.signal || null;
-        const controller = externalSignal ? null : new AbortController();
-        const cancellable = Boolean(controller && requestIsCancellable(url, options));
-        if (cancellable) cancellableRequests.add(controller);
-        let timedOut = false;
-        const timer = timeoutMs > 0 && !externalSignal
-          ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs)
-          : null;
-        try {
-          res = await fetch(url, { ...init, signal: externalSignal || controller.signal });
-        } catch (error) {
-          if (externalSignal && externalSignal.aborted) {
-            lastError = new Error("Pencarian dibatalkan.");
-            lastError.cancelled = true;
-          } else if (typeof navigator !== "undefined" && navigator.onLine === false) {
-            lastError = new Error("Koneksi terputus. Periksa jaringan lalu coba lagi.");
-          } else if (timedOut) {
-            const seconds = Math.max(1, Math.round(timeoutMs / 1000));
-            const tries = attempts > 1 ? ` setelah ${attempts} percobaan` : "";
-            lastError = new Error(
-              `${apiTimeoutLabel(url)} tidak merespons dalam ${seconds} detik${tries}. ` +
-              "Periksa koneksi, lalu coba lagi."
-            );
-            lastError.timedOut = true;
-          } else {
-            lastError = new Error(
-              `Jaringan gagal menghubungi server: ${(error && error.message) || "permintaan gagal"}`
-            );
-          }
-          lastError.attempts = attempt;
-        } finally {
-          clearTimeout(timer);
-          if (cancellable) cancellableRequests.delete(controller);
-        }
-      } finally {
-        setApiBusy(-1);
-      }
-      if (res) break;
-      if (attempt < attempts) {
-        // One short backoff before the single automatic retry.
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-    }
-    if (!res) throw lastError || new Error("Permintaan gagal.");
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.ok === false) {
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      // Keep the structured payload so action handlers can show a precise,
-      // actionable hint (for example a premium indexer requirement).
-      err.status = res.status;
-      err.data = data;
-      throw err;
-    }
-    return data;
-  }
+  apiClient = createV6ApiClient({
+    onBusy: setApiBusy,
+    onActivity: updateActivityTitle,
+  });
+  const { api } = apiClient;
 
   function jsonBody(obj) {
     return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) };
@@ -2133,6 +2034,11 @@ import { libraryStatusNode } from "./components/library-status.js";
   /* --------------------------- Catalog & series --------------------------- */
 
   function mediaCard(item, selectable) {
+    const isLoadedLibraryItem = item && item.id != null
+      && state.items.some((candidate) => Number(candidate.id) === Number(item.id));
+    const statusItem = isLoadedLibraryItem
+      ? { ...item, library_state: "in_library", in_library: true }
+      : item;
     const pUrl = posterUrl(item);
     const media = el("div", { class: "v6-card__media" });
     if (pUrl) {
@@ -2164,7 +2070,7 @@ import { libraryStatusNode } from "./components/library-status.js";
       }));
     }
     media.append(badges);
-    media.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
+    media.append(libraryStatusNode(statusItem, { baseClass: "v6-badge" }));
     const pos = Number(item.watch_position_sec || 0);
     const dur = Number(item.watch_duration_sec || 0);
     if (pos > 0 && dur > 0) {
@@ -3005,56 +2911,6 @@ import { libraryStatusNode } from "./components/library-status.js";
     if (!reduceMotion) rafId = window.requestAnimationFrame(tick);
   }
 
-  function homeExploreHub() {
-    const t = catalogTotals();
-    const total = t.total;
-    const cloud = t.cloud;
-    const local = t.local;
-    const watched = t.watched;
-    const withSub = t.hasSub;
-
-    const statChip = (value, label, note, onclick) => el("button", {
-      class: "v6-chip v6-chip--stat", type: "button", onclick,
-      "aria-label": `${label}: ${value}${note ? `, ${note}` : ""}`,
-    },
-      el("span", { class: "v6-chip__value", text: String(value) }),
-      el("span", { class: "v6-chip__meta" },
-        el("span", { class: "v6-chip__label", text: label }),
-        note ? el("span", { class: "v6-chip__note", text: note }) : null
-      )
-    );
-
-    const catOrder = ["general_movie", "tv_show", "anime", "donghua", "jav", "indo", "indo_movie", "english_adult", "uncategorized"];
-    const catCounts = catalogCategoryCounts();
-    const cats = catOrder
-      .map((cat) => ({ cat, count: catCounts[cat] || 0 }))
-      .filter((c) => c.count > 0);
-    const catTile = ({ cat, count }) => el("button", {
-      class: "v6-cat-card", type: "button", onclick: () => goLibrary({ cat }),
-      "aria-label": `${CAT_LABELS[cat] || cat}, ${numberLabel(count)} item`,
-    },
-      el("span", { class: "v6-cat-card__label", text: CAT_LABELS[cat] || cat }),
-      el("span", { class: "v6-cat-card__right" },
-        el("span", { class: "v6-cat-card__count", text: numberLabel(count) }),
-        el("span", { class: "v6-cat-card__arrow", "aria-hidden": "true", text: "→" })
-      )
-    );
-
-    return el("section", { class: "v6-home-explore" },
-      el("div", { class: "v6-section-head" },
-        el("h2", { class: "v6-section-title", text: "Jelajah Katalog" }),
-        el("span", { class: "v6-panel__note", text: "Pilih kategori untuk membuka hasil yang sudah difilter." })
-      ),
-      el("div", { class: "v6-home-statstrip" },
-        statChip(numberLabel(total), "Total item", `${numberLabel(cloud)} cloud · ${numberLabel(local)} lokal`, () => showView("stats")),
-        statChip(numberLabel(watched), "Sudah ditonton", `${numberLabel(total - watched)} belum`, () => goLibrary({ filters: { watched: "watched" } })),
-        statChip(numberLabel(withSub), "Punya subtitle", `${Math.round(pct(withSub, Math.max(1, total)))}% katalog`, () => goLibrary({ filters: { sub: "has" } })),
-        statChip(numberLabel(state.playlists.length), "Playlist", "Kelola & putar", () => showView("playlists"))
-      ),
-      cats.length ? el("div", { class: "v6-home-catgrid" }, ...cats.map(catTile)) : null
-    );
-  }
-
   function renderHome(host) {
     if (state.bootLoading && !state.items.length) {
       host.append(skeletonGrid(6, true));
@@ -3068,18 +2924,22 @@ import { libraryStatusNode } from "./components/library-status.js";
           class: "v6-btn v6-btn--primary", type: "button", text: "Coba lagi",
           onclick: async (e) => {
             const btn = e.currentTarget;
-            btn.disabled = true;
-            state.bootLoading = true;
-            render();
-            await refreshBootstrap(true);
-            state.bootLoading = false;
-            render();
+            await runAsyncAction(btn, async () => {
+              state.bootLoading = true;
+              render();
+              try {
+                await refreshBootstrap(true);
+              } finally {
+                state.bootLoading = false;
+                render();
+              }
+            }, { busyText: "Memuat..." });
           },
         })]
       ));
       return;
     }
-    renderHomeHero(host);
+     heroCarouselDestroy = renderHomeHeroModule(host, homeContext());
     if (!state.homeTop.loaded && !state.homeTop.loading) loadHomeTop10();
     if (!state.smart.home.loaded && !state.smart.home.loading) loadSmartHome();
     const featured = state.items.find((x) => !truthyFlag(x.is_watched) && posterUrl(x)) || state.items[0];
@@ -3092,7 +2952,7 @@ import { libraryStatusNode } from "./components/library-status.js";
           el("button", { class: "v6-btn", type: "button", text: "Scan Lokal", onclick: () => runTask("scan") }),
         ]
       ));
-      appendAll(host, homeTop10Node());
+     appendAll(host, renderHomeTop10(homeContext()));
       return;
     }
 
@@ -3102,26 +2962,26 @@ import { libraryStatusNode } from "./components/library-status.js";
     const resume = recent
       .filter((x) => Number(x.watch_position_sec || 0) > 5 && !truthyFlag(x.is_watched))
       .slice(0, 14);
-    appendAll(host, homeRail("Lanjutkan Menonton", resume, () => goLibrary({ sort: "progress" })));
+     appendAll(host, renderHomeRail(homeContext(), "Lanjutkan Menonton", resume, () => goLibrary({ sort: "progress" })));
 
     // Smart personal rails.
-    appendAll(host, smartHomeNode());
+     appendAll(host, renderSmartHome(homeContext()));
 
     // Newly added.
-    appendAll(host, homeRail("Baru Ditambahkan", recent.slice(0, 14), () => goLibrary({ sort: "newest" })));
+     appendAll(host, renderHomeRail(homeContext(), "Baru Ditambahkan", recent.slice(0, 14), () => goLibrary({ sort: "newest" })));
 
     // Highest rated — only when ratings exist.
     const rated = state.items
       .filter((x) => entryStar(x) > 0)
       .sort((a, b) => entryStar(b) - entryStar(a))
       .slice(0, 14);
-    appendAll(host, homeRail("Rating Tertinggi", rated, () => goLibrary({ sort: "rating" })));
+     appendAll(host, renderHomeRail(homeContext(), "Rating Tertinggi", rated, () => goLibrary({ sort: "rating" })));
 
     // One compact category hub; the full catalogue remains in the Katalog tab.
-    appendAll(host, homeExploreHub());
+     appendAll(host, renderHomeExplore(homeContext()));
 
     // Top 10 TMDb — discovery content closes the page.
-    appendAll(host, homeTop10Node());
+     appendAll(host, renderHomeTop10(homeContext()));
   }
 
   function selectInput(options, value, onChange, ariaLabel) {
@@ -3290,55 +3150,6 @@ import { libraryStatusNode } from "./components/library-status.js";
     );
   }
 
-  function libraryFilterBar() {
-    const f = state.library.filters;
-    const update = (patch) => {
-      Object.assign(f, patch);
-      state.page = 1;
-      state.library.selection.clear();
-      render();
-    };
-    return el("div", { class: "v6-filters" },
-      filterField("Urutkan", selectInput([
-        ["newest", "Terbaru"], ["oldest", "Terlama"], ["title", "Judul A-Z"],
-        ["rating", "Rating bintang"], ["rated", "Rating metadata"], ["runtime", "Durasi terpanjang"],
-        ["year", "Tahun"], ["size", "Ukuran terbesar"],
-        ["progress", "Progres menonton"],
-      ], state.library.sort, (v) => { state.library.sort = v; state.page = 1; render(); }, "Urutkan katalog")),
-      filterField("Sumber", selectInput([
-        ["all", "Semua sumber"], ["cloud", "TorBox Cloud"], ["local", "Lokal"],
-      ], f.source, (v) => update({ source: v }), "Filter sumber")),
-      filterField("Kualitas", selectInput([
-        ["all", "Semua kualitas"], ["2160", "4K / 2160p"], ["1440", "1440p"],
-        ["1080", "1080p"], ["720", "720p"], ["sd", "SD (≤576p)"], ["unknown", "Tanpa info"],
-      ], f.quality, (v) => update({ quality: v }), "Filter kualitas")),
-      filterField("Status tonton", selectInput([
-        ["all", "Semua"], ["unwatched", "Belum ditonton"], ["watched", "Sudah ditonton"],
-      ], f.watched, (v) => update({ watched: v }), "Filter status tonton")),
-      filterField("Subtitle", selectInput([
-        ["all", "Semua"], ["has", "Ada subtitle"], ["none", "Tanpa subtitle"],
-      ], f.sub, (v) => update({ sub: v }), "Filter subtitle")),
-      filterField("Kualitas subtitle", selectInput([
-        ["all", "Semua"], ["healthy", "Sehat"], ["warning", "Perlu dicek"],
-        ["invalid", "Bermasalah"], ["not_applicable", "Embedded"],
-        ["not_available", "Belum diaudit"],
-      ], f.subq, (v) => update({ subq: v }), "Filter kualitas subtitle")),
-      filterField("Metadata", selectInput([
-        ["all", "Semua"], ["has", "Sudah ada"], ["none", "Belum ada"],
-      ], f.meta, (v) => update({ meta: v }), "Filter metadata")),
-      filterField("Cover", selectInput([
-        ["all", "Semua"], ["has", "Ada cover"], ["missing", "Tanpa cover"],
-      ], f.poster, (v) => update({ poster: v }), "Filter cover")),
-      filterField("Klasifikasi", selectInput([
-        ["all", "Semua"], ["classified", "Terklasifikasi"], ["needs_review", "Perlu tinjauan"],
-        ["manual", "Manual"], ["pending", "Belum tercatat"],
-      ], f.review, (v) => update({ review: v }), "Filter klasifikasi")),
-      filterField("Playlist", selectInput([
-        ["all", "Semua item"], ["unassigned", "Belum di playlist"], ["assigned", "Sudah di playlist"],
-      ], f.scope, (v) => update({ scope: v }), "Filter playlist"))
-    );
-  }
-
   async function loadSubtitleAuditResults() {
     const audit = state.library.audit;
     try {
@@ -3430,15 +3241,19 @@ import { libraryStatusNode } from "./components/library-status.js";
         state.bootError,
         [el("button", {
           class: "v6-btn v6-btn--primary", type: "button", text: "Coba lagi",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            state.bootLoading = true;
-            render();
-            await refreshBootstrap(true);
-            state.bootLoading = false;
-            render();
-          },
+           onclick: async (e) => {
+             const btn = e.currentTarget;
+             await runAsyncAction(btn, async () => {
+               state.bootLoading = true;
+               render();
+               try {
+                 await refreshBootstrap(true);
+               } finally {
+                 state.bootLoading = false;
+                 render();
+               }
+             }, { busyText: "Memuat..." });
+           },
         })]
       ));
       return;
@@ -3516,7 +3331,7 @@ import { libraryStatusNode } from "./components/library-status.js";
         })
       ),
       chips,
-      libraryFilterBar(),
+       renderLibraryFilters(libraryContext()),
       subtitleAuditPanel(),
       state.library.selectMode ? bulkBar() : null,
       pageItems.length
@@ -3564,6 +3379,7 @@ import { libraryStatusNode } from "./components/library-status.js";
         adoptTask(res, `Membuat playlist ${name}`);
         await refreshBootstrap(false);
       },
+      runAsyncAction,
       sync: () => runTask("sync"),
       scan: () => runTask("scan"),
       toast,
@@ -4916,14 +4732,16 @@ import { libraryStatusNode } from "./components/library-status.js";
       event.stopPropagation();
       if (!canSend) return;
       try {
-        const endpoint = item.source_kind === "indo_site"
-          ? "/api/adult/link/webdl"
-          : "/api/adult/webdl";
-        const body = item.source_kind === "indo_site"
-          ? jsonBody({ url: item.page_url, title, category: "indo" })
-          : jsonBody({ url: item.page_url, title });
-        const data = await api(endpoint, body);
-        if (data && data.message) toast(data.message);
+        await runAsyncAction(event.currentTarget, async () => {
+          const endpoint = item.source_kind === "indo_site"
+            ? "/api/adult/link/webdl"
+            : "/api/adult/webdl";
+          const body = item.source_kind === "indo_site"
+            ? jsonBody({ url: item.page_url, title, category: "indo" })
+            : jsonBody({ url: item.page_url, title });
+          const data = await api(endpoint, body);
+          if (data && data.message) toast(data.message);
+        }, { busyText: "Mengirim..." });
       } catch (err) {
         toast(err.message || "Gagal mengirim ke TorBox.");
       }
@@ -6545,7 +6363,7 @@ import { libraryStatusNode } from "./components/library-status.js";
         : "Unduh lokal hanya untuk tautan .ts/.m3u8/.mp4 langsung.";
     };
 
-    resolveBtn.addEventListener("click", async () => {
+    resolveBtn.addEventListener("click", async (event) => {
       const url = input.value.trim();
       if (!url) {
         p.error = "Tempel tautan terlebih dahulu.";
@@ -6553,73 +6371,64 @@ import { libraryStatusNode } from "./components/library-status.js";
         return;
       }
       p.url = url;
-      resolveBtn.disabled = true;
-      resolveBtn.textContent = "Memeriksa...";
       p.error = "";
       setNote("Membaca halaman...");
       try {
-        const data = await api("/api/adult/link/resolve", jsonBody({ url }));
-        p.item = data.item || null;
-        setNote(data.item && data.item.note
-          ? data.item.note
-          : "Tautan dibaca. Kirim ke TorBox WebDL bila hoster didukung.");
-        renderItem(p.item);
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api("/api/adult/link/resolve", jsonBody({ url }));
+          p.item = data.item || null;
+          setNote(data.item && data.item.note
+            ? data.item.note
+            : "Tautan dibaca. Kirim ke TorBox WebDL bila hoster didukung.");
+          renderItem(p.item);
+        }, { busyText: "Memeriksa..." });
       } catch (err) {
         p.item = null;
         p.error = err.message || "Tautan tidak dapat dibaca.";
         setNote(p.error);
         renderItem(null);
-      } finally {
-        resolveBtn.disabled = false;
-        resolveBtn.textContent = "Periksa tautan";
       }
     });
 
-    sendBtn.addEventListener("click", async () => {
+    sendBtn.addEventListener("click", async (event) => {
       if (!p.item || !p.item.page_url) return;
-      sendBtn.disabled = true;
-      sendBtn.textContent = "Mengirim...";
       try {
-        const data = await api("/api/adult/link/webdl", jsonBody({
-          url: p.item.page_url, title: p.item.title, poster_url: p.item.poster_url,
-        }));
-        setNote(data.message || "Tautan dikirim ke TorBox WebDL; pemantauan aktif.");
-        toast(data.message || "Tautan dikirim ke TorBox WebDL.");
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api("/api/adult/link/webdl", jsonBody({
+            url: p.item.page_url, title: p.item.title, poster_url: p.item.poster_url,
+          }));
+          setNote(data.message || "Tautan dikirim ke TorBox WebDL; pemantauan aktif.");
+          toast(data.message || "Tautan dikirim ke TorBox WebDL.");
+        }, { busyText: "Mengirim..." });
       } catch (err) {
         setNote(`Gagal mengirim: ${err.message}`);
         toast(`WebDL gagal: ${err.message}`);
-      } finally {
-        sendBtn.disabled = !p.item || !p.item.page_url;
-        sendBtn.textContent = "Kirim ke TorBox WebDL";
       }
     });
 
-    localBtn.addEventListener("click", async () => {
+    localBtn.addEventListener("click", async (event) => {
       if (!p.item || !p.item.page_url || p.item.link_kind !== "media") return;
       const mediaUrl = p.item.page_url;
-      localBtn.disabled = true;
-      localBtn.textContent = "Memulai unduhan...";
       try {
-        const data = await api("/api/roxxy/local/start", jsonBody({
-          stream: { url: mediaUrl, name: p.item.title || "Situs Indo" },
-          meta: {
-            name: p.item.title || "Situs Indo",
-            description: p.item.description || "",
-            poster: p.item.poster_url || "",
-            _metadataSource: "roxxy",
-          },
-          convert_mp4: true,
-        }));
-        const jobTitle = (data.job && data.job.title) || p.item.title || "Situs Indo";
-        const engine = (data.inspection && data.inspection.engine) || "otomatis";
-        setNote(`Unduhan lokal dimulai (${engine}). HLS disimpan langsung sebagai MP4; konversi hanya bila perlu.`);
-        toast(`Unduhan lokal dimulai: ${jobTitle}.`);
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api("/api/roxxy/local/start", jsonBody({
+            stream: { url: mediaUrl, name: p.item.title || "Situs Indo" },
+            meta: {
+              name: p.item.title || "Situs Indo",
+              description: p.item.description || "",
+              poster: p.item.poster_url || "",
+              _metadataSource: "roxxy",
+            },
+            convert_mp4: true,
+          }));
+          const jobTitle = (data.job && data.job.title) || p.item.title || "Situs Indo";
+          const engine = (data.inspection && data.inspection.engine) || "otomatis";
+          setNote(`Unduhan lokal dimulai (${engine}). HLS disimpan langsung sebagai MP4; konversi hanya bila perlu.`);
+          toast(`Unduhan lokal dimulai: ${jobTitle}.`);
+        }, { busyText: "Memulai unduhan..." });
       } catch (err) {
         setNote(`Gagal memulai unduhan: ${err.message}`);
         toast(`Unduhan gagal: ${err.message}`);
-      } finally {
-        localBtn.disabled = !p.item || !p.item.page_url;
-        localBtn.textContent = "Unduh lokal → MP4";
       }
     });
 
@@ -7003,14 +6812,16 @@ import { libraryStatusNode } from "./components/library-status.js";
       event.stopPropagation();
       if (!canSend) return;
       try {
-        const endpoint = item.source_kind === "indo_site"
-          ? "/api/adult/link/webdl"
-          : "/api/adult/webdl";
-        const body = item.source_kind === "indo_site"
-          ? jsonBody({ url: item.page_url, title, category: "indo" })
-          : jsonBody({ url: item.page_url, title });
-        const data = await api(endpoint, body);
-        if (data && data.message) toast(data.message);
+        await runAsyncAction(event.currentTarget, async () => {
+          const endpoint = item.source_kind === "indo_site"
+            ? "/api/adult/link/webdl"
+            : "/api/adult/webdl";
+          const body = item.source_kind === "indo_site"
+            ? jsonBody({ url: item.page_url, title, category: "indo" })
+            : jsonBody({ url: item.page_url, title });
+          const data = await api(endpoint, body);
+          if (data && data.message) toast(data.message);
+        }, { busyText: "Mengirim..." });
       } catch (err) {
         toast(err.message || "Gagal mengirim ke TorBox.");
       }
@@ -7099,25 +6910,23 @@ import { libraryStatusNode } from "./components/library-status.js";
     box.append(el("div", { class: "v6-inline" },
       el("button", {
         class: "v6-btn v6-btn--primary", type: "button", text: "Periksa link",
-        onclick: async (event) => {
-          const btn = event.currentTarget;
+         onclick: async (event) => {
+           const btn = event.currentTarget;
           const url = input.value.trim();
           if (!url) {
             toast("Tempel URL halaman terlebih dahulu.");
             return;
           }
-          btn.disabled = true;
-          btn.textContent = "Memeriksa...";
-          note.textContent = "Memeriksa link...";
-          try {
-            const data = await api("/api/adult/link", jsonBody({ url }));
-            modal.close();
-            openAdultProviderDetail(data.item);
-          } catch (err) {
-            note.textContent = err.message;
-            btn.disabled = false;
-            btn.textContent = "Periksa link";
-          }
+           note.textContent = "Memeriksa link...";
+           try {
+             await runAsyncAction(btn, async () => {
+               const data = await api("/api/adult/link", jsonBody({ url }));
+               modal.close();
+               openAdultProviderDetail(data.item);
+             }, { busyText: "Memeriksa..." });
+           } catch (err) {
+             note.textContent = err.message;
+           }
         },
       })
     ));
@@ -7235,22 +7044,19 @@ import { libraryStatusNode } from "./components/library-status.js";
       text: canWebdl ? "Simpan ke TorBox Cloud (WebDL)" : "WebDL tidak tersedia",
       disabled: !canWebdl,
     });
-    webdlButton.addEventListener("click", async () => {
-      webdlButton.disabled = true;
-      webdlButton.textContent = "Mengirim...";
+    webdlButton.addEventListener("click", async (event) => {
       try {
-        const data = await api("/api/adult/link/webdl", jsonBody({
-          url: item.page_url, title: item.title, poster_url: posterValue, category: "indo",
-        }));
-        note.textContent = data.message || "Terkirim ke TorBox WebDL.";
-        toast(data.message || "Link dikirim ke TorBox WebDL.");
-        modal.close();
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api("/api/adult/link/webdl", jsonBody({
+            url: item.page_url, title: item.title, poster_url: posterValue, category: "indo",
+          }));
+          note.textContent = data.message || "Terkirim ke TorBox WebDL.";
+          toast(data.message || "Link dikirim ke TorBox WebDL.");
+          modal.close();
+        }, { busyText: "Mengirim..." });
       } catch (err) {
         note.textContent = `Gagal mengirim: ${err.message}`;
         toast(`Gagal mengirim: ${err.message}`);
-      } finally {
-        webdlButton.disabled = false;
-        webdlButton.textContent = canWebdl ? "Simpan ke TorBox Cloud (WebDL)" : "WebDL tidak tersedia";
       }
     });
 
@@ -7431,27 +7237,28 @@ import { libraryStatusNode } from "./components/library-status.js";
       text: canWebdl ? "Simpan ke TorBox Cloud (WebDL)" : "WebDL tidak tersedia",
       disabled: !canWebdl,
     });
-    webdlButton.addEventListener("click", async () => {
-      webdlButton.disabled = true;
-      webdlButton.textContent = "Mengirim...";
+    webdlButton.addEventListener("click", async (event) => {
       try {
-        const data = await api("/api/adult/webdl", jsonBody(adultWebdlPayload(merged, tpdb, page)));
-        note.textContent = `${data.message || "Terkirim ke TorBox WebDL."}${data.tracked_id ? ` (monitor #${data.tracked_id})` : ""}`;
-        toast(data.message || "Link dikirim ke TorBox WebDL.");
-        modal.close();
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api("/api/adult/webdl", jsonBody(adultWebdlPayload(merged, tpdb, page)));
+          note.textContent = `${data.message || "Terkirim ke TorBox WebDL."}${data.tracked_id ? ` (monitor #${data.tracked_id})` : ""}`;
+          toast(data.message || "Link dikirim ke TorBox WebDL.");
+          modal.close();
+        }, { busyText: "Mengirim..." });
       } catch (err) {
         note.textContent = `Gagal mengirim: ${err.message}`;
         toast(`Gagal mengirim: ${err.message}`);
-      } finally {
-        webdlButton.disabled = false;
-        webdlButton.textContent = "Simpan ke TorBox Cloud (WebDL)";
       }
     });
 
     const statusHost = el("div");
     const statusButton = el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: "Cek status unduhan",
-      onclick: () => refreshAdultStatus(statusHost, merged.title || ""),
+      onclick: (event) => runAsyncAction(
+        event.currentTarget,
+        () => refreshAdultStatus(statusHost, merged.title || ""),
+        { busyText: "Memuat..." },
+      ),
     });
 
     host.replaceChildren(
@@ -7749,37 +7556,32 @@ import { libraryStatusNode } from "./components/library-status.js";
     const kind = option.kind === "usenet" ? "usenet" : "torrent";
     const subtitleList = Array.isArray(subtitles) ? subtitles : [];
     if (!await confirmIfInLibrary(downloadMeta, "kirim ke TorBox")) return;
-    button.disabled = true;
-    button.textContent = "Mengirim...";
     // Roxxy payloads carry their addon source; adult provider results default
     // to English Adult. The server still re-derives the category from metadata.
     const category = roxxyCategoryForSource(downloadMeta._roxxySource) || "english_adult";
     try {
-      const data = await api("/api/torbox/add-cached", jsonBody({
-        kind,
-        magnet: kind === "torrent" ? analysis.magnet || "" : "",
-        nzb_url: kind === "usenet" ? analysis.nzb_url || stream.url || "" : "",
-        cache_mode: kind === "torrent" && option.mode === "cached" ? "cached" : "uncached",
-        title: downloadMeta.name || "Roxxy",
-        expected_filename: analysis.suggested_filename
-          || (stream.behaviorHints && stream.behaviorHints.filename)
-          || "",
-        poster_url: /^https:\/\//i.test(downloadMeta.poster || "") ? downloadMeta.poster : "",
-        metadata: downloadMeta,
-        subtitles: subtitleList,
-        category,
-        delete_remote_on_replace: true,
-      }));
-      if (!ctx.alive) return;
-      toast(data.message || `Dikirim ke TorBox (${option.label || kind}).`);
+      await runAsyncAction(button, async () => {
+        const data = await api("/api/torbox/add-cached", jsonBody({
+          kind,
+          magnet: kind === "torrent" ? analysis.magnet || "" : "",
+          nzb_url: kind === "usenet" ? analysis.nzb_url || stream.url || "" : "",
+          cache_mode: kind === "torrent" && option.mode === "cached" ? "cached" : "uncached",
+          title: downloadMeta.name || "Roxxy",
+          expected_filename: analysis.suggested_filename
+            || (stream.behaviorHints && stream.behaviorHints.filename)
+            || "",
+          poster_url: /^https:\/\//i.test(downloadMeta.poster || "") ? downloadMeta.poster : "",
+          metadata: downloadMeta,
+          subtitles: subtitleList,
+          category,
+          delete_remote_on_replace: true,
+        }));
+        if (!ctx.alive) return;
+        toast(data.message || `Dikirim ke TorBox (${option.label || kind}).`);
+      }, { busyText: "Mengirim..." });
     } catch (err) {
       if (!ctx.alive) return;
       toast(`Gagal mengirim ke TorBox: ${err.message}`);
-    } finally {
-      if (ctx.alive) {
-        button.disabled = false;
-        button.textContent = label;
-      }
     }
   }
 
@@ -7793,26 +7595,20 @@ import { libraryStatusNode } from "./components/library-status.js";
       danger: false,
     })) return;
     if (!ctx.alive) return;
-    const original = button.textContent;
-    button.disabled = true;
-    button.textContent = "Memulai...";
     try {
-      const data = await api("/api/roxxy/local/start", jsonBody({
-        stream,
-        meta: downloadMeta,
-        subtitles: Array.isArray(subtitles) ? subtitles : [],
-        engine: label,
-      }));
-      if (!ctx.alive) return;
-      toast(`Unduhan lokal dimulai: ${(data.job && data.job.title) || downloadMeta.name || "Roxxy"}.`);
+      await runAsyncAction(button, async () => {
+        const data = await api("/api/roxxy/local/start", jsonBody({
+          stream,
+          meta: downloadMeta,
+          subtitles: Array.isArray(subtitles) ? subtitles : [],
+          engine: label,
+        }));
+        if (!ctx.alive) return;
+        toast(`Unduhan lokal dimulai: ${(data.job && data.job.title) || downloadMeta.name || "Roxxy"}.`);
+      }, { busyText: "Memulai..." });
     } catch (err) {
       if (!ctx.alive) return;
       toast(`Gagal memulai unduhan lokal: ${err.message}`);
-    } finally {
-      if (ctx.alive) {
-        button.disabled = false;
-        button.textContent = original;
-      }
     }
   }
 
@@ -7831,31 +7627,29 @@ import { libraryStatusNode } from "./components/library-status.js";
     const submit = el("button", {
       class: "v6-btn v6-btn--primary", type: "button", text: "Kirim NZB ke TorBox",
     });
-    submit.addEventListener("click", async () => {
+    submit.addEventListener("click", async (event) => {
       if (!await confirmDialog({
         title: "Kirim NZB",
         message: `Kirim NZB "${item.title || "English Adult"}" ke TorBox?`,
         confirmLabel: "Kirim NZB",
         danger: false,
       })) return;
-      submit.disabled = true;
-      submit.textContent = "Mengirim NZB...";
-      let failed = false;
       try {
-        const data = await api("/api/torbox/add-cached", jsonBody({
-          kind: "usenet",
-          cache_mode: "uncached",
-          nzb_indexer: item.indexer,
-          nzb_item_id: item.nzb_item_id,
-          title: item.title || "English Adult NZB",
-          category: "english_adult",
-          metadata,
-        }));
-        note.textContent = data.message || "NZB terkirim ke TorBox Usenet.";
-        toast(data.message || "NZB terkirim ke TorBox.");
-        modal.close();
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api("/api/torbox/add-cached", jsonBody({
+            kind: "usenet",
+            cache_mode: "uncached",
+            nzb_indexer: item.indexer,
+            nzb_item_id: item.nzb_item_id,
+            title: item.title || "English Adult NZB",
+            category: "english_adult",
+            metadata,
+          }));
+          note.textContent = data.message || "NZB terkirim ke TorBox Usenet.";
+          toast(data.message || "NZB terkirim ke TorBox.");
+          modal.close();
+        }, { busyText: "Mengirim NZB..." });
       } catch (err) {
-        failed = true;
         const extra = err.data || {};
         const premium = Boolean(extra.premium) || /premium|401|403/i.test(String(err.message || ""));
         const hint = premium
@@ -7863,9 +7657,7 @@ import { libraryStatusNode } from "./components/library-status.js";
           : "Coba lagi, pilih indexer lain, atau gunakan sumber torrent alternatif di bawah.";
         note.textContent = `Pengiriman gagal: ${err.message} ${hint}`;
         toast(`Pengiriman NZB gagal: ${hint}`);
-      } finally {
-        submit.disabled = false;
-        submit.textContent = failed ? "Coba lagi" : "Kirim NZB ke TorBox";
+        submit.textContent = "Coba lagi";
       }
     });
 
@@ -7873,19 +7665,15 @@ import { libraryStatusNode } from "./components/library-status.js";
     const torrentButton = el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: "Cari sumber torrent",
     });
-    torrentButton.addEventListener("click", async () => {
-      const btn = torrentButton;
-      btn.disabled = true;
-      btn.textContent = "Mencari torrent...";
+    torrentButton.addEventListener("click", async (event) => {
       torrentHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Mencari di indexer gratis..." }));
       try {
-        const data = await api(`/api/adult/nzb/torrents?q=${encodeURIComponent(item.title || "")}`);
-        renderAdultTorrentResults(torrentHost, data, metadata, modal);
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api(`/api/adult/nzb/torrents?q=${encodeURIComponent(item.title || "")}`);
+          renderAdultTorrentResults(torrentHost, data, metadata, modal);
+        }, { busyText: "Mencari torrent..." });
       } catch (err) {
         torrentHost.replaceChildren(el("p", { class: "v6-panel__note", text: `Pencarian torrent gagal: ${err.message}` }));
-      } finally {
-        btn.disabled = false;
-        btn.textContent = "Cari sumber torrent";
       }
     });
 
@@ -9115,8 +8903,8 @@ function selectCuratedSub(subId) {
       class: "v6-btn v6-btn--sm v6-btn--primary", type: "button",
       text: kind === "usenet" ? "Kirim NZB" : (kind === "cached" ? "Kirim cached" : "Kirim uncached"),
     });
-    button.addEventListener("click", async () => {
-      const action = kind === "usenet"
+      button.addEventListener("click", async (event) => {
+        const action = kind === "usenet"
         ? "mengirim NZB ke TorBox Usenet"
         : (kind === "cached" ? "mengirim torrent cached ke TorBox" : "mengirim torrent uncached ke TorBox");
       if (!await confirmDialog({
@@ -9125,28 +8913,28 @@ function selectCuratedSub(subId) {
         confirmLabel: "Lanjutkan",
         danger: false,
       })) return;
-      button.disabled = true;
-      button.textContent = "Mengirim...";
       const metadata = {
         ...meta,
         name: row.title || meta.name,
         description: row.title ? `Discovery Feed: ${row.title}` : meta.description,
       };
       try {
-        const payload = kind === "usenet"
-          ? {
-            kind: "usenet", cache_mode: "uncached",
-            nzb_indexer: row.indexer, nzb_item_id: row.nzb_item_id,
-            title: row.title || meta.name, category: meta.category || "english_adult", metadata,
-          }
-          : {
-            kind: "torrent", cache_mode: kind === "cached" ? "cached" : "uncached",
-            magnet: row.magnet, title: row.title || meta.name, category: meta.category || "english_adult",
-            metadata, poster_url: /^https:\/\//i.test(String(meta.poster || "")) ? meta.poster : "",
-          };
-        const result = await api("/api/torbox/add-cached", jsonBody(payload));
-        status.textContent = `${result.message || "Dikirim ke TorBox."} Auto-add ke Library berjalan setelah unduhan selesai.`;
-        toast(result.message || "Dikirim ke TorBox.");
+        await runAsyncAction(event.currentTarget, async () => {
+          const payload = kind === "usenet"
+            ? {
+              kind: "usenet", cache_mode: "uncached",
+              nzb_indexer: row.indexer, nzb_item_id: row.nzb_item_id,
+              title: row.title || meta.name, category: meta.category || "english_adult", metadata,
+            }
+            : {
+              kind: "torrent", cache_mode: kind === "cached" ? "cached" : "uncached",
+              magnet: row.magnet, title: row.title || meta.name, category: meta.category || "english_adult",
+              metadata, poster_url: /^https:\/\//i.test(String(meta.poster || "")) ? meta.poster : "",
+            };
+          const result = await api("/api/torbox/add-cached", jsonBody(payload));
+          status.textContent = `${result.message || "Dikirim ke TorBox."} Auto-add ke Library berjalan setelah unduhan selesai.`;
+          toast(result.message || "Dikirim ke TorBox.");
+        }, { busyText: "Mengirim..." });
       } catch (err) {
         const extra = err.data || {};
         const hint = extra.premium
@@ -9154,8 +8942,6 @@ function selectCuratedSub(subId) {
           : (extra.hint ? ` ${extra.hint}` : "");
         status.textContent = `Gagal: ${err.message}${hint}`;
         toast(`Gagal mengirim: ${err.message}`);
-        button.disabled = false;
-        button.textContent = kind === "usenet" ? "Kirim NZB" : (kind === "cached" ? "Kirim cached" : "Kirim uncached");
       }
     });
     return el("div", { class: "v6-stream" },
@@ -9180,20 +8966,19 @@ function selectCuratedSub(subId) {
       ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Kirim ke TorBox" })
       : null;
     if (sendButton) {
-      sendButton.addEventListener("click", async () => {
-        sendButton.disabled = true;
-        sendButton.textContent = "Mengirim...";
+      sendButton.addEventListener("click", async (event) => {
         try {
-          const result = await api("/api/torbox/webdl/add", jsonBody({
-            url: card.original_url || stream.url,
-            title: stream.name || meta.name || "Direct Link",
-          }));
-          sendStatus.textContent = result.message || "Direct Link dikirim ke TorBox. Progress dipantau di status unduhan.";
-          sendButton.textContent = "Terkirim";
+          await runAsyncAction(event.currentTarget, async () => {
+            const result = await api("/api/torbox/webdl/add", jsonBody({
+              url: card.original_url || stream.url,
+              title: stream.name || meta.name || "Direct Link",
+            }));
+            sendStatus.textContent = result.message || "Direct Link dikirim ke TorBox. Progress dipantau di status unduhan.";
+            sendButton.disabled = true;
+            sendButton.textContent = "Terkirim";
+          }, { busyText: "Mengirim..." });
         } catch (err) {
           sendStatus.textContent = `Gagal mengirim ke TorBox: ${err.message}`;
-          sendButton.disabled = false;
-          sendButton.textContent = "Kirim ke TorBox";
         }
       });
     }
@@ -10852,7 +10637,7 @@ function selectCuratedSub(subId) {
   }
 
   function roxxyCatalogKey(catalog) {
-    return `${catalog.source || "english_adult"}:${catalog.type}:${catalog.id}`;
+    return sharedRoxxyCatalogKey(catalog);
   }
 
   function roxxyItemKey(item) {
@@ -10882,7 +10667,7 @@ function selectCuratedSub(subId) {
   }
 
   function roxxySupportsSearch(catalog) {
-    return Boolean(roxxyCatalogExtra(catalog, "search"));
+    return sharedRoxxySupportsSearch(catalog);
   }
 
   function roxxyGenreInfo(catalog) {
@@ -10892,8 +10677,7 @@ function selectCuratedSub(subId) {
   }
 
   function roxxyRequiredGenre(catalog) {
-    const info = roxxyGenreInfo(catalog);
-    return info.required ? (info.options[0] || "") : "";
+    return sharedRoxxyRequiredGenre(catalog);
   }
 
   function roxxyEnsureSelection() {
@@ -10957,25 +10741,7 @@ function selectCuratedSub(subId) {
   }
 
   function roxxyFileSizeBytes(item) {
-    const hints = (item && item.behaviorHints) || {};
-    const values = [
-      item && item.file_size, item && item.filesize, item && item.fileSize,
-      item && item.video_size, item && item.videoSize, item && item.size,
-      hints.videoSize, hints.fileSize,
-    ];
-    for (const value of values) {
-      if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
-      const match = String(value || "").match(/([\d.,]+)\s*(bytes?|[KMGT]i?B)?\b/i);
-      if (!match) continue;
-      const amount = Number(match[1].replace(/,/g, ""));
-      const unit = (match[2] || "").toLowerCase();
-      const power = { "": 0, b: 0, byte: 0, bytes: 0, kb: 1, kib: 1, mb: 2, mib: 2, gb: 3, gib: 3, tb: 4, tib: 4 }[unit];
-      if (Number.isFinite(amount) && power !== undefined && amount > 0) return amount * (1024 ** power);
-    }
-    const description = String((item && item.description) || "");
-    const described = description.match(/(?:file\s*)?size\s*[:：]\s*([\d.,]+\s*(?:bytes?|[KMGT]i?B))/i);
-    if (described) return roxxyFileSizeBytes({ size: described[1] });
-    return 0;
+    return sharedRoxxyFileSizeBytes(item);
   }
 
   function roxxyCardYear(item) {
@@ -11009,26 +10775,7 @@ function selectCuratedSub(subId) {
   }
 
   function roxxySortedItems(items) {
-    const list = items.slice();
-    switch (state.roxxy.sort) {
-      case "recent":
-        return list.sort((a, b) =>
-          (roxxyCardReleaseTs(b) - roxxyCardReleaseTs(a))
-          || (roxxyFileSizeBytes(b) - roxxyFileSizeBytes(a)));
-      case "size":
-        return list.sort((a, b) =>
-          (roxxyFileSizeBytes(b) - roxxyFileSizeBytes(a))
-          || (roxxyCardReleaseTs(b) - roxxyCardReleaseTs(a))
-          || String(a.name || "").localeCompare(String(b.name || ""), "id"));
-      case "title":
-        return list.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "id"));
-      case "year":
-        return list.sort((a, b) => (Number(roxxyCardYear(b)) || 0) - (Number(roxxyCardYear(a)) || 0));
-      case "rating":
-        return list.sort((a, b) => (Number(roxxyCardRating(b)) || 0) - (Number(roxxyCardRating(a)) || 0));
-      default:
-        return list;
-    }
+    return sharedSortRoxxyItems(items, state.roxxy.sort);
   }
 
   function roxxyHistoryDate(value) {
@@ -11055,11 +10802,9 @@ function selectCuratedSub(subId) {
     render();
     try {
       const data = await api("/api/roxxy/manifest");
-      r.catalogs = Array.isArray(data.catalogs) ? data.catalogs : [];
-      const received = Array.isArray(data.sources) && data.sources.length
-        ? data.sources
-        : ROXXY_SOURCES.map((source) => ({ key: source.key, label: source.label, configured: false, catalog_count: 0 }));
-      r.sources = received.map((source) => Object.assign({}, source, {
+      const manifest = normalizeRoxxyManifest(data, ROXXY_SOURCES);
+      r.catalogs = manifest.catalogs;
+      r.sources = manifest.sources.map((source) => Object.assign({}, source, {
         label: source.label || ROXXY_SOURCE_LABELS[source.key] || source.key,
       }));
       const selected = r.sources.find((source) => source.key === r.source && source.configured);
@@ -11425,75 +11170,21 @@ function selectCuratedSub(subId) {
   }
 
   function roxxyDownloadMeta(meta, episode) {
-    if (!meta) return {};
-    if (!episode) return Object.assign({}, meta);
-    const seriesName = meta.name || "";
-    const label = episode.label || (episode.episode ? `E${episode.episode}` : "");
-    const name = [seriesName, label, episode.display_title || ""].filter(Boolean).join(" - ");
-    const base = Object.assign({}, meta);
-    delete base.videos;
-    delete base.series;
-    delete base.links;
-    return Object.assign(base, {
-      name,
-      title: name,
-      series_title: seriesName,
-      season_num: episode.season_group,
-      episode_num: episode.episode,
-      episode_title: episode.title || "",
-      episode_id: episode.id,
-      id: episode.id,
-      in_library: Boolean(episode.in_library),
-      library_match: episode.library_match || null,
-    });
+    return sharedRoxxyDownloadMeta(meta, episode);
   }
 
   function roxxyPlayableSubtitles(subtitles) {
-    const tracks = [];
-    const seen = new Set();
-    (Array.isArray(subtitles) ? subtitles : []).forEach((entry) => {
-      if (!entry) return;
-      const url = String(entry.url || entry.vtt_url || entry.subtitle_url || "").trim();
-      const rawLang = String(entry.lang || entry.language || entry.langName || entry.name || "").trim();
-      const language = rawLang.toLowerCase();
-      if (!url || !language || seen.has(language)) return;
-      seen.add(language);
-      tracks.push({
-        url,
-        lang: language,
-        label: String(entry.label || entry.name || rawLang || language).slice(0, 64),
-      });
-    });
-    return tracks;
+    return sharedRoxxyPlayableSubtitles(subtitles);
   }
 
   let hlsScriptPromise = null;
 
   function playbackUrlShape(raw) {
-    let url = String(raw || "");
-    // Indo-site proxy URLs carry the real media target percent-encoded in
-    // the ``url`` query param, so the raw proxy string hides the extension
-    // (``.mp4%3Flang%3Den`` never matches the plain-extension regexes). Only
-    // that one same-origin route is unwrapped; foreign links are left alone.
-    if (!url.includes("/api/adult/indo-site/stream?")) return url;
-    const match = url.match(/[?&]url=([^&]+)/i);
-    if (match) {
-      try { url = decodeURIComponent(match[1]); } catch (_) { /* keep proxy form */ }
-    }
-    return url;
+    return sharedPlaybackUrlShape(raw);
   }
 
   function playbackKind(result, stream) {
-    if (result && result.is_hls === true) return "hls";
-    if (result && result.is_hls === false && !result.hls_unknown) return "progressive";
-    if (stream && stream.is_hls === true) return "hls";
-    if (stream && stream.is_hls === false) return "progressive";
-    const url = playbackUrlShape((result && result.url) || (stream && stream.url) || "");
-    if (/\.m3u8(?:[?#]|$)/i.test(url)) return "hls";
-    if (/\.(?:mp4|m4v|webm|mov|mkv|avi|wmv|flv|mpd)(?:[?#]|$)/i.test(url)) return "progressive";
-    const label = String((stream && (stream.name || stream.title)) || "");
-    if (/\bhls\b/i.test(label)) return "hls";
-    return "unknown";
+    return sharedPlaybackKind(result, stream);
   }
 
   function ensureHlsLibrary() {
@@ -11736,27 +11427,27 @@ function selectCuratedSub(subId) {
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "MPV", title: "Buka di MPV" }),
     ];
     let busy = false;
-    const run = async (mode) => {
+    const run = async (mode, trigger) => {
       if (busy) return;
       busy = true;
       buttons.forEach((button) => { button.disabled = true; });
       try {
-        await launchRoxxyPlayer(
+        await runAsyncAction(trigger, () => launchRoxxyPlayer(
           stream,
           mode,
           downloadMeta,
           subtitles,
           subtitleSelect ? subtitleSelect.value : "",
           status,
-        );
+        ), { busyText: mode === "web" ? "Membuka..." : `Menjalankan ${mode.toUpperCase()}...` });
       } finally {
         busy = false;
         buttons.forEach((button) => { if (button.isConnected) button.disabled = false; });
       }
     };
-    buttons[0].addEventListener("click", () => run("web"));
-    buttons[1].addEventListener("click", () => run("vlc"));
-    buttons[2].addEventListener("click", () => run("mpv"));
+    buttons[0].addEventListener("click", (event) => run("web", event.currentTarget));
+    buttons[1].addEventListener("click", (event) => run("vlc", event.currentTarget));
+    buttons[2].addEventListener("click", (event) => run("mpv", event.currentTarget));
     wrapper.append(
       el("div", { class: "v6-roxxy-player" }, ...buttons, subtitleSelect || null),
       status
@@ -11875,10 +11566,19 @@ function selectCuratedSub(subId) {
 
   function openRoxxyMeta(item, index) {
     const box = el("div", { class: "v6-detail" });
-    const ctx = { alive: true };
+    const ctx = { alive: true, controllers: new Set() };
+    const request = (url, options) => {
+      const controller = new AbortController();
+      ctx.controllers.add(controller);
+      return api(url, Object.assign({}, options || {}, { signal: controller.signal }))
+        .finally(() => ctx.controllers.delete(controller));
+    };
+    ctx.request = request;
     const modal = openModal(item.name || "Roxxy", box, () => {
       ctx.alive = false;
       if (ctx.timer) clearInterval(ctx.timer);
+      ctx.controllers.forEach((controller) => controller.abort());
+      ctx.controllers.clear();
     });
     box.append(el("p", { class: "v6-panel__note", text: "Memuat metadata dan sumber video..." }));
 
@@ -11886,7 +11586,7 @@ function selectCuratedSub(subId) {
       const type = item._roxxyType || "movie";
       const source = item._roxxySource || state.roxxy.source || "english_adult";
       try {
-        const data = await api(`/api/roxxy/meta/${encodeURIComponent(type)}/${encodeURIComponent(item.id)}${roxxyQuery(source)}`);
+        const data = await request(`/api/roxxy/meta/${encodeURIComponent(type)}/${encodeURIComponent(item.id)}${roxxyQuery(source)}`);
         if (!ctx.alive) return;
         const meta = Object.assign({}, data.meta || item, {
           _roxxyType: type,
@@ -11973,7 +11673,7 @@ function selectCuratedSub(subId) {
     const refreshTorboxStatus = async () => {
       if (!ctx.alive) return;
       try {
-        const data = await api("/api/torbox/watch-status?consume_imported=0");
+        const data = await ctx.request("/api/torbox/watch-status?consume_imported=0");
         if (!ctx.alive) return;
         const active = Array.isArray(data.active) ? data.active : [];
         const syncing = Array.isArray(data.syncing) ? data.syncing : [];
@@ -11998,7 +11698,7 @@ function selectCuratedSub(subId) {
       streamState.currentDownloadMeta = downloadMeta;
       streamHost.replaceChildren(el("p", { class: "v6-panel__note", text: `Memuat sumber ${sectionLabel || ""}...` }));
       try {
-        const data = await api(`/api/roxxy/streams/${encodeURIComponent(target._roxxyType || meta._roxxyType)}/${encodeURIComponent(target.id)}${roxxyQuery(source)}`);
+        const data = await ctx.request(`/api/roxxy/streams/${encodeURIComponent(target._roxxyType || meta._roxxyType)}/${encodeURIComponent(target.id)}${roxxyQuery(source)}`);
         if (!ctx.alive) return;
         streamState.subtitles = Array.isArray(data.subtitles) ? data.subtitles : [];
         const nodes = roxxyStreamSection(
@@ -12018,7 +11718,11 @@ function selectCuratedSub(subId) {
           el("p", { class: "v6-panel__note", text: `Sumber stream gagal dimuat: ${err.message}` }),
           el("button", {
             class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
-            onclick: () => loadStreams(target, downloadMeta, sectionLabel),
+            onclick: (event) => runAsyncAction(
+              event.currentTarget,
+              () => loadStreams(target, downloadMeta, sectionLabel),
+              { busyText: "Memuat..." },
+            ),
           })
         );
       }
@@ -12055,27 +11759,24 @@ function selectCuratedSub(subId) {
       submit.addEventListener("click", async () => {
         const target = seriesPanel ? streamState.currentDownloadMeta : null;
         const downloadMeta = target || roxxyDownloadMeta(meta, null);
-        submit.disabled = true;
-        submit.textContent = "Mengirim...";
         try {
-          const data = await api("/api/torbox/webdl/add", jsonBody({
-            provider,
-            provider_id: downloadMeta.id,
-            title: downloadMeta.name || meta.name || "Roxxy",
-            poster_url: posterValue,
-            metadata: downloadMeta,
-            subtitles: streamState.subtitles,
-            category,
-          }));
-          note.textContent = data.message || "Halaman dikirim ke TorBox WebDL.";
-          toast(data.message || "Halaman dikirim ke TorBox WebDL.");
-          modal.close();
+          await runAsyncAction(submit, async () => {
+            const data = await api("/api/torbox/webdl/add", jsonBody({
+              provider,
+              provider_id: downloadMeta.id,
+              title: downloadMeta.name || meta.name || "Roxxy",
+              poster_url: posterValue,
+              metadata: downloadMeta,
+              subtitles: streamState.subtitles,
+              category,
+            }));
+            note.textContent = data.message || "Halaman dikirim ke TorBox WebDL.";
+            toast(data.message || "Halaman dikirim ke TorBox WebDL.");
+            modal.close();
+          }, { busyText: "Mengirim..." });
         } catch (err) {
           note.textContent = `Gagal mengirim: ${err.message}`;
           toast(`Gagal mengirim: ${err.message}`);
-        } finally {
-          submit.disabled = false;
-          submit.textContent = "Simpan ke TorBox Cloud (WebDL)";
         }
       });
       webdlHost.replaceChildren(
@@ -12129,31 +11830,28 @@ function selectCuratedSub(subId) {
       coverage.textContent = `Info hoster gagal dimuat: ${err.message}. Kiriman tetap dapat dicoba.`;
     });
 
-    submit.addEventListener("click", async () => {
+    submit.addEventListener("click", async (event) => {
       const url = urlInput.value.trim();
       if (!url) {
         result.textContent = "Tautan wajib diisi.";
         urlInput.focus();
         return;
       }
-      submit.disabled = true;
-      submit.textContent = "Mengirim...";
       result.textContent = "Mengirim tautan ke TorBox...";
       try {
-        const data = await api("/api/torbox/webdl/add", jsonBody({
-          url,
-          title: titleInput.value.trim(),
-          category: "",
-        }));
-        result.textContent = data.message || "Tautan dikirim ke TorBox WebDL. Unduhan dipantau otomatis.";
-        toast(data.message || "Tautan dikirim ke TorBox WebDL.");
-        setTimeout(() => modal.close(), 900);
+        await runAsyncAction(event.currentTarget, async () => {
+          const data = await api("/api/torbox/webdl/add", jsonBody({
+            url,
+            title: titleInput.value.trim(),
+            category: "",
+          }));
+          result.textContent = data.message || "Tautan dikirim ke TorBox WebDL. Unduhan dipantau otomatis.";
+          toast(data.message || "Tautan dikirim ke TorBox WebDL.");
+          setTimeout(() => modal.close(), 900);
+        }, { busyText: "Mengirim..." });
       } catch (err) {
         result.textContent = `Gagal mengirim: ${err.message}`;
         toast(`WebDL gagal: ${err.message}`);
-      } finally {
-        submit.disabled = false;
-        submit.textContent = "Kirim ke TorBox WebDL";
       }
     });
   }
@@ -12197,29 +11895,26 @@ function selectCuratedSub(subId) {
       });
       const note = el("p", { class: "v6-panel__note", text: "Perubahan berlaku setelah Simpan ditekan." });
       const save = el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Simpan konfigurasi" });
-      save.addEventListener("click", async () => {
+      save.addEventListener("click", async (event) => {
         const manifests = {};
         ROXXY_SOURCES.forEach((source) => {
           const value = (inputs[source.key].value || "").trim();
           if (value) manifests[source.key] = value;
         });
-        save.disabled = true;
-        save.textContent = "Menyimpan...";
         try {
-          const result = await api("/api/roxxy/config", jsonBody({ manifests }));
-          note.textContent = result.message || "Konfigurasi Roxxy disimpan.";
-          toast(result.message || "Konfigurasi Roxxy disimpan.");
-          modal.close();
-          state.roxxy.loaded = false;
-          state.roxxy.items = [];
-          state.roxxy.catalogs = [];
-          state.roxxy.sources = [];
-          loadRoxxyManifest(true);
+          await runAsyncAction(event.currentTarget, async () => {
+            const result = await api("/api/roxxy/config", jsonBody({ manifests }));
+            note.textContent = result.message || "Konfigurasi Roxxy disimpan.";
+            toast(result.message || "Konfigurasi Roxxy disimpan.");
+            modal.close();
+            state.roxxy.loaded = false;
+            state.roxxy.items = [];
+            state.roxxy.catalogs = [];
+            state.roxxy.sources = [];
+            loadRoxxyManifest(true);
+          }, { busyText: "Menyimpan..." });
         } catch (err) {
           note.textContent = `Gagal menyimpan: ${err.message}`;
-        } finally {
-          save.disabled = false;
-          save.textContent = "Simpan konfigurasi";
         }
       });
 
@@ -12467,7 +12162,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, emptyState, jsonBody, mountAll, toast, openModal,
       posterUrl, numberLabel, pct, pill, row, formatBytes, initials,
-      qualityLabel, truthyFlag, render, openBrowserPlayer, playExternal,
+      qualityLabel, truthyFlag, render, openBrowserPlayer, playExternal, runAsyncAction,
       CAT_LABELS, SERIES_CATEGORIES,
     };
   }
@@ -12476,7 +12171,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, jsonBody, render, toast, panel, row, pill,
       progressBar, numberLabel, pct, formatBytes, normalizeProgress,
-      syncTaskChip, startTaskWatch, runTask, loadDownloads, setButtonBusy,
+      syncTaskChip, startTaskWatch, runTask, loadDownloads, setButtonBusy, runAsyncAction, stageChips,
       stageChips, TASKS, ROXXY_CANCELABLE, confirmDialog,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };
@@ -12485,7 +12180,7 @@ function selectCuratedSub(subId) {
   function settingsContext() {
     return {
       state, api, el, jsonBody, render, toast, panel, row, numberLabel,
-      openModal, confirmDialog, refreshBootstrap, settingsField,
+      openModal, confirmDialog, refreshBootstrap, settingsField, runAsyncAction,
       dashWrap, dashHead, dashGrid, dashCol,
       SECRET_FIELDS, PLAYER_LABELS, TMDB_DOCS_URL,
     };
@@ -12495,7 +12190,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, render, toast, panel, row, pill, emptyState,
       numberLabel, confirmDialog, openMediaDetail,
-      discoveryDateLabel, discoveryRemovalReason, recordSearch, showView,
+      discoveryDateLabel, discoveryRemovalReason, recordSearch, showView, runAsyncAction,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };
   }
@@ -12503,7 +12198,7 @@ function selectCuratedSub(subId) {
   function statsContext() {
     return {
       state, api, el, jsonBody, toast, render, row, panel, pill,
-      statTile, progressBar, numberLabel, pct, posterUrl,
+      statTile, progressBar, numberLabel, pct, posterUrl, runAsyncAction,
       refreshBootstrap, runTask, SERIES_CATEGORIES, CAT_LABELS,
       catalogTotals, catalogCategoryCounts,
     };
@@ -12512,7 +12207,7 @@ function selectCuratedSub(subId) {
   function playlistsContext() {
     return {
       state, api, el, jsonBody, toast, render, row, emptyState, pill,
-      numberLabel, confirmDialog, openModal, refreshBootstrap,
+      numberLabel, confirmDialog, openModal, refreshBootstrap, runAsyncAction,
       formatBytes, CAT_LABELS,
     };
   }
@@ -12520,8 +12215,35 @@ function selectCuratedSub(subId) {
   function traktContext() {
     return {
       state, api, el, jsonBody, render, toast, emptyState, numberLabel,
-      confirmDialog, openDiscoverDetail, showView, initials,
+      confirmDialog, openDiscoverDetail, showView, initials, runAsyncAction,
     };
+  }
+
+  function homeContext() {
+    return {
+      state, el, renderHome, render, skeletonGrid, emptyState,
+      renderHomeHero, homeRail, smartHomeNode, homeTop10Node,
+      catalogTotals, catalogCategoryCounts, CAT_LABELS, numberLabel, pct, posterUrl,
+      entryUpdated, entryStar, truthyFlag, goLibrary, showView, runTask,
+      loadHomeTop10, loadSmartHome, runAsyncAction,
+      renderHomeExplore, renderHomeRail, renderSmartHome, renderHomeTop10,
+      mediaCard, initials, discoveryBadgeNode, openDiscoverDetail,
+      getSlideIndex: () => heroSlideIndex,
+      setSlideIndex: (index) => { heroSlideIndex = index; },
+    };
+  }
+
+  function libraryContext() {
+    return {
+      state, el, renderLibrary, render, skeletonGrid, emptyState,
+      bulkBar, subtitleAuditPanel, startSubtitleAudit, filterField, selectInput,
+      filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
+      statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters,
+    };
+  }
+
+  function roxxyContext() {
+    return { renderRoxxy };
   }
 
   function render() {
@@ -12536,15 +12258,19 @@ function selectCuratedSub(subId) {
     });
     const host = document.getElementById("v6-main");
     if (!host) return;
+    if (state.view !== "yourvideos" && window.TorBoxYourVideos?.cancelPendingRequests) {
+      window.TorBoxYourVideos.cancelPendingRequests();
+    }
+    if (state.view !== "trakt") cancelTraktRequests(state);
     host.replaceChildren();
 
-    if (state.view === "home") renderHome(host);
-    else if (state.view === "library") renderLibrary(host);
+    if (state.view === "home") renderHomeView(host, homeContext());
+    else if (state.view === "library") renderLibraryView(host, libraryContext());
     else if (state.view === "yourvideos") renderYourVideos(host);
     else if (state.view === "discover") renderDiscover(host);
     else if (state.view === "trakt") renderTrakt(host);
     else if (state.view === "series") renderSeries(host);
-    else if (state.view === "roxxy") renderRoxxy(host);
+    else if (state.view === "roxxy") renderRoxxyView(host, roxxyContext());
     else if (state.view === "playlists") renderPlaylists(host);
     else if (state.view === "downloads") renderDownloads(host);
     else if (state.view === "intelligence") renderIntelligence(host);

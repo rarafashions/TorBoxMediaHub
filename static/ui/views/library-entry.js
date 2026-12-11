@@ -5,10 +5,11 @@ export const LIBRARY_VIEW = Object.freeze({
   fallback: "gui-v6.js",
   status: "native",
 });
+export { renderLibraryFilters } from "./home-library-components.js";
 
 export function renderLibraryView(host, ctx) {
-  if (!ctx || typeof ctx.render !== "function") {
-    throw new Error("Library view context missing render");
+  if (!ctx || typeof ctx.renderLibrary !== "function") {
+    throw new Error("Library view context missing renderLibrary");
   }
-  return ctx.render(host);
+  return ctx.renderLibrary(host);
 }

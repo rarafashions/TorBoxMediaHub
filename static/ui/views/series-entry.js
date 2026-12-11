@@ -117,7 +117,7 @@ function renderSeriesDownloads(ctx, host, data) {
 }
 
 function renderEpisodeResults(ctx, host, data, group, season, onSent) {
-  const { el, row, api, jsonBody, toast, numberLabel, formatBytes } = ctx;
+  const { el, row, api, jsonBody, toast, numberLabel, formatBytes, runAsyncAction } = ctx;
   const groups = (data.episodes || []).filter((entry) => (entry.candidates || []).length);
   const torboxReady = Boolean(data.torbox && data.torbox.configured);
   const notes = Array.isArray(data.notes) ? data.notes : [];
@@ -155,29 +155,27 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
           title: torboxReady ? "" : "TorBox API key belum diatur",
           onclick: async (e) => {
             const btn = e.currentTarget;
-            btn.disabled = true;
-            btn.textContent = "Mengirim...";
             try {
-              const res = await api("/api/torbox/add-cached", jsonBody({
-                kind: release.kind || "torrent",
-                magnet: release.magnet || "",
-                nzb_url: release.nzb_url || "",
-                nzb_indexer: release.nzb_indexer || "",
-                nzb_item_id: release.nzb_item_id || "",
-                title: release.title || "",
-                series_title: group.title,
-                category: group.category || "tv_show",
-                cache_mode: release.kind === "usenet" ? "uncached" : (release.cached === true ? "cached" : "uncached"),
-                season: Number(season) || 1,
-                episode: Number(release.episode) || null,
-              }));
-              toast(res.message || "Rilis ditambahkan ke TorBox");
-              btn.textContent = "Terkirim";
-              if (onSent) onSent();
+              await runAsyncAction(btn, async () => {
+                const res = await api("/api/torbox/add-cached", jsonBody({
+                  kind: release.kind || "torrent",
+                  magnet: release.magnet || "",
+                  nzb_url: release.nzb_url || "",
+                  nzb_indexer: release.nzb_indexer || "",
+                  nzb_item_id: release.nzb_item_id || "",
+                  title: release.title || "",
+                  series_title: group.title,
+                  category: group.category || "tv_show",
+                  cache_mode: release.kind === "usenet" ? "uncached" : (release.cached === true ? "cached" : "uncached"),
+                  season: Number(season) || 1,
+                  episode: Number(release.episode) || null,
+                }));
+                toast(res.message || "Rilis ditambahkan ke TorBox");
+                btn.textContent = "Terkirim";
+                if (onSent) onSent();
+              }, { busyText: "Mengirim..." });
             } catch (err) {
               toast(err.message);
-              btn.disabled = false;
-              btn.textContent = "+ TorBox";
             }
           },
         })
@@ -192,7 +190,7 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
 }
 
 function renderSeriesCacheResults(ctx, host, data, group, season, onSent) {
-  const { el, row, api, jsonBody, toast, numberLabel, formatBytes } = ctx;
+  const { el, row, api, jsonBody, toast, numberLabel, formatBytes, runAsyncAction } = ctx;
   const rows = Array.isArray(data.results) ? data.results : [];
   const nodes = [el("p", {
     class: "v6-panel__note",
@@ -220,32 +218,30 @@ function renderSeriesCacheResults(ctx, host, data, group, season, onSent) {
         text: "+ TorBox",
         onclick: async (e) => {
           const btn = e.currentTarget;
-          btn.disabled = true;
-          btn.textContent = "Mengirim...";
           try {
-            const res = await api("/api/torbox/add-cached", jsonBody({
-              kind: release.kind || "torrent",
-              magnet: release.magnet || "",
-              nzb_url: release.nzb_url || "",
-              nzb_indexer: release.nzb_indexer || "",
-              nzb_item_id: release.nzb_item_id || "",
-              hash: release.hash || "",
-              title: release.title || "",
-              size: release.size || null,
-              source: release.source || "",
-              series_title: group.title,
-              category: group.category || "tv_show",
-              season: Number(season) || 1,
-              episode: Number(release.episode) || null,
-              cache_mode: release.kind === "usenet" ? "uncached" : (release.cached ? "cached" : "uncached"),
-            }));
-            toast(res.message || "Rilis ditambahkan ke TorBox");
-            btn.textContent = "Terkirim";
-            if (onSent) onSent();
+            await runAsyncAction(btn, async () => {
+              const res = await api("/api/torbox/add-cached", jsonBody({
+                kind: release.kind || "torrent",
+                magnet: release.magnet || "",
+                nzb_url: release.nzb_url || "",
+                nzb_indexer: release.nzb_indexer || "",
+                nzb_item_id: release.nzb_item_id || "",
+                hash: release.hash || "",
+                title: release.title || "",
+                size: release.size || null,
+                source: release.source || "",
+                series_title: group.title,
+                category: group.category || "tv_show",
+                season: Number(season) || 1,
+                episode: Number(release.episode) || null,
+                cache_mode: release.kind === "usenet" ? "uncached" : (release.cached ? "cached" : "uncached"),
+              }));
+              toast(res.message || "Rilis ditambahkan ke TorBox");
+              btn.textContent = "Terkirim";
+              if (onSent) onSent();
+            }, { busyText: "Mengirim..." });
           } catch (err) {
             toast(err.message);
-            btn.disabled = false;
-            btn.textContent = "+ TorBox";
           }
         },
       })

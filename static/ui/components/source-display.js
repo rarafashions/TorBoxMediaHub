@@ -1,10 +1,12 @@
 /* One safe source-card vocabulary for Discovery, Series and Roxxy. */
 import { el } from "../core/dom.js";
+import { normalizeSourceSummary } from "../core/media-contract.js";
 
 export function sourceCard(raw) {
   const card = raw && typeof raw.source_card === "object" ? raw.source_card : raw || {};
   const type = String(card.type || card.kind || "direct").toLowerCase();
   return {
+    ...normalizeSourceSummary(card),
     ...card,
     type,
     label: card.label || card.source || card.provider || (type === "usenet" ? "NZB indexer" : type === "torrent" ? "Torrent indexer" : "Direct link"),

@@ -8,7 +8,7 @@ export const STATS_VIEW = Object.freeze({
 export function renderStatsView(host, ctx) {
   const {
     state, el, row, panel, pill, statTile, progressBar,
-    api, jsonBody, toast, render, refreshBootstrap, runTask,
+    api, jsonBody, toast, render, refreshBootstrap, runTask, runAsyncAction,
     numberLabel, pct, CAT_LABELS,
     catalogTotals, catalogCategoryCounts,
   } = ctx;
@@ -45,17 +45,22 @@ export function renderStatsView(host, ctx) {
   host.append(
     el("div", { class: "v6-section-head" },
       el("h2", { class: "v6-section-title", text: "Statistik" }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: async () => { await refreshBootstrap(true); render(); } }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: async (e) => {
+        await runAsyncAction(e.currentTarget, async () => {
+          await refreshBootstrap(true);
+          render();
+        }, { busyText: "Memuat..." });
+      } }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Backup database",
         onclick: async (e) => {
           const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            const data = await api("/api/db/backup", jsonBody({}));
-            toast(`Backup dibuat: ${data.backup_file || "ok"}`);
-          } catch (err) { toast(err.message); }
-          finally { btn.disabled = false; }
+           try {
+             await runAsyncAction(btn, async () => {
+               const data = await api("/api/db/backup", jsonBody({}));
+               toast(`Backup dibuat: ${data.backup_file || "ok"}`);
+             }, { busyText: "Membuat..." });
+           } catch (err) { toast(err.message); }
         },
       }),
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Klasifikasi ulang", onclick: () => runTask("classify") })

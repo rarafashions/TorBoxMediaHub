@@ -239,6 +239,7 @@
 }
 
 .yv-filter-pill {
+  min-height: 36px;
   padding: 5px 10px;
   border-radius: 999px;
   border: 1px solid var(--yv-hairline);
@@ -393,8 +394,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  min-width: 36px;
+  min-height: 36px;
+  width: 36px;
+  height: 36px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
@@ -471,6 +474,7 @@
   align-items: center;
   justify-content: center;
   gap: 7px;
+  min-height: 40px;
   padding: 8px 14px;
   border-radius: 10px;
   font-size: 0.82rem;
@@ -1082,6 +1086,159 @@
   .yv-poster-grid {
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 14px;
+  }
+}
+
+/* Tablet: keep the utility controls readable instead of allowing a dense
+   single row to squeeze the search field and bulk actions. */
+@media (max-width: 767px) {
+  .yv-main {
+    padding: 12px 12px 36px;
+  }
+
+  .yv-utility-bar {
+    top: 8px;
+    padding: 10px;
+    margin-bottom: 16px;
+  }
+
+  .yv-utility-bar__row {
+    align-items: stretch;
+  }
+
+  .yv-search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .yv-utility-bar__controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .yv-utility-bar__controls > * {
+    flex: 1 1 auto;
+  }
+
+  .yv-utility-bar__controls .yv-segmented {
+    flex: 0 0 auto;
+  }
+
+  .yv-select {
+    min-height: 40px;
+  }
+
+  .yv-spotlight__track {
+    grid-template-columns: 1fr;
+  }
+
+  .yv-bulk-bar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .yv-bulk-bar__actions {
+    flex-wrap: wrap;
+  }
+
+  .yv-bulk-bar__actions .yv-btn {
+    flex: 1 1 140px;
+  }
+}
+
+/* Phone: two stable poster columns at 390px, full-width drawer actions, and
+   no hover-only transform that can cause cards to jump under a finger. */
+@media (max-width: 480px) {
+  .yv-main {
+    padding: 10px 10px 30px;
+  }
+
+  .yv-utility-bar {
+    border-radius: var(--yv-radius-md);
+  }
+
+  .yv-utility-bar__controls {
+    gap: 6px;
+  }
+
+  .yv-utility-bar__controls > .yv-btn,
+  .yv-utility-bar__controls > .yv-select {
+    min-width: 0;
+    padding-left: 8px;
+    padding-right: 8px;
+    font-size: 0.75rem;
+  }
+
+  .yv-poster-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .yv-card:hover,
+  .yv-card:focus-visible {
+    transform: none;
+  }
+
+  .yv-card__tl,
+  .yv-card__tr,
+  .yv-card__bl {
+    top: 6px;
+  }
+
+  .yv-card__tl { left: 6px; }
+  .yv-card__tr { right: 6px; }
+  .yv-card__bl { left: 6px; bottom: 6px; top: auto; }
+
+  .yv-badge {
+    max-width: 100%;
+    padding: 3px 5px;
+    font-size: 0.58rem;
+  }
+
+  .yv-card__title {
+    font-size: 0.8rem;
+  }
+
+  .yv-card__meta {
+    font-size: 0.68rem;
+  }
+
+  .yv-drawer__hero {
+    height: 180px;
+  }
+
+  .yv-drawer__content {
+    margin-top: -48px;
+    padding: 0 16px 24px;
+  }
+
+  .yv-drawer__header {
+    gap: 12px;
+    align-items: center;
+  }
+
+  .yv-drawer__thumb {
+    width: 84px;
+  }
+
+  .yv-drawer__title {
+    font-size: 1.05rem;
+    padding-right: 28px;
+  }
+
+  .yv-drawer__meta-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .yv-drawer__actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .yv-drawer__actions .yv-btn,
+  .yv-drawer__actions a {
+    width: 100%;
   }
 }
 
