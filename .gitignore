@@ -14,3 +14,4 @@ output/
 *.m3u
 *.zip
 .env
+.aider*
