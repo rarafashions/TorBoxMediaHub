@@ -292,7 +292,7 @@ def _cache_get(key: str) -> Optional[Dict[str, Any]]:
         if not entry:
             return None
         stored_at, value = entry
-        if now - stored_at > CACHE_TTL_SECONDS:
+        if stored_at <= 0 or now - stored_at > CACHE_TTL_SECONDS:
             _CACHE.pop(key, None)
             return None
         _CACHE.move_to_end(key)
@@ -334,7 +334,7 @@ def cached_item(provider: Any, provider_id: Any = "", page_url: Any = "") -> Opt
     with _CACHE_LOCK:
         entries = list(_CACHE.items())
     for _cache_key, (stored_at, payload) in entries:
-        if now - stored_at > CACHE_TTL_SECONDS:
+        if stored_at <= 0 or now - stored_at > CACHE_TTL_SECONDS:
             continue
         for item in payload.get("items") or ():
             if str(item.get("provider") or "").lower() != key:
