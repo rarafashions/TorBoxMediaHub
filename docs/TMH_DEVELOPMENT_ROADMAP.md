@@ -32,21 +32,81 @@ Setiap fase menggunakan status berikut:
 - **Blocked** — menunggu dependency atau keputusan.
 - **Done** — implementasi, test, dan dokumentasi selesai.
 
-Status saat roadmap ini dibuat:
+Status checkpoint 2026-12-11:
 
 | Fase | Status |
 | --- | --- |
-| 0. Baseline dan inventory | Active |
-| 1. UI/data foundation | Active |
-| 2. Shell dan responsive layout | Planned |
+| 0. Baseline dan inventory | Done |
+| 1. UI/data foundation | Done |
+| 2. Shell dan responsive layout | Done |
 | 3. Home dan Katalog | Active |
-| 4. Your Videos | Active |
-| 5. Roxxy parity | Active |
+| 4. Your Videos | Done |
+| 5. Roxxy parity | Done |
 | 6. Discovery/adult/Indo | Active |
-| 7. Trakt TV | Planned |
+| 7. Trakt TV | Active |
 | 8. Async operations | Active |
 | 9. Penghapusan legacy | Blocked |
 | 10. Release quality gate | Planned |
+
+## Current execution checkpoint
+
+The v1.7 baseline is released. The next development cycle is v1.8.
+Fase 0/1, Fase 2 shell/responsive work, Fase 4 Your Videos, and Fase 5 Roxxy
+parity are complete at the implementation/contract level:
+
+1. maintain `docs/TMH_UI_INVENTORY.md` as the source map for active v6 views,
+   shared components, backend boundaries, and legacy removal conditions;
+2. extract API/request behavior from the controller into shared v6 modules;
+3. add contract fixtures before changing individual view renderers;
+4. extract Home and Library incrementally, preserving existing behavior;
+5. review Your Videos against the resulting action and detail contracts.
+
+Items 1–3 are complete for the Fase 1 foundation milestone. The Fase 2/3
+milestone now has explicit Home and Library native entry boundaries. The next
+slice moves their domain render helpers behind those boundaries while keeping
+rail order, filter semantics, pagination, and selection behavior unchanged.
+The first slice has extracted the Home Explore Hub and Library Filter Bar into
+`views/home-library-components.js`.
+The next Home slices have extracted smart, regular, and TMDb Top 10 rails into
+`views/home-rails.js` and the Hero carousel into `views/home-hero.js`. The
+latest Home slice also fixes catalog cards that incorrectly displayed
+`NOT IN LIBRARY` when the item came from the loaded Library catalog. The next
+Fase 3 slice is Library card/grid ownership. The latest quality gate on
+2026-12-11 passed with 1,316 tests.
+
+Fase 4 is complete at the implementation/contract level: filter requests
+cancel stale fetches, navigation cancels pending work, watched plus bulk
+actions use the shared async-action lifecycle, and retry mount, Sync/Scan,
+focus return, and bulk playlist creation are covered.
+Responsive verification and manual action parity are documented in
+`docs/TMH_YOUR_VIDEOS_PARITY.md`, covering 390px, 768px, and 1280px.
+
+Fase 5 acceptance is met for the active runtime: `/roxxy` redirects to v6,
+there is no active iframe/legacy Roxxy shell, native catalog/metadata/player/
+WebDL/cache/queue/D1-D2-D3 behavior is covered, and manual browser smoke
+confirmed the stream/status request boundary. `templates/roxxy.html` and
+`roxxy-entry.js` remain compatibility/test assets until the Fase 9 migration
+procedure moves their remaining tests.
+
+Fase 6's initial source/capability and operation-lifecycle slice is complete;
+the phase remains active for broader parity review across all Discovery
+channels. Fase 7 is active across Trakt connection, feed/list retry, and
+request cancellation. Trakt search/sync are explicitly queued because no safe
+backend endpoints exist yet. Fase 8 remains active as the cross-surface
+operation-contract audit.
+The shared v6 API client now classifies cancellation separately from offline,
+timeout, network, and HTTP failures, and never retries a request after explicit
+cancellation.
+The shared async-action helper now exposes the standard operation state on
+`data-operation-state` and through an optional state callback.
+Provider GET requests now use the endpoint-specific timeout table instead of
+an unbounded default; callers may still explicitly request `timeout: 0`.
+The latest Fase 8 quality gate passed with 1,316 full-suite tests, 83 focused
+UI contract tests, and local HTTP smoke coverage for the v6 shell,
+compatibility redirect, API manifest/queue endpoints, and native assets.
+
+No legacy asset is removed until its inventory entry has no production/test
+dependency and its replacement has parity coverage.
 
 ## Fase 0 — Baseline dan inventory
 
@@ -190,6 +250,56 @@ Verifikasi dan selesaikan parity untuk:
 - local queue;
 - cancel/retry;
 - D1, D2, dan D3 registration.
+
+The first v1.7 slice extracts pure Roxxy manifest/catalog helpers into
+`static/ui/views/roxxy-catalog.js`; the active v6 controller now uses that
+contract for manifest normalization, catalog keys, search capability, required
+genres, file-size parsing, and sorting.
+The next slice extracts pure metadata and stream-shape helpers into
+`static/ui/views/roxxy-playback.js`; player orchestration remains in the
+controller.
+The source/stream slice now also applies the shared async-action lifecycle to
+Roxxy WebDL submission and stream retry actions, with visible busy and error
+states.
+The local queue slice now applies the same lifecycle to cancel, retry, and
+history-clear actions, while Library queue rows expose the D1/D2/D3 stage
+checklist when supplied by the server.
+The native v6 router now dispatches Roxxy through
+`views/roxxy-native-entry.js`; the old `roxxy-entry.js` remains compatibility
+code and is not the active v6 boundary.
+Roxxy detail requests now keep per-modal `AbortController` instances and abort
+metadata, TorBox status, and stream requests when the detail closes.
+The remaining Roxxy WebDL submission and manifest-save actions now use the
+shared async-action lifecycle as well, including busy and error cleanup.
+
+Fase 6 initial slice now applies the same operation contract to English Adult
+and Indo detail WebDL actions, while preserving their existing adult gate,
+provider rules, and endpoints.
+Adult feed source cards now use the same lifecycle for cached/uncached
+Torrent, NZB, and direct WebDL submissions.
+Smart Indo Finder paste actions now use the same lifecycle for link inspection,
+WebDL submission, and local MP4 download.
+English Adult NZB submission and alternate torrent search now use the same
+busy/error cleanup contract, including premium-indexer guidance.
+Adult stream cards now use the same lifecycle for TorBox cached/uncached
+submission and local yt-dlp/aria2c download.
+Adult manual-link inspection and download-status refresh now use the same
+busy/error lifecycle as the submission actions.
+Adult and Indo catalogue-card WebDL actions now use the same lifecycle while
+retaining their provider-specific endpoint mapping and Library badges.
+Adult discovery cache reads now reject invalid/non-positive monotonic
+timestamps, keeping expired catalogue entries out of detail lookups.
+
+Fase 7 initial slice now gives Trakt feed and liked-list failures an explicit
+retry action with shared busy/error cleanup; connected, disconnected, and OAuth
+flows remain unchanged.
+Trakt feed and liked-list requests now cancel when switching tabs/lists or
+leaving the Trakt view, preventing stale network work from updating the shell.
+Trakt connection-status requests now share the same cancellation boundary,
+including repeated refreshes and navigation away from the view.
+The current Trakt backend contract exposes status, OAuth, feeds, and liked-list
+items only; search and sync remain queued until corresponding safe endpoints
+are specified.
 
 ### Aturan backend
 

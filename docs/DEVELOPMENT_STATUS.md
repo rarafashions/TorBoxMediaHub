@@ -2,8 +2,9 @@
 
 ## Current version
 
-- Release version: `v1.6` (matches `APP_VERSION` in `app.py` and the git tag)
-- Previous release: `v1.5` (tag on commit `b32fca7`)
+- Release version: `v1.7` (matches `APP_VERSION` in `app.py` and the git tag)
+- Development cycle: `v1.8` (unreleased)
+- Previous release: `v1.6` (tag on commit `a7da671`)
 - Default UI: GUI v6 at `/`
 - GUI v6 alias: `/gui-v6`
 - Retired UI aliases: `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5` redirect to `/`
@@ -25,9 +26,44 @@
 
 - GUI v6 shared UI modules and modal stack
 - GUI v6 native view migration: native entry modules now cover downloads, intelligence, playlists, series, settings, stats, and Trakt
-- Bridge modules remain for Discovery, Home, and Library; Roxxy's active surface is native in `gui-v6.js` and no longer embeds the standalone page
+- Discovery, Home, and Library now dispatch through native entry modules with explicit contexts, while Roxxy's active surface is native in `gui-v6.js` and no longer embeds the standalone page
 - **UI foundation contract:** `docs/TMH_UI_CONTRACT.md` is now the active design/UX boundary. GUI v6 is the only development shell; retired v2-v5/legacy and standalone Roxxy pages receive compatibility or security fixes only. The active home no longer contains a duplicate catalogue browser, and standalone `/roxxy` redirects to GUI v6.
 - **Development roadmap:** `docs/TMH_DEVELOPMENT_ROADMAP.md` defines the phased migration from UI foundation through Roxxy parity, Your Videos, Trakt, legacy removal, and release QA.
+- **v1.7 starting inventory:** `docs/TMH_UI_INVENTORY.md` records current v6 view ownership, shared component gaps, backend boundaries, and the first extraction backlog.
+- **v1.7 Fase 1 foundation complete:** shared v6 API execution, request policy, async action lifecycle, media payload normalization, and native-view contract coverage are implemented. The next milestone is incremental Home and Library extraction.
+- **v1.7 Fase 2/3 started:** Home and Library dispatch through their native entry modules with explicit contexts; the controller remains the temporary domain-helper owner until parity extraction is complete.
+- **v1.7 Home/Library helper slice complete:** the Home Explore Hub and Library Filter Bar now live in `static/ui/views/home-library-components.js`, with controller calls removed and parity coverage updated.
+- **v1.7 Home rails slice complete:** smart rails, regular rails, and TMDb Top 10 rails now live in `static/ui/views/home-rails.js`.
+- **v1.7 Home Hero and badge slice complete:** the Hero carousel now lives in `static/ui/views/home-hero.js`. Loaded catalog items are explicitly treated as `IN LIBRARY` in reused Home media cards, fixing false `NOT IN LIBRARY` badges.
+- **v1.7 Fase 4 Your Videos lifecycle audit complete:** stale filter fetches now use `AbortController`, pending Your Videos requests are cancelled when leaving the view, and watched/bulk actions use the shared async button lifecycle.
+- **v1.7 Your Videos interaction slice complete:** retry mount, Sync/Scan, detail/sidebar focus return, and bulk playlist creation now use explicit lifecycle and accessibility handling.
+- **v1.7 Your Videos responsive/parity audit complete:** breakpoints for 390px, 768px, and 1280px are covered, and the manual action matrix is documented in `docs/TMH_YOUR_VIDEOS_PARITY.md`.
+- **v1.7 Fase 5 Roxxy catalog slice started:** pure manifest/catalog helpers now live in `static/ui/views/roxxy-catalog.js` and are consumed by the active native v6 Roxxy controller.
+- **v1.7 Roxxy metadata/stream slice:** download metadata, subtitle normalization, playback URL shaping, and stream-kind detection now use `static/ui/views/roxxy-playback.js`.
+- **v1.7 Roxxy source action lifecycle:** WebDL submission and stream retry now use shared async-action busy/error handling.
+- **v1.7 Roxxy local queue/D1-D3 slice:** local cancel, retry, and history-clear actions use shared lifecycle handling; Library queue rows now render server-provided D1/D2/D3 stage chips.
+- **v1.7 Roxxy native boundary:** active v6 routing now dispatches through `static/ui/views/roxxy-native-entry.js`; standalone `roxxy-entry.js` remains compatibility-only.
+- **v1.7 Roxxy detail cancellation:** metadata, TorBox status, and stream requests are aborted when the detail modal closes.
+- **v1.7 Roxxy action parity:** general WebDL submission and manifest-save actions now use shared busy/error cleanup.
+- **v1.7 Roxxy browser fix:** modal-scoped request helper is now passed into metadata rendering, fixing stream and TorBox status requests that previously raised `request is not defined`.
+- **v1.7 Fase 6 operation slice:** English Adult and Indo detail WebDL actions now use shared async busy/error cleanup without changing their gates or endpoints.
+- **v1.7 Fase 6 source action slice:** Adult feed Torrent/NZB and direct WebDL cards now use shared lifecycle handling while keeping provider and Library status separate.
+- **v1.7 Fase 6 Smart Indo action slice:** paste-link inspection, WebDL submission, and local MP4 download now use shared lifecycle handling.
+- **v1.7 Fase 6 NZB action slice:** English Adult NZB submission and alternate torrent search now use shared lifecycle handling with existing premium-indexer guidance preserved.
+- **v1.7 Fase 6 Adult stream action slice:** TorBox cached/uncached submission and local yt-dlp/aria2c download now use shared lifecycle handling.
+- **v1.7 Fase 6 Adult utility actions:** manual-link inspection and download-status refresh now use shared lifecycle handling.
+- **v1.7 Fase 6 catalogue-card actions:** Adult and Indo card WebDL submissions now use shared lifecycle handling with provider endpoint mapping and Library badges preserved.
+- **v1.7 Fase 6 cache hardening:** Adult discovery cache ignores non-positive timestamps as expired, fixing stale detail lookups on fresh processes.
+- **v1.7 Fase 7 Trakt retry slice:** feed and liked-list failures now expose explicit retry actions with shared busy/error cleanup.
+- **v1.7 Fase 7 Trakt cancellation:** feed and liked-list requests now use modal/view-scoped `AbortController` cancellation when navigation changes.
+- **v1.7 Fase 7 Trakt status cancellation:** connection-status refreshes now cancel stale requests during repeated refresh or navigation.
+- **v1.7 Fase 7 scope note:** Trakt search/sync remain queued because the current backend exposes no corresponding safe endpoints.
+- **v1.7 Fase 8 operation classification:** shared v6 API errors now distinguish `cancelled`, `offline`, `timeout`, `network_error`, and `http_error`; explicit cancellation skips safe-read retry.
+- **v1.7 Fase 8 operation observability:** shared async actions now publish `queued`, `running`, `completed`, `failed`, or `cancelled` through button dataset state and an optional callback.
+- **v1.7 Fase 8 timeout audit:** provider GET requests now use endpoint-specific timeout rules; explicit `timeout: 0` remains available for intentional caller overrides.
+- **Roadmap checkpoint (2026-12-11):** Fase 0, Fase 1, Fase 2, Fase 4, and Fase 5 are marked **Done** at implementation/contract level. Fase 3, Fase 6, Fase 7, and Fase 8 remain **Active**. Fase 6's initial source/capability operation slice and Fase 8's cancellation/observability/timeout slices are complete; broader parity audit remains. Fase 9 remains **Blocked** pending legacy-test migration.
+- **Fase 5 acceptance:** `/roxxy` redirects to GUI v6, the active runtime has no iframe/legacy Roxxy shell, native Roxxy catalog/metadata/player/WebDL/cache/queue/D1-D2-D3 paths are covered, and manual browser smoke passed after fixing the modal request boundary. Compatibility template/module remain until Fase 9.
+- **Latest verification (2026-12-11):** full suite passed with **1,316 tests**; focused UI contract tests passed with **83 tests**; local HTTP smoke also passed for the v6 shell, compatibility redirect, API manifest/queue endpoints, and native assets.
 - `static/ui/core/v6-domains.js` is migration source of truth; `native` and `bridges` lists must match entry-module behavior
 - Content-derived asset cache buster: `?v={{ asset_version }}` hashes all JS/CSS under `static/ui` and `static/your-videos` at startup, so browser caches refresh after any front-end edit without bumping `APP_VERSION`
 - Stable playback redirects: `/stream/id/<media_id>` (opaque, used in generated M3U files) and legacy `/stream/<unique_key>`; both resolve fresh TorBox `requestdl` links at playback time, never cache the 302, and reject non-http(s) targets
@@ -47,7 +83,7 @@
 
 ## Git state
 
-`v1.5`, `v1.5.1`, and `v1.6` are released and `main` plus the release tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). Subsequent work is recorded under `Unreleased` in `docs/CHANGELOG.md` for `v1.7`. Verify `git status` rather than relying on this historical release note.
+`v1.5`, `v1.5.1`, `v1.6`, and `v1.7` are released and `main` plus the release tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). Subsequent work is recorded under `Unreleased` in `docs/CHANGELOG.md` for `v1.8`. Verify `git status` rather than relying on this historical release note.
 
 One versioning rule from now on: the git tag must equal `APP_VERSION` in `app.py`. Bump `APP_VERSION` in the same commit that finalizes a release, then tag that commit. The old `v1.xDT` / `v1.12.9` sync labels belong to commit messages only, never to `APP_VERSION` again.
 
@@ -64,5 +100,6 @@ Release commit history (staged by module, never mixed):
 
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
+- Latest full-suite result: `python -m unittest discover -s tests -p "test_*.py"` — **1,316 tests OK**.
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.

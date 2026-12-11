@@ -4,7 +4,7 @@
 
 ## Version
 
-Code current at `v1.6` (matches `APP_VERSION` and the `v1.6` release tag). The working tree is clean and `main` plus the release tag are pushed. Development after this release is recorded in `docs/CHANGELOG.md` under `Unreleased` for `v1.7`.
+Code current at `v1.7` (matches `APP_VERSION` and the `v1.7` release tag). Development after this release is recorded in `docs/CHANGELOG.md` under `Unreleased` for `v1.8`.
 
 ## Current UI
 
@@ -23,7 +23,7 @@ GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes and `/legacy`
 - The safe download-unification phase adds `download_service.py` and `GET /api/downloads`; keep existing TorBox/local route wrappers until the unified submit adapter has equivalent validation, idempotency, and failure coverage.
 - Source cards use `download_service.standardize_source()`. Do not expose magnet/NZB credentials or signed TorBox CDN URLs as "Original URL"; use the server playback endpoint after import for TorBox direct links.
 - The same source-card contract is consumed by curated films (`movie_feeds`), adult feeds (`adult_feeds`), Adults Media Finder (`adult_availability`), Smart Indo direct streams (`routes_adult`/`indo_media`), mainstream Discovery/Series, and Roxxy analysis. Keep channel-specific safety gates and provider restrictions in their original modules.
-- Discovery/Series source searches pass `timeout: 0` with an `AbortController`; do not reintroduce a short client timeout. The Cancel button is the intended user escape hatch for slow indexers.
+- Discovery/Series and other provider reads use the shared endpoint-specific timeout policy with `AbortController`. Keep explicit `timeout: 0` only where an intentionally unbounded operation has a nearby cancellation escape hatch; do not use it as a blanket default.
 - `gui-v6.js` also registers cancellable `/api/discover`, `/api/series`, `/api/adult`, `/api/curated`, and `/api/roxxy` read/search requests in the global busy indicator. Mutating WebDL/local/player/add routes remain excluded from global cancellation.
 - Source grouping is centralized in `static/ui/components/source-display.js` (`groupedSourceNodes`). Keep source actions separate from grouping so cached/uncached ordering and capability messaging remain consistent across Discovery, Series, Adult feeds, and Roxxy.
 - Library-card state presentation is centralized in `static/ui/components/library-status.js`; `in_library` always wins over `was_in_library`, and cards without either flag explicitly show `NOT IN LIBRARY`. Keep `NEEDS REVIEW`, watched, and source badges separate from the Library-state badge.
@@ -33,9 +33,28 @@ GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes and `/legacy`
 
 ## GUI v6 extraction status
 
-Native entry modules: downloads, intelligence, playlists, series, settings, stats, Trakt.
+Native entry modules: Discovery, Home, Library, downloads, intelligence, playlists, series, settings, stats, Trakt.
 
-Bridge entry modules: Discovery, Home, Library. Roxxy is rendered natively by the v6 controller; the standalone page is retired and `/roxxy` redirects to `/`.
+Roxxy is rendered natively by the v6 controller; the standalone page is retired and `/roxxy` redirects to `/`.
+
+## v1.7 checkpoint
+
+- Fase 6 initial Adult/Indo source, capability, Library-state, and async-action
+  slices are complete; provider-specific endpoints and adult safety gates remain
+  unchanged. Adult discovery cache reads reject invalid/non-positive monotonic
+  timestamps.
+- Fase 7 Trakt feed, liked-list, and connection-status retry/cancellation are
+  complete for the available backend contract. Search/sync remain queued because
+  no safe backend endpoints exist.
+- Fase 8 shared API errors distinguish `cancelled`, `offline`, `timeout`,
+  `network_error`, and `http_error`; cancelled requests skip retry. Shared
+  async actions expose `queued/running/completed/failed/cancelled` through
+  `data-operation-state` and an optional callback. Provider reads use
+  endpoint-specific timeouts.
+- Latest validation: full suite **1,316 tests OK**, focused UI contract slice
+  **83 tests OK**, plus local HTTP smoke for v6, `/roxxy` redirect, manifest,
+  queue endpoints, and native assets.
+- Released as `v1.7` (see Release history).
 
 The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
@@ -43,7 +62,7 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
 ## Release history
 
-`v1.5` was committed in staged module groups and tagged; `v1.5.1` follows with the crawl rate limit and documentation realignment. For future releases use the same shape:
+`v1.5` was committed in staged module groups and tagged; `v1.5.1` follows with the crawl rate limit and documentation realignment, `v1.6` with the unified GUI v6 foundation, and `v1.7` with the UI foundation, Home/Library extraction, Roxxy/Adult/Indo operation parity, and async operation contract. For future releases use the same shape:
 
 1. one commit per module (`core`, `media`, `curated`, `ui`, `tests`, `docs`)
 2. `APP_VERSION` bumped in the release commit

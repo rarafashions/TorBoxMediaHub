@@ -20,8 +20,9 @@ Sebelum mengetik satu baris kode pun:
    memanggilnya (`grep` nama fungsi/rute). Perubahan kecil di satu fungsi bisa mematahkan
    kontrak yang diandalkan modul lain atau tes kontrak.
 3. **Muat skill `tbh-*` yang relevan** (tabel di bagian 6) sebelum menyentuh area tersebut.
-4. **Baca dokumen status**: `docs/DEVELOPMENT_STATUS.md`, `docs/CHANGELOG.md` bagian
-   `[Unreleased]`, dan `docs/HANDOFF.md` agar selaras dengan keadaan terakhir.
+4. **Baca dokumen status**: `docs/DEVELOPMENT_STATUS.md`, `docs/TMH_DEVELOPMENT_ROADMAP.md`,
+   `docs/CHANGELOG.md` bagian `[Unreleased]`, dan `docs/HANDOFF.md` agar selaras dengan
+   keadaan terakhir.
 5. **Punya rencana uji.** Tentukan tes mana yang membuktikan perubahan Anda benar dan tes
    mana yang menjaga perilaku lama tetap utuh.
 
@@ -34,14 +35,14 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 
 | Area | File utama | Catatan |
 | --- | --- | --- |
-| Entry & konstanta | `app.py` | `APP_VERSION = "v1.6"` sumber tunggal versi; tag git harus sama |
+| Entry & konstanta | `app.py` | `APP_VERSION = "v1.7"` sumber tunggal versi; tag git harus sama |
 | HTTP routes | `routes_*.py` (admin, adult, curated, discovery, media, movies, pages, playlists, smart, subtitle_quality, system, tasks, trakt) | Semua response `/api/*` memakai kontrak error JSON global |
 | Database | `database_manager.py` | SQLite; skema dibuat lewat fungsi `migrate_*_schema` saat startup |
 | Film Kurasi | `curated_films.py`, `routes_curated.py` | Parser offline + crawl incremental Porn DB |
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh: **1.231 OK** (lihat bagian 4) |
+| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.316 OK** (lihat bagian 4) |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -56,22 +57,43 @@ Prinsip arsitektur yang tidak boleh dilanggar:
   cache-buster manual per rilis. HTML selalu `no-store`.
 - **Skema SQLite aditif**: tambahkan lewat fungsi `migrate_*_schema` / `ALTER TABLE ...
   ADD COLUMN` yang idempoten. Tidak ada `DROP`/rebuild destruktif tanpa persetujuan eksplisit.
+- **Jaga perubahan yang sudah ada**: mulai dengan `git status --short` dan `git diff --stat`.
+  Anggap semua perubahan working tree sebagai pekerjaan user; jangan reset, checkout,
+  atau menimpa file yang tidak Anda buat.
+- **Runtime aktif selalu v6**: `/` dan `/gui-v6` adalah shell utama. `/roxxy` adalah
+  redirect compatibility; `templates/roxxy.html` dan `static/ui/views/roxxy-entry.js`
+  bukan tempat menambah fitur runtime baru.
+- **Kontrak operasi bersama**: gunakan `runAsyncAction()` untuk aksi tombol dan
+  `createV6ApiClient()` untuk request. Pertahankan state `queued/running/completed/
+  failed/cancelled`, `aria-busy`, timeout, retry read-only, dan cancellation.
+- **Status provider bukan status Library**: cache/WebDL/provider health, Library state,
+  dan operation state harus ditampilkan melalui vocabulary masing-masing. Jangan
+  menggabungkan `cached`, `webdl_supported`, `in_library`, dan `operation_state`.
 
 ---
 
 ## 3. Alur kerja wajib (per perubahan)
 
 1. **Survei** — `grep`/`glob` dulu, lalu `read` hanya bagian yang perlu (`offset`/`limit`
-   untuk file besar). Jangan membaca seluruh file besar jika hanya butuh satu fungsi.
-2. **Rencana** — sebutkan file yang akan diubah dan alasannya, singkat.
+    untuk file besar). Jangan membaca seluruh file besar jika hanya butuh satu fungsi.
+2. **Rencana** — sebutkan file yang akan diubah dan alasannya, singkat. Jika menemukan
+   bug di luar lingkup, catat dulu; jangan memperluas pekerjaan diam-diam.
 3. **Edit terarah** — pakai edit string eksak, bukan menulis ulang seluruh file. Pertahankan
    gaya, penamaan, dan pola kode di sekitarnya.
-4. **Tes** — tulis/perbarui tes untuk perilaku baru; jalankan tes terkait dulu, lalu
-   suite penuh sebelum menyelesaikan tugas (perintah di bagian 4).
-5. **Sintaks front-end** — setelah mengubah JS: `node --check <file>`.
-6. **Catat di `docs/CHANGELOG.md`** bagian `[Unreleased]` (Added/Changed/Fixed).
+4. **Tes bertingkat** — tulis/perbarui tes untuk perilaku baru; jalankan focused suite
+   dulu, lalu full suite setelah kode stabil. Jangan menganggap static contract test
+   cukup untuk bug runtime.
+5. **Sintaks dan hygiene** — setelah mengubah JS: `node --check <file>`; jalankan
+   `python -m py_compile` untuk modul Python yang berubah dan `git diff --check`.
+6. **Smoke test web** — bila ada perubahan UI/routing, jalankan server lokal dan cek
+   root/v6 alias, redirect compatibility, asset utama, dan endpoint yang disentuh.
+   Ini bukan pengganti manual browser QA. Jangan menambahkan browser smoke test permanen
+   tanpa permintaan user; catat keterbatasan automation bila browser tidak tersedia.
+7. **Catat di `docs/CHANGELOG.md`** bagian `[Unreleased]` (Added/Changed/Fixed).
    Tidak ada pengecualian, termasuk perubahan kecil.
-7. **Laporkan** — jelaskan perubahan, hasil tes, dan hal yang perlu user review.
+8. **Perbarui status** — jika milestone/fase berubah, selaraskan
+   `DEVELOPMENT_STATUS.md` dan `TMH_DEVELOPMENT_ROADMAP.md`.
+9. **Laporkan** — jelaskan perubahan, hasil tes, smoke test, dan hal yang perlu user review.
 
 ### Aturan encoding (penting di Windows)
 
@@ -92,9 +114,9 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline saat dokumen ini ditulis: **1.231 OK**. Jika jumlah turun atau ada failure
-  yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan "perbaiki" tes
-  agar lolos dengan mengubah ekspektasinya.
+- Baseline terverifikasi pada checkpoint ini: **1.316 OK**. Jika jumlah turun atau ada
+  failure yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan
+  "perbaiki" tes agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan
   tes — baca ringkasan `OK`/`FAILED`-nya.
 - Setelah mengubah file JS front-end: `node --check static\ui\<file>.js`.
@@ -104,6 +126,10 @@ python -m unittest discover -s tests
 - Tes kontrak yang sering jadi penjaga regresi: `test_gui_v6_contract.py`,
   `test_api_contract.py`, `test_catalog_totals.py`, `test_curated_films.py`,
   `test_bootstrap_pagination_stream.py`.
+- Untuk perubahan Adult/Indo/Roxxy, tambahkan test provider/queue/player yang paling dekat;
+  full suite wajib tetap offline dan provider network harus dimock.
+- Untuk perubahan JavaScript, contract test Python memverifikasi string/route, tetapi
+  manual browser tetap diperlukan untuk modal, focus, AbortController, player, dan layout.
 
 ---
 
@@ -116,7 +142,7 @@ python -m unittest discover -s tests
   jangan baca ulang — andalkan konteks yang ada.
 - **Satu survei, bukan sepuluh:** gabungkan pencarian independen dalam satu putaran panggilan.
 - **Tes bertingkat:** jalankan tes modul terkait saat iterasi; suite penuh cukup sekali
-  di akhir. Jangan jalankan ulang suite penuh setelah edit dokumentasi.
+  setelah kode stabil. Setelah itu, edit dokumentasi saja tidak memerlukan full suite ulang.
 - **Ringkas dalam melapor:** laporkan fakta dan angka, bukan tempel ulang isi file.
 - **Jangan kerjakan di luar lingkup:** jika menemukan bug lain, catat dan tanyakan —
   jangan memperluas perubahan tanpa diminta.
@@ -159,6 +185,19 @@ python -m unittest discover -s tests
   atau `poster_url` (site search/detail). Semua pembangun metadata unduhan wajib memakai
   fallback `poster_url || thumb` (dan sebaliknya); kalau hanya satu kunci dibaca, modal
   tetap menampilkan cover tetapi item Library hasil impor kehilangan cover.
+- **Timestamp cache** — cache berbasis `time.monotonic()` harus menolak timestamp non-positif
+  sebagai invalid/expired. Jangan menulis test expiry yang bergantung pada uptime proses
+  tanpa mempertimbangkan bahwa `monotonic()` pada proses baru bisa lebih kecil dari TTL.
+- **AbortController** — abort request harus menghasilkan state `cancelled`, bukan network
+  failure; request yang dibatalkan tidak boleh menjalankan retry kedua. Bersihkan controller
+  ketika modal/view ditutup atau konteks berubah.
+- **Player fallback** — VLC/MPV gagal harus mencoba Web player sekali; HLS/progressive harus
+  dideteksi dari URL asli/proxy yang sudah didekode dan `is_hls`, bukan dengan menebak dari
+  proxy URL saja.
+- **Stage D1/D2/D3** — jangan mengubah duplicate gate D2 atau `metadata_source='roxxy'`;
+  tampilkan stage server sebagai checklist, bukan mengganti state Library final.
+- **Redirect compatibility** — `/roxxy` harus tetap redirect ke v6; jangan menghidupkan
+  iframe atau menambah fitur baru di template standalone.
 
 ---
 
@@ -167,8 +206,8 @@ python -m unittest discover -s tests
 - `DROP TABLE` / `DELETE FROM` / migrasi destruktif / menghapus file data atau `backups/`.
 - `git commit`, `git tag`, `git push`, `git reset --hard`, atau membuang perubahan user
   yang belum di-commit. Pekerjaan yang belum di-commit selalu milik user; commit
-  dilakukan bertahap per modul hanya jika user memintanya. (Per `v1.5.1` working tree
-  bersih, tetapi aturan ini berlaku untuk perubahan apa pun yang sedang berjalan.)
+  dilakukan bertahap per modul hanya jika user memintanya. Jangan menganggap working
+  tree bersih hanya karena checkpoint atau dokumentasi lama menyatakannya.
 - Mengubah `APP_VERSION` tanpa instruksi rilis.
 - Menambah dependensi eksternal, framework front-end, atau aset CDN.
 - Menonaktifkan/menghapus tes agar lolos, atau mengubah ekspektasi tes kontrak tanpa alasan
