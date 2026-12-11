@@ -232,6 +232,28 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        catalog_module = (ROOT / "static" / "ui" / "views" / "roxxy-catalog.js").read_text(encoding="utf-8")
+        for export_name in (
+            "normalizeRoxxyManifest",
+            "roxxyCatalogKey",
+            "roxxySupportsSearch",
+            "roxxyRequiredGenre",
+            "roxxyFileSizeBytes",
+            "sortRoxxyItems",
+        ):
+            with self.subTest(export_name=export_name):
+                self.assertIn(f"export function {export_name}(", catalog_module)
+        self.assertIn("normalizeRoxxyManifest(data, ROXXY_SOURCES)", self.js)
+        self.assertIn("sharedSortRoxxyItems(items, state.roxxy.sort)", self.js)
+        playback_module = (ROOT / "static" / "ui" / "views" / "roxxy-playback.js").read_text(encoding="utf-8")
+        for export_name in (
+            "roxxyDownloadMeta",
+            "roxxyPlayableSubtitles",
+            "playbackUrlShape",
+            "playbackKind",
+        ):
+            with self.subTest(playback_export=export_name):
+                self.assertIn(f"export function {export_name}(", playback_module)
         self.assertIn("/api/adult/detail?url=", self.js)
         self.assertIn("/api/adult/detail?provider=", self.js)
         self.assertIn("function openSiteFinderDetail(", self.js)
@@ -326,7 +348,12 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("function qualityBucket(", self.js)
         self.assertIn("state.library.selection", self.js)
         self.assertIn("function bulkBar(", self.js)
-        self.assertIn("function libraryFilterBar(", self.js)
+        library_components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
+        library_entry = (ROOT / "static" / "ui" / "views" / "library-entry.js").read_text(encoding="utf-8")
+        self.assertIn("export function renderLibraryFilters(", library_components)
+        self.assertIn("typeof ctx.renderLibrary", library_entry)
+        self.assertIn("return ctx.renderLibrary(host)", library_entry)
+        self.assertIn("renderLibraryFilters(libraryContext())", self.js)
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
         self.assertIn("function settingsDbPanel(", settings_entry)
         self.assertIn("Folder unduhan lokal (yt-dlp/aria2c)", settings_entry)
@@ -369,7 +396,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "downloads": "downloads-entry.js",
             "trakt": "trakt-entry.js",
             "home": "home-entry.js",
-            "roxxy": "roxxy-entry.js",
+            "roxxy": "roxxy-native-entry.js",
         }
         core_dir = ROOT / "static" / "ui" / "core"
         views_dir = ROOT / "static" / "ui" / "views"
@@ -400,15 +427,30 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(f'"{view}"', domains)
         self.assertIn("export const TRAKT_VIEW", trakt_entry)
         self.assertIn("export function renderTraktView(", trakt_entry)
+        self.assertIn("export function cancelTraktRequests(", trakt_entry)
+        self.assertIn("new AbortController()", trakt_entry)
+        self.assertIn("signal: controller.signal", trakt_entry)
+        self.assertIn("statusController", trakt_entry)
+        self.assertIn("Item daftar tidak dapat dimuat", trakt_entry)
+        self.assertIn("() => load(true)", trakt_entry)
+        self.assertIn('busyText: "Memuat..."', trakt_entry)
         self.assertIn("export const HOME_VIEW", home_entry)
         self.assertIn("export function renderHomeView(", home_entry)
         self.assertIn("export function renderLibraryView(", library_entry)
+        self.assertIn("ctx.renderLibrary(host)", library_entry)
+        self.assertIn("renderHomeView(host, homeContext())", self.js)
+        self.assertIn("renderLibraryView(host, libraryContext())", self.js)
+        self.assertIn("function homeContext()", self.js)
+        self.assertIn("function libraryContext()", self.js)
         self.assertIn("renderLibrary(host)", self.js)
+        self.assertIn("renderRoxxyView(host, roxxyContext())", self.js)
         self.assertIn("export function renderSeriesView(", series_entry)
         self.assertIn("export async function openSeriesDetailView(", series_entry)
         self.assertIn("renderSeriesView(host, seriesContext())", self.js)
         self.assertIn("export async function loadDownloadsView(", downloads_entry)
         self.assertIn("export function renderDownloadsView(", downloads_entry)
+        self.assertIn("runAsyncAction", downloads_entry)
+        self.assertIn("stageChips(task.stages)", downloads_entry)
         self.assertIn("Enrich Meta (massal)", downloads_entry)
         self.assertIn("Fetch Subtitles (massal)", downloads_entry)
         self.assertIn("renderDownloadsView(host, downloadsContext())", self.js)
@@ -431,7 +473,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "home": "home-entry.js", "library": "library-entry.js",
             "yourvideos": None, "discover": "discover-entry.js",
             "trakt": "trakt-entry.js", "series": "series-entry.js",
-            "roxxy": "roxxy-entry.js", "playlists": "playlists-entry.js",
+            "roxxy": "roxxy-native-entry.js", "playlists": "playlists-entry.js",
             "downloads": "downloads-entry.js", "intelligence": "intelligence-entry.js",
             "stats": "stats-entry.js", "settings": "settings-entry.js",
         }
@@ -467,15 +509,15 @@ class GuiV6ContractTests(unittest.TestCase):
         # smart rails, newest, top rated, one explore hub, then TMDb top 10.
         # The old four stat tiles, six quick tiles and nine per-category rails
         # are gone; categories live in a single clickable grid.
+        home_components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
         for needle in (
-            "function homeExploreHub()",
             'text: "Jelajah Katalog"',
             'class: "v6-home-statstrip"',
             'class: "v6-cat-card"',
             'class: "v6-chip v6-chip--stat"',
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, home_components)
         for gone in (
             "function homeStatTile(",
             "function quickTileNode(",
@@ -489,12 +531,12 @@ class GuiV6ContractTests(unittest.TestCase):
         # empty-catalog early-return branch, which also touches homeTop10Node().
         funnel = home.split("const recent = state.items.slice()", 1)[1]
         order = [
-            'homeRail("Lanjutkan Menonton"',
-            "smartHomeNode()",
-            'homeRail("Baru Ditambahkan"',
-            'homeRail("Rating Tertinggi"',
-            "homeExploreHub()",
-            "homeTop10Node()",
+            'renderHomeRail(homeContext(), "Lanjutkan Menonton"',
+            "renderSmartHome(homeContext())",
+            'renderHomeRail(homeContext(), "Baru Ditambahkan"',
+            'renderHomeRail(homeContext(), "Rating Tertinggi"',
+            "renderHomeExplore(homeContext())",
+            "renderHomeTop10(homeContext())",
         ]
         positions = [funnel.index(token) for token in order]
         self.assertEqual(positions, sorted(positions), "home sections must keep this funnel order")
@@ -599,11 +641,11 @@ class GuiV6ContractTests(unittest.TestCase):
         # Home opens with a cosmetic 3-slide carousel: auto-advance every 6s,
         # pause on hover, arrows, dots, swipe, and a RAF loop that must be torn
         # down when the SPA leaves the view.
+        hero = (ROOT / "static" / "ui" / "views" / "home-hero.js").read_text(encoding="utf-8")
         for needle in (
             "const HERO_SLIDE_MS = 6000;",
-            "function renderHomeHero(host)",
-            "renderHomeHero(host);",
-            "const slides = heroSlides();",
+            "export function renderHomeHero(host, ctx)",
+            "const slides = heroSlides(ctx);",
             "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba",
             "https://images.unsplash.com/photo-1558494949-ef010cbdcc31",
             "https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37",
@@ -621,7 +663,8 @@ class GuiV6ContractTests(unittest.TestCase):
             "heroCarouselDestroy",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, hero if needle != "heroCarouselDestroy" else self.js)
+        self.assertIn("renderHomeHeroModule(host, homeContext())", self.js)
         # Leaving #/home must destroy the animation loop before repainting.
         render_body = self.js.split("  function render() {", 1)[1]
         self.assertIn("if (heroCarouselDestroy) heroCarouselDestroy();", render_body)
@@ -656,7 +699,7 @@ class GuiV6ContractTests(unittest.TestCase):
         series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
         ui_js = self.js + "\n" + series_entry
         for call in (
-            "appendAll(host, homeRail(",
+            "appendAll(host, renderHomeRail(",
             "appendAll(host, controls, modeNode, manualRow)",
             'appendAll(host,\n      el("div", { class: "v6-section-head" },',
             'mountAll(box,\n          completeness,\n          seasonBar,',
@@ -665,6 +708,18 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(call=call.split("(")[0]):
                 self.assertIn(call, ui_js)
         self.assertNotIn("host.append(homeRail(", self.js)
+
+    def test_home_media_cards_mark_loaded_catalog_items_in_library(self):
+        # Home rails reuse the catalog card renderer. A catalog row is already
+        # in Library even when the backend payload omits an explicit
+        # library_state flag.
+        for needle in (
+            "const isLoadedLibraryItem = item && item.id != null",
+            'library_state: "in_library"',
+            "libraryStatusNode(statusItem",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
 
     def test_playlist_physical_delete_is_a_v6_only_bulk_action(self):
         # New destructive playlist work ships in GUI v6 only. GUI v2 keeps its
@@ -706,7 +761,7 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_roxxy_is_a_native_view_not_an_iframe(self):
         # Match the router dispatch, not any later guard that also mentions the
         # view name, so the assertion stays anchored to the render table.
-        self.assertIn('else if (state.view === "roxxy") renderRoxxy(host);', self.js)
+        self.assertIn('else if (state.view === "roxxy") renderRoxxyView(host, roxxyContext());', self.js)
         self.assertNotIn("<iframe", self.js.lower())
         self.assertNotIn("/roxxy?embed=1", self.js)
         self.assertNotIn("v6-roxxy-frame", self.css)
@@ -714,10 +769,17 @@ class GuiV6ContractTests(unittest.TestCase):
             'api("/api/roxxy/manifest")',
             'api("/api/roxxy/config")',
             'api("/api/roxxy/config", jsonBody(',
-            'api(`/api/roxxy/meta/',
-            'api(`/api/roxxy/streams/',
+            'request(`/api/roxxy/meta/',
+            'request(`/api/roxxy/streams/',
             'api(`/api/roxxy/catalog/',
+            "controllers: new Set()",
+            "ctx.request = request",
+            "ctx.controllers.forEach((controller) => controller.abort())",
+            "new AbortController()",
             'api("/api/torbox/webdl/add", jsonBody(',
+            "runAsyncAction(submit, async () => {",
+            'busyText: "Mengirim..."',
+            'busyText: "Memuat..."',
             "function renderRoxxy(",
             "function roxxyPosterCard(",
             "function paintRoxxyMeta(",
@@ -739,19 +801,37 @@ class GuiV6ContractTests(unittest.TestCase):
             '["size", "Ukuran terbesar"]',
             "function roxxyPlayableSubtitles(",
             "function roxxyPlayerBar(",
+            "runAsyncAction(trigger, () => launchRoxxyPlayer(",
+            'busyText: mode === "web" ? "Membuka..."',
+            'await runAsyncAction(event.currentTarget, async () => {',
+            'busyText: "Mengirim..."',
+            'busyText: "Menyimpan..."',
+            'api("/api/adult/link/webdl", jsonBody(',
+            'api("/api/adult/webdl", jsonBody(adultWebdlPayload(',
+            'api("/api/torbox/add-cached", jsonBody(payload)',
+            'api("/api/torbox/webdl/add", jsonBody({',
+            'api("/api/adult/link/resolve", jsonBody({ url })',
+            'api("/api/roxxy/local/start", jsonBody({',
+            'await runAsyncAction(event.currentTarget, async () => {',
+            'api(`/api/adult/nzb/torrents?q=${encodeURIComponent(item.title || "")}`',
+            'api("/api/adult/link", jsonBody({ url })',
+            '() => refreshAdultStatus(statusHost, merged.title || "")',
             "function openRoxxyWebPlayer(",
             "function playbackKind(",
-            "hls_unknown",
             "function ensureHlsLibrary(",
             "/static/ui/vendor/hls.min.js",
             "hls.destroy()",
             'api("/api/roxxy/player/play", jsonBody({',
+            'await runAsyncAction(button, async () => {',
             "/api/roxxy/local/cancel/${encodeURIComponent(job.id)}",
             'text: "Batal"',
         ):
             downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js + "\n" + downloads_entry)
+        playback_module = (ROOT / "static" / "ui" / "views" / "roxxy-playback.js").read_text(encoding="utf-8")
+        for needle in ("hls_unknown", "stream && stream.is_hls === false"):
+            self.assertIn(needle, playback_module)
         self.assertIn("restoreRoxxyUiState();", self.js)
         for selector in (".v6-roxxy-player", ".v6-player-video", ".v6-pill--cancelled"):
             with self.subTest(selector=selector):
@@ -973,6 +1053,7 @@ class GuiV6ContractTests(unittest.TestCase):
         yv_js = yv_js_path.read_text(encoding="utf-8")
         yv_css = yv_css_path.read_text(encoding="utf-8")
         yv_html = yv_html_path.read_text(encoding="utf-8")
+        parity = (ROOT / "docs" / "TMH_YOUR_VIDEOS_PARITY.md").read_text(encoding="utf-8")
 
         # gui-v6.js keeps the renderer plus the bridges the controller needs.
         for needle in (
@@ -983,6 +1064,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "playExternal: (item, player) => playExternal(item, player)",
             "playBrowser: (item) => openBrowserPlayer(item)",
             'api(`/api/media/${item.id}/watched`, jsonBody({ is_watched: next }))',
+            "runAsyncAction,",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -997,7 +1079,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "window.TorBoxYourVideos = {",
             "  function mount(host, context) {",
             "  function refresh(context) {",
-            "  function openDetailDrawer(id) {",
+            "  function openDetailDrawer(id, trigger) {",
             "  function cardHtml(item) {",
             "  function heroCardHtml(item) {",
             "  function renderSpotlight(items) {",
@@ -1007,6 +1089,17 @@ class GuiV6ContractTests(unittest.TestCase):
             'const HOVER_BLUR_CATEGORIES = new Set(["indo", "english_adult", "jav"]);',
             "yv-badge--emerald",
             "yv-badge--amber",
+            "let itemsController = null;",
+            "new AbortController()",
+            "signal: controller.signal",
+            "cancelPendingRequests",
+            "ctx.runAsyncAction",
+            'busyText: "Menyimpan..."',
+            'busyText: "Memulai..."',
+            'busyText: "Memuat..."',
+            "detailFocusReturn",
+            "sidebarFocusReturn",
+            "focusTarget.focus()",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, yv_js)
@@ -1048,6 +1141,22 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, yv_css)
+        for parity_marker in (
+            "390px", "768px", "1280px",
+            "Browser playback", "VLC/MPV playback",
+            "Detail drawer", "Sync Cloud / Scan Lokal",
+            "Bulk playlist", "Retry mount",
+        ):
+            with self.subTest(parity_marker=parity_marker):
+                self.assertIn(parity_marker, parity)
+        for css_marker in (
+            "@media (max-width: 767px)",
+            "@media (max-width: 480px)",
+            "grid-template-columns: repeat(2, minmax(0, 1fr));",
+            ".yv-drawer__actions",
+        ):
+            with self.subTest(css_marker=css_marker):
+                self.assertIn(css_marker, yv_css)
 
     def test_series_view_is_gap_aware_and_prime_style(self):
         # The Series view must expose completeness, not just a poster grid:
@@ -1220,14 +1329,15 @@ class GuiV6ContractTests(unittest.TestCase):
         # percent-encoded ``url`` param and the stream card must flag the HLS
         # state explicitly, otherwise an MP4 is misrouted through hls.js and the
         # whole file is downloaded without a Range request before it fails.
-        self.assertIn("function playbackUrlShape(", self.js)
-        decode_block = self.js.split("function playbackUrlShape(", 1)[1]
-        decode_block = decode_block.split("function playbackKind(", 1)[0]
+        playback_module = (ROOT / "static" / "ui" / "views" / "roxxy-playback.js").read_text(encoding="utf-8")
+        self.assertIn("export function playbackUrlShape(", playback_module)
+        decode_block = playback_module.split("export function playbackUrlShape(", 1)[1]
+        decode_block = decode_block.split("export function playbackKind(", 1)[0]
         self.assertIn("[?&]url=([^&]+)", decode_block)
         self.assertIn("decodeURIComponent", decode_block)
         # An MP4 stream carries an explicit is_hls:false flag and the kind
         # helper short-circuits on it instead of guessing from the proxy form.
-        self.assertIn('stream && stream.is_hls === false', self.js)
+        self.assertIn('stream && stream.is_hls === false', playback_module)
         # The standalone Roxxy surfaces share the same rule: the module view
         # and the inline roxxy.html copy must both decode the proxy param.
         entry = (ROOT / "static" / "ui" / "views" / "roxxy-entry.js").read_text(encoding="utf-8")
@@ -1244,20 +1354,23 @@ class GuiV6ContractTests(unittest.TestCase):
         # the rest of GUI v6.
         for needle in (
             "function loadHomeTop10(",
-            "function top10Card(",
-            "function top10Rail(",
-            "function homeTop10Node(",
-            "appendAll(host, homeTop10Node());",
+            "renderHomeTop10",
+            "renderHomeTop10(homeContext())",
             "/api/discover/top10?region=",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        home_rails = (ROOT / "static" / "ui" / "views" / "home-rails.js").read_text(encoding="utf-8")
+        for needle in (
             'class: "v6-card v6-card--top10"',
             'el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` })',
             "openDiscoverDetail(item)",
             "v6-rail-section--top10",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, home_rails)
         self.assertIn(".v6-badge--rank", self.css)
-        card = self.js.split("function top10Card(", 1)[1].split("function top10Rail(", 1)[0]
+        card = home_rails.split("function renderTop10Card(", 1)[1].split("function renderTop10Rail(", 1)[0]
         self.assertIn('tabindex: "0"', card)
         self.assertIn('role: "button"', card)
         self.assertIn('event.key !== "Enter" && event.key !== " "', card)
@@ -1268,8 +1381,8 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "async function loadSmartProfile(",
             "async function loadSmartHome(",
-            "function smartHomeNode(",
-            "appendAll(host, smartHomeNode());",
+            "renderSmartHome",
+            "renderSmartHome(homeContext())",
             "/api/smart/home?limit=12",
             "/api/smart/profile",
             'class: "v6-card__reason"',
@@ -1371,22 +1484,59 @@ class GuiV6ContractTests(unittest.TestCase):
             "function setButtonBusy(",
             "v6-busy-indicator",
             "AbortController",
-            "REQUEST_TIMEOUT_RULES",
-            "function requestTimeoutMs(",
-            "function requestMayRetry(",
-            "attempts = requestMayRetry(options) ? 2 : 1",
+            'from "./core/v6-api-client.js"',
             "function stageChips(",
             "const PILL_CLASS = {",
             'cancelled: "cancelled"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        request_policy = (ROOT / "static" / "ui" / "core" / "v6-request-policy.js").read_text(encoding="utf-8")
+        api_client = (ROOT / "static" / "ui" / "core" / "v6-api-client.js").read_text(encoding="utf-8")
+        for needle in (
+            "export const DEFAULT_REQUEST_TIMEOUT_MS = 20000;",
+            "export const REQUEST_TIMEOUT_RULES",
+            "export function requestTimeoutMs(",
+            "export function requestIsCancellable(",
+            "export function requestMayRetry(",
+            "export function apiTimeoutLabel(",
+            "REQUEST_TIMEOUT_RULES",
+        ):
+            with self.subTest(policy=needle):
+                self.assertIn(needle, request_policy)
+        for needle in (
+            "export function createV6ApiClient(",
+            "cancellableRequests",
+            "cancelCancellable",
+            'lastError.code = "cancelled"',
+            'lastError.code = "timeout"',
+            'lastError.code = "network_error"',
+            'error.code = "http_error"',
+            "if (lastError && lastError.cancelled) break;",
+            "const attempts = requestMayRetry(options) ? 2 : 1;",
+            "onBusy(1)",
+            "onBusy(-1)",
+        ):
+            with self.subTest(client=needle):
+                self.assertIn(needle, api_client)
+        async_action = (ROOT / "static" / "ui" / "components" / "async-action.js").read_text(encoding="utf-8")
+        for needle in (
+            "export function operationStateForError(",
+            'publish("queued")',
+            'publish("running")',
+            'publish("completed")',
+            'operationStateForError(error)',
+            "dataset.operationState",
+        ):
+            with self.subTest(operation=needle):
+                self.assertIn(needle, async_action)
         # Mutations must never be auto-retried, only reads.
-        self.assertIn('return method === "GET" || method === "HEAD";', self.js)
+        self.assertIn('return method === "GET" || method === "HEAD";', request_policy)
+        self.assertNotIn("&& !/\\/(webdl|local\\/start|player\\/play|add-cached|providers\\/[^/]+\\/toggle)/", request_policy)
         # The Downloads view renders the stage checklist for import items.
         self.assertIn("stageChips(item.stages)", downloads_entry)
-        self.assertIn("ROXXY_CANCELABLE, loadDownloads, setButtonBusy,", downloads_entry)
-        self.assertIn("setButtonBusy(btn, true)", downloads_entry)
+        self.assertIn("ROXXY_CANCELABLE, loadDownloads, runAsyncAction,", downloads_entry)
+        self.assertIn("runAsyncAction(btn", downloads_entry)
         for css_rule in (
             "@keyframes v6-spin",
             ".v6-busy-indicator",
@@ -1397,6 +1547,28 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)
+
+    def test_v6_media_contract_fixture_and_normalization(self):
+        contract = (ROOT / "static" / "ui" / "core" / "media-contract.js").read_text(encoding="utf-8")
+        for needle in (
+            "export const LIBRARY_STATES",
+            "export const WATCH_STATES",
+            "export const OPERATION_STATES",
+            "export function normalizeLibraryState(",
+            "export function normalizeWatchState(",
+            "export function normalizeOperationState(",
+            "export function normalizeMediaContract(",
+            "export function mediaContractFixture(",
+            "in_library: true",
+            "was_in_library: true",
+            'operation_state: "running"',
+        ):
+            with self.subTest(contract=needle):
+                self.assertIn(needle, contract)
+        library = (ROOT / "static" / "ui" / "components" / "library-status.js").read_text(encoding="utf-8")
+        source = (ROOT / "static" / "ui" / "components" / "source-display.js").read_text(encoding="utf-8")
+        self.assertIn('from "../core/media-contract.js"', library)
+        self.assertIn('from "../core/media-contract.js"', source)
 
 
 if __name__ == "__main__":

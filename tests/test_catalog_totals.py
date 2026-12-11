@@ -124,17 +124,21 @@ class GuiCatalogTotalsContractTests(unittest.TestCase):
         self.assertNotIn("const movieCount = state.items.filter", library)
 
     def test_home_explore_hub_uses_aggregates(self):
-        hub = self.js.split("function homeExploreHub()", 1)[1].split(
-            "function renderHome(host)", 1
-        )[0]
+        with open(
+            os.path.join(ROOT, "static", "ui", "views", "home-library-components.js"),
+            encoding="utf-8",
+        ) as handle:
+            hub = handle.read()
         self.assertIn("catalogTotals()", hub)
         self.assertIn("catalogCategoryCounts()", hub)
         self.assertNotIn("const total = state.items.length;", hub)
 
     def test_hero_slides_use_aggregates(self):
-        hero = self.js.split("function heroSlides()", 1)[1].split(
-            "function heroCarousel(", 1
-        )[0]
+        with open(
+            os.path.join(ROOT, "static", "ui", "views", "home-hero.js"),
+            encoding="utf-8",
+        ) as handle:
+            hero = handle.read()
         self.assertIn("catalogTotals()", hero)
         self.assertNotIn("const total = state.items.length;", hero)
 
