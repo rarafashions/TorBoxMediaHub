@@ -59,6 +59,9 @@ added. Therefore:
 
 - **Discovery, Video Feeds, Adult/Indo Finder, and Home discovery rails** may
   show `IN LIBRARY`, `WAS IN LIBRARY`, or `NOT IN LIBRARY`.
+- **Finder Manual** is a dedicated Discovery tab immediately after Smart Indo
+  Finder. It remains behind the adult gate and is limited to text/code
+  availability searches plus cached/uncached/NZB submission actions.
 - **Katalog** is already the Library surface, so its cards must not show an
   `IN LIBRARY` badge. The category badge remains visible.
 - **Your Videos** is also a Library subset, so its cards and detail drawer must

@@ -2864,7 +2864,7 @@ import {
   function renderDiscover(host) {
     const d = state.discover;
     const tabs = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Sumber Discovery" });
-    [["mainstream", "Film & Serial"], ["movies", "Film Kurasi"], ["adult", "English Adult 18+"], ["feeds", "Discovery Feeds 18+"], ["finder", "Adults Media Finder"], ["indo", "Smart Indo Finder"]].forEach(([key, label]) => {
+    [["mainstream", "Film & Serial"], ["movies", "Film Kurasi"], ["adult", "English Adult 18+"], ["feeds", "Discovery Feeds 18+"], ["finder", "Adults Media Finder"], ["indo", "Smart Indo Finder"], ["manual", "Finder Manual"]].forEach(([key, label]) => {
       const active = d.tab === key;
       tabs.append(el("button", {
         class: "v6-chip" + (active ? " is-active" : ""),
@@ -2894,13 +2894,17 @@ import {
       renderIndoFinder(host);
       return;
     }
+    if (d.tab === "manual") {
+      renderFinderManualTab(host);
+      return;
+    }
     renderMainstreamDiscover(host);
   }
 
   function switchDiscoverTab(tab) {
     const d = state.discover;
     if (d.tab === tab) return;
-    d.tab = ["adult", "feeds", "movies", "finder", "indo"].includes(tab) ? tab : "mainstream";
+    d.tab = ["adult", "feeds", "movies", "finder", "indo", "manual"].includes(tab) ? tab : "mainstream";
     render();
     if (d.tab === "mainstream") return;
     if (d.tab === "movies") {
@@ -2922,6 +2926,7 @@ import {
       ensureFinder(false);
       return;
     }
+    if (d.tab === "manual") return;
     if (!a.loaded && !a.loading && !a.providersLoading) ensureAdultDiscover(false);
   }
 
@@ -4567,7 +4572,6 @@ import {
       })
     );
 
-    host.append(finderManualNode());
     appendAll(host, finderSmartNode());
 
     const finderQueryInput = el("input", {
@@ -4801,6 +4805,32 @@ import {
         })
       ));
     }
+  }
+
+  function renderFinderManualTab(host) {
+    const f = state.discover.finder;
+    if (!f.approved) f.approved = adultGateApproved();
+    if (!f.approved) {
+      host.append(adultGateNode("Finder Manual"));
+      return;
+    }
+    f.manual.open = true;
+    host.append(
+      el("div", { class: "v6-section-head" },
+        el("h2", { class: "v6-section-title", text: "Finder Manual" }),
+        el("span", {
+          class: "v6-panel__note",
+          text: "Cek langsung ketersediaan judul atau kode di indexer publik dan TorBox.",
+        }),
+        el("span", { style: "flex:1 1 auto" }),
+        adultGateExitButton()
+      ),
+      el("p", {
+        class: "v6-panel__note",
+        text: "Gunakan tab ini untuk judul atau kode yang belum ada di katalog. Hanya teks pencarian yang diterima; hasil Cached, Uncached, dan NZB dapat dikirim langsung ke TorBox.",
+      }),
+      finderManualNode()
+    );
   }
 
   function ensureIndoFinder(force) {

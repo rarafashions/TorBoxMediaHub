@@ -1318,6 +1318,9 @@ class GuiV6ContractTests(unittest.TestCase):
         # hidden until hover/focus, matching the Roxxy poster grid.
         for needle in (
             '["indo", "Smart Indo Finder"]',
+            '["manual", "Finder Manual"]',
+            "function renderFinderManualTab(",
+            'd.tab === "manual"',
             "function renderIndoFinder(",
             "function indoCard(",
             "function indoFeederNode(",
@@ -1349,6 +1352,10 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        finder_block = self.js.split("function renderFinder(host)", 1)[1].split(
+            "function renderFinderManualTab(", 1
+        )[0]
+        self.assertNotIn("finderManualNode()", finder_block)
         rule = re.search(r"\.v6-card--hover-cover \.v6-card__media img\s*\{([^}]*)\}", self.css)
         self.assertIsNotNone(rule, "Smart Indo Finder cover rule is missing")
         self.assertIn("opacity: 0", rule.group(1))

@@ -73,6 +73,9 @@ These are optional v1.9 candidates, not release blockers:
    Done: `static/ui/views/finder-manual.js` now owns the search, availability
    groups, cache/NZB/torrent actions, and TorBox submission flow; `gui-v6.js`
    retains only an explicit context bridge.
+   The feature is exposed as the dedicated Discovery Hub **Finder Manual** tab,
+   immediately after **Smart Indo Finder**, rather than remaining nested inside
+   Adults Media Finder.
 3. Add Trakt search/sync only after safe backend endpoints and an explicit
    operation contract are available.
 

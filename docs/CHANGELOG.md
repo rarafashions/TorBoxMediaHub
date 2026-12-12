@@ -16,6 +16,9 @@ Future development after `v1.8` will be recorded here.
   checker into `static/ui/views/finder-manual.js`, including public indexer
   search, cached/uncached/NZB grouping, retry handling, and TorBox submission.
   The adult gate and the rest of Discovery remain in the main controller.
+- **Finder Manual Discovery tab.** Added a dedicated tab immediately after
+  Smart Indo Finder, so direct availability can be opened as its own Discovery
+  view instead of being nested inside Adults Media Finder.
 - **Library-state badge surface semantics.** Removed the redundant `IN LIBRARY`
   badge from Katalog cards and Your Videos cards/detail, where every displayed
   item is already in Library. Discovery and discovery-backed Home cards retain
