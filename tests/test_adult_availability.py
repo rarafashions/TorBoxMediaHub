@@ -209,6 +209,123 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(public["poster_url"], "https://cdn.example/jav-cover.jpg")
 
 
+class BroadeningTests(unittest.TestCase):
+    def test_jav_variants_try_the_code_without_separator(self):
+        self.assertEqual(
+            adult_availability.query_variants(_jav_release()),
+            ["SIVR-544", "SIVR544"],
+        )
+
+    def test_manual_code_title_broadens_to_the_separatorless_code(self):
+        item = adult_availability.manual_release("MIDV-123", "english_adult")
+        self.assertEqual(
+            adult_availability.query_variants(item), ["MIDV-123", "MIDV123"]
+        )
+
+    def test_leading_code_in_a_title_is_tried_second(self):
+        item = {
+            "title": "SIVR-544 A Very Long Japanese Release Title",
+            "external_id": "",
+            "metadata_endpoint": "jav",
+        }
+        self.assertEqual(
+            adult_availability.query_variants(item),
+            ["SIVR-544 A Very Long Japanese Release Title", "SIVR-544"],
+        )
+
+    def test_prose_is_not_mistaken_for_a_release_code(self):
+        self.assertEqual(adult_availability._leading_code("Anal 123 Party"), "")
+        self.assertEqual(adult_availability._leading_code("SIVR 544 title"), "SIVR-544")
+
+    def test_core_variant_strips_quality_tags_and_brackets(self):
+        item = {
+            "title": "Brazzers - Coffee Morning [1080p] XXX",
+            "external_id": "",
+            "metadata_endpoint": "scenes",
+        }
+        variants = adult_availability.query_variants(item)
+        self.assertEqual(variants[0], "Brazzers - Coffee Morning [1080p] XXX")
+        self.assertNotIn("1080p", variants[1].lower())
+        self.assertNotIn("xxx", variants[1].lower())
+
+    def test_variants_are_capped_and_deduplicated(self):
+        item = {
+            "title": "Morning Coffee",
+            "external_id": "",
+            "metadata_endpoint": "scenes",
+        }
+        variants = adult_availability.query_variants(item)
+        self.assertLessEqual(len(variants), adult_availability.MAX_QUERY_ATTEMPTS)
+        self.assertEqual(len(variants), len({value.lower() for value in variants}))
+
+    def test_empty_primary_result_is_broadened(self):
+        item = _english_release()
+        calls = []
+
+        def fake_search(query):
+            calls.append(query)
+            if query == item["title"]:
+                return {"items": [_torrent("Unrelated Scene 1080p", HASH_C)], "providers": []}
+            return {
+                "items": [
+                    _torrent("This Is How I Bring Coffee In The Morning 1080p", HASH_A)
+                ],
+                "providers": [],
+            }
+
+        with patch.object(adult_availability.adult_torrent, "search", side_effect=fake_search), \
+             patch.object(adult_availability.adult_nzb, "search", return_value={"items": []}), \
+             patch.object(
+                 adult_availability,
+                 "_check_torbox_cached_hashes",
+                 side_effect=_cache_check_ok,
+             ):
+            payload = adult_availability.resolve(item, "secret")
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(payload["counts"]["cached"], 1)
+        self.assertEqual(payload["matched_query"], calls[1])
+        self.assertTrue(payload["query_attempts"][1]["broadened"])
+        self.assertFalse(payload["query_attempts"][0]["broadened"])
+        self.assertIn("variasi kata kunci", payload["message"])
+
+    def test_matched_rows_expose_a_match_score(self):
+        rows, _filtered = adult_availability._match_torrents(
+            _english_release(),
+            {"items": [_torrent("This Is How I Bring Coffee In The Morning 1080p", HASH_A)]},
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertGreaterEqual(rows[0]["match_score"], adult_availability.MATCH_THRESHOLD)
+
+    def test_no_broadening_when_every_source_fails(self):
+        with patch.object(
+            adult_availability.adult_torrent, "search", side_effect=RuntimeError("down")
+        ) as torrent_search, patch.object(
+            adult_availability.adult_nzb, "search", side_effect=RuntimeError("down")
+        ) as nzb_search:
+            with self.assertRaises(adult_availability.AvailabilityError):
+                adult_availability.resolve(_english_release(), "secret")
+        self.assertEqual(torrent_search.call_count, 1)
+        self.assertEqual(nzb_search.call_count, 1)
+
+    def test_failed_broadening_after_an_empty_first_pass_is_not_an_outage(self):
+        item = _english_release()
+
+        def torrent_search(query):
+            if query == item["title"]:
+                return {"items": [], "providers": []}
+            raise RuntimeError("down")
+
+        with patch.object(adult_availability.adult_torrent, "search", side_effect=torrent_search), \
+                patch.object(adult_availability.adult_nzb, "search", return_value={"items": []}):
+            payload = adult_availability.resolve(item, "secret")
+
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(payload["query_attempts"]), 2)
+        self.assertEqual(payload["matched_query"], item["title"])
+        self.assertIn("Sebagian indexer", payload["message"])
+
+
 class ResolveTests(unittest.TestCase):
     def _payload(self, cached=None, failure=None):
         cached = cached if cached is not None else {HASH_A}
@@ -472,6 +589,21 @@ class CacheTests(unittest.TestCase):
         )
         self.assertEqual(first, second)
         self.assertNotIn("super-secret-key", first)
+
+    def test_feed_scope_skips_broadening(self):
+        item = _english_release()
+        calls = []
+
+        def fake_search(query):
+            calls.append(query)
+            return {"items": [], "providers": []}
+
+        with patch.object(adult_availability.adult_torrent, "search", side_effect=fake_search), \
+                patch.object(adult_availability.adult_nzb, "search", return_value={"items": []}):
+            payload = adult_availability.resolve_cached(item, "secret", scope="feed")
+
+        self.assertEqual(calls, [item["title"]])
+        self.assertEqual(payload["query_attempts"], [{"query": item["title"], "broadened": False}])
 
     def test_cache_store_is_bounded(self):
         base = {"ok": True, "cache": {"ok": True}, "search": {"errors": []}}

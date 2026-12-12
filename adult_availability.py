@@ -53,6 +53,7 @@ CACHE_TTL_PARTIAL = 60
 CACHE_MAX_ENTRIES = 64
 
 _JAV_CODE = re.compile(r"^([A-Za-z]{2,8})[-_]?(\d{2,6})$")
+_LEADING_CODE = re.compile(r"^([A-Za-z]{2,8})([-_ ]?)(\d{2,6})(?![0-9A-Za-z])")
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 _CODE_STOPWORDS = frozenset({"the", "and", "for", "with", "from", "xxx", "com"})
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -66,6 +67,28 @@ _URL_HOST_PATTERN = re.compile(
     + r")(?:[/:?#]|\s|$)",
     re.IGNORECASE,
 )
+
+# Tokens that bloat an indexer keyword query without adding signal.  Stripping
+# them produces the "core" and "keyword" variants used when the primary query
+# returns no matches.
+_PAREN_RE = re.compile(r"[\[(].*?[\])]")
+_QUALITY_RE = re.compile(
+    r"\b(?:"
+    r"\d{3,4}[pi]|4k|8k|x264|h264|x265|h265|hevc|av1|10bit|8bit|"
+    r"web-?dl|webrip|webcap|brrip|bdrip|dvdrip|hdrip|cam|ts|tc|"
+    r"uncensored|censored|leak|repack|proper|internal|remux|"
+    r"mp4|mkv|iso|xxx|com|net|org|tv|co|hc|ac3|aac|flac|dts"
+    r")\b",
+    re.IGNORECASE,
+)
+_KEYWORD_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "xxx", "com", "this", "that",
+    "these", "those", "but", "not", "you", "your", "her", "his", "their",
+    "our", "she", "him", "was", "were", "are", "its", "into", "over",
+    "under", "about", "after", "before", "ep", "episode", "vol", "part",
+    "full", "video", "scene", "movie", "new", "best", "hot",
+})
+MAX_QUERY_ATTEMPTS = 2
 
 
 class AvailabilityError(Exception):
@@ -87,6 +110,22 @@ def jav_code(value: Any) -> str:
     if not match:
         return ""
     return f"{match.group(1).upper()}-{match.group(2)}"
+
+
+def _leading_code(text: str) -> str:
+    """A JAV-like code at the start of a title (``SIVR-544 Title``), or ``""``.
+
+    Conservative on purpose: a hyphen/underscore separator always qualifies,
+    while a bare space only does when the prefix is uppercase, so prose such as
+    ``Anal 123`` is never mistaken for a release code.
+    """
+    match = _LEADING_CODE.match(str(text or ""))
+    if not match:
+        return ""
+    letters, separator, digits = match.group(1), match.group(2), match.group(3)
+    if separator not in ("-", "_") and not letters.isupper():
+        return ""
+    return f"{letters.upper()}-{digits}"
 
 
 def _looks_like_url(text: str) -> bool:
@@ -214,6 +253,62 @@ def _meaningful_tokens(value: str) -> List[str]:
         for token in _tokens(value)
         if len(token) >= 3 and token not in _CODE_STOPWORDS
     ]
+
+
+def _core_query(text: str) -> str:
+    """Drop quality tags and parenthetical noise from a release title.
+
+    Indexer keyword search often misses titles padded with ``1080p XXX`` tags;
+    the core variant gives those queries a second, cleaner chance.
+    """
+    stripped = _PAREN_RE.sub(" ", text or "")
+    stripped = _QUALITY_RE.sub(" ", stripped)
+    return " ".join(stripped.split())[:MAX_QUERY_LEN].strip()
+
+
+def _keyword_query(text: str) -> str:
+    """The most distinctive words of the core title, as a compact query."""
+    seen: List[str] = []
+    for token in _tokens(_core_query(text)):
+        if len(token) < 4 or token in _KEYWORD_STOPWORDS or token in seen:
+            continue
+        seen.append(token)
+    return " ".join(seen[:6])[:MAX_QUERY_LEN].strip()
+
+
+def query_variants(item: Dict[str, Any]) -> List[str]:
+    """Ordered search queries, broadest last, capped at ``MAX_QUERY_ATTEMPTS``.
+
+    JAV releases are queried by code first, then by the same code without its
+    separator (some indexers store ``SIVR544`` instead of ``SIVR-544``).
+    English titles try the full title first; a title that starts with a release
+    code also gets the bare code, while plain titles fall back to a tag-stripped
+    core and then a compact keyword set.  Only distinct, non-empty variants are
+    returned.
+    """
+    title = _safe_text(item.get("title"), MAX_QUERY_LEN)
+    code = jav_code(item.get("external_id"))
+    if code:
+        no_sep = code.replace("-", "")
+        return [code, no_sep] if no_sep != code else [code]
+
+    embedded = jav_code(title) or _leading_code(title)
+    if embedded:
+        variants = [title]
+        for value in (embedded, embedded.replace("-", "")):
+            if value and value.lower() not in {variant.lower() for variant in variants}:
+                variants.append(value)
+        return variants[:MAX_QUERY_ATTEMPTS]
+
+    variants: List[str] = [title]
+    core = _core_query(title)
+    if core and core.lower() != title.lower():
+        variants.append(core)
+    keywords = _keyword_query(title)
+    lowered = {variant.lower() for variant in variants}
+    if keywords and keywords.lower() not in lowered:
+        variants.append(keywords)
+    return [value for value in variants if value][:MAX_QUERY_ATTEMPTS]
 
 
 def match_score(item: Dict[str, Any], candidate_title: str) -> float:
@@ -488,8 +583,14 @@ def resolve(
     api_key: str,
     *,
     include_nzb: bool = True,
+    broaden: bool = True,
 ) -> Dict[str, Any]:
-    """Resolve cached, uncached and NZB availability for one catalog release."""
+    """Resolve cached, uncached and NZB availability for one catalog release.
+
+    ``broaden`` enables a second, looser keyword pass when the exact query finds
+    nothing.  Feed surfaces disable it because they resolve many releases at
+    once and must not double every indexer query.
+    """
     if not str(api_key or "").strip():
         raise AvailabilityError("TorBox API Key belum diatur di Settings.", 400)
     if not isinstance(item, dict):
@@ -500,32 +601,70 @@ def resolve(
 
     started = time.monotonic()
     search_errors: List[Dict[str, str]] = []
+    variants = query_variants(item) if broaden else [query]
+    if not variants:
+        raise AvailabilityError("Judul rilis terlalu pendek untuk mencari sumber.", 400)
+
     torrent_payload: Dict[str, Any] = {}
     nzb_payload: Dict[str, Any] = {}
+    torrents: List[Dict[str, Any]] = []
+    nzbs: List[Dict[str, Any]] = []
+    torrent_states: List[Dict[str, Any]] = []
+    nzb_states: List[Dict[str, Any]] = []
+    filtered_torrents = filtered_nzbs = 0
+    query_attempts: List[Dict[str, Any]] = []
+    matched_query = variants[0]
+    any_search_ok = False
 
-    with ThreadPoolExecutor(max_workers=2 if include_nzb else 1) as pool:
-        torrent_future = pool.submit(adult_torrent.search, query)
-        nzb_future = pool.submit(adult_nzb.search, query) if include_nzb else None
-        try:
-            torrent_payload = torrent_future.result() or {}
-        except Exception as exc:  # indexer outage must not hide the other side
-            search_errors.append({"source": "torrent", "error": type(exc).__name__})
-        if nzb_future is not None:
+    for attempt_index, variant in enumerate(variants):
+        query_attempts.append({"query": variant, "broadened": attempt_index > 0})
+        torrent_payload = {}
+        nzb_payload = {}
+        torrent_had_result = True
+        nzb_had_result = False
+        with ThreadPoolExecutor(max_workers=2 if include_nzb else 1) as pool:
+            torrent_future = pool.submit(adult_torrent.search, variant)
+            nzb_future = pool.submit(adult_nzb.search, variant) if include_nzb else None
             try:
-                nzb_payload = nzb_future.result() or {}
-            except Exception as exc:
-                search_errors.append({"source": "nzb", "error": type(exc).__name__})
+                torrent_payload = torrent_future.result() or {}
+            except Exception as exc:  # indexer outage must not hide the other side
+                torrent_had_result = False
+                search_errors.append(
+                    {"query": variant, "source": "torrent", "error": type(exc).__name__}
+                )
+            if nzb_future is not None:
+                try:
+                    nzb_payload = nzb_future.result() or {}
+                    nzb_had_result = True
+                except Exception as exc:
+                    search_errors.append(
+                        {"query": variant, "source": "nzb", "error": type(exc).__name__}
+                    )
 
-    if search_errors and not torrent_payload and not nzb_payload:
+        torrents, attempt_filtered_torrents = _match_torrents(item, torrent_payload)
+        nzbs, attempt_filtered_nzbs = _match_nzbs(item, nzb_payload)
+        filtered_torrents += attempt_filtered_torrents
+        filtered_nzbs += attempt_filtered_nzbs
+        torrent_states = _provider_states(torrent_payload)
+        nzb_states = _provider_states(nzb_payload)
+        if torrent_had_result or nzb_had_result:
+            any_search_ok = True
+
+        if torrents or nzbs:
+            matched_query = variant
+            break
+        # Only broaden while the search itself succeeded; if every source for this
+        # variant failed, a second keyword pass would only multiply indexer load.
+        searchable = torrent_had_result or nzb_had_result
+        if not searchable or attempt_index == len(variants) - 1:
+            break
+
+    if search_errors and not any_search_ok:
         raise AvailabilityError(
             "Indexer torrent dan NZB tidak dapat diakses saat ini. Coba lagi nanti.",
             502,
         )
 
-    torrents, filtered_torrents = _match_torrents(item, torrent_payload)
-    nzbs, filtered_nzbs = _match_nzbs(item, nzb_payload)
-    torrent_states = _provider_states(torrent_payload)
-    nzb_states = _provider_states(nzb_payload)
     failed_states = [
         row["label"] or row["id"]
         for row in torrent_states + nzb_states
@@ -564,6 +703,13 @@ def resolve(
             "Tidak ada sumber yang cocok dengan judul rilis di indexer publik. "
             "Coba lagi nanti atau gunakan pencarian kata kunci manual."
         )
+        if len(query_attempts) > 1:
+            message = (
+                "Tidak ada sumber yang cocok, termasuk setelah mencoba variasi kata "
+                "kunci yang lebih longgar. Coba lagi nanti atau ubah kata kunci."
+            )
+    elif matched_query != query:
+        message = f"Sumber ditemukan dengan variasi kata kunci: «{matched_query}»."
     if search_errors or failed_states:
         prefix = (
             "Sebagian indexer tidak dapat diakses; hasil dari sumber lain tetap ditampilkan."
@@ -578,6 +724,8 @@ def resolve(
         "configured": True,
         "release": release_public(item),
         "query": query,
+        "matched_query": matched_query,
+        "query_attempts": query_attempts,
         "torrents": buckets,
         "nzb": nzbs,
         "cache": cache_info,
@@ -632,7 +780,12 @@ def resolve_cached(
             }
             return payload
 
-    payload = resolve(item, api_key, include_nzb=include_nzb)
+    payload = resolve(
+        item,
+        api_key,
+        include_nzb=include_nzb,
+        broaden=scope != "feed",
+    )
     ttl = CACHE_TTL_FULL
     if payload.get("search", {}).get("errors") or not payload.get("cache", {}).get(
         "ok", True
