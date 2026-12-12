@@ -1395,16 +1395,9 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("decodeURIComponent", decode_block)
         # An MP4 stream carries an explicit is_hls:false flag and the kind
         # helper short-circuits on it instead of guessing from the proxy form.
+        # The shared module is now the sole owner: the retired standalone Roxxy
+        # surfaces (roxxy-entry.js / roxxy.html) were removed in Fase 9 Slice F.
         self.assertIn('stream && stream.is_hls === false', playback_module)
-        # The standalone Roxxy surfaces share the same rule: the module view
-        # and the inline roxxy.html copy must both decode the proxy param.
-        entry = (ROOT / "static" / "ui" / "views" / "roxxy-entry.js").read_text(encoding="utf-8")
-        inline = (ROOT / "templates" / "roxxy.html").read_text(encoding="utf-8")
-        for name, source in (("roxxy-entry.js", entry), ("roxxy.html", inline)):
-            with self.subTest(surface=name):
-                self.assertIn("function roxxyPlaybackUrlShape(", source)
-                self.assertIn("decodeURIComponent", source)
-                self.assertIn("stream?.is_hls === false", source)
 
     def test_home_top10_rails_use_tmdb_and_are_keyboard_accessible(self):
         # The home hero is followed by four TMDb rails. Cards open the standard

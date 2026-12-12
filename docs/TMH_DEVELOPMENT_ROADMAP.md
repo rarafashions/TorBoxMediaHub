@@ -43,9 +43,9 @@ Status checkpoint 2026-12-12 (v1.8):
 | 4. Your Videos | Done |
 | 5. Roxxy parity | Done |
 | 6. Discovery/adult/Indo | Active |
-| 7. Trakt TV | Active |
+| 7. Trakt TV | Done (search/sync deferred) |
 | 8. Async operations | Done |
-| 9. Penghapusan legacy | Active |
+| 9. Penghapusan legacy | Done |
 | 10. Release quality gate | Planned |
 
 ## Current execution checkpoint
@@ -87,12 +87,13 @@ focus return, and bulk playlist creation are covered.
 Responsive verification and manual action parity are documented in
 `docs/TMH_YOUR_VIDEOS_PARITY.md`, covering 390px, 768px, and 1280px.
 
-Fase 5 acceptance is met for the active runtime: `/roxxy` redirects to v6,
-there is no active iframe/legacy Roxxy shell, native catalog/metadata/player/
-WebDL/cache/queue/D1-D2-D3 behavior is covered, and manual browser smoke
-confirmed the stream/status request boundary. `templates/roxxy.html` and
-`roxxy-entry.js` remain compatibility/test assets until the Fase 9 migration
-procedure moves their remaining tests.
+Fase 5 acceptance is met for the active runtime: `/roxxy` is committed to the
+Fase 9 policy and the route is now removed entirely (404), there is no active
+iframe/legacy Roxxy shell, native catalog/metadata/player/WebDL/cache/queue/
+D1-D2-D3 behavior is covered, and manual browser smoke confirmed the
+stream/status request boundary. The former compatibility/test assets
+`templates/roxxy.html` and `roxxy-entry.js` were removed in the Fase 9
+migration (Slice F) after all their tests moved to the live v6 contract.
 
 Fase 6's initial source/capability and operation-lifecycle slice is complete.
 Fase 6 is scoped to shared-contract parity across the Discovery channels; there
@@ -125,8 +126,7 @@ dependency and its replacement has parity coverage.
 - Inventaris route Flask, template, asset, API, worker, dan tabel database.
 - Tandai view sebagai native v6, bridge, legacy, atau kandidat penghapusan.
 - Petakan seluruh dependency Roxxy:
-  `roxxy_module.py`, `roxxy_download_engine.py`,
-  `static/ui/views/roxxy-entry.js`, dan template lama.
+  `roxxy_module.py`, `roxxy_download_engine.py`, dan modul view Roxxy v6.
 - Perbarui route inventory, architecture map, dan database reference setiap
   kali boundary berubah.
 
@@ -249,6 +249,13 @@ Katalog menjadi tempat untuk:
 
 ## Fase 5 — Roxxy parity dan migrasi native
 
+Status: **Done** (2026-12-12). Semua fungsi Roxxy tersedia di v6 native
+(`roxxy-native-entry.js` + inline `renderRoxxy` di `gui-v6.js`); sebagai ganti
+compatibility redirect (kriteria lama), route `/roxxy` dihapus total di
+Fase 9 Slice G dan kini 404, sejalan dengan kebijakan penghapusan Fase 9.
+Template `templates/roxxy.html` dan modul `views/roxxy-entry.js` dihapus di
+Fase 9 Slice F setelah seluruh test dimigrasi ke v6.
+
 ### Scope
 
 Verifikasi dan selesaikan parity untuk:
@@ -277,8 +284,8 @@ The local queue slice now applies the same lifecycle to cancel, retry, and
 history-clear actions, while Library queue rows expose the D1/D2/D3 stage
 checklist when supplied by the server.
 The native v6 router now dispatches Roxxy through
-`views/roxxy-native-entry.js`; the old `roxxy-entry.js` remains compatibility
-code and is not the active v6 boundary.
+`views/roxxy-native-entry.js`; the former `roxxy-entry.js` compatibility
+module was removed in Fase 9 Slice F.
 Roxxy detail requests now keep per-modal `AbortController` instances and abort
 metadata, TorBox status, and stream requests when the detail closes.
 The remaining Roxxy WebDL submission and manifest-save actions now use the
@@ -323,10 +330,13 @@ are specified.
 
 ### Acceptance criteria
 
-- `/roxxy` hanya compatibility redirect ke v6.
+- ~~`/roxxy` hanya compatibility redirect ke v6~~ — direvisi: route `/roxxy`
+  dihapus total (Fase 9 Slice G), bookmark lama 404 sesuai kebijakan alias.
 - Tidak ada iframe atau `render_template("roxxy.html")` pada runtime aktif.
 - Semua fungsi Roxxy tersedia di v6.
-- Template/bridge lama dapat dihapus setelah seluruh test dipindahkan.
+- ~~Template/bridge lama dapat dihapus setelah seluruh test dipindahkan~~ —
+  terpenuhi: `templates/roxxy.html` + `views/roxxy-entry.js` dihapus
+  (Fase 9 Slice F), test dimigrasi ke kontrak v6.
 
 ## Fase 6 — Discovery, curated, adult, dan Indo
 
@@ -346,6 +356,12 @@ are specified.
 - Adult content tetap terisolasi dan gated.
 
 ## Fase 7 — Trakt TV
+
+Status: **Done dengan scope terpangkas** (2026-12-12). Dashboard, feed
+(Up Next/Calendar), Watchlist/Lists, History, Recommendations, dan connection
+status selesai. **Search dan sync Trakt ditandai deferred** — keduanya
+membutuhkan endpoint backend Trakt yang belum tersedia; tidak ada safe path
+untuk menghubungkan UI ke backend tanpa endpoint baru.
 
 ### Scope
 
@@ -367,6 +383,7 @@ card, badge, button, loading, error, modal, dan operation contract.
 - Trakt memiliki visual dashboard sinematik yang konsisten dengan v6.
 - Sync memiliki progress, retry, cancellation, dan status yang jelas.
 - Tidak ada design system Trakt kedua.
+- ~~Search dan sync Trakt~~ — **deferred**: butuh endpoint backend Trakt baru.
 
 ## Fase 8 — Async operation dan observability
 
@@ -398,9 +415,8 @@ Cancellation tidak ditampilkan sebagai network failure.
 
 ## Fase 9 — Penghapusan legacy
 
-Status fase ini **Active**: seluruh kandidat non-Roxxy sudah dihapus dan
-ter-push. **Slice F** (`templates/roxxy.html` + `views/roxxy-entry.js`)
-ditunda sampai Fase 5 dinyatakan selesai.
+Status fase ini **Active**: seluruh kandidat legacy, termasuk aset Roxxy
+standalone, sudah dihapus dan ter-push (Slice G & F tuntas).
 
 ### Progres
 
@@ -412,12 +428,11 @@ ditunda sampai Fase 5 dinyatakan selesai.
 | D | Ekosistem v2: `home_v2.html`, `home.js`, `selection.js`, `components/{card,controls}.js`, mati `core/*.js`, non-entry `views/*.js`, `app/components/tokens.css` | Done | `9744f89` |
 | E | `templates/index.html` + migrasi kontrak adult/stats ke v6 | Done | `b834483` |
 | G | Route alias `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy`, `/roxxy` | Done | `d1395a7` |
-| F | `templates/roxxy.html` + `views/roxxy-entry.js` | **Deferred** — gate Fase 5 | — |
+| F | `templates/roxxy.html` + `views/roxxy-entry.js` | **Done** | `e467004` |
 
 ### Kandidat tersisa
 
-- `templates/roxxy.html` (setelah Fase 5 selesai)
-- `static/ui/views/roxxy-entry.js` (compatibility-only; jangan disentuh)
+Tidak ada.
 
 ### Prosedur wajib
 
@@ -466,7 +481,8 @@ git diff --check
 ## Dependency and sequencing rules
 
 - Fase 1 harus mendahului refactor besar pada Fase 3–7.
-- Fase 5 harus selesai sebelum `templates/roxxy.html` dihapus.
+- ~~Fase 5 harus selesai sebelum `templates/roxxy.html` dihapus~~ —
+  terpenuhi (2026-12-12): Fase 5 Done, aset dihapus di Fase 9 Slice F.
 - Fase 8 harus selesai sebelum menyatakan seluruh UI operation contract selesai.
 - Fase 9 tidak boleh dimulai hanya karena route lama sudah redirect.
 - Setiap perubahan route, table, migration, atau module boundary harus

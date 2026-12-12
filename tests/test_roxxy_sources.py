@@ -400,33 +400,36 @@ class HomeStatsTemplateTests(unittest.TestCase):
         self.assertIn('catCount("indo_movie")', js)
 
 
-class RoxxyTemplateGenreTests(unittest.TestCase):
-    """The /roxxy template drives genre reloads and all-catalog search."""
+class RoxxyCatalogParityTests(unittest.TestCase):
+    """The native v6 Roxxy view drives genre reloads and all-catalog search."""
 
     @classmethod
     def setUpClass(cls):
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates", "roxxy.html")
-        with open(path, encoding="utf-8") as fh:
-            cls.template = fh.read()
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "ui", "gui-v6.js"), encoding="utf-8") as fh:
+            cls.controller = fh.read()
+        with open(os.path.join(root, "static", "ui", "views", "roxxy-catalog.js"), encoding="utf-8") as fh:
+            cls.catalog = fh.read()
 
     def test_genre_change_reloads_catalog_from_addon(self):
-        self.assertIn("$('genre-select').addEventListener('change', applyGenreSelection)", self.template)
-        self.assertIn("async function fetchCatalogPage(reset = false)", self.template)
-        self.assertIn("fetchCatalogPage(true)", self.template)
+        self.assertIn("function selectRoxxyGenre(", self.controller)
+        # The genre select is wired to the reload handler, not just a label.
+        self.assertIn("selectRoxxyGenre,", self.controller)
+        self.assertIn("loadRoxxyCatalog(true)", self.controller)
 
     def test_required_genre_defaults_to_first_option(self):
-        self.assertIn("required ? (options[0] || '')", self.template)
+        self.assertIn('return extra?.isRequired ? (options[0] || "") : "";', self.catalog)
 
     def test_single_object_extra_is_normalized(self):
-        self.assertIn("Array.isArray(c?.extra) ? c.extra : (c?.extra ? [c.extra] : [])", self.template)
+        self.assertIn("Array.isArray(catalog?.extra)", self.catalog)
+        self.assertIn("? [catalog.extra] : []", self.catalog)
 
     def test_all_search_only_contacts_searchable_catalogs(self):
-        self.assertIn("if (query && catalogSupportsSearch(catalog)) p.set('search', query)", self.template)
-        self.assertIn("activeCatalogs().filter(catalogSupportsSearch)", self.template)
-        self.assertIn("searchableCatalogs()", self.template)
+        self.assertIn('if (query && roxxySupportsSearch(catalog)) params.set("search", query)', self.controller)
+        self.assertIn("active.filter(roxxySupportsSearch)", self.controller)
 
     def test_all_search_sends_required_genre(self):
-        self.assertIn("fetchOneCatalog(c, st.skip, state.query, catalogRequiredGenre(c))", self.template)
+        self.assertIn("catalog, status.skip, r.query, roxxyRequiredGenre(catalog)", self.controller)
 
 
 class DownloadOptionGuardTests(unittest.TestCase):
@@ -881,45 +884,47 @@ class LocalIdentifyCategoryTests(unittest.TestCase):
         self.assertEqual(result["status"], "identified")
 
 
-class RoxxyTemplateAnalysisTests(unittest.TestCase):
+class RoxxyAnalysisContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates", "roxxy.html")
-        with open(path, encoding="utf-8") as fh:
-            cls.template = fh.read()
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "ui", "gui-v6.js"), encoding="utf-8") as fh:
+            cls.controller = fh.read()
 
     def test_unresolved_options_render_as_disabled_buttons(self):
-        self.assertIn("if (option.disabled)", self.template)
-        self.assertIn("perlu probe header", self.template)
+        self.assertIn("const disabled = Boolean(option.disabled) || cachedUnavailable;", self.controller)
+        self.assertIn("button.disabled = true;", self.controller)
+        self.assertIn("option.disabled_reason", self.controller)
 
-    def test_cache_checks_are_batched_into_one_request(self):
-        self.assertIn("checkTorboxCacheBatch", self.template)
-        self.assertIn("JSON.stringify({ magnets })", self.template)
-        self.assertIn("queueTorboxCacheCheck(i)", self.template)
-        self.assertNotIn("checkTorboxCache(i);", self.template)
+    def test_cache_check_uses_the_torbox_cache_endpoint(self):
+        # v6 checks one magnet per stream analysis instead of batching the
+        # whole grid, so the live contract is a single cache-check request.
+        self.assertIn('api("/api/roxxy/torbox-cache-check", jsonBody({ magnet: analysis.magnet }))', self.controller)
 
     def test_ui_source_category_map_matches_the_server_policy(self):
         # The server re-derives the category from `_roxxySource`; if the UI map
         # drifts it must drift in the same direction. Every selector, including
         # JAV, is now trusted provenance.
-        match = re.search(r"const map = \{([^}]*)\};", self.template)
-        self.assertIsNotNone(match)
-        pairs = dict(re.findall(r"(\w+): '([^']*)'", match.group(1)))
+        pairs = dict(re.findall(
+            r'key:\s*"(\w+)",\s*label:\s*"[^"]*",\s*category:\s*"([^"]*)"',
+            self.controller,
+        ))
         self.assertEqual(pairs, rm.ROXXY_SOURCE_CATEGORIES)
         self.assertIn("jav", pairs)
 
     def test_catalog_filter_has_its_own_dropdown(self):
-        self.assertIn('id="catalog-filter-select"', self.template)
-        self.assertIn("$('catalog-filter-select').addEventListener('change', applyCatalogSearchFilter)", self.template)
-        self.assertIn("const raw = $('catalog-filter-select')?.value || ''", self.template)
-        # The genre control stays dedicated to the addon's genre extra.
-        self.assertNotIn("$('genre-select').innerHTML = `<option value=\"cat:", self.template)
+        self.assertIn("function selectRoxxyCatalog(", self.controller)
+        self.assertIn("catalogSelect", self.controller)
+        # The catalog select uses its own handler; the genre control stays
+        # dedicated to the addon's genre extra.
+        self.assertIn("selectRoxxyCatalog,", self.controller)
+        self.assertIn("selectRoxxyGenre,", self.controller)
 
-    def test_toolbar_swaps_genre_for_catalog_filter_in_all_mode(self):
-        self.assertIn("function updateCatalogControls(allMode)", self.template)
-        self.assertIn("genre.classList.toggle('hidden', !!allMode)", self.template)
-        self.assertIn("filter.classList.toggle('hidden', !allMode)", self.template)
-        self.assertIn("updateCatalogControls(allMode)", self.template)
+    def test_toolbar_disables_genre_during_all_catalog_search(self):
+        # v6 keeps both controls but disables the genre select while searching
+        # every catalog, so the inactive control never looks meaningful.
+        self.assertIn("genreSelect.disabled = true;", self.controller)
+        self.assertIn("Genre tidak dipakai saat mencari di semua katalog.", self.controller)
 
 
 if __name__ == "__main__":

@@ -109,6 +109,16 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Removed
 
+- **v1.8 Fase 9 Slice F: standalone Roxxy surfaces removed.** Deleted
+  `templates/roxxy.html` (2,579 lines) and `static/ui/views/roxxy-entry.js`
+  (2,234 lines) after Fase 5 was formally closed — GUI v6 is the only Roxxy
+  shell and it already covers catalog/genre/search, metadata, the web player,
+  stream analysis, TorBox cache checks, WebDL, and the local queue. Every
+  surviving test contract was migrated to the live v6 code
+  (`test_roxxy_sources.py`, `test_roxxy_ux.py`, `test_was_in_library_ui.py`,
+  `test_gui_v6_contract.py`); local-queue cancel/retry assertions now point at
+  `views/downloads-entry.js`, the single owner of those endpoints. The
+  `/api/roxxy/*` surface is untouched.
 - **v1.8 Fase 9 legacy route aliases removed.** Dropped the bookmark redirect
   routes `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy` (in
   `routes_pages.py`) and the standalone `/roxxy` page redirect (in

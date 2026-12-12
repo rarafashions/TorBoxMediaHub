@@ -1,10 +1,11 @@
 """Static contract checks for the "WAS IN LIBRARY" badge.
 
 The badge must appear on every live v6 surface: Discovery/Home cards
-(``static/ui/gui-v6.js`` + ``static/ui/core/discovery-index.js``) and the Roxxy
-detail/catalog views (``static/ui/views/roxxy-entry.js``). The retired v2 shell
-and the standalone legacy templates are gone. These checks only assert wiring;
-server behaviour lives in ``tests/test_media_tombstones.py``.
+(``static/ui/gui-v6.js`` + ``static/ui/core/discovery-index.js``) and the native
+v6 Roxxy detail/catalog view (inline ``renderRoxxy`` in ``gui-v6.js``). The
+retired v2 shell and the standalone legacy templates (``roxxy.html`` /
+``roxxy-entry.js``) were removed in Fase 9 Slice F. These checks only assert
+wiring; server behaviour lives in ``tests/test_media_tombstones.py``.
 """
 
 import unittest
@@ -31,7 +32,9 @@ class WasInLibraryUiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.js = read_live_ui_js()
         cls.css = (UI_DIR / "gui-v6.css").read_text(encoding="utf-8")
-        cls.roxxy = (VIEWS / "roxxy-entry.js").read_text(encoding="utf-8")
+        # The native v6 Roxxy detail view is rendered inline in the controller;
+        # the standalone compatibility module was removed in Fase 9 Slice F.
+        cls.roxxy = (UI_DIR / "gui-v6.js").read_text(encoding="utf-8")
 
     def test_v6_shell_reads_marks_from_bootstrap(self):
         for marker in (
@@ -56,7 +59,7 @@ class WasInLibraryUiTests(unittest.TestCase):
             "was_in_library",
             "was_library_match",
             "WAS IN LIBRARY",
-            "pernah ada di Library, sudah dihapus",
+            "pernah ada di Library",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.roxxy)

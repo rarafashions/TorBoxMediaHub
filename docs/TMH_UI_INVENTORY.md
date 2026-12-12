@@ -70,7 +70,7 @@ helper ownership is moved.
 | Asset/route | Runtime state | Removal condition |
 | --- | --- | --- |
 | `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy`, `/roxxy` | Removed (Fase 9) | Gone; unknown paths return 404 |
-| `templates/roxxy.html` | Retired artifact | Migrate `tests/test_roxxy_sources.py`, `tests/test_roxxy_ux.py`, `tests/test_gui_v6_contract.py` |
+| `templates/roxxy.html` + `static/ui/views/roxxy-entry.js` | Removed (Fase 9 Slice F) | Gone; all contract tests migrated to `gui-v6.js` / `views/roxxy-catalog.js` / `views/roxxy-playback.js` |
 
 The `home_v2.html`–`home_v5.html` preview shells, their stylesheets
 (`app.css`, `components.css`, `tokens.css`, `gui-v3.css`–`gui-v5.css`), and the

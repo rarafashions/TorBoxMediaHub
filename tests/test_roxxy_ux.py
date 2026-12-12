@@ -278,55 +278,60 @@ class CancelEndpointTests(unittest.TestCase):
             self.assertEqual(rde._jobs[self.job_id]["status"], "cancelled")
 
 
-class RoxxyTemplateContractTests(unittest.TestCase):
-    def setUp(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates", "roxxy.html")
-        with open(path, "r", encoding="utf-8") as handle:
-            self.html = handle.read()
+class RoxxyViewContractTests(unittest.TestCase):
+    """The native v6 Roxxy view (inline in ``gui-v6.js``) owns persistence,
+    keyboard navigation, modal focus traps, the web player, and download
+    cancellation. The retired standalone template (``templates/roxxy.html``)
+    and its compatibility module (``roxxy-entry.js``) were removed in
+    Fase 9 Slice F."""
 
-    def test_template_persists_filters_sort_and_tab(self):
+    def setUp(self):
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "static", "ui", "gui-v6.js"), "r", encoding="utf-8") as handle:
+            self.controller = handle.read()
+        with open(os.path.join(root, "static", "ui", "views", "downloads-entry.js"), "r", encoding="utf-8") as handle:
+            self.downloads = handle.read()
+
+    def test_view_persists_filters_sort_and_source(self):
         for marker in (
-            "ROXXY_STATE_KEY",
-            "persistUiState",
-            "sort-select",
-            "roxxyUiState.tab",
-            "source: next, catalog: ''",
-            "savedSource",
+            "ROXXY_UI_STATE_KEY",
+            "persistRoxxyUiState",
+            "ROXXY_SORT_OPTIONS",
+            "r.sort",
+            "r.source",
         ):
             with self.subTest(marker=marker):
-                self.assertIn(marker, self.html)
+                self.assertIn(marker, self.controller)
 
-    def test_template_has_keyboard_navigation_and_focus_trap(self):
+    def test_view_has_keyboard_navigation_and_focus_trap(self):
         for marker in (
-            "handleRoxxyKeydown",
+            "roxxyGridKeydown",
             "ArrowRight",
             "ArrowDown",
             "Home",
             "End",
-            "roxxyTrapModalFocus",
-            "closeDownloadDrawer",
-            "closeSettings",
+            "openModal(",
+            "focusable()",
+            "Escape",
         ):
             with self.subTest(marker=marker):
-                self.assertIn(marker, self.html)
+                self.assertIn(marker, self.controller)
 
-    def test_template_wires_player_and_cancel_endpoints(self):
+    def test_view_wires_player_and_cancel_endpoints(self):
         for marker in (
             "/api/roxxy/player/play",
             "result.subtitles",
             "track.src",
-            "/api/roxxy/local/cancel/",
-            "player-subtitle-select",
-            "web-player-panel",
-            "function roxxyPlaybackKind(",
-            "hls_unknown",
-            "ensureRoxxyHls",
+            "subtitleSelect",
+            "playbackKind(",
+            "hlsScriptPromise",
             "/static/ui/vendor/hls.min.js",
-            "roxxyHlsInstance",
-            "cancelLocalJob",
         ):
             with self.subTest(marker=marker):
-                self.assertIn(marker, self.html)
+                self.assertIn(marker, self.controller)
+        # Download cancellation lives in the shared downloads view, which is
+        # the single owner of the local-queue lifecycle endpoints.
+        self.assertIn("/api/roxxy/local/cancel/", self.downloads)
 
 
 if __name__ == "__main__":

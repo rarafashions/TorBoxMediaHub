@@ -60,9 +60,10 @@ Prinsip arsitektur yang tidak boleh dilanggar:
 - **Jaga perubahan yang sudah ada**: mulai dengan `git status --short` dan `git diff --stat`.
   Anggap semua perubahan working tree sebagai pekerjaan user; jangan reset, checkout,
   atau menimpa file yang tidak Anda buat.
-- **Runtime aktif selalu v6**: `/` dan `/gui-v6` adalah shell utama. `/roxxy` adalah
-  redirect compatibility; `templates/roxxy.html` dan `static/ui/views/roxxy-entry.js`
-  bukan tempat menambah fitur runtime baru.
+- **Runtime aktif selalu v6**: `/` dan `/gui-v6` adalah shell utama. Route `/roxxy`
+  dan aset standalone Roxxy (`templates/roxxy.html`,
+  `static/ui/views/roxxy-entry.js`) sudah dihapus di Fase 9; Roxxy hidup di
+  `gui-v6.js` + `views/roxxy-native-entry.js`/`roxxy-catalog.js`/`roxxy-playback.js`.
 - **Kontrak operasi bersama**: gunakan `runAsyncAction()` untuk aksi tombol dan
   `createV6ApiClient()` untuk request. Pertahankan state `queued/running/completed/
   failed/cancelled`, `aria-busy`, timeout, retry read-only, dan cancellation.
@@ -97,7 +98,7 @@ Prinsip arsitektur yang tidak boleh dilanggar:
 
 ### Aturan encoding (penting di Windows)
 
-- `static/ui/gui-v6.js` dan `templates/roxxy.html` **memakai CRLF** — jaga agar tidak
+- `static/ui/gui-v6.js` **memakai CRLF** — jaga agar tidak
   berubah. Periksa dengan menghitung baris tanpa `\r` (harus 0):
   ```powershell
   (Get-Content static\ui\gui-v6.js -Raw) -split "`n" | Where-Object { $_ -notmatch "`r$" } | Measure-Object
@@ -159,7 +160,7 @@ python -m unittest discover -s tests
 | `tbh-pytest-triage` | Menjalankan/mengategorikan/memperbaiki/memperluas suite tes, tes klasifikasi emas, mock provider offline |
 | `tbh-security-review` | Mengaudit request handling, fetch/proxy URL, penyajian file, masking rahasia, access control |
 | `tbh-sqlite-guard` | Mengubah skema, migrasi, backup/restore, endpoint DB destruktif, diagnosis state SQLite |
-| `tbh-ui-audit` | Mengaudit/memperbaiki GUI (`index.html`, `roxxy.html`, `gui-v6.js`), fetch handling, escaping, layout, aksesibilitas |
+| `tbh-ui-audit` | Mengaudit/memperbaiki GUI (`templates/home_v6.html`, `gui-v6.js`, modul `static/ui/views/*`), fetch handling, escaping, layout, aksesibilitas |
 | `windows-media-runtime` | Kerja runtime Windows: lingkungan Python, ffmpeg/ffprobe, yt-dlp, aria2c, deteksi VLC/MPV, quoting PowerShell, port, path |
 
 ---
