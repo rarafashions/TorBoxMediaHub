@@ -8,6 +8,10 @@
 export function finderAvailabilityMeta(ctx, row) {
   const { formatBytes, numberLabel } = ctx;
   const parts = [];
+  const score = Number(row.match_score);
+  if (row.match_score != null && Number.isFinite(score) && score > 0) {
+    parts.push(`Kecocokan ${Math.round(Math.min(1, score) * 100)}%`);
+  }
   if (Array.isArray(row.sources) && row.sources.length) parts.push(row.sources.join(", "));
   else if (row.indexer_label) parts.push(row.indexer_label);
   if (row.size_bytes) parts.push(formatBytes(row.size_bytes));
@@ -147,6 +151,17 @@ export function finderAvailabilityPanel(ctx, av) {
     }));
   }
   if (data.message) box.append(el("p", { class: "v6-panel__note", text: data.message }));
+  const attempts = Array.isArray(data.query_attempts) ? data.query_attempts : [];
+  if (attempts.length > 1) {
+    box.append(el("p", {
+      class: "v6-panel__note",
+      text: "Percobaan kata kunci: "
+        + attempts
+          .map((row, index) => `${index + 1}. «${row.query}»${row.broadened ? " (diperlonggar)" : ""}`)
+          .join(" → ")
+        + ".",
+    }));
+  }
 
   const groups = [
     finderAvailabilityGroup(ctx, "1 · Cached di TorBox", "Paling cepat: langsung tersedia di akun TorBox.", data.torrents.cached, "cached", av),
@@ -248,6 +263,25 @@ export async function runManualAvailability(ctx, force) {
   }
 }
 
+function finderManualGuide(ctx) {
+  const { el } = ctx;
+  const tips = [
+    "JAV: ketik kode rilis seperti MIDV-123, MIDV_123, atau MIDV123. Bila tidak ada hasil, pencarian otomatis diulang tanpa tanda hubung.",
+    "Judul yang diawali kode (mis. \"SIVR-544 Judul Panjang\") juga dicari memakai kodenya saja.",
+    "English adult: pakai judul scene apa adanya; tag kualitas seperti 1080p atau XXX tidak perlu ditulis.",
+    "Studio atau nama situs boleh jadi kata kunci tambahan bila judul terlalu umum, mis. \"Brazzers coffee morning\".",
+    "Tempel judul atau kode saja, bukan URL. Pemisah kata cukup spasi dan tanda baca sederhana.",
+    "Persentase kecocokan pada tiap hasil menunjukkan kedekatan judul indexer dengan kata kunci Anda.",
+    "Indexer yang aktif: 1337x, BTDigg, TorrentsCSV, Knaben, APIBay, Sukebei, plus NZBGeek/NZBFinder/Newznab/Prowlarr jika API key diisi di Pengaturan.",
+  ];
+  return el("details", { class: "v6-manual__guide" },
+    el("summary", { class: "v6-manual__guide-summary", text: "Panduan kata kunci & indexer" }),
+    el("ul", { class: "v6-manual__tips" },
+      ...tips.map((text) => el("li", { text }))
+    )
+  );
+}
+
 export function finderManualNode(ctx) {
   const { state, el, numberLabel, finderContentLabel, render } = ctx;
   const f = state.discover.finder;
@@ -311,13 +345,14 @@ export function finderManualNode(ctx) {
   body.append(
     el("p", {
       class: "v6-panel__note",
-      text: "Untuk judul atau kode yang tidak ada di katalog. Hanya teks pencarian; URL tidak diterima. Hasil cached/uncached/NZB bisa langsung dikirim ke TorBox.",
+      text: "Untuk judul atau kode yang tidak ada di katalog. Hanya teks pencarian; URL tidak diterima. Hasil cached/uncached/NZB bisa langsung dikirim ke TorBox. Bila hasil kosong, pencarian diulang otomatis dengan variasi kata kunci yang lebih longgar.",
     }),
     form,
     el("div", { class: "v6-filter" },
       el("span", { class: "v6-filter__label", text: "Jenis konten" }),
       contentRow
-    )
+    ),
+    finderManualGuide(ctx)
   );
   const av = {
     loading: m.loading, sending: m.sending, error: m.error, data: m.data,

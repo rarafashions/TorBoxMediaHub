@@ -330,6 +330,19 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(f"export function {export_name}(", manual_module)
         self.assertIn("export async function runManualAvailability(", manual_module)
         self.assertIn("export async function finderSendSource(", manual_module)
+        # Manual finder surfaces match confidence, the broadening attempts, and
+        # in-panel keyword guidance so a user can refine an empty search.
+        for needle in (
+            "Kecocokan ",
+            "row.match_score",
+            "Percobaan kata kunci:",
+            "Panduan kata kunci & indexer",
+        ):
+            with self.subTest(manual_needle=needle):
+                self.assertIn(needle, manual_module)
+        for css_rule in (".v6-manual__guide", ".v6-manual__tips"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
         self.assertIn('from "./views/finder-manual.js"', self.js)
         self.assertNotIn("/api/discover?provider=adult", self.js)
         self.assertNotIn("/api/discover?category=english_adult", self.js)
