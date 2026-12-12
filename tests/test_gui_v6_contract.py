@@ -132,9 +132,10 @@ class GuiV6ContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.js = JS_PATH.read_text(encoding="utf-8")
+        cls.manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
         cls.css = CSS_PATH.read_text(encoding="utf-8")
         cls.html = HTML_PATH.read_text(encoding="utf-8")
-        cls.calls = _api_calls(cls.js)
+        cls.calls = _api_calls(cls.js + "\n" + cls.manual_module)
         cls.rules = [(_rule_regex(rule), rule) for rule in tbh.app.url_map.iter_rules()]
 
     def _allowed_methods(self, path):
@@ -232,6 +233,8 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_adult_discovery_endpoints_and_gate(self):
         # Adult Discovery is a separate surface: it must never be routed through
         # /api/discover, which keeps rejecting the adult categories.
+        manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
+        adult_js = self.js + "\n" + manual_module
         for needle in (
             'const ADULT_GATE_KEY = "tbh_adult_v2_gate";',
             'api("/api/adult/providers")',
@@ -256,7 +259,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'api("/api/roxxy/local/start", jsonBody(',
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, adult_js)
         catalog_module = (ROOT / "static" / "ui" / "views" / "roxxy-catalog.js").read_text(encoding="utf-8")
         for export_name in (
             "normalizeRoxxyManifest",
@@ -303,10 +306,10 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("finderRegistryCard", self.js)
         self.assertIn("v6-registry-card__source", self.css)
         self.assertIn("site_advice", self.js)
-        self.assertIn("recommended_order", self.js)
+        self.assertIn("recommended_order", adult_js)
         self.assertIn("v6-tag--ok", self.js)
-        self.assertIn('if (force) params.set("force", "1");', self.js)
-        self.assertIn("av.data.cache_state && av.data.cache_state.hit", self.js)
+        self.assertIn('if (force) params.set("force", "1");', adult_js)
+        self.assertIn("av.data.cache_state && av.data.cache_state.hit", adult_js)
         self.assertIn("v6-manual", self.css)
         self.assertIn(".v6-manual__summary", self.css)
         self.assertIn(".v6-source", self.css)
@@ -316,6 +319,15 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("state.discover.adult.approved", self.js)
         self.assertIn("state.discover.finder", self.js)
         self.assertIn('"Adults Media Finder"', self.js)
+        for export_name in (
+            "finderAvailabilityPanel",
+            "finderManualNode",
+        ):
+            with self.subTest(manual_export=export_name):
+                self.assertIn(f"export function {export_name}(", manual_module)
+        self.assertIn("export async function runManualAvailability(", manual_module)
+        self.assertIn("export async function finderSendSource(", manual_module)
+        self.assertIn('from "./views/finder-manual.js"', self.js)
         self.assertNotIn("/api/discover?provider=adult", self.js)
         self.assertNotIn("/api/discover?category=english_adult", self.js)
 
@@ -1052,6 +1064,8 @@ class GuiV6ContractTests(unittest.TestCase):
         # A cover can arrive as ``thumb`` (catalog feeds) or ``poster_url``
         # (site search / detail). The download metadata must resolve both, or
         # the modal shows a cover while the imported Library item loses it.
+        manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
+        discovery_js = self.js + "\n" + manual_module
         for needle in (
             "function feedDownloadMeta(item)",
             "String(item.thumb || item.poster_url || \"\")",
@@ -1060,7 +1074,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "meta.poster = resolvedPoster",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, discovery_js)
 
     def test_curated_covers_route_hijacked_hosts_through_poster_proxy(self):
         """Porn DB covers live on film-adult.video.

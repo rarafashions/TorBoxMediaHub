@@ -68,8 +68,11 @@ These are optional v1.9 candidates, not release blockers:
    `sendBeacon`, or minimum-delta suppression).~~ Done in the current v1.9
    preparation slice: 20-second throttle, 5-second minimum delta, and
    `sendBeacon` on modal close.
-2. Extract the Adult Finder `v6-manual` direct-availability checker into a
-   dedicated native module, only if maintenance benefit justifies the boundary.
+2. ~~Extract the Adult Finder `v6-manual` direct-availability checker into a
+   dedicated native module, only if maintenance benefit justifies the boundary.~~
+   Done: `static/ui/views/finder-manual.js` now owns the search, availability
+   groups, cache/NZB/torrent actions, and TorBox submission flow; `gui-v6.js`
+   retains only an explicit context bridge.
 3. Add Trakt search/sync only after safe backend endpoints and an explicit
    operation contract are available.
 

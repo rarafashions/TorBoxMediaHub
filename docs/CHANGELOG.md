@@ -12,6 +12,10 @@ Future development after `v1.8` will be recorded here.
   20-second throttle with a 5-second minimum position delta. Modal close sends
   the final JSON snapshot via `navigator.sendBeacon()` with POST fallback,
   while pause/ended saves remain immediate and are not duplicated on close.
+- **Adult Finder `v6-manual` extraction.** Moved the direct-availability
+  checker into `static/ui/views/finder-manual.js`, including public indexer
+  search, cached/uncached/NZB grouping, retry handling, and TorBox submission.
+  The adult gate and the rest of Discovery remain in the main controller.
 - **Library-state badge surface semantics.** Removed the redundant `IN LIBRARY`
   badge from Katalog cards and Your Videos cards/detail, where every displayed
   item is already in Library. Discovery and discovery-backed Home cards retain

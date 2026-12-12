@@ -87,16 +87,11 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
   `openBrowserPlayer` saves normal progress at most once per 20 seconds and
   ignores changes below 5 seconds; modal close uses `navigator.sendBeacon()`
   with a normal POST fallback. Pause/ended saves remain immediate.
-- **`v6-manual` direct-availability checker extraction (deferred):** the
-  "Cek ketersediaan langsung" panel in the Adult Finder
-  (`finderManualNode` + `runManualAvailability`, plus the shared
-  `finderAvailabilityPanel`/`finderSendSource` helpers in `gui-v6.js`) is the
-  only Discover sub-feature that may move to its own module later. It is a
-  self-contained engine that checks cached/uncached/NZB availability across all
-  Torrents and NZB indexers and sends results to TorBox. This extraction is
-  optional and should wait until all other roadmap phases are complete. The
-  rest of the inline Discover view stays in `gui-v6.js` — there is no plan to
-  extract the whole Discover view.
+- **`v6-manual` direct-availability checker:** completed in the v1.9
+  preparation slice. `static/ui/views/finder-manual.js` owns
+  `finderManualNode`, `runManualAvailability`, availability grouping, and
+  `finderSendSource`. The rest of the inline Discover view remains in
+  `gui-v6.js`; there is no plan to extract the whole Discover view.
 
 ## Release history
 
