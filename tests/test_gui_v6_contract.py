@@ -199,6 +199,10 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("if (d.loading) return;", block)
         init = self.js.split("discover: {", 1)[1].split("adult: {", 1)[0]
         self.assertIn("pending: false, loadKey: \"\",", init)
+        # Movie search also rejects a stale response when the query changed while
+        # the previous request was still running.
+        movie = self.js.split("async function runMovieSearch(", 1)[1].split("function displayImageUrl(", 1)[0]
+        self.assertIn("if (s.q !== q) return;", movie)
 
     def test_parity_features_call_the_v2_endpoints(self):
         # v6 must reproduce the curation and maintenance actions that exist in v2.

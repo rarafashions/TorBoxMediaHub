@@ -8027,12 +8027,16 @@ function selectCuratedSub(subId) {
     render();
     try {
       const data = await api(`/api/movies/search?q=${encodeURIComponent(q)}`);
+      // Reject a stale response if the user submitted a different query
+      // before this one returned.
+      if (s.q !== q) return;
       s.results = Array.isArray(data.results) ? data.results : [];
       s.providers = Array.isArray(data.providers) ? data.providers : [];
       s.warnings = Array.isArray(data.warnings) ? data.warnings : [];
       s.message = String(data.message || "");
       s.loaded = true;
     } catch (err) {
+      if (s.q !== q) return;
       s.error = err.message || "Pencarian film gagal.";
       s.results = [];
     } finally {

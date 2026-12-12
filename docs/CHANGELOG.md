@@ -80,6 +80,12 @@ Development after the `v1.7` release is reserved for `v1.8`.
   responses so they cannot overwrite newer results. State init gained
   `pending`/`loadKey` for the mainstream object. The remaining Discover loaders
   already used key guards + coalescing, so no other change was needed.
+- **v1.8 Discover movie-search stale guard (Fase 8).** `runMovieSearch` now
+  rejects a stale `/api/movies/search` response when the query changed while the
+  previous request was still in flight, matching `loadIndoFinder`'s identity
+  guard. Loaders that only load once (`loadFeedDefinitions`,
+  `loadAdultProviders`, `loadFinderRegistry`) are intentionally left on their
+  `loading`/`loaded` guards.
 
 ## [v1.7] - 2026-12-11
 
