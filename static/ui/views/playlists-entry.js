@@ -83,21 +83,14 @@ function openPlaylistManager(ctx, pl) {
       });
       const removeBtn = el("button", {
         class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Keluarkan",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            await api(`/api/playlists/${pl.id}/items/${item.id}`, { method: "DELETE" });
-            toast("Item dikeluarkan dari playlist tanpa menghapus file fisik");
-            selection.delete(idNum);
-            await reloadItems();
-            renderList();
-            render();
-          } catch (err) {
-            toast(err.message);
-            btn.disabled = false;
-          }
-        },
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          await api(`/api/playlists/${pl.id}/items/${item.id}`, { method: "DELETE" });
+          toast("Item dikeluarkan dari playlist tanpa menghapus file fisik");
+          selection.delete(idNum);
+          await reloadItems();
+          renderList();
+          render();
+        }).catch((err) => toast(err.message)),
       });
       return row(
         item.title || item.file_name || `Media ${item.id}`,

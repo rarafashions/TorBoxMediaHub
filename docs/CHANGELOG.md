@@ -50,6 +50,17 @@ Development after the `v1.7` release is reserved for `v1.8`.
   `disabled` flag. Derived `disabled` states, batch orchestrations
   (`refreshButton`, `roxxyPlayerBar`, playlists delete toolbar), and the
   now-unused inline Series/Downloads panels are intentionally left as-is.
+- **v1.8 GUI v6 playlists-entry async lifecycle (Fase 8).** The live Playlist
+  manager "Keluarkan" item action in `static/ui/views/playlists-entry.js` now
+  uses `runAsyncAction()`. The equivalent `openPlaylistManager` still in
+  `gui-v6.js` was confirmed dead (defined, never called) and is left for legacy
+  cleanup. No live manual `btn.disabled`/`textContent` async toggle remains in
+  the gui-v6 shell or its native entry modules; the residual toggles sit in dead
+  `views/*.js` (retired `home.js` ecosystem) and compatibility-only
+  `roxxy-entry.js`.
+- **v1.8 Pending (deferred).** Browser player watch-progress throttle in
+  `openBrowserPlayer` (10 s + forced saves) is parked; see
+  `docs/HANDOFF.md` → Pending tasks.
 
 ## [v1.7] - 2026-12-11
 

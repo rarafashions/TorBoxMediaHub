@@ -65,6 +65,15 @@ The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
 documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
+## Pending tasks (deferred, not scheduled)
+
+- **Web player progress throttle (Fase 8 observability, optional):** the browser
+  player in `gui-v6.js` (`openBrowserPlayer`) saves watch progress at most once
+  per 10 seconds plus forced saves on pause/ended/close. Candidate
+  optimizations: raise the throttle window (20-30 s), use
+  `navigator.sendBeacon()` for the final save, or ignore server writes when the
+  position changed by less than N seconds. No backend task is involved.
+
 ## Release history
 
 `v1.5` was committed in staged module groups and tagged; `v1.5.1` follows with the crawl rate limit and documentation realignment, `v1.6` with the unified GUI v6 foundation, and `v1.7` with the UI foundation, Home/Library extraction, Roxxy/Adult/Indo operation parity, and async operation contract. For future releases use the same shape:

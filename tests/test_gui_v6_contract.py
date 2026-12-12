@@ -761,6 +761,11 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, playlists_entry)
+        # The playlist-item "Keluarkan" action uses the shared async lifecycle,
+        # not a manual button.disabled toggle.
+        onclicks = playlists_entry.split("onclick")[1:]
+        self.assertTrue(any("runAsyncAction(e.currentTarget" in o for o in onclicks))
+        self.assertNotIn("btn.disabled", playlists_entry)
         self.assertIn(".v6-playlist-toolbar", self.css)
         v2 = (ROOT / "templates" / "home_v2.html").read_text(encoding="utf-8")
         self.assertNotIn("/api/playlists/${pl.id}/delete-physical", v2)
