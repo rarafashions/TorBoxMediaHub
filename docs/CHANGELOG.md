@@ -13,6 +13,24 @@ Future development after `v1.9` will be recorded here.
   flow also reads Trakt watched movies and exact show episode records, then
   marks matching Library items watched by TMDB ID and season/episode without
   ever marking local items unwatched.
+- **Manual Finder provider coverage.** The adult direct-availability search
+  now also queries 1337x, BTDigg, and TorrentsCSV for torrents, and treats the
+  configured Prowlarr/Jackett (Newznab/Torznab) endpoints as torrent sources.
+  NZBGeek is now a first-class adult NZB indexer with a server-side download
+  path that keeps its API key out of the browser, joining NZBFinder, Newznab,
+  and Prowlarr.
+- **Manual Finder query broadening.** When the exact title finds nothing, the
+  resolver retries once with a normalized query: the JAV code without its
+  separator, a leading release code embedded in a title, a quality-tag-stripped
+  core title, or the most distinctive keywords. Every result reports its
+  `match_score`, and the response exposes `matched_query` plus
+  `query_attempts` so the UI can explain which query produced the hits. Feed
+  resolution keeps the single exact query so bulk lookups stay cheap.
+- **Manual Finder result confidence and guidance.** Each torrent/NZB row now
+  shows a match percentage, the panel lists the keyword attempts that ran when
+  a search was broadened, and a collapsible "Panduan kata kunci & indexer"
+  explains JAV code formats, English scene titles, and which indexers are
+  active.
 
 ## [v1.9] - 2026-12-12
 
