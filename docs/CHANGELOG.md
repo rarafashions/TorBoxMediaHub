@@ -6,6 +6,14 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 Future development after `v1.9` will be recorded here.
 
+### Added
+
+- **Trakt watched two-way sync.** The existing explicit local-to-Trakt
+  `scope=watched` flow remains unchanged. The new explicit `scope=two_way`
+  flow also reads Trakt watched movies and exact show episode records, then
+  marks matching Library items watched by TMDB ID and season/episode without
+  ever marking local items unwatched.
+
 ## [v1.9] - 2026-12-12
 
 The v1.9 release adds the source-linked application blueprint and completes the

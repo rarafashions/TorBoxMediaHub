@@ -75,6 +75,13 @@ class TraktRouteTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json()["added"], 2)
 
+    def test_sync_two_way_scope_is_explicit(self):
+        with patch.object(trakt, "sync_watched_two_way", return_value={"added": 1, "pulled": 2}):
+            r = self.client.post("/api/trakt/sync", json={"scope": "two_way"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["scope"], "two_way")
+        self.assertEqual(r.get_json()["pulled"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

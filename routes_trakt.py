@@ -128,13 +128,18 @@ def api_trakt_sync():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return _error("Payload sinkronisasi Trakt tidak valid.", 400)
-    if payload.get("scope", "watched") != "watched":
+    scope = payload.get("scope", "watched")
+    if scope not in ("watched", "two_way"):
         return _error("Scope sinkronisasi Trakt tidak dikenal.", 400)
     try:
-        result = trakt.sync_watched_library()
+        result = (
+            trakt.sync_watched_two_way()
+            if scope == "two_way"
+            else trakt.sync_watched_library()
+        )
     except trakt.TraktError as exc:
         return jsonify({"ok": False, "error": str(exc), "code": exc.code}), exc.status
-    return jsonify({"ok": True, "scope": "watched", **result})
+    return jsonify({"ok": True, "scope": scope, **result})
 
 
 @bp.route("/api/trakt/list", methods=["GET"])

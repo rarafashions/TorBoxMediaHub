@@ -696,6 +696,121 @@ def sync_watched_library(limit: int = 500) -> Dict[str, Any]:
     }
 
 
+def _watched_keys(
+    movies: Any,
+    shows: Any,
+) -> Tuple[set, set]:
+    """Extract safe TMDB matching keys from Trakt watched responses.
+
+    Movie keys are ``("movie", tmdb_id)``.  Episode keys are
+    ``("show", tmdb_id, season, episode)``.  A show without episode data is
+    intentionally ignored rather than marking an entire local series watched.
+    """
+    movie_keys = set()
+    episode_keys = set()
+    for entry in movies if isinstance(movies, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        media = entry.get("movie") if isinstance(entry.get("movie"), dict) else entry
+        ids = _ids(media if isinstance(media, dict) else {})
+        try:
+            tmdb_id = int(ids.get("tmdb") or 0)
+        except (TypeError, ValueError):
+            tmdb_id = 0
+        if tmdb_id > 0:
+            movie_keys.add(("movie", tmdb_id))
+    for entry in shows if isinstance(shows, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        media = entry.get("show") if isinstance(entry.get("show"), dict) else {}
+        ids = _ids(media)
+        try:
+            tmdb_id = int(ids.get("tmdb") or 0)
+        except (TypeError, ValueError):
+            tmdb_id = 0
+        if tmdb_id <= 0:
+            continue
+        seasons = entry.get("seasons")
+        for season in seasons if isinstance(seasons, list) else []:
+            if not isinstance(season, dict):
+                continue
+            try:
+                season_num = int(season.get("number"))
+            except (TypeError, ValueError):
+                continue
+            episodes = season.get("episodes")
+            for episode in episodes if isinstance(episodes, list) else []:
+                if not isinstance(episode, dict):
+                    continue
+                try:
+                    episode_num = int(episode.get("number"))
+                except (TypeError, ValueError):
+                    continue
+                if season_num >= 0 and episode_num > 0:
+                    episode_keys.add(("show", tmdb_id, season_num, episode_num))
+    return movie_keys, episode_keys
+
+
+def pull_watched_library(limit: int = 5000) -> Dict[str, Any]:
+    """Mark matching local Library rows watched from Trakt.
+
+    Pull is additive by design: it never marks a local item unwatched.  Episode
+    rows require an exact TMDB/season/episode match, preventing a watched show
+    response from incorrectly marking an entire season or series.
+    """
+    limit = max(1, min(int(limit), 5000))
+    movies = api_get("/sync/watched/movies", {"extended": "full,images"})
+    shows = api_get("/sync/watched/shows", {"extended": "full,images"})
+    movie_keys, episode_keys = _watched_keys(movies, shows)
+    local_rows = db.query_media_items(limit=limit)
+    matched = 0
+    already_watched = 0
+    for row in local_rows:
+        try:
+            tmdb_id = int(row.get("tmdb_id") or 0)
+        except (TypeError, ValueError):
+            tmdb_id = 0
+        media_type = str(row.get("media_type") or "").lower()
+        if media_type in ("movie", "film") and ("movie", tmdb_id) in movie_keys:
+            key_matches = True
+        elif media_type in ("tv", "show", "series"):
+            try:
+                season_num = int(row.get("season_num"))
+                episode_num = int(row.get("episode_num"))
+            except (TypeError, ValueError):
+                key_matches = False
+            else:
+                key_matches = ("show", tmdb_id, season_num, episode_num) in episode_keys
+        else:
+            key_matches = False
+        if not key_matches:
+            continue
+        if int(row.get("is_watched") or 0):
+            already_watched += 1
+            continue
+        db.update_media_watched(int(row["id"]), 1)
+        matched += 1
+    return {
+        "remote_movies": len(movie_keys),
+        "remote_episodes": len(episode_keys),
+        "matched": matched,
+        "already_watched": already_watched,
+    }
+
+
+def sync_watched_two_way(limit: int = 500) -> Dict[str, Any]:
+    """Push local watched state and additively pull Trakt watched state."""
+    pushed = sync_watched_library(limit=limit)
+    pulled = pull_watched_library()
+    return {
+        **pushed,
+        "pulled": pulled["matched"],
+        "already_watched": pulled["already_watched"],
+        "remote_movies": pulled["remote_movies"],
+        "remote_episodes": pulled["remote_episodes"],
+    }
+
+
 # --------------------------------------------------------------------------
 # Status
 # --------------------------------------------------------------------------

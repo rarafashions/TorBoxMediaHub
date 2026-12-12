@@ -102,6 +102,9 @@
 - **v1.9 preparation — Trakt search/sync:** Completed. Trakt now supports server-side title search for movies/serials and an explicit “Sync Library watched” action. Only watched local items with known TMDB IDs are submitted to Trakt History; tokens never reach the browser and no automatic sync was added.
 - **Trakt cinema dashboard UI:** Refreshed the native v6 view with a stronger hero/status hierarchy, compact search layout, feed summary cards, and segmented feed navigation. Desktop and mobile smoke checks pass without page errors.
 - **Adult Finder multi-site search:** Fixed the registry selector so multiple websites are sent as `sites=a,b` and merged server-side. Site selection without a keyword now explains that a title, scene code, or performer is required.
+- **Trakt watched two-way sync:** Added an explicit `scope=two_way` operation.
+  It pushes local watched items, pulls Trakt watched movies/episodes, and
+  additively marks exact Library matches watched without clearing local state.
 - `static/ui/core/v6-domains.js` is migration source of truth; `native` and `bridges` lists must match entry-module behavior
 - Content-derived asset cache buster: `?v={{ asset_version }}` hashes all JS/CSS under `static/ui` and `static/your-videos` at startup, so browser caches refresh after any front-end edit without bumping `APP_VERSION`
 - Stable playback redirects: `/stream/id/<media_id>` (opaque, used in generated M3U files) and legacy `/stream/<unique_key>`; both resolve fresh TorBox `requestdl` links at playback time, never cache the 302, and reject non-http(s) targets

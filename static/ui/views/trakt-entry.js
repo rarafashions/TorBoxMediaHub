@@ -131,6 +131,10 @@ export function renderTraktView(host, ctx) {
     const data = await api("/api/trakt/sync", jsonBody({ scope: "watched" }));
     toast(`Sinkronisasi selesai: ${data.added || 0} ditambahkan, ${data.existing || 0} sudah ada.`);
   }, { busyText: "Sinkronisasi..." }).catch((e) => toast(e.message));
+  const syncWatchedTwoWay = (button) => runAsyncAction(button, async () => {
+    const data = await api("/api/trakt/sync", jsonBody({ scope: "two_way" }));
+    toast(`Dua arah selesai: ${data.added || 0} dikirim, ${data.pulled || 0} item Library ditandai watched.`);
+  }, { busyText: "Sync dua arah..." }).catch((e) => toast(e.message));
   const disconnect = async (button) => {
     if (!await confirmDialog({ title: "Putuskan Trakt", message: "Putuskan koneksi Trakt? Token akan dihapus dari server.", confirmLabel: "Putuskan" })) return;
     try {
@@ -154,6 +158,7 @@ export function renderTraktView(host, ctx) {
       el("span", { class: "v6-trakt-status", text: t.status.username ? `● @${t.status.username}` : "● Belum terhubung" }),
       t.status.connected ? el("div", { class: "v6-trakt-hero__actions" },
         el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync watched", onclick: (e) => syncWatched(e.currentTarget) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Sync dua arah", onclick: (e) => syncWatchedTwoWay(e.currentTarget) }),
         el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: (e) => runAsyncAction(e.currentTarget, () => load(true), { busyText: "Memuat..." }) }),
         el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: (e) => disconnect(e.currentTarget) })
       ) : null

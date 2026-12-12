@@ -101,6 +101,11 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 - **Application blueprint:** completed in
   `docs/readme/TorBoxMediaHub-Application-Blueprint-v1.9.pdf`.
 
+- **Trakt watched two-way sync:** available through the explicit
+  `POST /api/trakt/sync` payload `{"scope":"two_way"}`. Pull matching is
+  TMDB-based for movies and TMDB + season + episode for shows; it is additive
+  and never marks local rows unwatched.
+
 ## Release history
 
 `v1.5` was committed in staged module groups and tagged; `v1.5.1` follows with the crawl rate limit and documentation realignment, `v1.6` with the unified GUI v6 foundation, and `v1.7` with the UI foundation, Home/Library extraction, Roxxy/Adult/Indo operation parity, and async operation contract. For future releases use the same shape:

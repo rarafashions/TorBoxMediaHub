@@ -259,7 +259,7 @@
     <tr><td>Status / connect</td><td><code>/api/trakt/status</code>, <code>/api/trakt/device/start</code>, callback</td><td>PKCE OAuth, refresh lifecycle, masked browser status.</td></tr>
     <tr><td>Feeds</td><td><code>/api/trakt/feeds</code>, <code>/api/trakt/list</code></td><td>Recommended, Watchlist, Liked Lists and list item normalization.</td></tr>
     <tr><td>Search</td><td><code>GET /api/trakt/search?q=&amp;type=movie|show</code></td><td>Read-only normalized media card rows.</td></tr>
-    <tr><td>Watched sync</td><td><code>POST /api/trakt/sync</code></td><td>Explicit one-way submission of local watched rows with known TMDB IDs.</td></tr>
+    <tr><td>Watched sync</td><td><code>POST /api/trakt/sync</code></td><td>Explicit local push with <code>scope=watched</code>, or additive two-way sync with <code>scope=two_way</code> that pulls exact movie/show episode matches by TMDB ID.</td></tr>
   </table>
   <div class="callout green"><b>Current Trakt UI:</b> branded cinema dashboard hero, status/actions, compact search, summary feed navigation and shared Discovery detail cards.</div>
 </section>

@@ -5,7 +5,7 @@ No network is used: every HTTP call is replaced by a fake ``requests`` module.
 
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import trakt_client as trakt
 
@@ -203,6 +203,38 @@ class TraktFeedTests(unittest.TestCase):
             "/sync/history",
             {"movies": [{"ids": {"tmdb": 10}}], "shows": [{"ids": {"tmdb": 20}}]},
         )
+
+    def test_pull_watched_library_matches_movies_and_exact_show_episodes(self):
+        remote_movies = [{"movie": {"ids": {"tmdb": 10}}}]
+        remote_shows = [{
+            "show": {"ids": {"tmdb": 20}},
+            "seasons": [{"number": 1, "episodes": [{"number": 2}]}],
+        }]
+        local = [
+            {"id": 1, "tmdb_id": 10, "media_type": "movie", "is_watched": 0},
+            {"id": 2, "tmdb_id": 20, "media_type": "tv", "season_num": 1, "episode_num": 2, "is_watched": 0},
+            {"id": 3, "tmdb_id": 20, "media_type": "tv", "season_num": 1, "episode_num": 3, "is_watched": 0},
+            {"id": 4, "tmdb_id": 20, "media_type": "tv", "season_num": 1, "episode_num": 2, "is_watched": 1},
+        ]
+        with patch.object(trakt, "api_get", side_effect=[remote_movies, remote_shows]), \
+             patch.object(trakt.db, "query_media_items", return_value=local), \
+             patch.object(trakt.db, "update_media_watched") as update:
+            result = trakt.pull_watched_library()
+        self.assertEqual(result["remote_movies"], 1)
+        self.assertEqual(result["remote_episodes"], 1)
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(result["already_watched"], 1)
+        self.assertEqual([call.args for call in update.call_args_list], [(1, 1), (2, 1)])
+
+    def test_sync_watched_two_way_combines_push_and_pull_counts(self):
+        with patch.object(trakt, "sync_watched_library", return_value={"added": 2, "existing": 1}), \
+             patch.object(trakt, "pull_watched_library", return_value={
+                 "matched": 3, "already_watched": 4, "remote_movies": 5, "remote_episodes": 6,
+             }):
+            result = trakt.sync_watched_two_way()
+        self.assertEqual(result["added"], 2)
+        self.assertEqual(result["pulled"], 3)
+        self.assertEqual(result["remote_episodes"], 6)
 
 
 class TraktTokenTests(unittest.TestCase):
