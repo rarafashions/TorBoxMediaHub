@@ -428,7 +428,7 @@ standalone, sudah dihapus dan ter-push (Slice G & F tuntas).
 | D | Ekosistem v2: `home_v2.html`, `home.js`, `selection.js`, `components/{card,controls}.js`, mati `core/*.js`, non-entry `views/*.js`, `app/components/tokens.css` | Done | `9744f89` |
 | E | `templates/index.html` + migrasi kontrak adult/stats ke v6 | Done | `b834483` |
 | G | Route alias `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy`, `/roxxy` | Done | `d1395a7` |
-| F | `templates/roxxy.html` + `views/roxxy-entry.js` | **Done** | `e467004` |
+| F | `templates/roxxy.html` + `views/roxxy-entry.js` | **Done** | `4209622` |
 
 ### Kandidat tersisa
 
