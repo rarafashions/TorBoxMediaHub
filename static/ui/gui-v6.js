@@ -1121,24 +1121,23 @@ import {
   }
 
   async function findSubtitle(item, language, button) {
-    button.disabled = true;
     try {
-      const r = await api(`/api/media/${item.id}/subtitle/${language}`, jsonBody({}));
-      const languages = subtitleLanguagesFor(item);
-      if (!languages.includes(language)) languages.push(language);
-      item.has_subtitle = 1;
-      item.subtitle_languages = languages;
-      if (!item.subtitle_lang) item.subtitle_lang = language;
-      const trackCount = Array.isArray(r.tracks) ? r.tracks.length : 0;
-      toast(r.already_available
-        ? `Subtitle ${language.toUpperCase()} sudah tersedia${trackCount ? ` (${trackCount} track)` : ""}`
-        : `Subtitle ${language.toUpperCase()} ditemukan`);
-      return true;
+      return await runAsyncAction(button, async () => {
+        const r = await api(`/api/media/${item.id}/subtitle/${language}`, jsonBody({}));
+        const languages = subtitleLanguagesFor(item);
+        if (!languages.includes(language)) languages.push(language);
+        item.has_subtitle = 1;
+        item.subtitle_languages = languages;
+        if (!item.subtitle_lang) item.subtitle_lang = language;
+        const trackCount = Array.isArray(r.tracks) ? r.tracks.length : 0;
+        toast(r.already_available
+          ? `Subtitle ${language.toUpperCase()} sudah tersedia${trackCount ? ` (${trackCount} track)` : ""}`
+          : `Subtitle ${language.toUpperCase()} ditemukan`);
+        return true;
+      }, { busyText: "Mencari..." });
     } catch (err) {
       toast(err.message);
       return false;
-    } finally {
-      button.disabled = false;
     }
   }
 
@@ -1232,15 +1231,12 @@ import {
     }));
   }
 
-  async function runStageRetry(item, stage, language, onRefresh, button) {
-    if (button) button.disabled = true;
-    try {
+  function runStageRetry(item, stage, language, onRefresh, button) {
+    const run = async () => {
       await retryProcessStage(item, stage, language, onRefresh);
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      if (button) button.disabled = false;
-    }
+    };
+    const done = button ? runAsyncAction(button, run, { busyText: "Memproses..." }) : run();
+    return done.catch((err) => toast(err.message));
   }
 
   function renderClassificationHistory(host, history) {
@@ -1277,21 +1273,13 @@ import {
       const star = el("button", {
         class: "v6-star" + (i <= current ? " is-on" : ""),
         type: "button", "aria-label": `${i} bintang`, text: "★",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            const res = await api(`/api/media/${item.id}/rating`, jsonBody({ rating_star: i }));
-            Object.assign(item, res.item || {});
-            [...row.children].forEach((child, idx) => child.classList.toggle("is-on", idx < i));
-            toast(`Rating ${i} bintang disimpan`);
-            if (onSaved) onSaved(i);
-          } catch (err) {
-            toast(err.message);
-          } finally {
-            btn.disabled = false;
-          }
-        },
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const res = await api(`/api/media/${item.id}/rating`, jsonBody({ rating_star: i }));
+          Object.assign(item, res.item || {});
+          [...row.children].forEach((child, idx) => child.classList.toggle("is-on", idx < i));
+          toast(`Rating ${i} bintang disimpan`);
+          if (onSaved) onSaved(i);
+        }, { busyText: "Menyimpan..." }).catch((err) => toast(err.message)),
       });
       row.append(star);
     }
@@ -1444,30 +1432,24 @@ import {
     if (item.source_type === "cloud" && item.torbox_item_id) {
       torboxButton = el("button", {
         class: "v6-btn", type: "button", text: "Status TorBox",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
           torboxStatusLine.hidden = false;
           torboxStatusLine.textContent = "Memeriksa status TorBox...";
-          try {
-            const data = await api("/api/torbox/watch-status?consume_imported=0");
-            const key = `${item.torbox_kind || "torrent"}:${item.torbox_item_id}`;
-            const entries = [
-              ...(Array.isArray(data.active) ? data.active : []),
-              ...(Array.isArray(data.syncing) ? data.syncing : []),
-              ...(Array.isArray(data.newly_imported) ? data.newly_imported : []),
-            ];
-            const match = entries.find((entry) => entry.key === key
-              || `${entry.kind || ""}:${entry.item_id || ""}` === key);
-            torboxStatusLine.textContent = match
-              ? `${match.library_message || match.download_state || match.library_stage || "Aktif"}${match.progress != null ? ` · ${Number(match.progress).toFixed(1)}%` : ""}`
-              : "Tidak ada tugas aktif di monitor. Item ini tersimpan sebagai sumber TorBox Cloud.";
-          } catch (err) {
-            torboxStatusLine.textContent = `Status TorBox gagal dibaca: ${err.message}`;
-          } finally {
-            btn.disabled = false;
-          }
-        },
+          const data = await api("/api/torbox/watch-status?consume_imported=0");
+          const key = `${item.torbox_kind || "torrent"}:${item.torbox_item_id}`;
+          const entries = [
+            ...(Array.isArray(data.active) ? data.active : []),
+            ...(Array.isArray(data.syncing) ? data.syncing : []),
+            ...(Array.isArray(data.newly_imported) ? data.newly_imported : []),
+          ];
+          const match = entries.find((entry) => entry.key === key
+            || `${entry.kind || ""}:${entry.item_id || ""}` === key);
+          torboxStatusLine.textContent = match
+            ? `${match.library_message || match.download_state || match.library_stage || "Aktif"}${match.progress != null ? ` · ${Number(match.progress).toFixed(1)}%` : ""}`
+            : "Tidak ada tugas aktif di monitor. Item ini tersimpan sebagai sumber TorBox Cloud.";
+        }, { busyText: "Memeriksa..." }).catch((err) => {
+          torboxStatusLine.textContent = `Status TorBox gagal dibaca: ${err.message}`;
+        }),
       });
     }
 
@@ -1503,20 +1485,12 @@ import {
       }),
       el("button", {
         class: "v6-btn", type: "button", text: "Enrich Meta",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            const res = await api(`/api/media/${item.id}/enrich`, jsonBody({}));
-            Object.assign(item, res.item || {});
-            toast("Metadata diperbarui");
-            reopen();
-          } catch (err) {
-            toast(err.message);
-          } finally {
-            btn.disabled = false;
-          }
-        },
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const res = await api(`/api/media/${item.id}/enrich`, jsonBody({}));
+          Object.assign(item, res.item || {});
+          toast("Metadata diperbarui");
+          reopen();
+        }, { busyText: "Memproses..." }).catch((err) => toast(err.message)),
       }),
       el("button", {
         class: "v6-btn", type: "button", text: "Cari Rilis / Upgrade",
@@ -1566,59 +1540,37 @@ import {
         el("button", {
           class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Simpan poster",
           onclick: async (e) => {
-            const btn = e.currentTarget;
             const url = posterInput.value.trim();
             if (!url) { toast("Isi URL poster lebih dulu."); return; }
-            btn.disabled = true;
-            try {
+            runAsyncAction(e.currentTarget, async () => {
               const res = await api(`/api/media/${item.id}/poster/manual`, jsonBody({ poster_url: url }));
               Object.assign(item, res.item || {});
               toast("Poster manual disimpan");
               reopen();
-            } catch (err) {
-              toast(err.message);
-            } finally {
-              btn.disabled = false;
-            }
+            }, { busyText: "Menyimpan..." }).catch((err) => toast(err.message));
           },
         }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Cari cover",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            try {
-              const res = await api(`/api/media/${item.id}/poster/retry`, jsonBody({}));
-              Object.assign(item, res.item || {});
-              if (res.ok) {
-                toast("Cover berhasil dimuat");
-                reopen();
-              } else {
-                toast((res.result && res.result.poster_error) || "Cover tidak ditemukan");
-              }
-            } catch (err) {
-              toast(err.message);
-            } finally {
-              btn.disabled = false;
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const res = await api(`/api/media/${item.id}/poster/retry`, jsonBody({}));
+            Object.assign(item, res.item || {});
+            if (res.ok) {
+              toast("Cover berhasil dimuat");
+              reopen();
+            } else {
+              toast((res.result && res.result.poster_error) || "Cover tidak ditemukan");
             }
-          },
+          }, { busyText: "Mencari..." }).catch((err) => toast(err.message)),
         }),
         item.poster_is_manual ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Poster otomatis",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            try {
-              const res = await api(`/api/media/${item.id}/poster/automatic`, jsonBody({}));
-              Object.assign(item, res.item || {});
-              toast(res.ok ? "Poster otomatis dipulihkan" : ((res.result && res.result.poster_error) || "Poster otomatis tidak ditemukan"));
-              reopen();
-            } catch (err) {
-              toast(err.message);
-            } finally {
-              btn.disabled = false;
-            }
-          },
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const res = await api(`/api/media/${item.id}/poster/automatic`, jsonBody({}));
+            Object.assign(item, res.item || {});
+            toast(res.ok ? "Poster otomatis dipulihkan" : ((res.result && res.result.poster_error) || "Poster otomatis tidak ditemukan"));
+            reopen();
+          }, { busyText: "Memproses..." }).catch((err) => toast(err.message)),
         }) : null
       )
     );
@@ -1627,18 +1579,10 @@ import {
       el("h3", { class: "v6-tool__title", text: "Audit subtitle" }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Audit subtitle",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            const data = await api("/api/subtitle-quality/audit", jsonBody({ media_ids: [item.id] }));
-            renderAuditResult(auditHost, (data.results || [])[0]);
-          } catch (err) {
-            toast(err.message);
-          } finally {
-            btn.disabled = false;
-          }
-        },
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const data = await api("/api/subtitle-quality/audit", jsonBody({ media_ids: [item.id] }));
+          renderAuditResult(auditHost, (data.results || [])[0]);
+        }, { busyText: "Mengaudit..." }).catch((err) => toast(err.message)),
       }),
       auditHost
     );
@@ -1657,15 +1601,9 @@ import {
       el("h3", { class: "v6-tool__title", text: "Riwayat proses" }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan riwayat",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            await refreshHistory();
-          } finally {
-            btn.disabled = false;
-          }
-        },
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          await refreshHistory();
+        }, { busyText: "Memuat..." }),
       }),
       historyHost
     );
@@ -1705,31 +1643,23 @@ import {
       el("div", { class: "v6-inline" },
         el("button", {
           class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Simpan metadata",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            try {
-              const res = await api(`/api/media/${item.id}/manual`, jsonBody({
-                title: metaTitle.input.value.trim(),
-                series_title: metaSeries.input.value.trim(),
-                content_category: metaCategory.value,
-                season_num: metaSeason.input.value.trim(),
-                episode_num: metaEpisode.input.value.trim(),
-                code_id: metaCode.input.value.trim(),
-                year: metaYear.input.value.trim(),
-                runtime: metaRuntime.input.value.trim(),
-                studio: metaStudio.input.value.trim(),
-                plot: metaPlot.value.trim(),
-              }));
-              Object.assign(item, res.item || {});
-              toast("Metadata disimpan");
-              reopen();
-            } catch (err) {
-              toast(err.message);
-            } finally {
-              btn.disabled = false;
-            }
-          },
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const res = await api(`/api/media/${item.id}/manual`, jsonBody({
+              title: metaTitle.input.value.trim(),
+              series_title: metaSeries.input.value.trim(),
+              content_category: metaCategory.value,
+              season_num: metaSeason.input.value.trim(),
+              episode_num: metaEpisode.input.value.trim(),
+              code_id: metaCode.input.value.trim(),
+              year: metaYear.input.value.trim(),
+              runtime: metaRuntime.input.value.trim(),
+              studio: metaStudio.input.value.trim(),
+              plot: metaPlot.value.trim(),
+            }));
+            Object.assign(item, res.item || {});
+            toast("Metadata disimpan");
+            reopen();
+          }, { busyText: "Menyimpan..." }).catch((err) => toast(err.message)),
         })
       )
     );
@@ -1763,47 +1693,33 @@ import {
       el("div", { class: "v6-inline" },
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Pratinjau",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
             classPreview.replaceChildren(el("p", { class: "v6-panel__note", text: "Menjalankan klasifikasi..." }));
-            try {
-              const data = await api(`/api/media/${item.id}/classification/preview`, jsonBody({
-                normalized_title: classNormalized.value.trim(),
-              }));
-              const result = data.result || {};
-              renderClassificationPreview(classPreview, result);
-              if (result.detected_category && CAT_LABELS[result.detected_category]) {
-                classCategory.value = result.detected_category;
-              }
-            } catch (err) {
-              classPreview.replaceChildren(el("p", { class: "v6-panel__note", text: `Gagal pratinjau: ${err.message}` }));
-            } finally {
-              btn.disabled = false;
+            const data = await api(`/api/media/${item.id}/classification/preview`, jsonBody({
+              normalized_title: classNormalized.value.trim(),
+            }));
+            const result = data.result || {};
+            renderClassificationPreview(classPreview, result);
+            if (result.detected_category && CAT_LABELS[result.detected_category]) {
+              classCategory.value = result.detected_category;
             }
-          },
+          }, { busyText: "Memproses..." }).catch((err) => {
+            classPreview.replaceChildren(el("p", { class: "v6-panel__note", text: `Gagal pratinjau: ${err.message}` }));
+          }),
         }),
         el("button", {
           class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Simpan klasifikasi",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            try {
-              const res = await api(`/api/media/${item.id}/classification/apply`, jsonBody({
-                category: classCategory.value,
-                normalized_title: classNormalized.value.trim(),
-                lock: classLock.checked,
-                note: "Manual confirmation from GUI v6",
-              }));
-              Object.assign(item, res.item || {});
-              toast(`Kategori disimpan: ${CAT_LABELS[classCategory.value] || classCategory.value}`);
-              reopen();
-            } catch (err) {
-              toast(err.message);
-            } finally {
-              btn.disabled = false;
-            }
-          },
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const res = await api(`/api/media/${item.id}/classification/apply`, jsonBody({
+              category: classCategory.value,
+              normalized_title: classNormalized.value.trim(),
+              lock: classLock.checked,
+              note: "Manual confirmation from GUI v6",
+            }));
+            Object.assign(item, res.item || {});
+            toast(`Kategori disimpan: ${CAT_LABELS[classCategory.value] || classCategory.value}`);
+            reopen();
+          }, { busyText: "Menyimpan..." }).catch((err) => toast(err.message)),
         })
       )
     );
@@ -1813,19 +1729,13 @@ import {
       el("h3", { class: "v6-tool__title", text: "Riwayat klasifikasi" }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Muat riwayat",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
           classHistoryHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Memuat riwayat..." }));
-          try {
-            const data = await api(`/api/media/${item.id}/classification/history`);
-            renderClassificationHistory(classHistoryHost, data.history || []);
-          } catch (err) {
-            classHistoryHost.replaceChildren(el("p", { class: "v6-panel__note", text: err.message }));
-          } finally {
-            btn.disabled = false;
-          }
-        },
+          const data = await api(`/api/media/${item.id}/classification/history`);
+          renderClassificationHistory(classHistoryHost, data.history || []);
+        }, { busyText: "Memuat..." }).catch((err) => {
+          classHistoryHost.replaceChildren(el("p", { class: "v6-panel__note", text: err.message }));
+        }),
       }),
       classHistoryHost
     );
@@ -1843,19 +1753,12 @@ import {
           el("button", {
             class: "v6-tag__x", type: "button", text: "×",
             "aria-label": `Hapus dari ${pl.name || "playlist"}`,
-            onclick: async (e) => {
-              const btn = e.currentTarget;
-              btn.disabled = true;
-              try {
-                await api(`/api/playlists/${pl.id}/items/${item.id}`, { method: "DELETE" });
-                await refreshBootstrap(false);
-                toast(`Dihapus dari "${pl.name || "playlist"}"`);
-                mountPlaylistTool();
-              } catch (err) {
-                toast(err.message);
-                btn.disabled = false;
-              }
-            },
+            onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+              await api(`/api/playlists/${pl.id}/items/${item.id}`, { method: "DELETE" });
+              await refreshBootstrap(false);
+              toast(`Dihapus dari "${pl.name || "playlist"}"`);
+              mountPlaylistTool();
+            }).catch((err) => toast(err.message)),
           })
         ))));
       } else {
@@ -1873,18 +1776,13 @@ import {
             onclick: async (e) => {
               const target = Number(select.value);
               if (!target) { toast("Pilih playlist tujuan lebih dulu."); return; }
-              const btn = e.currentTarget;
-              btn.disabled = true;
-              try {
+              runAsyncAction(e.currentTarget, async () => {
                 const res = await api(`/api/playlists/${target}/items`, jsonBody({ media_ids: [item.id] }));
                 adoptTask(res, "Menambah item ke playlist");
                 await refreshBootstrap(false);
                 toast("Item ditambahkan ke playlist");
                 mountPlaylistTool();
-              } catch (err) {
-                toast(err.message);
-                btn.disabled = false;
-              }
+              }, { busyText: "Menambah..." }).catch((err) => toast(err.message));
             },
           })
         ));
@@ -1923,23 +1821,18 @@ import {
       el("button", {
         class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Hapus item",
         onclick: async (e) => {
-          const btn = e.currentTarget;
           if (!await confirmDialog({
             title: "Hapus permanen",
             message: `Hapus permanen "${item.title || item.file_name}"?`,
             confirmLabel: "Hapus permanen",
           })) return;
-          btn.disabled = true;
-          try {
+          runAsyncAction(e.currentTarget, async () => {
             const res = await api(`/api/media/${item.id}/delete-physical`, jsonBody({ delete_local: true, delete_remote: true }));
             toast(res.message || "Item dihapus permanen");
             if (modal) modal.close();
             await refreshBootstrap(false);
             render();
-          } catch (err) {
-            toast(err.message);
-            btn.disabled = false;
-          }
+          }, { busyText: "Menghapus..." }).catch((err) => toast(err.message));
         },
       })
     );
@@ -1954,11 +1847,10 @@ import {
       }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Temukan video terkait",
-        onclick: async (e) => {
+        onclick: (e) => {
           const btn = e.currentTarget;
-          btn.disabled = true;
-          relatedHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Mencari video terkait..." }));
-          try {
+          return runAsyncAction(btn, async () => {
+            relatedHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Mencari video terkait..." }));
             const data = await api(`/api/media/${item.id}/related?limit=8`);
             const library = Array.isArray(data.library) ? data.library : [];
             const sections = [];
@@ -1980,11 +1872,9 @@ import {
             relatedLoaded = true;
             btn.textContent = "Muat ulang video terkait";
             relatedHost.replaceChildren(...sections);
-          } catch (err) {
+          }).catch((err) => {
             relatedHost.replaceChildren(el("p", { class: "v6-panel__note", text: err.message }));
-          } finally {
-            btn.disabled = false;
-          }
+          });
         },
       }),
       relatedHost
@@ -3007,17 +2897,13 @@ import {
         select,
         el("button", {
           class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Tambahkan",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            try {
-              const res = await api(`/api/playlists/${Number(select.value)}/items`, jsonBody({ media_ids: [item.id] }));
-              adoptTask(res, "Menambah item ke playlist");
-              await refreshBootstrap(false);
-              toast("Item ditambahkan ke playlist");
-              modal.close();
-            } catch (err) { toast(err.message); btn.disabled = false; }
-          },
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const res = await api(`/api/playlists/${Number(select.value)}/items`, jsonBody({ media_ids: [item.id] }));
+            adoptTask(res, "Menambah item ke playlist");
+            await refreshBootstrap(false);
+            toast("Item ditambahkan ke playlist");
+            modal.close();
+          }, { busyText: "Menambah..." }).catch((err) => toast(err.message)),
         })
       ));
     } else if (!mine.length) {
@@ -3315,32 +3201,24 @@ import {
         class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
         type: "button",
         text: release.kind === "usenet" ? "Kirim NZB" : (release.cached ? "Tambah Cached" : "Unduh TorBox"),
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          btn.disabled = true;
-          try {
-            await api("/api/torbox/add-cached", jsonBody({
-              ...release,
-              series_title: SERIES_CATEGORIES.has(category) ? (item.series_title || item.title) : "",
-              category,
-              season,
-              episode: Number(release.episode) || episode || null,
-              poster_url: item.poster_source || item.poster_url || "",
-              metadata,
-              cache_mode: release.cached ? "cached" : "uncached",
-              delete_remote_on_replace: true,
-              replace_media_id: replaceMediaId,
-            }));
-            toast(replaceMediaId
-              ? "Upgrade kualitas dikirim ke TorBox. Versi lama dihapus setelah import selesai."
-              : "Dikirim ke TorBox Cloud. Auto-import ke Library berjalan.");
-            modal.close();
-          } catch (err) {
-            toast(err.message);
-          } finally {
-            btn.disabled = false;
-          }
-        },
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          await api("/api/torbox/add-cached", jsonBody({
+            ...release,
+            series_title: SERIES_CATEGORIES.has(category) ? (item.series_title || item.title) : "",
+            category,
+            season,
+            episode: Number(release.episode) || episode || null,
+            poster_url: item.poster_source || item.poster_url || "",
+            metadata,
+            cache_mode: release.cached ? "cached" : "uncached",
+            delete_remote_on_replace: true,
+            replace_media_id: replaceMediaId,
+          }));
+          toast(replaceMediaId
+            ? "Upgrade kualitas dikirim ke TorBox. Versi lama dihapus setelah import selesai."
+            : "Dikirim ke TorBox Cloud. Auto-import ke Library berjalan.");
+          modal.close();
+        }, { busyText: "Mengirim..." }).catch((err) => toast(err.message)),
       })
     );
   }
@@ -3473,19 +3351,18 @@ import {
     const searchButton = el("button", {
       class: "v6-btn v6-btn--primary", type: "button", text: "Cari rilis",
       onclick: async (e) => {
-        const btn = e.currentTarget;
-         btn.disabled = true;
          searchController = new AbortController();
          cancelButton.hidden = false;
          try {
-          await runReleaseSearch(item, {
-            category,
-            season: isSeries ? Number(seasonInput.value) || 1 : 1,
-             episode: isSeries && episodeInput.value ? Number(episodeInput.value) : null,
-             signal: searchController.signal,
-           }, searchHost, note, modal);
+          await runAsyncAction(e.currentTarget, async () => {
+            await runReleaseSearch(item, {
+              category,
+              season: isSeries ? Number(seasonInput.value) || 1 : 1,
+              episode: isSeries && episodeInput.value ? Number(episodeInput.value) : null,
+              signal: searchController.signal,
+            }, searchHost, note, modal);
+          }, { busyText: "Mencari..." });
          } finally {
-           btn.disabled = false;
            cancelButton.hidden = true;
            searchController = null;
          }
@@ -7318,16 +7195,13 @@ import {
       const send = el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Kirim torrent",
         onclick: async (event) => {
-          const btn = event.currentTarget;
           if (!await confirmDialog({
             title: "Kirim torrent",
             message: `TorBox akan mengambil "${torrent.title || "English Adult"}" sebagai torrent uncached. Ketersediaan swarm bisa berbeda dari angka indexer.`,
             confirmLabel: "Kirim torrent",
             danger: false,
           })) return;
-          btn.disabled = true;
-          btn.textContent = "Mengirim...";
-          try {
+          runAsyncAction(event.currentTarget, async () => {
             const sources = (torrent.sources || [torrent.source]).filter(Boolean).join(", ");
             const torrentMetadata = {
               ...metadata,
@@ -7345,11 +7219,7 @@ import {
             }));
             toast(result.message || "Torrent dikirim ke TorBox Cloud.");
             modal.close();
-          } catch (err) {
-            btn.disabled = false;
-            btn.textContent = "Kirim torrent";
-            toast(`Pengiriman torrent gagal: ${err.message}`);
-          }
+          }, { busyText: "Mengirim..." }).catch((err) => toast(`Pengiriman torrent gagal: ${err.message}`));
         },
       });
       nodes.push(row(
@@ -7387,9 +7257,7 @@ import {
         confirmLabel: "Kirim torrent",
         danger: false,
       })) return;
-      send.disabled = true;
-      send.textContent = "Mengirim torrent...";
-      try {
+      runAsyncAction(send, async () => {
         const result = await api("/api/torbox/add-cached", jsonBody({
           kind: "torrent",
           cache_mode: "uncached",
@@ -7400,11 +7268,7 @@ import {
         }));
         toast(result.message || "Torrent dikirim ke TorBox Cloud.");
         modal.close();
-      } catch (err) {
-        send.disabled = false;
-        send.textContent = "Kirim torrent ke TorBox";
-        toast(`Pengiriman torrent gagal: ${err.message}`);
-      }
+      }, { busyText: "Mengirim..." }).catch((err) => toast(`Pengiriman torrent gagal: ${err.message}`));
     });
     box.append(
       el("p", { class: "v6-panel__note", text: `${sources} · Torrent uncached` }),
@@ -8446,10 +8310,8 @@ function selectCuratedSub(subId) {
       class: "v6-btn v6-btn--sm", type: "button", text: "Simpan ke TorBox Cloud (WebDL)",
     }) : null;
     if (webdlButton) {
-      webdlButton.addEventListener("click", async () => {
-        webdlButton.disabled = true;
-        webdlButton.textContent = "Mengirim...";
-        try {
+      webdlButton.addEventListener("click", () => {
+        runAsyncAction(webdlButton, async () => {
           const feedId = encodeURIComponent(data.feed || state.discover.feeds.feedId);
           const result = await api(
             `/api/adult/feeds/${feedId}/${encodeURIComponent(data.id)}/webdl`,
@@ -8457,11 +8319,7 @@ function selectCuratedSub(subId) {
           );
           toast(result.message || "Link dikirim ke TorBox WebDL.");
           modal.close();
-        } catch (err) {
-          toast(`Gagal mengirim WebDL: ${err.message}`);
-          webdlButton.disabled = false;
-          webdlButton.textContent = "Simpan ke TorBox Cloud (WebDL)";
-        }
+        }, { busyText: "Mengirim..." }).catch((err) => toast(`Gagal mengirim WebDL: ${err.message}`));
       });
     }
 
@@ -8737,29 +8595,28 @@ function selectCuratedSub(subId) {
             title: torboxReady ? "" : "TorBox API key belum diatur",
             onclick: async (e) => {
               const btn = e.currentTarget;
-              btn.disabled = true;
-              btn.textContent = "Mengirim...";
               try {
-                const res = await api("/api/torbox/add-cached", jsonBody({
-                  kind: release.kind || "torrent",
-                  magnet: release.magnet || "",
-                  nzb_url: release.nzb_url || "",
-                  nzb_indexer: release.nzb_indexer || "",
-                  nzb_item_id: release.nzb_item_id || "",
-                  title: release.title || "",
-                  series_title: group.title,
-                  category: group.category || "tv_show",
-                  cache_mode: release.kind === "usenet" ? "uncached" : (release.cached === true ? "cached" : "uncached"),
-                  season: Number(season) || 1,
-                  episode: Number(release.episode) || null,
-                }));
-                toast(res.message || "Rilis ditambahkan ke TorBox");
+                await runAsyncAction(btn, async () => {
+                  const res = await api("/api/torbox/add-cached", jsonBody({
+                    kind: release.kind || "torrent",
+                    magnet: release.magnet || "",
+                    nzb_url: release.nzb_url || "",
+                    nzb_indexer: release.nzb_indexer || "",
+                    nzb_item_id: release.nzb_item_id || "",
+                    title: release.title || "",
+                    series_title: group.title,
+                    category: group.category || "tv_show",
+                    cache_mode: release.kind === "usenet" ? "uncached" : (release.cached === true ? "cached" : "uncached"),
+                    season: Number(season) || 1,
+                    episode: Number(release.episode) || null,
+                  }));
+                  toast(res.message || "Rilis ditambahkan ke TorBox");
+                  if (onSent) onSent();
+                }, { busyText: "Mengirim..." });
                 btn.textContent = "Terkirim";
-                if (onSent) onSent();
+                btn.disabled = true;
               } catch (err) {
                 toast(err.message);
-                btn.disabled = false;
-                btn.textContent = "+ TorBox";
               }
             },
           })
@@ -8796,32 +8653,31 @@ function selectCuratedSub(subId) {
           text: "+ TorBox",
           onclick: async (e) => {
             const btn = e.currentTarget;
-            btn.disabled = true;
-            btn.textContent = "Mengirim...";
             try {
-              const res = await api("/api/torbox/add-cached", jsonBody({
-                kind: release.kind || "torrent",
-                magnet: release.magnet || "",
-                nzb_url: release.nzb_url || "",
-                nzb_indexer: release.nzb_indexer || "",
-                nzb_item_id: release.nzb_item_id || "",
-                hash: release.hash || "",
-                title: release.title || "",
-                size: release.size || null,
-                source: release.source || "",
-                series_title: group.title,
-                category: group.category || "tv_show",
-                season: Number(season) || 1,
-                episode: Number(release.episode) || null,
-                cache_mode: release.kind === "usenet" ? "uncached" : (release.cached ? "cached" : "uncached"),
-              }));
-              toast(res.message || "Rilis ditambahkan ke TorBox");
+              await runAsyncAction(btn, async () => {
+                const res = await api("/api/torbox/add-cached", jsonBody({
+                  kind: release.kind || "torrent",
+                  magnet: release.magnet || "",
+                  nzb_url: release.nzb_url || "",
+                  nzb_indexer: release.nzb_indexer || "",
+                  nzb_item_id: release.nzb_item_id || "",
+                  hash: release.hash || "",
+                  title: release.title || "",
+                  size: release.size || null,
+                  source: release.source || "",
+                  series_title: group.title,
+                  category: group.category || "tv_show",
+                  season: Number(season) || 1,
+                  episode: Number(release.episode) || null,
+                  cache_mode: release.kind === "usenet" ? "uncached" : (release.cached ? "cached" : "uncached"),
+                }));
+                toast(res.message || "Rilis ditambahkan ke TorBox");
+                if (onSent) onSent();
+              }, { busyText: "Mengirim..." });
               btn.textContent = "Terkirim";
-              if (onSent) onSent();
+              btn.disabled = true;
             } catch (err) {
               toast(err.message);
-              btn.disabled = false;
-              btn.textContent = "+ TorBox";
             }
           },
         })
@@ -9333,21 +9189,14 @@ function selectCuratedSub(subId) {
         });
         const removeBtn = el("button", {
           class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Keluarkan",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true;
-            try {
-              await api(`/api/playlists/${pl.id}/items/${item.id}`, { method: "DELETE" });
-              toast("Item dikeluarkan dari playlist tanpa menghapus file fisik");
-              selection.delete(idNum);
-              await reloadItems();
-              renderList();
-              render();
-            } catch (err) {
-              toast(err.message);
-              btn.disabled = false;
-            }
-          },
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            await api(`/api/playlists/${pl.id}/items/${item.id}`, { method: "DELETE" });
+            toast("Item dikeluarkan dari playlist tanpa menghapus file fisik");
+            selection.delete(idNum);
+            await reloadItems();
+            renderList();
+            render();
+          }).catch((err) => toast(err.message)),
         });
         return row(
           item.title || item.file_name || `Media ${item.id}`,
@@ -9999,14 +9848,12 @@ function selectCuratedSub(subId) {
       class: "v6-btn v6-btn--sm", type: "button", text: "Uji",
       title: "Validasi key ini ke provider",
       onclick: async (e) => {
-        const btn = e.currentTarget;
         const value = String(valueOf() || "").trim();
         if (!value && !hasSaved) {
           toast("Isi key baru dulu untuk diuji.");
           return;
         }
-        btn.disabled = true;
-        try {
+        runAsyncAction(e.currentTarget, async () => {
           const probePayload = { setting, value };
           if (urlOf) probePayload.url = String(urlOf() || "").trim();
           const data = await api("/api/settings/test-key", jsonBody(probePayload));
@@ -10016,11 +9863,7 @@ function selectCuratedSub(subId) {
           if (data.valid === true) toast((data.message || "Key valid.") + shapeNote);
           else if (data.valid === false) toast((data.message || "Key ditolak.") + shapeNote);
           else toast((data.message || "Key belum dapat dipastikan.") + shapeNote);
-        } catch (err) {
-          toast(err.message);
-        } finally {
-          btn.disabled = false;
-        }
+        }, { busyText: "Menguji..." }).catch((err) => toast(err.message));
       },
     });
   }

@@ -39,6 +39,17 @@ Development after the `v1.7` release is reserved for `v1.8`.
   `static/ui/views/series-entry.js` now use `runAsyncAction()` with operation
   state and `aria-busy`, instead of manual `btn.disabled` toggles. The
   cancellable episode-search path keeps its `AbortController` + Batal button.
+- **v1.8 GUI v6 detail/playlist/discover async lifecycle (Fase 8).** Migrated
+  the remaining live manual `btn.disabled` toggles in `static/ui/gui-v6.js` to
+  `runAsyncAction()`: the media detail modal (`findSubtitle`, `runStageRetry`,
+  TorBox status, rating, enrich, cover, subtitle audit, metadata, classification,
+  playlist, delete-permanent, and related-video actions), the Your Videos
+  playlist picker, the Discover release/`add-cached` and adult torrent send
+  buttons, the WebDL feed button, and the Settings key-test button. Release
+  buttons that reach a terminal "Terkirim" state keep an explicit post-success
+  `disabled` flag. Derived `disabled` states, batch orchestrations
+  (`refreshButton`, `roxxyPlayerBar`, playlists delete toolbar), and the
+  now-unused inline Series/Downloads panels are intentionally left as-is.
 
 ## [v1.7] - 2026-12-11
 

@@ -367,6 +367,19 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn('local_download_path: (s.downloadPath || "").trim()', settings_entry)
         self.assertNotIn("download_path: state.roxxy.downloadPath", self.js)
 
+    def test_async_action_helpers_use_shared_lifecycle(self):
+        # Detail-modal subtitle search and process-stage retry must go through
+        # runAsyncAction() instead of manual button.disabled toggles.
+        find_sub = self.js.split("async function findSubtitle(", 1)[1].split("const AUDIT_STATUS_LABEL", 1)[0]
+        self.assertIn("runAsyncAction(button", find_sub)
+        self.assertNotIn("button.disabled = false", find_sub)
+        stage_retry = self.js.split("function runStageRetry(", 1)[1].split("function renderClassificationHistory(", 1)[0]
+        self.assertIn("runAsyncAction(button", stage_retry)
+        # Settings key validation uses the shared lifecycle too.
+        key_test = self.js.split("function keyTestButton(", 1)[1].split("function secretStatusText", 1)[0]
+        self.assertIn("runAsyncAction(e.currentTarget", key_test)
+        self.assertNotIn("btn.disabled = true", key_test)
+
     def test_header_exposes_every_view_once(self):
         views = re.findall(r'data-v6-view="([^"]+)"', self.html)
         self.assertEqual(set(views), NAV_VIEWS)
