@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   pull_request:
-  workflow_dispatch:
+    branches:
+      - main
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -43,14 +46,14 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - uses: actions/setup-node@v4
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' }}
         with:
           node-version: "20"
 
       # node --check parses every UI script (classic and module) without
       # executing it, so a syntax slip fails before the browser ever loads it.
       - name: Check UI JavaScript syntax
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' }}
         shell: bash
         run: |
           mapfile -d '' files < <(find static templates -type f -name '*.js' -print0)
