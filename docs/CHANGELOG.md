@@ -447,3 +447,6 @@ Initial public release: visual metadata catalog, auto-subtitles, `.m3u` playlist
   search and an explicit **Sync Library watched** action. Only watched Library
   rows with known TMDB IDs are sent to Trakt History; credentials remain
   backend-only and no background sync is introduced.
+- **Trakt cinema dashboard refresh.** Reworked the Trakt view with a branded
+  hero/status area, compact responsive search controls, feed summary cards,
+  and a clearer Recommended/Watchlist/Liked Lists navigator.

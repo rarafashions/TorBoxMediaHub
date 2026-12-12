@@ -108,10 +108,12 @@ Trakt follows the existing `docs/TraktTV-Base-Design.md` cinema dashboard
 direction, while using TMH's shared card, badge, button, loading, and error
 contracts.
 
-The Trakt view provides a read-only movie/serial title search and an explicit
-**Sync Library watched** action. Sync is one-way from local watched Library
-items to Trakt History, skips rows without TMDB IDs, and never runs
-automatically.
+The Trakt view is presented as a cinema dashboard: a branded hero/status area,
+compact search controls, feed summary cards, and a segmented
+Recommended/Watchlist/Liked Lists navigator. It provides a read-only
+movie/serial title search and an explicit **Sync watched** action. Sync is
+one-way from local watched Library items to Trakt History, skips rows without
+TMDB IDs, and never runs automatically.
 
 ## Accessibility and responsive requirements
 

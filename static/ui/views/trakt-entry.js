@@ -145,7 +145,22 @@ export function renderTraktView(host, ctx) {
       }, { busyText: "Memutuskan..." });
     } catch (e) { toast(e.message); }
   };
-  host.append(el("div", { class: "v6-section-head" }, el("h1", { class: "v6-section-title", text: "Trakt" }), el("span", { class: "v6-chip v6-chip--static", text: t.status.username ? `@${t.status.username}` : "Belum terhubung" }), el("span", { style: "flex:1 1 auto" }), t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Sync Library watched", onclick: (e) => syncWatched(e.currentTarget) }) : null, t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: (e) => disconnect(e.currentTarget) }) : null, t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: (e) => runAsyncAction(e.currentTarget, () => load(true), { busyText: "Memuat..." }) }) : null));
+  const feedCount = (key) => Array.isArray(t.cache[key]) ? t.cache[key].length : "—";
+  host.append(el("section", { class: "v6-trakt-hero" },
+    el("div", { class: "v6-trakt-hero__copy" },
+      el("span", { class: "v6-trakt-hero__eyebrow", text: "TRAKT / CINEMA DASHBOARD" }),
+      el("h1", { class: "v6-trakt-hero__title", text: "Your watch universe" }),
+      el("p", { class: "v6-trakt-hero__note", text: "Temukan tontonan berikutnya, kelola watchlist, dan bawa riwayat tontonanmu ke Library." })
+    ),
+    el("div", { class: "v6-trakt-hero__side" },
+      el("span", { class: "v6-trakt-status", text: t.status.username ? `● @${t.status.username}` : "● Belum terhubung" }),
+      t.status.connected ? el("div", { class: "v6-trakt-hero__actions" },
+        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync watched", onclick: (e) => syncWatched(e.currentTarget) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: (e) => runAsyncAction(e.currentTarget, () => load(true), { busyText: "Memuat..." }) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: (e) => disconnect(e.currentTarget) })
+      ) : null
+    )
+  ));
   if (!t.status.connected) { const needs = !t.status.configured; host.append(el("div", { class: "v6-panel v6-panel--cta" }, el("h2", { class: "v6-panel__title", text: "Hubungkan akun Trakt" }), el("p", { class: "v6-panel__note", text: needs ? "Simpan Trakt Client ID di Pengaturan > Trakt terlebih dahulu. Setelah itu hubungkan akun untuk memuat Recommended, Watchlist, dan Liked Lists." : "Masuk dengan akun Trakt untuk memuat Recommended, Watchlist, dan Liked Lists sebagai feed di aplikasi ini." }), el("div", { class: "v6-inline" }, needs ? el("button", { class: "v6-btn", type: "button", text: "Buka Pengaturan", onclick: () => showView("settings") }) : el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Hubungkan Trakt", onclick: (e) => connect(e.currentTarget) }), el("button", { class: "v6-btn", type: "button", text: "Periksa status", onclick: async (e) => { await runAsyncAction(e.currentTarget, async () => { await loadTraktStatus(ctx); render(); }, { busyText: "Memeriksa..." }); } })))); return; }
   const searchInput = el("input", { class: "v6-input", type: "search", value: t.searchQuery, placeholder: "Judul film atau serial...", "aria-label": "Cari di Trakt", oninput: (e) => { t.searchQuery = e.currentTarget.value; }, onkeydown: (e) => { if (e.key === "Enter") searchTrakt(ctx); } });
   const searchType = el("select", { class: "v6-select", value: t.searchType, "aria-label": "Jenis media Trakt", onchange: (e) => { t.searchType = e.currentTarget.value; } }, el("option", { value: "movie", text: "Film" }), el("option", { value: "show", text: "Serial" }));
@@ -162,7 +177,17 @@ export function renderTraktView(host, ctx) {
     t.searchError ? el("p", { class: "v6-error", text: t.searchError }) : null,
     t.searchItems.length ? el("div", { class: "v6-grid v6-trakt-search__results" }, ...t.searchItems.map((item) => card({ el, openDiscoverDetail, initials }, item))) : null
   ));
-  const tabs = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Feed Trakt" }); TRAKT_FEEDS.forEach(([key, label]) => tabs.append(el("button", { class: "v6-chip" + (t.tab === key ? " is-active" : ""), type: "button", role: "tab", text: label, "aria-selected": t.tab === key ? "true" : "false", onclick: () => { if (t.tab !== key) { t.tab = key; t.listItems = []; t.listSlug = ""; load(false); } } }))); host.append(tabs);
+  const tabs = el("div", { class: "v6-trakt-feedbar", role: "tablist", "aria-label": "Feed Trakt" });
+  TRAKT_FEEDS.forEach(([key, label]) => tabs.append(el("button", {
+    class: "v6-trakt-feedbar__tab" + (t.tab === key ? " is-active" : ""),
+    type: "button", role: "tab", "aria-selected": t.tab === key ? "true" : "false",
+    onclick: () => { if (t.tab !== key) { t.tab = key; t.listItems = []; t.listSlug = ""; load(false); } },
+  }, el("span", { text: label }), el("strong", { text: String(feedCount(key)) }))));
+  host.append(el("div", { class: "v6-trakt-summary" },
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", onclick: () => { t.tab = "recommended"; load(false); } }, el("span", { text: "Recommended" }), el("strong", { text: String(feedCount("recommended")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", onclick: () => { t.tab = "watchlist"; load(false); } }, el("span", { text: "Watchlist" }), el("strong", { text: String(feedCount("watchlist")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", onclick: () => { t.tab = "liked"; load(false); } }, el("span", { text: "Liked Lists" }), el("strong", { text: String(feedCount("liked")) }))
+  ), tabs);
    if (t.error) {
      host.append(emptyState("Feed Trakt tidak dapat dimuat", t.error, [
        el("button", {
