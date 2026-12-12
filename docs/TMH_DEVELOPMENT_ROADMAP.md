@@ -98,18 +98,19 @@ Fase 6's initial source/capability and operation-lifecycle slice is complete;
 the phase remains active for broader parity review across all Discovery
 channels. Fase 7 is active across Trakt connection, feed/list retry, and
 request cancellation. Trakt search/sync are explicitly queued because no safe
-backend endpoints exist yet. Fase 8 remains active as the cross-surface
-operation-contract audit.
-The shared v6 API client now classifies cancellation separately from offline,
-timeout, network, and HTTP failures, and never retries a request after explicit
-cancellation.
-The shared async-action helper now exposes the standard operation state on
-`data-operation-state` and through an optional state callback.
-Provider GET requests now use the endpoint-specific timeout table instead of
-an unbounded default; callers may still explicitly request `timeout: 0`.
-The latest Fase 8 quality gate passed with 1,316 full-suite tests, 83 focused
-UI contract tests, and local HTTP smoke coverage for the v6 shell,
-compatibility redirect, API manifest/queue endpoints, and native assets.
+backend endpoints exist yet.
+Fase 8 is complete at the implementation/contract level: every live manual
+`btn.disabled` async toggle was migrated to the shared `runAsyncAction()`
+lifecycle, and the background-operation audit gives every live loader and poller
+either real `AbortController` cancellation on navigation or an identity token
+guard plus `pending` coalescing. The shared v6 API client classifies
+cancellation separately from offline, timeout, network, and HTTP failures and
+never retries an explicitly cancelled request. The shared async-action helper
+exposes `queued/running/completed/failed/cancelled` on `data-operation-state`,
+and provider GET requests use the endpoint-specific timeout table instead of an
+unbounded default; callers may still explicitly request `timeout: 0`.
+The latest v1.8 quality gate passed with **1,320 full-suite tests** and **64
+focused UI contract tests**.
 
 No legacy asset is removed until its inventory entry has no production/test
 dependency and its replacement has parity coverage.
@@ -363,6 +364,8 @@ card, badge, button, loading, error, modal, dan operation contract.
 - Tidak ada design system Trakt kedua.
 
 ## Fase 8 — Async operation dan observability
+
+Status: **Done** (implementation/contract level).
 
 ### Scope
 
