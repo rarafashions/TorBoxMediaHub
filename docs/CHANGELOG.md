@@ -8,6 +8,10 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Fixed
 
+- **v1.8 blank Home boot.** Restored the missing `heroCarouselDestroy` and
+  `heroSlideIndex` declarations in `gui-v6.js`, which previously caused a
+  strict-mode `ReferenceError` before `/api/bootstrap` and left the shell
+  blank. Added contract assertions and verified the fix with Playwright.
 - **v1.8 non-API routing misses return 404 instead of 500.** The JSON API
   catch-all handler in `app.py` intercepted every `HTTPException` and re-raised
   it for non-`/api/` paths, which surfaced as a propagated 500 instead of the

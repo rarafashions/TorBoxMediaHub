@@ -197,8 +197,9 @@ python -m unittest discover -s tests
   proxy URL saja.
 - **Stage D1/D2/D3** — jangan mengubah duplicate gate D2 atau `metadata_source='roxxy'`;
   tampilkan stage server sebagai checklist, bukan mengganti state Library final.
-- **Redirect compatibility** — `/roxxy` harus tetap redirect ke v6; jangan menghidupkan
-  iframe atau menambah fitur baru di template standalone.
+- **Legacy removal** — `/roxxy` dan template standalone sudah dihapus; jangan
+  menghidupkan kembali route, iframe, atau template legacy. Roxxy aktif hanya
+  melalui GUI v6 native.
 
 ---
 

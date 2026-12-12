@@ -91,16 +91,19 @@ The next work items are deliberately small and testable:
    for the current native view actions.
 3. ~~Add contract fixtures for Library state, source grouping, operation status,
    and normalized media payloads.~~ Done.
-4. Home and Library now render through explicit native entry boundaries. The
+4. ~~Home and Library now render through explicit native entry boundaries. The
    Explore Hub and Library Filter Bar are extracted to
    `views/home-library-components.js`. Home rails (smart, regular, and TMDb
    Top 10) are extracted to `views/home-rails.js` and the Hero carousel to
    `views/home-hero.js`. Library cards, grid, pagination, and view assembly are
    now extracted to `views/library-grid.js` (re-exported by
    `views/library-entry.js`); the remaining Fase 3 Library slice is moving
-   bulk selection and subtitle audit helpers out of the controller.
-5. Audit Your Videos detail actions against the same async/action contract.
+   bulk selection and subtitle audit helpers out of the controller.~~ Done.
+5. ~~Audit Your Videos detail actions against the same async/action contract.~~
+   Done.
 6. Update this inventory and the migration registry after each extraction.
+7. Release gate: manual responsive/offline/adult-gate QA, then version bump and
+   `v1.8` tag.
 
 ## Baseline verification
 

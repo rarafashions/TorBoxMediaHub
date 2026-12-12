@@ -51,8 +51,7 @@ Status checkpoint 2026-12-12 (v1.8):
 ## Current execution checkpoint
 
 The v1.7 baseline is released. The next development cycle is v1.8.
-Fase 0/1, Fase 2 shell/responsive work, Fase 4 Your Videos, and Fase 5 Roxxy
-parity are complete at the implementation/contract level:
+Fase 0–9 are complete at the implementation/contract level:
 
 1. maintain `docs/TMH_UI_INVENTORY.md` as the source map for active v6 views,
    shared components, backend boundaries, and legacy removal conditions;
@@ -77,8 +76,8 @@ via `views/library-entry.js`), while `bulkBar`, `subtitleAuditPanel`, and
 catalog fetch/mutation helpers remain injected from the controller until the
 remaining selection/audit extraction slice. In addition, the v1.8 Downloads
 poller now stops once no active/syncing/queued/task work remains and skips
-redundant re-renders on unchanged snapshots. The latest quality gate passed
-with 1,318 tests.
+redundant re-renders on unchanged snapshots. The latest full verification
+passed with 1,301 tests and 964 subtests.
 
 Fase 4 is complete at the implementation/contract level: filter requests
 cancel stale fetches, navigation cancels pending work, watched plus bulk
@@ -100,9 +99,8 @@ Fase 6 is scoped to shared-contract parity across the Discovery channels; there
 is no plan to extract the whole inline Discover view (the deferred `v6-manual`
 direct-availability checker is the only extraction candidate, and it waits
 until the other phases are done).
-Fase 7 is active across Trakt connection, feed/list retry, and
-request cancellation. Trakt search/sync are explicitly queued because no safe
-backend endpoints exist yet.
+Fase 7 is complete with search/sync explicitly deferred because no safe backend
+endpoints exist yet.
 Fase 8 is complete at the implementation/contract level: every live manual
 `btn.disabled` async toggle was migrated to the shared `runAsyncAction()`
 lifecycle, and the background-operation audit gives every live loader and poller
@@ -113,8 +111,9 @@ never retries an explicitly cancelled request. The shared async-action helper
 exposes `queued/running/completed/failed/cancelled` on `data-operation-state`,
 and provider GET requests use the endpoint-specific timeout table instead of an
 unbounded default; callers may still explicitly request `timeout: 0`.
-The latest v1.8 quality gate passed with **1,320 full-suite tests** and **64
-focused UI contract tests**.
+The latest v1.8 verification passed with **1,301 full-suite tests** and
+**964 subtests**. Playwright smoke also confirmed the Home shell renders
+results without page errors after restoring the Home carousel state.
 
 No legacy asset is removed until its inventory entry has no production/test
 dependency and its replacement has parity coverage.
@@ -420,7 +419,7 @@ Cancellation tidak ditampilkan sebagai network failure.
 
 ## Fase 9 — Penghapusan legacy
 
-Status fase ini **Active**: seluruh kandidat legacy, termasuk aset Roxxy
+Status fase ini **Done**: seluruh kandidat legacy, termasuk aset Roxxy
 standalone, sudah dihapus dan ter-push (Slice G & F tuntas).
 
 ### Progres
@@ -449,6 +448,9 @@ Tidak ada.
 6. Jalankan full suite dan manual smoke test.
 
 ## Fase 10 — Release quality gate
+
+Status: **Pending release**. Implementasi fase 0–9 selesai; tersisa manual QA,
+version bump `APP_VERSION` ke `v1.8`, tag `v1.8`, dan release notes.
 
 ### Static checks
 

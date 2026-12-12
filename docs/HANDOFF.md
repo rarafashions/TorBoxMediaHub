@@ -8,7 +8,8 @@ Code current at `v1.7` (matches `APP_VERSION` and the `v1.7` release tag). Devel
 
 ## Current UI
 
-GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes and `/legacy` redirect to `/` for bookmark compatibility.
+GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes and `/legacy`
+are gone; unknown legacy paths return 404.
 
 ## Completed
 
@@ -35,7 +36,8 @@ GUI v6 serves `/`. `/gui-v6` remains alias. Retired preview routes and `/legacy`
 
 Native entry modules: Discovery, Home, Library, downloads, intelligence, playlists, series, settings, stats, Trakt.
 
-Roxxy is rendered natively by the v6 controller; the standalone page is retired and `/roxxy` redirects to `/`.
+Roxxy is rendered natively by the v6 controller; the standalone page and
+`/roxxy` route are retired. `/roxxy` returns 404.
 
 ## v1.7 checkpoint
 
@@ -51,10 +53,9 @@ Roxxy is rendered natively by the v6 controller; the standalone page is retired 
   async actions expose `queued/running/completed/failed/cancelled` through
   `data-operation-state` and an optional callback. Provider reads use
   endpoint-specific timeouts.
-- Latest validation: full suite **1,318 tests OK**, focused Downloads/Monitor/UI
-  contract slice **143 tests OK**, Node runtime tests for `views/library-grid.js`
-  and `views/downloads-entry.js` OK, plus local HTTP smoke for `/`, `/gui-v6`,
-  `/roxxy` redirect, and native view assets.
+- Latest validation: full suite **1301 passed / 964 subtests**, focused Fase 6
+  suite **286 passed / 617 subtests**, RSS parser suite **67 passed**, and
+  Playwright browser smoke confirmed zero page errors and rendered Home results.
 - Released as `v1.7` (see Release history). Next `v1.8` cycle started with the
   Fase 3 Library card/grid/pagination extraction into
   `static/ui/views/library-grid.js` (re-exported via `views/library-entry.js`),
@@ -65,7 +66,17 @@ The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
 documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
-## Pending tasks (deferred, not scheduled)
+## Pending tasks
+
+### Release gate (next required work)
+
+- Manual browser QA at 390px, 768px, and 1280px.
+- Verify empty Library, offline handling, adult gate, playback, and download
+  flows.
+- Bump `APP_VERSION` from `v1.7` to `v1.8`, commit, tag `v1.8`, and publish
+  release notes.
+
+### Deferred, not scheduled
 
 - **Web player progress throttle (Fase 8 observability, optional):** the browser
   player in `gui-v6.js` (`openBrowserPlayer`) saves watch progress at most once
