@@ -4,7 +4,12 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-Development after the `v1.7` release is reserved for `v1.8`.
+Future development after `v1.8` will be recorded here.
+
+## [v1.8] - 2026-12-12
+
+The v1.8 release completes the GUI v6 migration, Discovery/adult/Indo parity,
+legacy removal, and async operation contract.
 
 ### Fixed
 
@@ -28,6 +33,9 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Changed
 
+- **Release gate completed.** Manual browser QA passed at 390px, 768px, and
+  1280px, including empty Library, offline handling, adult gate, playback, and
+  download flows.
 - **v1.8 Fase 6 closure.** Discovery/adult/Indo parity audit passed: provider
   diagnostics remain separate from Library state, PornDB remains a separate
   curated catalogue, and all adult surfaces retain their explicit gate and

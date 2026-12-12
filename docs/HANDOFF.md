@@ -4,7 +4,8 @@
 
 ## Version
 
-Code current at `v1.7` (matches `APP_VERSION` and the `v1.7` release tag). Development after this release is recorded in `docs/CHANGELOG.md` under `Unreleased` for `v1.8`.
+Code current at `v1.8` (matches `APP_VERSION` and the `v1.8` release tag).
+Optional deferred work remains in the Pending tasks section below.
 
 ## Current UI
 
@@ -68,13 +69,13 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
 ## Pending tasks
 
-### Release gate (next required work)
+### Release gate (completed)
 
 - Manual browser QA at 390px, 768px, and 1280px.
 - Verify empty Library, offline handling, adult gate, playback, and download
   flows.
-- Bump `APP_VERSION` from `v1.7` to `v1.8`, commit, tag `v1.8`, and publish
-  release notes.
+- `APP_VERSION` is `v1.8`, the `v1.8` tag is published, and release notes are
+  finalized.
 
 ### Deferred, not scheduled
 

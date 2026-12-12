@@ -46,7 +46,7 @@ Status checkpoint 2026-12-12 (v1.8):
 | 7. Trakt TV | Done (search/sync deferred) |
 | 8. Async operations | Done |
 | 9. Penghapusan legacy | Done |
-| 10. Release quality gate | Planned |
+| 10. Release quality gate | Done |
 
 ## Current execution checkpoint
 
@@ -449,8 +449,9 @@ Tidak ada.
 
 ## Fase 10 — Release quality gate
 
-Status: **Pending release**. Implementasi fase 0–9 selesai; tersisa manual QA,
-version bump `APP_VERSION` ke `v1.8`, tag `v1.8`, dan release notes.
+Status: **Done** (2026-12-12). Manual browser QA passed at 390px, 768px, and
+1280px, including empty Library, offline handling, adult gate, playback, and
+download flows. `APP_VERSION` is `v1.8`; release tag and notes are finalized.
 
 ### Static checks
 

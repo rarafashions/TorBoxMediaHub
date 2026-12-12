@@ -138,7 +138,7 @@ from webdl_service import (
     _webdl_submit,
 )
 
-APP_VERSION = "v1.7"  # single source of truth; templates render this
+APP_VERSION = "v1.8"  # single source of truth; templates render this
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 

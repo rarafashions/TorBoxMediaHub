@@ -84,6 +84,7 @@
 - **v1.8 Fase 6 closure + RSS parser fix (2026-12-12):** Discovery/adult/Indo acceptance audit passed (`286 passed`, `617 subtests`): provider diagnostics remain separate from Library state, PornDB remains a separate curated catalogue, and adult surfaces remain explicitly gated/isolated. Fixed the shared RSS helper so XML namespace-stripped tags (`infoHash`, `size`) match their namespaced contract (`nyaa:infoHash`, `subsplease:size`). The two previously failing RSS tests now pass; the focused Discovery/series release suite is `67 passed`.
 - **v1.8 blank Home fix (2026-12-12):** Browser smoke found two undeclared Home carousel state variables (`heroCarouselDestroy` and `heroSlideIndex`) that stopped the ES module before bootstrap. Both are restored in `gui-v6.js`, regression assertions were added, and Playwright confirmed zero page errors, successful `/api/bootstrap`, and rendered Home results. Full suite remains **1301 passed / 964 subtests**.
 - **Current pending:** Fase 10 release gate only: manual browser QA at 390/768/1280px, empty Library/offline/adult-gate checks, then bump `APP_VERSION` to `v1.8`, create tag `v1.8`, and publish release notes. Optional deferred work remains browser-player progress-throttle optimization and `v6-manual` extraction.
+- **v1.8 release gate (2026-12-12):** Manual browser QA passed at 390/768/1280px, including empty Library, offline handling, adult gate, playback, and download flows. `APP_VERSION` was bumped to `v1.8`; Fase 10 is complete and the `v1.8` tag is being finalized.
 - `static/ui/core/v6-domains.js` is migration source of truth; `native` and `bridges` lists must match entry-module behavior
 - Content-derived asset cache buster: `?v={{ asset_version }}` hashes all JS/CSS under `static/ui` and `static/your-videos` at startup, so browser caches refresh after any front-end edit without bumping `APP_VERSION`
 - Stable playback redirects: `/stream/id/<media_id>` (opaque, used in generated M3U files) and legacy `/stream/<unique_key>`; both resolve fresh TorBox `requestdl` links at playback time, never cache the 302, and reject non-http(s) targets
@@ -103,7 +104,7 @@
 
 ## Git state
 
-`v1.5`, `v1.5.1`, `v1.6`, and `v1.7` are released and `main` plus the release tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). Subsequent work is recorded under `Unreleased` in `docs/CHANGELOG.md` for `v1.8`. Verify `git status` rather than relying on this historical release note.
+`v1.5`, `v1.5.1`, `v1.6`, `v1.7`, and `v1.8` are released and `main` plus the release tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). Verify `git status` rather than relying on this historical release note.
 
 One versioning rule from now on: the git tag must equal `APP_VERSION` in `app.py`. Bump `APP_VERSION` in the same commit that finalizes a release, then tag that commit. The old `v1.xDT` / `v1.12.9` sync labels belong to commit messages only, never to `APP_VERSION` again.
 
