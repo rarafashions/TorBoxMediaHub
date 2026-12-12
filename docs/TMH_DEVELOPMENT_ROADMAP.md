@@ -396,18 +396,26 @@ Cancellation tidak ditampilkan sebagai network failure.
 
 ## Fase 9 — Penghapusan legacy
 
-Status fase ini **Blocked** sampai Roxxy parity dan v6 coverage selesai.
+Status fase ini **Active**: seluruh kandidat non-Roxxy sudah dihapus dan
+ter-push. **Slice F** (`templates/roxxy.html` + `views/roxxy-entry.js`)
+ditunda sampai Fase 5 dinyatakan selesai.
 
-### Kandidat
+### Progres
 
-- `templates/home_v2.html`
-- `templates/home_v3.html`
-- `templates/home_v4.html`
-- `templates/home_v5.html`
-- `templates/index.html`
-- `templates/roxxy.html`
-- CSS/JS legacy yang tidak lagi direferensikan
-- route alias lama, bila compatibility window sudah berakhir
+| Slice | Target | Status | Commit |
+| --- | --- | --- | --- |
+| A | `templates/home_v3/v4/v5.html` | Done | `6823f0a` |
+| B | 9 adapter mati `core/v6-{api,discovery,downloads,library,modal,playback,settings,state,task}.js` | Done | `e38121c` |
+| C | `static/ui/gui-v3/v4/v5.css` | Done | `a09dbe6` |
+| D | Ekosistem v2: `home_v2.html`, `home.js`, `selection.js`, `components/{card,controls}.js`, mati `core/*.js`, non-entry `views/*.js`, `app/components/tokens.css` | Done | `9744f89` |
+| E | `templates/index.html` + migrasi kontrak adult/stats ke v6 | Done | `b834483` |
+| G | Route alias `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy`, `/roxxy` | Done | `d1395a7` |
+| F | `templates/roxxy.html` + `views/roxxy-entry.js` | **Deferred** — gate Fase 5 | — |
+
+### Kandidat tersisa
+
+- `templates/roxxy.html` (setelah Fase 5 selesai)
+- `static/ui/views/roxxy-entry.js` (compatibility-only; jangan disentuh)
 
 ### Prosedur wajib
 
