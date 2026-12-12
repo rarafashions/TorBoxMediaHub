@@ -32,20 +32,20 @@ Setiap fase menggunakan status berikut:
 - **Blocked** — menunggu dependency atau keputusan.
 - **Done** — implementasi, test, dan dokumentasi selesai.
 
-Status checkpoint 2026-12-11:
+Status checkpoint 2026-12-12 (v1.8):
 
 | Fase | Status |
 | --- | --- |
 | 0. Baseline dan inventory | Done |
 | 1. UI/data foundation | Done |
 | 2. Shell dan responsive layout | Done |
-| 3. Home dan Katalog | Active |
+| 3. Home dan Katalog | Done |
 | 4. Your Videos | Done |
 | 5. Roxxy parity | Done |
 | 6. Discovery/adult/Indo | Active |
 | 7. Trakt TV | Active |
-| 8. Async operations | Active |
-| 9. Penghapusan legacy | Blocked |
+| 8. Async operations | Done |
+| 9. Penghapusan legacy | Active |
 | 10. Release quality gate | Planned |
 
 ## Current execution checkpoint
@@ -192,6 +192,8 @@ operation_state
 - Tidak ada status yang hanya dibedakan dengan warna.
 
 ## Fase 3 — Home dan Katalog
+
+Status: **Done** (implementation/contract level).
 
 ### Home
 

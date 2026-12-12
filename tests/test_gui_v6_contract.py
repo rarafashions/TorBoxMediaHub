@@ -572,23 +572,23 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, self.js)
-        home = self.js.split("  function renderHome(host) {", 1)[1].split("  function selectInput(", 1)[0]
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
         # Rail order matters: continue watching first, discovery last. Skip the
-        # empty-catalog early-return branch, which also touches homeTop10Node().
-        funnel = home.split("const recent = state.items.slice()", 1)[1]
+        # empty-catalog early-return branch.
+        funnel = home_entry.split("const recent = state.items.slice()", 1)[1]
         order = [
-            'renderHomeRail(homeContext(), "Lanjutkan Menonton"',
-            "renderSmartHome(homeContext())",
-            'renderHomeRail(homeContext(), "Baru Ditambahkan"',
-            'renderHomeRail(homeContext(), "Rating Tertinggi"',
-            "renderHomeExplore(homeContext())",
-            "renderHomeTop10(homeContext())",
+            'renderHomeRail(ctx, "Lanjutkan Menonton"',
+            "renderSmartHome(ctx)",
+            'renderHomeRail(ctx, "Baru Ditambahkan"',
+            'renderHomeRail(ctx, "Rating Tertinggi"',
+            "renderHomeExplore(ctx)",
+            "renderHomeTop10(ctx)",
         ]
         positions = [funnel.index(token) for token in order]
         self.assertEqual(positions, sorted(positions), "home sections must keep this funnel order")
         # No per-category rail loop on home any more.
-        self.assertNotIn("for (const category of categoryOrder)", home)
-        self.assertNotIn('homeRail("Belum Ditonton"', home)
+        self.assertNotIn("for (const category of categoryOrder)", home_entry)
+        self.assertNotIn('homeRail("Belum Ditonton"', home_entry)
         for css_rule in (".v6-home-statstrip", ".v6-home-catgrid", ".v6-cat-card", ".v6-chip--stat"):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)
@@ -710,7 +710,9 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, hero if needle != "heroCarouselDestroy" else self.js)
-        self.assertIn("renderHomeHeroModule(host, homeContext())", self.js)
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        self.assertIn("renderHomeHero(host, ctx)", home_entry)
+        self.assertIn("heroCarouselDestroy = renderHomeContent(host, homeContext())", self.js)
         # Leaving #/home must destroy the animation loop before repainting.
         render_body = self.js.split("  function render() {", 1)[1]
         self.assertIn("if (heroCarouselDestroy) heroCarouselDestroy();", render_body)
@@ -744,7 +746,8 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("host.replaceChildren(...children.filter(isRenderable))", self.js)
         series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
         library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
-        ui_js = self.js + "\n" + series_entry + "\n" + library_grid
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        ui_js = self.js + "\n" + series_entry + "\n" + library_grid + "\n" + home_entry
         for call in (
             "appendAll(host, renderHomeRail(",
             "appendAll(host, controls, modeNode, manualRow)",
@@ -1409,12 +1412,17 @@ class GuiV6ContractTests(unittest.TestCase):
         # the rest of GUI v6.
         for needle in (
             "function loadHomeTop10(",
-            "renderHomeTop10",
-            "renderHomeTop10(homeContext())",
             "/api/discover/top10?region=",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "renderHomeTop10",
+            "renderHomeTop10(ctx)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, home_entry)
         home_rails = (ROOT / "static" / "ui" / "views" / "home-rails.js").read_text(encoding="utf-8")
         for needle in (
             'class: "v6-card v6-card--top10"',
@@ -1435,11 +1443,11 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("new AbortController()", smart_block)
         self.assertIn("signal: controller.signal", smart_block)
         self.assertNotIn('api("/api/smart/home?limit=12")', smart_block)
-        top_block = self.js.split("async function loadHomeTop10(", 1)[1].split("function top10Card(", 1)[0]
+        top_block = self.js.split("async function loadHomeTop10(", 1)[1].split("function renderHome(host)", 1)[0]
         self.assertIn("new AbortController()", top_block)
         self.assertIn("signal: controller.signal", top_block)
         self.assertIn('if (state.view !== "home") cancelHomeRequests(state);', self.js)
-        self.assertIn('renderHomeTop10, cancelHomeRequests } from "./views/home-rails.js"', self.js)
+        self.assertIn('renderHomeTop10, cancelHomeRequests } from "./home-rails.js"', home_entry)
 
     def test_smart_engine_ui_contract(self):
         # Local affinity rails, Finder personalisation, and related-video panels
@@ -1447,8 +1455,6 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "async function loadSmartProfile(",
             "async function loadSmartHome(",
-            "renderSmartHome",
-            "renderSmartHome(homeContext())",
             "/api/smart/home?limit=12",
             "/api/smart/profile",
             'class: "v6-card__reason"',
@@ -1462,6 +1468,13 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "renderSmartHome",
+            "renderSmartHome(ctx)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, home_entry)
         for needle in (".v6-smart-prefs", ".v6-related-card", ".v6-card__reason"):
             with self.subTest(css=needle):
                 self.assertIn(needle, self.css)
@@ -1515,16 +1528,20 @@ class GuiV6ContractTests(unittest.TestCase):
         # ``event.currentTarget`` is null once an async listener yields, so a
         # handler must copy it into a local before awaiting.  Property writes on
         # ``e.currentTarget`` are the exact failure mode found by the jsdom run.
-        self.assertNotIn("e.currentTarget.disabled", self.js)
-        self.assertNotIn("e.currentTarget.textContent", self.js)
-        self.assertNotIn("finally { e.currentTarget", self.js)
+        # The Home bootError retry handler now lives in the native entry module,
+        # so scan the entry alongside the controller.
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        live_js = self.js + "\n" + home_entry
+        self.assertNotIn("e.currentTarget.disabled", live_js)
+        self.assertNotIn("e.currentTarget.textContent", live_js)
+        self.assertNotIn("finally { e.currentTarget", live_js)
         # Three live async handlers still capture the button before awaiting.
         # (This count dropped from 5+ after the v1.8 Fase 3 dead-code sweep
         # deleted never-called Series/Playlists/Downloads duplicates that the
         # old threshold had been counting. The assertNotIn bug guards above are
         # the real protection; this just confirms the live handlers still use
         # the pattern.)
-        self.assertGreaterEqual(self.js.count("= e.currentTarget;"), 3)
+        self.assertGreaterEqual(live_js.count("= e.currentTarget;"), 3)
 
     def test_notifications_confirm_and_a11y_regressions_stay_fixed(self):
         self.assertNotIn("window.confirm", self.js)
@@ -1709,10 +1726,10 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(needle, library_grid)
         # The mismatch-only empty state remains for the non-empty-catalog case.
         self.assertIn('"Tidak ada item yang cocok"', library_grid)
-        home = self.js.split("function renderHome(host)", 1)[1].split("function selectInput", 1)[0]
-        self.assertIn('"Katalog masih kosong"', home)
-        self.assertIn('onclick: () => runTask("sync")', home)
-        self.assertIn('onclick: () => runTask("scan")', home)
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        self.assertIn('"Katalog masih kosong"', home_entry)
+        self.assertIn('onclick: () => runTask("sync")', home_entry)
+        self.assertIn('onclick: () => runTask("scan")', home_entry)
 
     def test_downloads_poll_stops_when_idle_and_skips_unchanged_render(self):
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")

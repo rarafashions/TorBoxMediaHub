@@ -24,6 +24,20 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Changed
 
+- **v1.8 Home render now dispatches through its native entry (Fase 3).**
+  `renderHomeContent` in `static/ui/views/home-entry.js` was exported but never
+  called — `renderHomeView(host, ctx)` invoked `ctx.renderHome`, which pointed at
+  an inline `renderHome(host)` in `gui-v6.js` that duplicated the entire Home
+  funnel (bootLoading/bootError skeleton+retry, hero, continue-watching, smart,
+  newest, top-rated, category hub, Top 10). The controller now delegates
+  `heroCarouselDestroy = renderHomeContent(host, homeContext())` and the entry
+  owns the funnel, mirroring the Library delegation. Removed ~470 lines of dead
+  duplicate helpers from `gui-v6.js` (`smartRailNode`, `smartHomeNode`,
+  `top10Card`, `top10Rail`, `homeTop10Node`, `homeRail`, `heroSlides`,
+  `renderHomeHero`) plus four now-unused imports; `homeContext()` now supplies
+  `appendAll`/`refreshBootstrap` and drops the dead helper keys. Five contract
+  tests were migrated to read the funnel from `home-entry.js`. No behavior
+  change. This closes Fase 3 acceptance criterion 3 structurally.
 - **v1.8 Library card, grid, and pagination extraction (Fase 3).** Extracted
   `renderLibraryCard`, `renderLibraryGrid`, `renderLibraryPagination`, and
   `renderLibraryContent` into `static/ui/views/library-grid.js` and
