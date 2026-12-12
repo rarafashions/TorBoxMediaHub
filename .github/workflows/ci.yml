@@ -31,7 +31,6 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       # Keep every generated DB/poster file out of the checkout.
-      TBH_DATA_DIR: ${{ runner.temp }}/tbh-ci-data
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
@@ -63,4 +62,6 @@ jobs:
           echo "Checked ${#files[@]} JavaScript files."
 
       - name: Run test suite
+        env:
+          TBH_DATA_DIR: ${{ runner.temp }}/tbh-ci-data
         run: python -m unittest discover -s tests
