@@ -83,12 +83,10 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
 ### Deferred, not scheduled
 
-- **Web player progress throttle (Fase 8 observability, optional):** the browser
-  player in `gui-v6.js` (`openBrowserPlayer`) saves watch progress at most once
-  per 10 seconds plus forced saves on pause/ended/close. Candidate
-  optimizations: raise the throttle window (20-30 s), use
-  `navigator.sendBeacon()` for the final save, or ignore server writes when the
-  position changed by less than N seconds. No backend task is involved.
+- **Web player progress throttle:** completed in the v1.9 preparation slice.
+  `openBrowserPlayer` saves normal progress at most once per 20 seconds and
+  ignores changes below 5 seconds; modal close uses `navigator.sendBeacon()`
+  with a normal POST fallback. Pause/ended saves remain immediate.
 - **`v6-manual` direct-availability checker extraction (deferred):** the
   "Cek ketersediaan langsung" panel in the Adult Finder
   (`finderManualNode` + `runManualAvailability`, plus the shared

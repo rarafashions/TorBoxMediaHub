@@ -64,8 +64,10 @@ complete at the implementation, contract, QA, and release level:
 
 These are optional v1.9 candidates, not release blockers:
 
-1. Optimize Web Player watch-progress writes (longer throttle, final
-   `sendBeacon`, or minimum-delta suppression).
+1. ~~Optimize Web Player watch-progress writes (longer throttle, final
+   `sendBeacon`, or minimum-delta suppression).~~ Done in the current v1.9
+   preparation slice: 20-second throttle, 5-second minimum delta, and
+   `sendBeacon` on modal close.
 2. Extract the Adult Finder `v6-manual` direct-availability checker into a
    dedicated native module, only if maintenance benefit justifies the boundary.
 3. Add Trakt search/sync only after safe backend endpoints and an explicit

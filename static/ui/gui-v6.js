@@ -1083,15 +1083,35 @@ import {
         if (video.duration && resume < video.duration - 10) video.currentTime = resume;
       }, { once: true });
     }
+    const PROGRESS_SAVE_INTERVAL_MS = 20000;
+    const PROGRESS_MIN_DELTA_SEC = 5;
     let lastSave = 0;
-    const save = (force) => {
-      if (!force && Date.now() - lastSave < 10000) return;
-      lastSave = Date.now();
-      api(`/api/media/${item.id}/progress`, jsonBody({ position_sec: Math.floor(video.currentTime || 0), duration_sec: Math.floor(video.duration || 0) })).catch(() => {});
+    let lastSavedPosition = -1;
+    let closing = false;
+    const progressPayload = () => ({
+      position_sec: Math.floor(video.currentTime || 0),
+      duration_sec: Math.floor(video.duration || 0),
+    });
+    const save = (force, final) => {
+      const payload = progressPayload();
+      const now = Date.now();
+      if (
+        !force
+        && (now - lastSave < PROGRESS_SAVE_INTERVAL_MS
+          || (lastSavedPosition >= 0
+            && Math.abs(payload.position_sec - lastSavedPosition) < PROGRESS_MIN_DELTA_SEC))
+      ) return;
+      lastSave = now;
+      lastSavedPosition = payload.position_sec;
+      if (final && typeof navigator.sendBeacon === "function") {
+        const body = new Blob([JSON.stringify(payload)], { type: "application/json" });
+        if (navigator.sendBeacon(`/api/media/${item.id}/progress`, body)) return;
+      }
+      api(`/api/media/${item.id}/progress`, jsonBody(payload)).catch(() => {});
     };
     video.addEventListener("timeupdate", () => save(false));
-    video.addEventListener("pause", () => save(true));
-    video.addEventListener("ended", () => save(true));
+    video.addEventListener("pause", () => { if (!closing) save(true); });
+    video.addEventListener("ended", () => { if (!closing) save(true); });
     const note = el("p", { style: "color:var(--v6-text-muted);font-size:12px;margin-top:10px", text: "Jika codec MKV/HEVC tidak didukung browser, gunakan tombol Putar VLC/MPV." });
     const fallback = el("div", { class: "v6-inline", style: "margin-top:10px" },
       el("button", {
@@ -1105,7 +1125,15 @@ import {
     video.addEventListener("stalled", () => {
       if (!video.readyState) note.textContent = "Stream lambat merespons. Tunggu sebentar atau coba VLC/MPV.";
     });
-    openModal(item.title || item.file_name, el("div", null, video, note, fallback), () => { save(true); video.pause(); video.removeAttribute("src"); video.load(); });
+    openModal(item.title || item.file_name, el("div", null, video, note, fallback), () => {
+      if (!closing) {
+        closing = true;
+        save(true, true);
+      }
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    });
   }
 
   function subtitleLanguagesFor(item) {

@@ -8,6 +8,10 @@ Future development after `v1.8` will be recorded here.
 
 ### Fixed
 
+- **Web Player progress writes.** Normal watch-progress updates now use a
+  20-second throttle with a 5-second minimum position delta. Modal close sends
+  the final JSON snapshot via `navigator.sendBeacon()` with POST fallback,
+  while pause/ended saves remain immediate and are not duplicated on close.
 - **Library-state badge surface semantics.** Removed the redundant `IN LIBRARY`
   badge from Katalog cards and Your Videos cards/detail, where every displayed
   item is already in Library. Discovery and discovery-backed Home cards retain

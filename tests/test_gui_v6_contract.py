@@ -761,6 +761,19 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(call, ui_js)
         self.assertNotIn("host.append(homeRail(", self.js)
 
+    def test_web_player_progress_uses_throttle_delta_and_beacon_on_close(self):
+        for needle in (
+            "const PROGRESS_SAVE_INTERVAL_MS = 20000;",
+            "const PROGRESS_MIN_DELTA_SEC = 5;",
+            "Math.abs(payload.position_sec - lastSavedPosition)",
+            "navigator.sendBeacon",
+            'type: "application/json"',
+            "let closing = false;",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertNotIn("Date.now() - lastSave < 10000", self.js)
+
     def test_library_cards_do_not_show_redundant_library_state_badge(self):
         # Katalog and Home's local rails are already Library surfaces. The
         # three-state badge belongs on discovery candidates, not on every row
