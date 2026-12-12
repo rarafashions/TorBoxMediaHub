@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TorBox Media Hub — Application Blueprint</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 17mm; }
+  :root { --ink:#10213b; --muted:#536276; --line:#d8e0ea; --blue:#0d8fbd; --cyan:#18bad4; --green:#188c72; --amber:#bd7b14; --purple:#7255ad; --soft:#f3f7fb; --navy:#0d1d38; }
+  * { box-sizing:border-box; }
+  body { margin:0; color:var(--ink); font-family:Arial,Helvetica,sans-serif; font-size:10.2pt; line-height:1.42; }
+  h1,h2,h3,h4 { color:var(--ink); margin:0 0 7px; line-height:1.15; }
+  h1 { font-size:29pt; letter-spacing:-.04em; }
+  h2 { font-size:19pt; margin-top:4px; }
+  h3 { font-size:13pt; margin-top:16px; }
+  h4 { font-size:10.5pt; margin-top:10px; }
+  p { margin:5px 0 9px; }
+  ul,ol { margin:5px 0 10px 19px; padding:0; }
+  li { margin:2px 0; }
+  code { font-family:Consolas,"Courier New",monospace; font-size:8.8pt; color:#194c70; }
+  .cover { page-break-after:always; min-height:250mm; display:flex; flex-direction:column; justify-content:center; }
+  .cover-band { background:var(--navy); color:white; padding:34px 36px 38px; border-radius:3px; border-top:7px solid var(--cyan); }
+  .cover-band .kicker { color:#55d2e6; font-weight:bold; letter-spacing:.13em; font-size:10pt; }
+  .cover-band h1 { color:white; margin-top:19px; font-size:34pt; }
+  .cover-band .lead { color:#d7e1f0; font-size:14pt; max-width:650px; margin-top:14px; }
+  .meta { margin-top:22px; color:#d7e1f0; font-size:9.5pt; }
+  .callout { border-left:5px solid var(--cyan); background:#edf7fb; padding:10px 13px; margin:11px 0 14px; }
+  .callout.warn { border-left-color:var(--amber); background:#fff7e8; }
+  .callout.green { border-left-color:var(--green); background:#edf9f4; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:9px; margin:9px 0 14px; }
+  .grid3 { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:9px 0 14px; }
+  .card { background:var(--soft); border:1px solid var(--line); border-left:4px solid var(--blue); padding:9px 11px; }
+  .card.green { border-left-color:var(--green); } .card.amber { border-left-color:var(--amber); } .card.purple { border-left-color:var(--purple); }
+  .card b { display:block; margin-bottom:3px; }
+  table { width:100%; border-collapse:collapse; margin:8px 0 15px; page-break-inside:avoid; }
+  th { background:var(--navy); color:white; text-align:left; padding:7px 8px; font-size:9pt; }
+  td { border:1px solid var(--line); padding:6px 8px; vertical-align:top; }
+  tr:nth-child(even) td { background:#f7fafd; }
+  .flow { display:grid; grid-template-columns:repeat(5,1fr); border-top:3px solid var(--blue); margin:10px 0 15px; }
+  .flow div { min-height:74px; border:1px solid var(--line); border-top:0; padding:8px; }
+  .flow strong { display:block; color:var(--blue); font-size:16pt; margin-bottom:3px; }
+  .file { background:#f5f7fa; border:1px solid #e3e8ef; border-radius:3px; padding:5px 7px; margin:2px 0; }
+  .small { color:var(--muted); font-size:8.7pt; }
+  .page { page-break-before:always; }
+  .section-kicker { color:var(--blue); text-transform:uppercase; letter-spacing:.11em; font-size:8.5pt; font-weight:bold; margin-bottom:4px; }
+  .toc td:first-child { width:32px; font-weight:bold; color:var(--blue); }
+  .footer-note { color:var(--muted); border-top:1px solid var(--line); margin-top:18px; padding-top:7px; font-size:8.5pt; }
+  .badge { display:inline-block; padding:2px 7px; border-radius:10px; background:#e5f5fb; color:#126c8d; font-size:8.5pt; margin:1px 2px; }
+  .nowrap { white-space:nowrap; }
+  @media print { a { color:inherit; text-decoration:none; } }
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="cover-band">
+    <div class="kicker">TORBOX MEDIA HUB / ENGINEERING BLUEPRINT</div>
+    <h1>Application Blueprint</h1>
+    <div class="lead">A source-linked guide to the active Flask backend, native GUI v6, database, providers, download pipelines, and operational rules.</div>
+    <div class="meta">
+      <b>Code scope:</b> current repository state · APP_VERSION <b>v1.8</b> · v1.9 preparation features included<br>
+      <b>Generated:</b> 12 December 2026 · <b>Primary runtime:</b> Windows, Flask, Python, SQLite, native ES modules<br>
+      <b>Source of truth:</b> the files and route contracts named throughout this document
+    </div>
+  </div>
+  <div class="callout" style="margin-top:20px">
+    <b>How to use this blueprint</b><br>
+    Start with the menu map and runtime architecture. For a feature change, locate the UI module, route module, domain service, state/database owner, and test contract before editing. This document is guidance—not a replacement for the code.
+  </div>
+</section>
+
+<section>
+  <div class="section-kicker">01 / Executive map</div>
+  <h2>What TorBox Media Hub is</h2>
+  <p>TorBox Media Hub is a local-first media control plane. It combines a SQLite Library, local-folder scanning, TorBox Cloud inventory, metadata and subtitle enrichment, public discovery, adult-gated discovery, Roxxy feeds, Trakt feeds/search/sync, playback, playlists, and download monitoring in one GUI v6 shell.</p>
+  <div class="flow">
+    <div><strong>1</strong><b>Configure</b><br>Keys, folders, player, manifests</div>
+    <div><strong>2</strong><b>Ingest</b><br>Scan local files or sync TorBox</div>
+    <div><strong>3</strong><b>Understand</b><br>Classify, enrich, posters, subtitles</div>
+    <div><strong>4</strong><b>Discover</b><br>Find titles and public releases</div>
+    <div><strong>5</strong><b>Play / import</b><br>Stream, download, monitor, auto-import</div>
+  </div>
+  <div class="grid2">
+    <div class="card"><b>Active shell</b><span>templates/home_v6.html + static/ui/gui-v6.js + native view modules.</span></div>
+    <div class="card green"><b>Backend boundary</b><span>Flask blueprints delegate to domain services and database_manager.py.</span></div>
+    <div class="card amber"><b>Cloud truth</b><span>TorBox inventory sync is read-only; completed downloads are imported through monitored flows.</span></div>
+    <div class="card purple"><b>Local truth</b><span>SQLite media_items and filesystem paths remain the Library's durable state.</span></div>
+  </div>
+  <div class="callout"><b>Core rule:</b> Discovery/Roxxy metadata hints may be applied during a new import. Normal Cloud sync does not start mass metadata enrichment or mass subtitle fetching; those remain explicit Library tasks.</div>
+  <h3>Document navigation</h3>
+  <table class="toc">
+    <tr><td>02</td><td>Runtime architecture and source map</td><td>Flask boot, GUI v6, API, state, database</td></tr>
+    <tr><td>03</td><td>Menu and feature map</td><td>Every visible navigation surface and ownership</td></tr>
+    <tr><td>04</td><td>Setup, Library, and data lifecycle</td><td>Settings, scan, sync, enrichment, subtitles</td></tr>
+    <tr><td>05</td><td>Discovery and download pipelines</td><td>Mainstream, adult, manual, Indo, TorBox</td></tr>
+    <tr><td>06</td><td>Roxxy, Trakt, playback, playlists</td><td>Domain-specific behavior and boundaries</td></tr>
+    <tr><td>07</td><td>Database, task state, and safety</td><td>Persistence, concurrency, security invariants</td></tr>
+    <tr><td>08</td><td>Developer guidance</td><td>Where to change code, tests, and release checklist</td></tr>
+  </table>
+</section>
+
+<section class="page">
+  <div class="section-kicker">02 / Architecture</div>
+  <h2>Runtime architecture linked to files</h2>
+  <p>The application is a single local Flask process serving an HTML shell and native browser ES modules. There is no frontend bundler. Static module imports are loaded directly by the browser.</p>
+  <div class="grid2">
+    <div class="card"><b>Process entry</b><div class="file"><code>app.py</code></div><span>Creates Flask app, configures logging, imports domain collaborators, registers blueprints, starts the local server.</span></div>
+    <div class="card"><b>Page shell</b><div class="file"><code>templates/home_v6.html</code></div><span>Provides navigation buttons, global search, task chip, Sync Cloud, Scan Lokal, main host, and module entry.</span></div>
+    <div class="card green"><b>Controller and shared state</b><div class="file"><code>static/ui/gui-v6.js</code></div><span>Owns render loop, navigation, shared API helpers, context injection, discovery/adult integration, playback and compatibility bridges.</span></div>
+    <div class="card green"><b>Native domain views</b><div class="file"><code>static/ui/views/*-entry.js</code></div><span>Own migrated surfaces: Home, Library, Downloads, Settings, Intelligence, Stats, Playlists, Series, Trakt, Roxxy.</span></div>
+  </div>
+  <h3>Boot sequence</h3>
+  <ol>
+    <li><code>app.py</code> imports database and domain modules; the database schema/migrations are initialized by the database manager.</li>
+    <li>Flask registers page, media, discovery, task, adult, Trakt, playlist, system, web download, and Roxxy blueprints.</li>
+    <li><code>routes_pages.py</code> renders <code>home_v6.html</code> with <code>APP_VERSION</code> and an asset hash.</li>
+    <li><code>gui-v6-entry.js</code> loads the domain registry and <code>gui-v6.js</code>; the controller boots after DOM readiness.</li>
+    <li>The controller fetches bootstrap/status data and renders the active hash route such as <code>#/home</code>, <code>#/library</code>, or <code>#/discover</code>.</li>
+  </ol>
+  <h3>Module ownership map</h3>
+  <table>
+    <tr><th>Concern</th><th>Primary files</th><th>Rule</th></tr>
+    <tr><td>DOM and UI state</td><td><code>static/ui/gui-v6.js</code>, <code>static/ui/core/state.js</code></td><td>Use injected context; do not let a view reach controller globals.</td></tr>
+    <tr><td>API calls</td><td><code>static/ui/core/v6-api-client.js</code>, route blueprints</td><td>Use shared API error/cancellation behavior and preserve <code>{ok,error}</code>.</td></tr>
+    <tr><td>Media contract</td><td><code>media_payloads.py</code>, <code>static/ui/core/media-contract.js</code></td><td>Keep normalized card/source fields stable across surfaces.</td></tr>
+    <tr><td>Persistence</td><td><code>database_manager.py</code></td><td>Schema changes are additive, migrated, and backed up where required.</td></tr>
+    <tr><td>Background work</td><td><code>task_state.py</code>, <code>library_workers.py</code>, <code>torbox_monitor.py</code></td><td>Named lifecycle, observable status, no lock held during network/slow work.</td></tr>
+  </table>
+</section>
+
+<section class="page">
+  <div class="section-kicker">03 / Navigation</div>
+  <h2>Menu and feature map</h2>
+  <p>The menu is defined in <code>templates/home_v6.html</code>. The view dispatcher and active route behavior live in <code>static/ui/gui-v6.js</code>.</p>
+  <table>
+    <tr><th>Menu</th><th>Hash/view</th><th>Native renderer</th><th>Primary purpose</th></tr>
+    <tr><td>Beranda</td><td><code>home</code></td><td><code>views/home-entry.js</code></td><td>Hero, smart recommendations, catalog rails, Top 10, discovery-backed cards.</td></tr>
+    <tr><td>Katalog</td><td><code>library</code></td><td><code>views/library-entry.js</code></td><td>Durable media catalog, filters, metadata, poster, subtitle, watched and bulk actions.</td></tr>
+    <tr><td>Your Videos</td><td><code>yourvideos</code></td><td>External Your Videos assets</td><td>Premium local/cloud video surface and playback-oriented catalog.</td></tr>
+    <tr><td>Series</td><td><code>series</code></td><td><code>views/series-entry.js</code></td><td>Series grouping, seasons, episodes, gaps, episode status and release search.</td></tr>
+    <tr><td>Discovery</td><td><code>discover</code></td><td><code>views/discover-entry.js</code> + controller</td><td>Movies, TV, Anime, Donghua, curated films, adult feeds, adult registry, Indo Finder, Finder Manual.</td></tr>
+    <tr><td>Trakt</td><td><code>trakt</code></td><td><code>views/trakt-entry.js</code></td><td>PKCE connection, Recommended, Watchlist, Liked Lists, search and explicit watched sync.</td></tr>
+    <tr><td>Video Feeds</td><td><code>roxxy</code></td><td><code>views/roxxy-native-entry.js</code></td><td>Manifest catalogs, source cards, WebDL/torrent/NZB/direct local routes.</td></tr>
+    <tr><td>Playlist</td><td><code>playlists</code></td><td><code>views/playlists-entry.js</code></td><td>Create, assign, play, download, and physically delete playlist media.</td></tr>
+    <tr><td>Unduhan</td><td><code>downloads</code></td><td><code>views/downloads-entry.js</code></td><td>Local queue, TorBox watch status, task state, progress, retry and completion.</td></tr>
+    <tr><td>Intelligence</td><td><code>intelligence</code></td><td><code>views/intelligence-entry.js</code></td><td>Classification coverage, missing metadata, subtitle and deletion intelligence.</td></tr>
+    <tr><td>Statistik</td><td><code>stats</code></td><td><code>views/stats-entry.js</code></td><td>Library counts, category distribution, watch and subtitle statistics.</td></tr>
+    <tr><td>Pengaturan</td><td><code>settings</code></td><td><code>views/settings-entry.js</code></td><td>Keys, paths, subtitle preferences, players, indexers, Trakt and database operations.</td></tr>
+  </table>
+  <div class="callout warn"><b>Adult boundary:</b> English Adult and Smart Indo are separate adult-gated Discovery surfaces. They do not use the mainstream <code>/api/discover</code> category contract.</div>
+</section>
+
+<section class="page">
+  <div class="section-kicker">04 / Library lifecycle</div>
+  <h2>Setup, ingestion, classification, and enrichment</h2>
+  <h3>Initial configuration</h3>
+  <div class="grid2">
+    <div class="card"><b>Required for Cloud</b>TorBox API key: inventory, cache checks, add torrent/NZB/WebDL, monitor.</div>
+    <div class="card"><b>Required for mainstream metadata</b>TMDb key; TVMaze is a fallback in metadata flows.</div>
+    <div class="card purple"><b>Optional providers</b>ThePornDB, OpenSubtitles, NZBGeek, Newznab, Prowlarr and other provider settings.</div>
+    <div class="card green"><b>Local preferences</b>Scan paths, subtitle languages, player choice/path, download folder, Roxxy manifests, Trakt client ID.</div>
+  </div>
+  <p>Settings are read and written through <code>routes_admin.py</code> and <code>settings_service.py</code>. Secret values are masked in browser responses; Trakt access and refresh tokens remain server-side in the <code>settings</code> table.</p>
+  <h3>Local scan path</h3>
+  <div class="flow">
+    <div><strong>1</strong><b>Scan Local</b><br><code>routes_tasks.py</code> starts <code>_scan_local_folders_worker</code>.</div>
+    <div><strong>2</strong><b>Inspect</b><br>Filesystem walk, supported extension, size, ffprobe duration, sidecar subtitle detection.</div>
+    <div><strong>3</strong><b>Classify</b><br>Import/classification policy preserves evidence-backed categories.</div>
+    <div><strong>4</strong><b>Upsert</b><br><code>media_items</code> uses normalized local path idempotency.</div>
+    <div><strong>5</strong><b>Reconcile</b><br>Completed scan can archive missing files as history/tombstones.</div>
+  </div>
+  <p>Implementation: <code>library_workers.py</code>, <code>database_manager.py</code>, <code>import_policy.py</code>, <code>classification_engine.py</code>.</p>
+  <h3>TorBox Cloud sync path</h3>
+  <div class="flow">
+    <div><strong>1</strong><b>Sync Cloud</b><br>Start one guarded background task.</div>
+    <div><strong>2</strong><b>Inventory</b><br>Read Torrent, Usenet, WebDL pages.</div>
+    <div><strong>3</strong><b>Import</b><br>Persist completed files and metadata hints.</div>
+    <div><strong>4</strong><b>Reconcile</b><br>Archive missing Cloud records only after complete inventory.</div>
+    <div><strong>5</strong><b>Post-process</b><br>Per-item cover/subtitle checks when category rules allow.</div>
+  </div>
+  <p>Implementation: <code>torbox_sync.py</code>, <code>torbox_api.py</code>, <code>torbox_monitor.py</code>. Inventory sync is read-only and must never call a download submission endpoint.</p>
+  <h3>Manual Library tasks</h3>
+  <table>
+    <tr><th>Action</th><th>Route</th><th>Worker</th><th>Effect</th></tr>
+    <tr><td>Classify pending</td><td><code>POST /api/tasks/classify-pending</code></td><td><code>_classify_pending_worker</code></td><td>Classifies uncategorized/pending items.</td></tr>
+    <tr><td>Enrich metadata</td><td><code>POST /api/tasks/batch-enrich</code></td><td><code>_batch_enrich_worker</code></td><td>Provider metadata, duration, poster and category-aware enrichment.</td></tr>
+    <tr><td>Enrich film adult</td><td><code>POST /api/tasks/batch-enrich-film-adult</code></td><td><code>curated_films.bulk_enrich_film_adult</code></td><td>Curated film-adult catalogue enrichment.</td></tr>
+    <tr><td>Fetch subtitles</td><td><code>POST /api/tasks/batch-subtitle</code></td><td><code>_batch_subtitle_worker</code></td><td>Checks existing tracks then searches only missing eligible languages.</td></tr>
+  </table>
+</section>
+
+<section class="page">
+  <div class="section-kicker">05 / Discovery</div>
+  <h2>Mainstream Discovery Hub</h2>
+  <p>The mainstream Discovery tabs are <b>Film &amp; Serial</b>, <b>Film Kurasi</b>, and the catalog categories <b>Film</b>, <b>Serial TV</b>, <b>Anime</b>, and <b>Donghua</b>. The renderer keeps the shared card/detail/source contract.</p>
+  <table>
+    <tr><th>Surface</th><th>Data source</th><th>Backend</th><th>Source action</th></tr>
+    <tr><td>Movies / TV</td><td>TMDb discovery/search</td><td><code>routes_discovery.py</code></td><td>Open detail, resolve metadata, search public releases, cache-check, submit.</td></tr>
+    <tr><td>Anime / Donghua</td><td>AniList with category provenance</td><td><code>routes_discovery.py</code>, <code>search_providers.py</code></td><td>Episode targeting where relevant; torrent/NZB search and TorBox.</td></tr>
+    <tr><td>Curated films</td><td><code>curated_films.py</code> feeds</td><td><code>routes_curated.py</code></td><td>Curated item detail and source flow.</td></tr>
+    <tr><td>Top 10 rails</td><td>TMDb region feed</td><td><code>GET /api/discover/top10</code></td><td>Shared Discovery detail and library state.</td></tr>
+  </table>
+  <h3>Shared title-to-TorBox flow</h3>
+  <ol>
+    <li>User chooses a feed or query; UI uses an abortable request and renders cards.</li>
+    <li>Card opens the detail modal; series may select season and episode.</li>
+    <li>Backend searches public torrent/NZB sources through <code>search_providers.py</code> and indexer modules.</li>
+    <li>Source cards show facts, capability and link. Torrent hashes can be checked with TorBox cache endpoints.</li>
+    <li>Cached sources use cached submission; uncached magnets/NZBs are submitted to TorBox and monitored.</li>
+    <li>Completion triggers import hints, Cloud sync/import, category preservation and eligible subtitle processing.</li>
+  </ol>
+  <div class="callout"><b>Shared UI rule:</b> Discovery cards use Library-state badges only where the surface represents an external candidate. Katalog and Your Videos do not show redundant “IN LIBRARY” badges.</div>
+</section>
+
+<section class="page">
+  <div class="section-kicker">06 / Adult and manual Finder</div>
+  <h2>Adult-gated Discovery architecture</h2>
+  <p>Adult flows are deliberately split from mainstream Discovery. The age gate is implemented in <code>static/ui/gui-v6.js</code>; provider/catalog/search behavior is divided across <code>routes_adult.py</code>, <code>adult_discovery.py</code>, <code>adult_catalog.py</code>, <code>adult_providers.py</code>, and related modules.</p>
+  <div class="grid3">
+    <div class="card"><b>English Adult</b>Provider feeds, site registry, provider detail, WebDL, torrent/NZB, local engines.</div>
+    <div class="card green"><b>Smart Indo Finder</b>Indo keyword/profile ranking; never writes Library rows or changes classifier version.</div>
+    <div class="card amber"><b>Finder Manual</b>Direct availability search in <code>views/finder-manual.js</code>; cached/uncached/NZB grouping and TorBox send.</div>
+  </div>
+  <h3>Adults Media Finder registry</h3>
+  <p><code>GET /api/adult/registry</code> returns registered sites and capability metadata. The UI supports content filtering and multi-site selection. A query is required for multi-site search; the request uses <code>sites=a,b</code>, and the backend merges results from each selected site through <code>adult_site_search.search</code>.</p>
+  <table>
+    <tr><th>Path</th><th>Routes/modules</th><th>Behavior</th></tr>
+    <tr><td>Provider feeds</td><td><code>/api/adult/feed</code>, <code>/api/adult/search</code>, <code>adult_service.py</code></td><td>Provider-based catalog, warning isolation, detail and sources.</td></tr>
+    <tr><td>Site registry</td><td><code>/api/adult/registry</code>, <code>adult_registry.py</code></td><td>Official-site metadata, capabilities, enabled/disabled state.</td></tr>
+    <tr><td>Site search</td><td><code>/api/adult/finder/search</code>, <code>adult_site_search.py</code></td><td>Public official pages, per-site parser, cache, cooldown and merged results.</td></tr>
+    <tr><td>Manual availability</td><td><code>/api/adult/availability/search</code>, <code>views/finder-manual.js</code></td><td>Search indexers and group Cached/Uncached/NZB, then submit explicit source.</td></tr>
+    <tr><td>Indo Finder</td><td><code>/api/adult/indo-finder</code>, <code>adult_indo_finder.py</code></td><td>Verified provider searches plus Indo classification evidence.</td></tr>
+  </table>
+  <h3>Adult download choices</h3>
+  <ul>
+    <li><b>TorBox WebDL:</b> submits the public provider page to <code>routes_webdl.py</code> or adult WebDL route; monitor later imports.</li>
+    <li><b>Torrent/NZB:</b> availability and source endpoints validate provider/source facts before TorBox submission.</li>
+    <li><b>Direct local:</b> <code>adult_local_sources.py</code>, yt-dlp/aria2c routing, alternate engine and failure state.</li>
+  </ul>
+  <div class="callout warn"><b>Safety:</b> Adult gate, provider allowlists, URL validation, WebDL host allowlists, no DRM/CAPTCHA bypass, and no arbitrary URL fetching are part of the feature contract.</div>
+</section>
+
+<section class="page">
+  <div class="section-kicker">07 / Roxxy and Trakt</div>
+  <h2>Roxxy Video Feeds and Trakt TV</h2>
+  <h3>Roxxy</h3>
+  <p>Native Roxxy is rendered in GUI v6 by <code>views/roxxy-native-entry.js</code>, with domain helpers in <code>roxxy_module.py</code>, <code>roxxy_download_engine.py</code>, <code>roxxy_catalog.js</code>, and <code>roxxy-playback.js</code>.</p>
+  <div class="flow">
+    <div><strong>1</strong><b>Configure</b><br>Manifest URLs and local download path.</div>
+    <div><strong>2</strong><b>Catalog</b><br>Fetch manifest/catalog/source/subcatalog.</div>
+    <div><strong>3</strong><b>Detail</b><br>Metadata, Library state, streams and sources.</div>
+    <div><strong>4</strong><b>Choose</b><br>WebDL, cached/uncached torrent, NZB or local direct.</div>
+    <div><strong>5</strong><b>Register</b><br>D1 validation → D2 classification → D3 Library registration.</div>
+  </div>
+  <p>Roxxy manifest provenance is authoritative for source category, including JAV. Local downloads use the D1/D2/D3 pipeline and can retry the alternate downloader.</p>
+  <h3>Trakt</h3>
+  <p>Trakt traffic is isolated in <code>trakt_client.py</code> and <code>routes_trakt.py</code>. PKCE state, access tokens and refresh tokens remain backend-only.</p>
+  <table>
+    <tr><th>Feature</th><th>Endpoint</th><th>Implementation</th></tr>
+    <tr><td>Status / connect</td><td><code>/api/trakt/status</code>, <code>/api/trakt/device/start</code>, callback</td><td>PKCE OAuth, refresh lifecycle, masked browser status.</td></tr>
+    <tr><td>Feeds</td><td><code>/api/trakt/feeds</code>, <code>/api/trakt/list</code></td><td>Recommended, Watchlist, Liked Lists and list item normalization.</td></tr>
+    <tr><td>Search</td><td><code>GET /api/trakt/search?q=&amp;type=movie|show</code></td><td>Read-only normalized media card rows.</td></tr>
+    <tr><td>Watched sync</td><td><code>POST /api/trakt/sync</code></td><td>Explicit one-way submission of local watched rows with known TMDB IDs.</td></tr>
+  </table>
+  <div class="callout green"><b>Current Trakt UI:</b> branded cinema dashboard hero, status/actions, compact search, summary feed navigation and shared Discovery detail cards.</div>
+</section>
+
+<section class="page">
+  <div class="section-kicker">08 / Playback and operations</div>
+  <h2>Playback, subtitles, playlists, and downloads</h2>
+  <h3>Playback</h3>
+  <p>Playback is served from media routes in <code>routes_media.py</code>. The UI opens a browser player or calls the configured VLC/MPV player through <code>routes_system.py</code>. Watch progress is persisted through <code>POST /api/media/&lt;id&gt;/progress</code>; the current player uses a throttled normal save, immediate pause/ended save, and final close snapshot.</p>
+  <h3>Subtitle policy</h3>
+  <table>
+    <tr><th>Stage</th><th>Behavior</th><th>Files</th></tr>
+    <tr><td>Existing record</td><td>Preserve usable EN/ID tracks; avoid repeat work.</td><td><code>database_manager.py</code>, <code>subtitle_engine.py</code></td></tr>
+    <tr><td>Local/cloud/embedded</td><td>Inspect sidecar, TorBox archive and embedded tracks first.</td><td><code>subtitle_match_validator.py</code>, <code>dual_subtitle_engine.py</code></td></tr>
+    <tr><td>External lookup</td><td>Category-specific provider order and language allowlist.</td><td><code>subtitle_engine.py</code>, <code>routes_media.py</code></td></tr>
+    <tr><td>Adult/Indo rules</td><td>English Adult skips public fallback; Indo follows skip policy.</td><td><code>import_policy.py</code>, <code>classification_engine.py</code></td></tr>
+  </table>
+  <h3>Playlists</h3>
+  <p><code>routes_playlists.py</code> owns playlist CRUD, item assignment, playlist play/download and physical deletion. Playlist membership is persisted in <code>playlists</code> and <code>playlist_items</code>; the UI is <code>views/playlists-entry.js</code>.</p>
+  <h3>Download monitoring</h3>
+  <p><code>torbox_monitor.py</code> polls only monitored TorBox parents, using a 10-second interval and recent-import TTL. Local queues are handled by <code>roxxy_download_engine.py</code>. <code>views/downloads-entry.js</code> stops polling when no active, syncing, queued, or task work remains.</p>
+  <div class="callout"><b>Task visibility:</b> <code>GET /api/task/status</code> reports the single global background task, while Downloads also reads TorBox watch state and local queue state. A completed task may remain visible in logs but has <code>running:false</code>.</div>
+</section>
+
+<section class="page">
+  <div class="section-kicker">09 / Persistence</div>
+  <h2>Database and durable state</h2>
+  <p>SQLite schema and access rules are centralized in <code>database_manager.py</code>. Migrations are additive and tracked by <code>schema_migrations</code>. The main application state is durable unless explicitly marked in-memory.</p>
+  <table>
+    <tr><th>Table</th><th>Purpose</th><th>Important invariants</th></tr>
+    <tr><td><code>media_items</code></td><td>Library media records for local and Cloud items.</td><td><code>unique_key</code> is idempotency key; local uses normalized absolute path.</td></tr>
+    <tr><td><code>media_subtitles</code></td><td>Subtitle tracks and language state.</td><td>Only validated EN/ID tracks become usable.</td></tr>
+    <tr><td><code>media_tombstones</code>, deletion events</td><td>Retained history after missing/deleted files.</td><td>Supports WAS IN LIBRARY matching without active file.</td></tr>
+    <tr><td><code>roxxy_library_tasks</code></td><td>D1/D2/D3 local download registration tasks.</td><td>Stable file validation precedes registration.</td></tr>
+    <tr><td><code>torbox_import_hints</code></td><td>Short-lived source metadata/category hints.</td><td>Applied to new imports, then cleaned.</td></tr>
+    <tr><td><code>settings</code></td><td>API keys, preferences, tokens and paths.</td><td>Secret response masking; tokens never sent to browser.</td></tr>
+    <tr><td><code>playlists</code>, <code>playlist_items</code></td><td>User playlist structure.</td><td>Media references remain explicit and validated.</td></tr>
+    <tr><td><code>media_process_events</code>, classification history/rules</td><td>Audit trail and learned classification evidence.</td><td>Manual locks and evidence-backed categories survive enrichment.</td></tr>
+    <tr><td><code>curated_films</code>, feed state</td><td>Curated film catalogue and provider feed state.</td><td>Separate from general Discovery provider contracts.</td></tr>
+  </table>
+  <h3>In-memory state</h3>
+  <div class="grid2">
+    <div class="card"><b>Global task</b><code>task_state.TASK_MGR</code>: one running background task, current/total/message/logs.</div>
+    <div class="card green"><b>TorBox monitor</b><code>TORBOX_MONITOR</code>: monitored parents, import hints, recent imports.</div>
+    <div class="card amber"><b>Provider caches</b>Adult discovery/provider caches, breakers and rate state are process-local and may reset after restart.</div>
+    <div class="card purple"><b>Browser state</b>GUI state, cache, abort controllers, selected tabs and adult gate live in the current browser session/localStorage.</div>
+  </div>
+</section>
+
+<section class="page">
+  <div class="section-kicker">10 / API and safety</div>
+  <h2>Route map and operational contracts</h2>
+  <table>
+    <tr><th>Route group</th><th>Blueprint</th><th>Representative endpoints</th></tr>
+    <tr><td>Pages</td><td><code>routes_pages.py</code></td><td><code>/</code>, <code>/gui-v6</code></td></tr>
+    <tr><td>Media / playback</td><td><code>routes_media.py</code></td><td><code>/api/media</code>, stream, progress, watched, enrich, subtitles</td></tr>
+    <tr><td>Discovery</td><td><code>routes_discovery.py</code></td><td><code>/api/discover</code>, bootstrap, Top 10, episode search, TorBox watch status</td></tr>
+    <tr><td>Tasks</td><td><code>routes_tasks.py</code></td><td><code>/api/tasks/*</code>, <code>/api/task/status</code></td></tr>
+    <tr><td>Adult</td><td><code>routes_adult.py</code></td><td><code>/api/adult/*</code>, Finder, availability, local status</td></tr>
+    <tr><td>Trakt</td><td><code>routes_trakt.py</code></td><td>status, PKCE, feeds, lists, search, sync</td></tr>
+    <tr><td>System/settings</td><td><code>routes_system.py</code>, <code>routes_admin.py</code></td><td>health, player, filesystem browse, settings, DB maintenance</td></tr>
+    <tr><td>Playlists</td><td><code>routes_playlists.py</code></td><td>CRUD, items, play/download, physical delete</td></tr>
+    <tr><td>WebDL</td><td><code>routes_webdl.py</code></td><td>info and single-page TorBox WebDL add</td></tr>
+    <tr><td>Curated / Movies / Smart</td><td><code>routes_curated.py</code>, <code>routes_movies.py</code>, <code>routes_smart.py</code></td><td>curated feeds, movie search/sources, smart profile/home/related</td></tr>
+  </table>
+  <h3>Safety invariants for every change</h3>
+  <ul>
+    <li>Keep local loopback default and validate all user input: type, length, bounds, allowlists, path shape.</li>
+    <li>Never hold a state/database lock across requests, ffprobe, downloader, or slow network I/O.</li>
+    <li>Every worker must be named, daemonized intentionally, observable through task/queue state, and finish its lifecycle.</li>
+    <li>Keep response contracts useful: <code>{"ok": true}</code> on success and a non-leaking <code>error</code> with correct HTTP status on failure.</li>
+    <li>Never expose API keys, OAuth tokens, provider secrets or arbitrary fetch URLs to the browser.</li>
+    <li>Keep TorBox inventory sync read-only; submission happens only from explicit source actions.</li>
+    <li>Use URL/domain allowlists for proxy, WebDL, adult site detail and stream operations.</li>
+  </ul>
+</section>
+
+<section class="page">
+  <div class="section-kicker">11 / Development guidance</div>
+  <h2>How to extend the application safely</h2>
+  <h3>Feature placement decision tree</h3>
+  <table>
+    <tr><th>Question</th><th>Place the change here</th></tr>
+    <tr><td>Does it add or change a Flask endpoint?</td><td>Correct <code>routes_*.py</code> blueprint, then domain service; add route contract tests.</td></tr>
+    <tr><td>Does it change media classification or subtitle semantics?</td><td>Read <code>classification_engine.py</code>, <code>import_policy.py</code>, media-domain rules and golden tests first.</td></tr>
+    <tr><td>Does it mutate Library schema/state?</td><td><code>database_manager.py</code> migration, backup/restore guard, DB isolation tests.</td></tr>
+    <tr><td>Does it add a visible v6 surface?</td><td>Native <code>static/ui/views/*-entry.js</code> or shared component; do not add new legacy template behavior.</td></tr>
+    <tr><td>Does it start background work?</td><td><code>task_state.py</code> or an existing queue/monitor; define cancellation/observability and duplicate-click behavior.</td></tr>
+    <tr><td>Does it touch TorBox submission?</td><td>Existing TorBox API/service route and explicit source capability; never mix inventory read with submission.</td></tr>
+  </table>
+  <h3>Required change checklist</h3>
+  <ol>
+    <li>Locate the current route, UI owner, domain service, database/state owner and existing tests.</li>
+    <li>Write or update an offline regression test before changing behavior.</li>
+    <li>Preserve normalized media/source payload fields and error/cancellation conventions.</li>
+    <li>Verify idempotency, retry, double-click, restart and partial-failure behavior.</li>
+    <li>Run syntax checks for touched Python/JavaScript and <code>git diff --check</code>.</li>
+    <li>Run focused tests, then the full suite with <code>PYTHONPATH=tests python -m pytest -q</code>.</li>
+    <li>Run browser smoke at 390px, 768px and 1280px for changed surfaces.</li>
+    <li>Update this blueprint, <code>docs/DEVELOPMENT_STATUS.md</code>, roadmap and changelog when the architecture changes.</li>
+  </ol>
+  <h3>Current development checkpoint</h3>
+  <div class="grid2">
+    <div class="card green"><b>Completed in current cycle</b>GUI v6 consolidation, Home/Library native boundaries, Web Player progress optimization, v6-manual extraction and standalone Finder Manual tab, Trakt search/sync, Trakt cinema dashboard, Adult Finder multi-site search.</div>
+    <div class="card amber"><b>Operational note</b>APP_VERSION remains <code>v1.8</code>; current work is development/pre-release scope. Asset hashes change independently of release version.</div>
+  </div>
+  <div class="callout"><b>Source-of-truth rule:</b> when this PDF conflicts with code, trust the code, tests, schema migrations, and live route contract. Regenerate this blueprint after any major boundary, menu, pipeline, or persistence change.</div>
+  <p class="footer-note">TorBox Media Hub — Application Blueprint · Generated from the current repository structure and route/module contracts · See file references inline for the authoritative implementation.</p>
+</section>
+
+</body>
+</html>
