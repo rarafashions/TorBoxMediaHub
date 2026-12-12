@@ -272,7 +272,7 @@ export async function openSeriesDetailView(ctx, group) {
   const {
     el, mountAll, api, jsonBody, toast, openModal,
     numberLabel, pct, posterUrl, initials, truthyFlag, qualityLabel,
-    playExternal, openBrowserPlayer, CAT_LABELS,
+    playExternal, openBrowserPlayer, CAT_LABELS, runAsyncAction,
   } = ctx;
   const box = el("div", null, el("p", { class: "v6-panel__empty", text: "Memuat episode..." }));
   const modalCtx = { alive: true, pollTimer: null, lastImported: 0, refreshing: false, loadToken: 0 };
@@ -477,7 +477,7 @@ export async function openSeriesDetailView(ctx, group) {
               el("button", {
                 class: "v6-btn v6-btn--sm v6-btn--primary", type: "button",
                 text: `Cari ${missing.length} episode hilang`,
-                onclick: async (e) => {
+                onclick: (e) => {
                   const btn = e.currentTarget;
                   const controller = new AbortController();
                   const cancel = el("button", {
@@ -485,38 +485,34 @@ export async function openSeriesDetailView(ctx, group) {
                     onclick: () => controller.abort(),
                   });
                   btn.parentElement?.append(cancel);
-                  btn.disabled = true;
                   searchHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Mencari TorBox cache, indexer, dan Roxxy..." }));
-                  try {
+                  runAsyncAction(btn, async () => {
                     const res = await api("/api/series/episode-search", {
                       ...jsonBody({
-                      series_title: group.title,
-                      category: group.category || "tv_show",
-                      season: Number(data.active_season) || 1,
-                      episodes: missing,
-                      tmdb_id: data.tmdb_id || null,
+                        series_title: group.title,
+                        category: group.category || "tv_show",
+                        season: Number(data.active_season) || 1,
+                        episodes: missing,
+                        tmdb_id: data.tmdb_id || null,
                       }),
                       signal: controller.signal,
                     });
                     renderEpisodeResults(ctx, searchHost, res, group, Number(data.active_season) || 1, refreshDownloads);
-                  } catch (err) {
-                    searchHost.replaceChildren(el("p", {
-                      class: "v6-panel__empty",
-                      text: err?.cancelled || err?.name === "AbortError" ? "Pencarian dibatalkan." : err.message,
-                    }));
-                  } finally {
-                    btn.disabled = false;
-                    cancel.remove();
-                  }
+                  })
+                    .catch((err) => {
+                      searchHost.replaceChildren(el("p", {
+                        class: "v6-panel__empty",
+                        text: err?.cancelled || err?.name === "AbortError" ? "Pencarian dibatalkan." : err.message,
+                      }));
+                    })
+                    .finally(() => cancel.remove());
                 },
               }),
               el("button", {
                 class: "v6-btn v6-btn--sm", type: "button", text: "Cek cache TorBox",
-                onclick: async (e) => {
-                  const btn = e.currentTarget;
-                  btn.disabled = true;
+                onclick: (e) => {
                   cacheHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Memeriksa cache TorBox dan indexer publik..." }));
-                  try {
+                  runAsyncAction(e.currentTarget, async () => {
                     const res = await api("/api/series/check-torbox-cache", jsonBody({
                       series_title: group.title,
                       category: group.category || "tv_show",
@@ -525,11 +521,9 @@ export async function openSeriesDetailView(ctx, group) {
                       tmdb_id: data.tmdb_id || null,
                     }));
                     renderSeriesCacheResults(ctx, cacheHost, res, group, Number(data.active_season) || 1, refreshDownloads);
-                  } catch (err) {
+                  }, { busyText: "Memeriksa..." }).catch((err) => {
                     cacheHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
-                  } finally {
-                    btn.disabled = false;
-                  }
+                  });
                 },
               })
             )
@@ -556,23 +550,16 @@ export async function openSeriesDetailView(ctx, group) {
             }),
             el("button", {
               class: "v6-btn", type: "button", text: "Tandai season ditonton",
-              onclick: async (e) => {
-                const btn = e.currentTarget;
-                btn.disabled = true;
-                try {
-                  const results = await Promise.allSettled(
-                    allIds.map((id) => api(`/api/media/${id}/watched`, jsonBody({ is_watched: 1 })))
-                  );
-                  const failed = results.filter((entry) => entry.status === "rejected").length;
-                  toast(failed
-                    ? `${numberLabel(allIds.length - failed)} episode ditandai, ${numberLabel(failed)} gagal.`
-                    : `${numberLabel(allIds.length)} episode ditandai sudah ditonton.`);
-                  await load(seasonNumber());
-                } catch (err) {
-                  toast(err.message);
-                  btn.disabled = false;
-                }
-              },
+              onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+                const results = await Promise.allSettled(
+                  allIds.map((id) => api(`/api/media/${id}/watched`, jsonBody({ is_watched: 1 })))
+                );
+                const failed = results.filter((entry) => entry.status === "rejected").length;
+                toast(failed
+                  ? `${numberLabel(allIds.length - failed)} episode ditandai, ${numberLabel(failed)} gagal.`
+                  : `${numberLabel(allIds.length)} episode ditandai sudah ditonton.`);
+                await load(seasonNumber());
+              }, { busyText: "Menandai..." }).catch((err) => toast(err.message)),
             })
           )
           : null,
