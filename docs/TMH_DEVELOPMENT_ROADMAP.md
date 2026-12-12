@@ -70,9 +70,15 @@ The first slice has extracted the Home Explore Hub and Library Filter Bar into
 The next Home slices have extracted smart, regular, and TMDb Top 10 rails into
 `views/home-rails.js` and the Hero carousel into `views/home-hero.js`. The
 latest Home slice also fixes catalog cards that incorrectly displayed
-`NOT IN LIBRARY` when the item came from the loaded Library catalog. The next
-Fase 3 slice is Library card/grid ownership. The latest quality gate on
-2026-12-11 passed with 1,316 tests.
+`NOT IN LIBRARY` when the item came from the loaded Library catalog. The first
+v1.8 Library slice extracts Library media cards, `.v6-grid` rendering,
+pagination, and Library view layout into `views/library-grid.js` (re-exported
+via `views/library-entry.js`), while `bulkBar`, `subtitleAuditPanel`, and
+catalog fetch/mutation helpers remain injected from the controller until the
+remaining selection/audit extraction slice. In addition, the v1.8 Downloads
+poller now stops once no active/syncing/queued/task work remains and skips
+redundant re-renders on unchanged snapshots. The latest quality gate passed
+with 1,318 tests.
 
 Fase 4 is complete at the implementation/contract level: filter requests
 cancel stale fetches, navigation cancels pending work, watched plus bulk

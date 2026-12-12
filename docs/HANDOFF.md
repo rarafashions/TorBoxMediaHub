@@ -51,10 +51,15 @@ Roxxy is rendered natively by the v6 controller; the standalone page is retired 
   async actions expose `queued/running/completed/failed/cancelled` through
   `data-operation-state` and an optional callback. Provider reads use
   endpoint-specific timeouts.
-- Latest validation: full suite **1,316 tests OK**, focused UI contract slice
-  **83 tests OK**, plus local HTTP smoke for v6, `/roxxy` redirect, manifest,
-  queue endpoints, and native assets.
-- Released as `v1.7` (see Release history).
+- Latest validation: full suite **1,318 tests OK**, focused Downloads/Monitor/UI
+  contract slice **143 tests OK**, Node runtime tests for `views/library-grid.js`
+  and `views/downloads-entry.js` OK, plus local HTTP smoke for `/`, `/gui-v6`,
+  `/roxxy` redirect, and native view assets.
+- Released as `v1.7` (see Release history). Next `v1.8` cycle started with the
+  Fase 3 Library card/grid/pagination extraction into
+  `static/ui/views/library-grid.js` (re-exported via `views/library-entry.js`),
+  plus idle-poll stopping and snapshot-diff rendering in
+  `static/ui/views/downloads-entry.js` and `static/ui/gui-v6.js`.
 
 The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are

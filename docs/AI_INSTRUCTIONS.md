@@ -223,3 +223,34 @@ python -m unittest discover -s tests
   (`FILMADULT_PAGE_ITEMS`, `CRAWL_BATCH_PAGES`, `CURATED_TTL_SECONDS`)
 - Sampel HTML sumber untuk parser offline: `%TEMP%\opencode\curated_samples\`
 - Kontrak GUI v6: `static/ui/core/v6-domains.js`, tes di `tests/test_gui_v6_contract.py`
+
+---
+
+## 10. Aturan Tambahan Khusus Gemini CLI
+
+Bagian ini **melengkapi** (tidak menggantikan) seluruh aturan di `docs/AI_INSTRUCTIONS.md`.
+
+### 1. Disiplin Konteks & Hemat Kuota
+- **Jangan membaca seluruh file besar sekaligus.** Untuk file berukuran besar (seperti `static/ui/gui-v6.js` atau modul Python ribuan baris), gunakan pencarian simbol/`grep` terlebih dahulu dan baca hanya rentang baris yang relevan.
+- **Jangan memuat seluruh histori `CHANGELOG.md` ke memori permanen.** Baca dokumen status hanya saat dibutuhkan di awal dan akhir sesi.
+- **Kerjakan satu slice kecil per eksekusi.** Fokus pada satu target aktif dari `docs/TMH_DEVELOPMENT_ROADMAP.md` (siklus `v1.8`) agar perubahan mudah diaudit dan tidak boros token.
+
+### 2. Alur Kerja Otomatis per Slice
+Setiap kali diminta mengerjakan tugas pengembangan, jalankan urutan berikut:
+1. **Cek Status:** Baca bagian aktif di `docs/TMH_DEVELOPMENT_ROADMAP.md` dan `docs/HANDOFF.md` untuk menentukan slice berikutnya.
+2. **Rencana Singkat:** Jelaskan file yang akan diubah dan alasannya sebelum mengedit kode.
+3. **Edit Terarah:** Lakukan perubahan minimal sesuai aturan anti-regresi di `docs/AI_INSTRUCTIONS.md`, sertakan atau perbarui unit test terkait.
+4. **Verifikasi Otomatis:** Jalankan pengecekan sebelum menganggap tugas selesai:
+   - Test tertarget terlebih dahulu: `.venv\Scripts\python.exe -m unittest tests/test_<target>.py`
+   - Cek sintaks JS: `node --check static/ui/gui-v6.js`
+   - Cek whitespace/diff: `git diff --check`
+   - Jalankan full suite (`.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"`) sebelum menutup milestone.
+5. **Sinkronisasi 4 Dokumen Status:** Hanya **setelah test lulus**, perbarui keempat dokumen pelacak berikut secara konsisten:
+   - `docs/TMH_DEVELOPMENT_ROADMAP.md` (checkpoint & status fase)
+   - `docs/HANDOFF.md` (status serah-terima terbaru)
+   - `docs/DEVELOPMENT_STATUS.md` (ringkasan pekerjaan terbaru & jumlah test)
+   - `docs/CHANGELOG.md` (tambahkan di bawah `## [Unreleased]` untuk `v1.8`)
+
+### 3. Batasan Eksekusi CLI
+- Jangan menjalankan `git commit` atau `git push` otomatis kecuali diminta secara eksplisit.
+- Jika ada test gagal, perbaiki akar masalahnya terlebih dahulu sebelum memperbarui dokumen status `.md`.

@@ -25,7 +25,7 @@ route registration, and tests remain authoritative when this document differs.
 | View | Route state | Entry module | Current ownership | Next boundary |
 | --- | --- | --- | --- | --- |
 | Home | `home` | `views/home-entry.js` | v6 entry boundary; controller domain renderer | Move hero/rails into Home module after parity fixtures |
-| Katalog/Library | `library` | `views/library-entry.js` | v6 entry boundary; controller domain renderer | Move cards, filters, selection, and pagination into Library module |
+| Katalog/Library | `library` | `views/library-entry.js` | Native entry + `views/library-grid.js` (cards, grid, pagination) | Move bulk selection bar and subtitle audit panel out of controller |
 | Your Videos | `yourvideos` | `static/your-videos/` | Separate module | Align detail drawer and operation contract |
 | Discovery | `discover` | `views/discover-entry.js` | Controller renderer | Extract tabs and shared source results |
 | Series | `series` | `views/series-entry.js` | Native entry | Verify shared card/source/detail parity |
@@ -99,10 +99,11 @@ The next work items are deliberately small and testable:
 4. Home and Library now render through explicit native entry boundaries. The
    Explore Hub and Library Filter Bar are extracted to
    `views/home-library-components.js`. Home rails (smart, regular, and TMDb
-   Top 10) are now extracted to `views/home-rails.js`; continue moving
-   renderer helpers without changing behavior. The Hero carousel is now
-   extracted to `views/home-hero.js`; the next Fase 3 slice is Library
-   card/grid ownership.
+   Top 10) are extracted to `views/home-rails.js` and the Hero carousel to
+   `views/home-hero.js`. Library cards, grid, pagination, and view assembly are
+   now extracted to `views/library-grid.js` (re-exported by
+   `views/library-entry.js`); the remaining Fase 3 Library slice is moving
+   bulk selection and subtitle audit helpers out of the controller.
 5. Audit Your Videos detail actions against the same async/action contract.
 6. Update this inventory and the migration registry after each extraction.
 

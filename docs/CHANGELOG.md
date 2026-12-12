@@ -6,6 +6,40 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 Development after the `v1.7` release is reserved for `v1.8`.
 
+### Fixed
+
+- **v1.8 Downloads idle polling and redundant re-render.** `loadDownloadsView`
+  (`static/ui/views/downloads-entry.js`) and GUI v6's Downloads poller
+  (`static/ui/gui-v6.js`) now stop the 5-second interval once no TorBox
+  active/syncing items, local queue jobs, Library D1-D3 tasks, or background
+  `TASK_MGR` jobs are active (`hasActiveDownloadsWork`), and only call `render()`
+  when the serialized Downloads snapshot (`downloadsSnapshotKey`) actually
+  changes.
+
+### Changed
+
+- **v1.8 Library card, grid, and pagination extraction (Fase 3).** Extracted
+  `renderLibraryCard`, `renderLibraryGrid`, `renderLibraryPagination`, and
+  `renderLibraryContent` into `static/ui/views/library-grid.js` and
+  re-exported them from `static/ui/views/library-entry.js`. `static/ui/gui-v6.js`
+  now delegates `mediaCard` and `renderLibrary` through `libraryContext()`
+  without changing card badges, bulk selection checkboxes, keyboard activation,
+  filter behavior, `catalogTotals()` stats, or pagination.
+- **v1.8 Library bulk/audit extraction (Fase 3).** Extracted `renderBulkBar`,
+  `renderSubtitleAuditPanel`, `startSubtitleAudit`, `loadSubtitleAuditResults`,
+  `toggleSelectPage`, `toggleSelectFiltered`, `bulkPlay`, `bulkSetWatched`,
+  `bulkAddToPlaylist`, and `bulkCreatePlaylist` into
+  `static/ui/views/library-actions.js` and re-exported them from
+  `static/ui/views/library-entry.js`. `static/ui/gui-v6.js` now injects a
+  `libraryActionsContext()` (state, api, `adoptTask`, `filteredItems`, and
+  render primitives) and delegates the local handlers, so bulk-selection and
+  subtitle-audit lifecycles no longer live in the controller.
+- **v1.8 Series detail async lifecycle (Fase 8).** The Series detail "Cari
+  episode hilang", "Cek cache TorBox", and "Tandai season ditonton" actions in
+  `static/ui/views/series-entry.js` now use `runAsyncAction()` with operation
+  state and `aria-busy`, instead of manual `btn.disabled` toggles. The
+  cancellable episode-search path keeps its `AbortController` + Batal button.
+
 ## [v1.7] - 2026-12-11
 
 ### Added
