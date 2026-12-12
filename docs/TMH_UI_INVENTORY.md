@@ -48,8 +48,6 @@ helper ownership is moved.
 | --- | --- | --- | --- |
 | Library state | `components/library-status.js` | `IN/WAS/NOT IN LIBRARY` vocabulary | Add contract tests for all payload variants |
 | Source display | `components/source-display.js` | Source normalization, grouping, capability notes | Add direct rendering fixture coverage |
-| Legacy card helper | `components/card.js` | v2-style cards and rails | Separate v6 card contract from preview-specific branches |
-| Controls | `components/controls.js` | v2-style chips/selects/fields | Add v6 semantic button/filter primitives |
 | Toast/progress/skeleton | `core/v6-ui.js` | Shared feedback primitives | Add focus and live-region behavior tests |
 | DOM helper | `core/dom.js` | Safe element construction | Keep all server/user text on `textContent` paths |
 | API helper | `gui-v6.js` | Timeout, retry, cancellation, busy state | Extract into a shared v6 API module |
@@ -77,9 +75,15 @@ helper ownership is moved.
 | `/gui-v5` | Redirect compatibility | Same as above |
 | `/legacy` | Redirect compatibility | Same as above |
 | `/roxxy` | Redirect compatibility | Native v6 parity and test migration complete |
-| `templates/home_v2.html` | Retired artifact | Migrate `tests/test_v2_ui.py` + the one assertion in `tests/test_gui_v6_contract.py` |
-| `templates/index.html` | Retired artifact | Migrate `tests/test_adult_ui.py`, `tests/test_roxxy_sources.py`, `tests/test_was_in_library_ui.py` |
-| `templates/roxxy.html` | Retired artifact | Migrate `tests/test_roxxy_sources.py`, `tests/test_roxxy_ux.py`, `tests/test_was_in_library_ui.py`, `tests/test_gui_v6_contract.py` |
+| `templates/index.html` | Retired artifact | Migrate `tests/test_adult_ui.py`, `tests/test_roxxy_sources.py` |
+| `templates/roxxy.html` | Retired artifact | Migrate `tests/test_roxxy_sources.py`, `tests/test_roxxy_ux.py`, `tests/test_gui_v6_contract.py` |
+
+The `home_v2.html`–`home_v5.html` preview shells, their stylesheets
+(`app.css`, `components.css`, `tokens.css`, `gui-v3.css`–`gui-v5.css`), and the
+v2 shell modules (`home.js`, `selection.js`, `components/card.js`,
+`components/controls.js`, the retired `core/*.js` modules, and the non-entry
+`views/*.js` modules) were removed in Fase 9 after their test coverage was
+migrated to v6.
 
 No new feature may be implemented in these assets.
 

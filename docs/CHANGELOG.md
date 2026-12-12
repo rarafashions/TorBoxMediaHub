@@ -89,6 +89,21 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Removed
 
+- **v1.8 Fase 9 retired v2 shell removed.** Deleted the v2 Discovery shell and
+  its dead module graph after migrating the surviving contracts to v6:
+  `templates/home_v2.html`; the v2 entry and selection layer
+  (`static/ui/home.js`, `static/ui/selection.js`); the dead core modules
+  (`core/{api,catalog,modal,playback,registry,router,store,tasks}.js`); the dead
+  non-entry views (`views/{detail,discover,downloads,home,intelligence,library,playlists,series,settings,stats}.js`);
+  the unused component helpers (`components/{card,controls}.js`); and the v2
+  stylesheets (`app.css`, `components.css`, `tokens.css`). `core/state.js`,
+  `core/dom.js`, `core/format.js`, and the live entry modules stay.
+  `tests/test_v2_ui.py` was removed (it only covered deleted assets), and
+  `tests/test_was_in_library_ui.py` was migrated to assert the badge wiring in
+  `gui-v6.js`, `core/discovery-index.js`, `gui-v6.css`, and `views/roxxy-entry.js`.
+  `tests/test_ui_routes.py` now proves the retired templates and shell assets no
+  longer exist.
+
 - **v1.8 Fase 9 retired templates removed.** Deleted
   `templates/home_v3.html`, `templates/home_v4.html`, and
   `templates/home_v5.html` — they were intermediate preview shells with no

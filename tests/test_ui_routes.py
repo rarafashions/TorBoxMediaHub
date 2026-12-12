@@ -65,12 +65,31 @@ class UiRouteTests(unittest.TestCase):
         self.assertEqual(urlparse(response.headers["Location"]).path, "/")
 
     def test_retired_intermediate_templates_are_gone(self):
-        # Fase 9: home_v3/v4/v5 had no production or test dependency and were
-        # removed. Prove the files no longer exist so a stray reference fails.
+        # Fase 9: home_v2/v3/v4/v5 templates were removed after their test
+        # coverage was migrated to v6. Prove the files no longer exist so a
+        # stray reference fails.
         templates = Path(__file__).resolve().parent.parent / "templates"
-        for name in ("home_v3.html", "home_v4.html", "home_v5.html"):
+        for name in ("home_v2.html", "home_v3.html", "home_v4.html", "home_v5.html"):
             with self.subTest(name=name):
                 self.assertFalse((templates / name).exists())
+
+    def test_retired_v2_shell_assets_are_gone(self):
+        # Fase 9: the v2 shell entry, its selection layer, the dead core/views
+        # modules, and the v2 stylesheets were removed together with
+        # templates/home_v2.html.
+        ui = Path(__file__).resolve().parent.parent / "static" / "ui"
+        for rel in (
+            "home.js", "selection.js", "app.css", "components.css", "tokens.css",
+            "components/card.js", "components/controls.js",
+            "core/api.js", "core/catalog.js", "core/modal.js", "core/playback.js",
+            "core/registry.js", "core/router.js", "core/store.js", "core/tasks.js",
+            "views/detail.js", "views/discover.js", "views/downloads.js",
+            "views/home.js", "views/intelligence.js", "views/library.js",
+            "views/playlists.js", "views/series.js", "views/settings.js",
+            "views/stats.js",
+        ):
+            with self.subTest(asset=rel):
+                self.assertFalse((ui / rel).exists(), f"retired v2 asset still present: {rel}")
 
 
 if __name__ == "__main__":

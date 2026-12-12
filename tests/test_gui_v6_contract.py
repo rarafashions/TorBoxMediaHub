@@ -429,12 +429,11 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_gui_v6_migration_entry_and_domains(self):
         entry = (ROOT / "static" / "ui" / "gui-v6-entry.js").read_text(encoding="utf-8")
         domains = (ROOT / "static" / "ui" / "core" / "v6-domains.js").read_text(encoding="utf-8")
+        # Only the state domain keeps a shared core module; api/modal/task/
+        # playback were collapsed inline into gui-v6.js during Fase 9 and have
+        # no separate module file.
         domain_modules = {
             "state": "state.js",
-            "api": "api.js",
-            "modal": "modal.js",
-            "task": "tasks.js",
-            "playback": "playback.js",
             "library": "library-entry.js",
             "discovery": "discover-entry.js",
             "settings": "settings-entry.js",
@@ -772,8 +771,9 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("renderLibraryCard(libraryContext(), item, selectable)", self.js)
 
     def test_playlist_physical_delete_is_a_v6_only_bulk_action(self):
-        # New destructive playlist work ships in GUI v6 only. GUI v2 keeps its
-        # single-item Library action and never receives this bulk endpoint.
+        # New destructive playlist work ships in GUI v6 only. The retired v2
+        # shell kept its single-item Library action and never received this
+        # bulk endpoint.
         playlists_entry = (ROOT / "static" / "ui" / "views" / "playlists-entry.js").read_text(encoding="utf-8")
         for needle in (
             "function playlistStorageLabel(",
@@ -792,8 +792,6 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertTrue(any("runAsyncAction(e.currentTarget" in o for o in onclicks))
         self.assertNotIn("btn.disabled", playlists_entry)
         self.assertIn(".v6-playlist-toolbar", self.css)
-        v2 = (ROOT / "templates" / "home_v2.html").read_text(encoding="utf-8")
-        self.assertNotIn("/api/playlists/${pl.id}/delete-physical", v2)
 
     def test_intelligence_reports_durable_deletion_outcomes(self):
         # The report is a v6 surface: batch results are ephemeral in the
