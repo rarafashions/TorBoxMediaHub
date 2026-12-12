@@ -52,9 +52,10 @@ Roxxy is rendered natively by the v6 controller; the standalone page and
   slices are complete; provider-specific endpoints and adult safety gates remain
   unchanged. Adult discovery cache reads reject invalid/non-positive monotonic
   timestamps.
-- Fase 7 Trakt feed, liked-list, and connection-status retry/cancellation are
-  complete for the available backend contract. Search/sync remain queued because
-  no safe backend endpoints exist.
+- Fase 7 Trakt feed, liked-list, connection-status retry/cancellation, title
+  search, and explicit watched-history sync are complete. Search remains
+  read-only; sync submits only local watched items with known TMDB IDs and is
+  never automatic.
 - Fase 8 shared API errors distinguish `cancelled`, `offline`, `timeout`,
   `network_error`, and `http_error`; cancelled requests skip retry. Shared
   async actions expose `queued/running/completed/failed/cancelled` through

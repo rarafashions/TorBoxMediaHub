@@ -443,3 +443,7 @@ Consolidated update: surfaced provider failures, validated API keys, repaired Ad
 ## [v1.0] - 2026-11-21
 
 Initial public release: visual metadata catalog, auto-subtitles, `.m3u` playlist builder for VLC/MPV.
+- **Trakt search and watched sync.** Added server-side movie/serial title
+  search and an explicit **Sync Library watched** action. Only watched Library
+  rows with known TMDB IDs are sent to Trakt History; credentials remain
+  backend-only and no background sync is introduced.

@@ -15,6 +15,7 @@ import trakt_client as trakt
 bp = Blueprint("trakt", __name__)
 
 _ALLOWED_FEEDS = ("recommended", "watchlist", "liked")
+_ALLOWED_SEARCH_TYPES = ("movie", "show")
 
 
 def _redirect_uri() -> str:
@@ -99,6 +100,41 @@ def api_trakt_feeds():
             "connected": status != 401,
         }), status
     return jsonify({"ok": True, "feed": kind, "count": len(rows), "results": rows})
+
+
+@bp.route("/api/trakt/search", methods=["GET"])
+def api_trakt_search():
+    """Search Trakt by title without exposing the upstream API to the browser."""
+    query = (request.args.get("q") or "").strip()
+    media_type = (request.args.get("type") or "movie").strip().lower()
+    if len(query) < 2:
+        return _error("Kata pencarian Trakt minimal 2 karakter.", 400)
+    if media_type not in _ALLOWED_SEARCH_TYPES:
+        return _error("Jenis pencarian Trakt tidak dikenal.", 400)
+    try:
+        limit = min(max(int(request.args.get("limit") or 20), 1), 50)
+    except (TypeError, ValueError):
+        limit = 20
+    try:
+        rows = trakt.search_media(query, media_type, limit)
+    except trakt.TraktError as exc:
+        return jsonify({"ok": False, "error": str(exc), "code": exc.code}), exc.status
+    return jsonify({"ok": True, "query": query, "type": media_type, "count": len(rows), "results": rows})
+
+
+@bp.route("/api/trakt/sync", methods=["POST"])
+def api_trakt_sync():
+    """Explicitly sync watched local Library items to Trakt history."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _error("Payload sinkronisasi Trakt tidak valid.", 400)
+    if payload.get("scope", "watched") != "watched":
+        return _error("Scope sinkronisasi Trakt tidak dikenal.", 400)
+    try:
+        result = trakt.sync_watched_library()
+    except trakt.TraktError as exc:
+        return jsonify({"ok": False, "error": str(exc), "code": exc.code}), exc.status
+    return jsonify({"ok": True, "scope": "watched", **result})
 
 
 @bp.route("/api/trakt/list", methods=["GET"])

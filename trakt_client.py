@@ -1,4 +1,4 @@
-"""Trakt.tv client: PKCE OAuth 2.0, token refresh, and personal feeds.
+"""Trakt.tv client: PKCE OAuth 2.0, token refresh, feeds, search, and sync.
 
 The app is a local, single-user tool served on loopback.  Trakt API apps
 created today are PKCE-only and are issued no Client Secret, so this module
@@ -358,11 +358,72 @@ def api_get(path: str, params: Optional[Dict[str, Any]] = None, retry: bool = Tr
     return resp.json() if resp.content else []
 
 
+def api_post(path: str, payload: Dict[str, Any], retry: bool = True) -> Any:
+    """POST to Trakt with the stored token, refreshing once on 401."""
+    settings = db.get_settings()
+    client_id = (settings.get(SETTING_CLIENT_ID) or "").strip()
+    if not client_id:
+        raise TraktError("Trakt Client ID belum diatur.", code="missing_client_id")
+    token = _current_access_token()
+    url = f"{API_BASE}{path}"
+    try:
+        resp = requests.post(
+            url, json=payload, headers=_headers(client_id, token), timeout=REQUEST_TIMEOUT
+        )
+    except requests.RequestException as exc:
+        raise TraktError(f"Tidak dapat menghubungi Trakt: {exc}", status=502, code="network") from exc
+    if resp.status_code == 401 and retry:
+        token = _current_access_token(force_refresh=True)
+        try:
+            resp = requests.post(
+                url, json=payload, headers=_headers(client_id, token), timeout=REQUEST_TIMEOUT
+            )
+        except requests.RequestException as exc:
+            raise TraktError(f"Tidak dapat menghubungi Trakt: {exc}", status=502, code="network") from exc
+    if resp.status_code == 401:
+        _clear_tokens()
+        raise TraktError("Sesi Trakt sudah tidak valid. Hubungkan ulang.", status=401, code="unauthorized")
+    if resp.status_code == 403:
+        raise TraktError("Trakt menolak permintaan (akses ditolak).", status=403, code="forbidden")
+    if resp.status_code == 429:
+        raise TraktError("Terlalu banyak permintaan ke Trakt. Coba lagi sebentar.", status=429, code="rate_limited")
+    if resp.status_code >= 400:
+        raise TraktError(f"Trakt mengembalikan status {resp.status_code}.", status=502, code="http_error")
+    return resp.json() if resp.content else {}
+
+
 def fetch_username() -> str:
     data = api_get("/users/me", {"extended": "full"})
     if isinstance(data, dict):
         return str(data.get("username") or data.get("name") or "").strip()
     return ""
+
+
+def search_media(query: str, media_type: str = "movie", limit: int = 20) -> List[Dict[str, Any]]:
+    """Search Trakt movies or shows and return the shared card shape."""
+    query = str(query or "").strip()
+    media_type = str(media_type or "movie").strip().lower()
+    if len(query) < 2:
+        raise TraktError("Kata pencarian Trakt minimal 2 karakter.", code="query_short")
+    if media_type not in ("movie", "show"):
+        raise TraktError("Jenis pencarian Trakt tidak dikenal.", code="invalid_type")
+    limit = max(1, min(int(limit), 50))
+    payload = api_get(
+        f"/search/{media_type}",
+        {"query": query, "limit": limit, "extended": "full,images"},
+    )
+    rows: List[Dict[str, Any]] = []
+    if not isinstance(payload, list):
+        return rows
+    for entry in payload:
+        if not isinstance(entry, dict):
+            continue
+        media = entry.get(media_type)
+        row = normalize_media(media, media_type) if isinstance(media, dict) else None
+        if row:
+            row["source"] = "trakt_search"
+            rows.append(row)
+    return _dedupe_sort(rows)
 
 
 # --------------------------------------------------------------------------
@@ -579,6 +640,60 @@ def fetch_list_items(user: str, slug: str, limit: int = 100) -> List[Dict[str, A
             row["source"] = "trakt_list"
             rows.append(row)
     return _dedupe_sort(rows)
+
+
+def sync_watched_library(limit: int = 500) -> Dict[str, Any]:
+    """Send watched Library items with TMDB IDs to Trakt history.
+
+    This is deliberately one-way and explicit: the local Library is read,
+    nothing is deleted or marked unwatched, and rows without a TMDB ID are
+    skipped instead of guessing by title.
+    """
+    limit = max(1, min(int(limit), 500))
+    local_rows = db.query_media_items(watched_status="watched", limit=limit)
+    movies: List[Dict[str, Any]] = []
+    shows: List[Dict[str, Any]] = []
+    skipped = 0
+    seen_movies = set()
+    seen_shows = set()
+    for row in local_rows:
+        try:
+            tmdb_id = int(row.get("tmdb_id") or 0)
+        except (TypeError, ValueError):
+            tmdb_id = 0
+        if tmdb_id <= 0:
+            skipped += 1
+            continue
+        media_type = str(row.get("media_type") or "").lower()
+        target = shows if media_type in ("tv", "show", "series") else movies
+        seen = seen_shows if target is shows else seen_movies
+        if tmdb_id in seen:
+            continue
+        seen.add(tmdb_id)
+        target.append({"ids": {"tmdb": tmdb_id}})
+
+    added = 0
+    existing = 0
+    for start in range(0, max(len(movies), len(shows)), 100):
+        payload: Dict[str, Any] = {}
+        if movies[start:start + 100]:
+            payload["movies"] = movies[start:start + 100]
+        if shows[start:start + 100]:
+            payload["shows"] = shows[start:start + 100]
+        if not payload:
+            continue
+        result = api_post("/sync/history", payload)
+        if isinstance(result, dict):
+            added += int(result.get("added") or 0)
+            existing += int(result.get("existing") or 0)
+    return {
+        "submitted": len(movies) + len(shows),
+        "movies": len(movies),
+        "shows": len(shows),
+        "skipped": skipped,
+        "added": added,
+        "existing": existing,
+    }
 
 
 # --------------------------------------------------------------------------

@@ -13,6 +13,8 @@ export function cancelTraktRequests(state) {
   t.statusController = null;
   t.feedController = null;
   t.listController = null;
+  if (t.searchController) t.searchController.abort();
+  t.searchController = null;
 }
 
 export function loadTraktStatus(ctx) {
@@ -53,6 +55,31 @@ export function loadTraktFeed(ctx, force) {
     if (t.feedController === controller) t.feedController = null;
     if (t.tab === tab) { t.loading = false; render(); }
   });
+}
+
+function searchTrakt(ctx) {
+  const { state, api, render } = ctx;
+  const t = state.trakt;
+  const query = String(t.searchQuery || "").trim();
+  if (query.length < 2) {
+    t.searchError = "Kata pencarian Trakt minimal 2 karakter.";
+    t.searchItems = [];
+    render();
+    return Promise.resolve();
+  }
+  if (t.searchController) t.searchController.abort();
+  const controller = new AbortController();
+  t.searchController = controller;
+  t.searchLoading = true;
+  t.searchError = "";
+  render();
+  return api(`/api/trakt/search?q=${encodeURIComponent(query)}&type=${encodeURIComponent(t.searchType)}&limit=30`, { signal: controller.signal })
+    .then((data) => { if (!controller.signal.aborted) t.searchItems = Array.isArray(data.results) ? data.results : []; })
+    .catch((err) => { if (!controller.signal.aborted) { t.searchItems = []; t.searchError = err.message; } })
+    .finally(() => {
+      if (t.searchController === controller) t.searchController = null;
+      if (!controller.signal.aborted) { t.searchLoading = false; render(); }
+    });
 }
 
 function card(ctx, item) {
@@ -102,6 +129,10 @@ export function renderTraktView(host, ctx) {
       toast("Selesaikan izin di halaman Trakt, lalu kembali ke tab ini.");
     }
   }, { busyText: "Membuka..." }).catch((e) => toast(e.message));
+  const syncWatched = (button) => runAsyncAction(button, async () => {
+    const data = await api("/api/trakt/sync", jsonBody({ scope: "watched" }));
+    toast(`Sinkronisasi selesai: ${data.added || 0} ditambahkan, ${data.existing || 0} sudah ada.`);
+  }, { busyText: "Sinkronisasi..." }).catch((e) => toast(e.message));
   const disconnect = async (button) => {
     if (!await confirmDialog({ title: "Putuskan Trakt", message: "Putuskan koneksi Trakt? Token akan dihapus dari server.", confirmLabel: "Putuskan" })) return;
     try {
@@ -114,8 +145,12 @@ export function renderTraktView(host, ctx) {
       }, { busyText: "Memutuskan..." });
     } catch (e) { toast(e.message); }
   };
-  host.append(el("div", { class: "v6-section-head" }, el("h1", { class: "v6-section-title", text: "Trakt" }), el("span", { class: "v6-chip v6-chip--static", text: t.status.username ? `@${t.status.username}` : "Belum terhubung" }), el("span", { style: "flex:1 1 auto" }), t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: (e) => disconnect(e.currentTarget) }) : null, t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: (e) => runAsyncAction(e.currentTarget, () => load(true), { busyText: "Memuat..." }) }) : null));
+  host.append(el("div", { class: "v6-section-head" }, el("h1", { class: "v6-section-title", text: "Trakt" }), el("span", { class: "v6-chip v6-chip--static", text: t.status.username ? `@${t.status.username}` : "Belum terhubung" }), el("span", { style: "flex:1 1 auto" }), t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Sync Library watched", onclick: (e) => syncWatched(e.currentTarget) }) : null, t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: (e) => disconnect(e.currentTarget) }) : null, t.status.connected ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: (e) => runAsyncAction(e.currentTarget, () => load(true), { busyText: "Memuat..." }) }) : null));
   if (!t.status.connected) { const needs = !t.status.configured; host.append(el("div", { class: "v6-panel v6-panel--cta" }, el("h2", { class: "v6-panel__title", text: "Hubungkan akun Trakt" }), el("p", { class: "v6-panel__note", text: needs ? "Simpan Trakt Client ID di Pengaturan > Trakt terlebih dahulu. Setelah itu hubungkan akun untuk memuat Recommended, Watchlist, dan Liked Lists." : "Masuk dengan akun Trakt untuk memuat Recommended, Watchlist, dan Liked Lists sebagai feed di aplikasi ini." }), el("div", { class: "v6-inline" }, needs ? el("button", { class: "v6-btn", type: "button", text: "Buka Pengaturan", onclick: () => showView("settings") }) : el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Hubungkan Trakt", onclick: (e) => connect(e.currentTarget) }), el("button", { class: "v6-btn", type: "button", text: "Periksa status", onclick: async (e) => { await runAsyncAction(e.currentTarget, async () => { await loadTraktStatus(ctx); render(); }, { busyText: "Memeriksa..." }); } })))); return; }
+  const searchInput = el("input", { class: "v6-input", type: "search", value: t.searchQuery, placeholder: "Cari film atau serial di Trakt...", "aria-label": "Cari di Trakt", oninput: (e) => { t.searchQuery = e.currentTarget.value; } });
+  const searchType = el("select", { class: "v6-select", value: t.searchType, "aria-label": "Jenis media Trakt", onchange: (e) => { t.searchType = e.currentTarget.value; } }, el("option", { value: "movie", text: "Film" }), el("option", { value: "show", text: "Serial" }));
+  const searchButton = el("button", { class: "v6-btn", type: "button", text: "Cari", onclick: () => searchTrakt(ctx) });
+  host.append(el("div", { class: "v6-panel" }, el("div", { class: "v6-inline" }, searchInput, searchType, searchButton), t.searchLoading ? el("p", { class: "v6-panel__note", text: "Mencari di Trakt..." }) : null, t.searchError ? el("p", { class: "v6-error", text: t.searchError }) : null, t.searchItems.length ? el("div", { class: "v6-grid" }, ...t.searchItems.map((item) => card({ el, openDiscoverDetail, initials }, item))) : null));
   const tabs = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Feed Trakt" }); TRAKT_FEEDS.forEach(([key, label]) => tabs.append(el("button", { class: "v6-chip" + (t.tab === key ? " is-active" : ""), type: "button", role: "tab", text: label, "aria-selected": t.tab === key ? "true" : "false", onclick: () => { if (t.tab !== key) { t.tab = key; t.listItems = []; t.listSlug = ""; load(false); } } }))); host.append(tabs);
    if (t.error) {
      host.append(emptyState("Feed Trakt tidak dapat dimuat", t.error, [

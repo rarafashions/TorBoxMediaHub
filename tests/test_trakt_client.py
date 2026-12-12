@@ -173,6 +173,37 @@ class TraktFeedTests(unittest.TestCase):
         self.assertEqual(rows[0]["user"], "someone")
         self.assertEqual(rows[0]["item_count"], 12)
 
+    def test_search_media_normalizes_results(self):
+        payload = [{"type": "movie", "movie": self.MOVIE}]
+        with patch.object(trakt, "api_get", return_value=payload) as get:
+            rows = trakt.search_media("dune", "movie", 10)
+        get.assert_called_once_with(
+            "/search/movie",
+            {"query": "dune", "limit": 10, "extended": "full,images"},
+        )
+        self.assertEqual(rows[0]["title"], "Dune")
+        self.assertEqual(rows[0]["source"], "trakt_search")
+
+    def test_search_media_rejects_short_query(self):
+        with self.assertRaises(trakt.TraktError):
+            trakt.search_media("x")
+
+    def test_sync_watched_library_posts_only_identified_tmdb_rows(self):
+        local = [
+            {"tmdb_id": 10, "media_type": "movie"},
+            {"tmdb_id": 20, "media_type": "tv"},
+            {"tmdb_id": None, "media_type": "movie"},
+        ]
+        with patch.object(trakt.db, "query_media_items", return_value=local), \
+             patch.object(trakt, "api_post", return_value={"added": 2, "existing": 0}) as post:
+            result = trakt.sync_watched_library()
+        self.assertEqual(result["submitted"], 2)
+        self.assertEqual(result["skipped"], 1)
+        post.assert_called_once_with(
+            "/sync/history",
+            {"movies": [{"ids": {"tmdb": 10}}], "shows": [{"ids": {"tmdb": 20}}]},
+        )
+
 
 class TraktTokenTests(unittest.TestCase):
     def _settings(self, **overrides):

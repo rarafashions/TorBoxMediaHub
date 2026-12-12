@@ -43,7 +43,7 @@ Status checkpoint 2026-12-12 (v1.8):
 | 4. Your Videos | Done |
 | 5. Roxxy parity | Done |
 | 6. Discovery/adult/Indo | Done |
-| 7. Trakt TV | Done (search/sync deferred) |
+| 7. Trakt TV | Done |
 | 8. Async operations | Done |
 | 9. Penghapusan legacy | Done |
 | 10. Release quality gate | Done |
@@ -76,8 +76,10 @@ These are optional v1.9 candidates, not release blockers:
    The feature is exposed as the dedicated Discovery Hub **Finder Manual** tab,
    immediately after **Smart Indo Finder**, rather than remaining nested inside
    Adults Media Finder.
-3. Add Trakt search/sync only after safe backend endpoints and an explicit
-   operation contract are available.
+3. ~~Add Trakt search/sync only after safe backend endpoints and an explicit
+   operation contract are available.~~ Done: `/api/trakt/search` is a
+   token-safe read-only title search, and `/api/trakt/sync` explicitly sends
+   watched local Library items with known TMDB IDs to Trakt History.
 
 Items 1–3 are complete for the Fase 1 foundation milestone. The Fase 2/3
 milestone now has explicit Home and Library native entry boundaries. The next

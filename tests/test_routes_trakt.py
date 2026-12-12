@@ -53,6 +53,28 @@ class TraktRouteTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json()["count"], 1)
 
+    def test_search_validates_query_and_type(self):
+        self.assertEqual(self.client.get("/api/trakt/search?q=x&type=movie").status_code, 400)
+        self.assertEqual(self.client.get("/api/trakt/search?q=dune&type=person").status_code, 400)
+
+    def test_search_returns_normalized_rows(self):
+        rows = [{"id": "trakt:movie:1", "title": "Dune"}]
+        with patch.object(trakt, "search_media", return_value=rows):
+            r = self.client.get("/api/trakt/search?q=dune&type=movie")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["results"], rows)
+
+    def test_sync_watched_is_explicit_and_scoped(self):
+        self.assertEqual(self.client.post("/api/trakt/sync", json=[]).status_code, 400)
+        self.assertEqual(
+            self.client.post("/api/trakt/sync", json={"scope": "watchlist"}).status_code,
+            400,
+        )
+        with patch.object(trakt, "sync_watched_library", return_value={"submitted": 2, "added": 2}):
+            r = self.client.post("/api/trakt/sync", json={"scope": "watched"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["added"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
