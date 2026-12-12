@@ -2081,6 +2081,35 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .v6-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .v6-inline .v6-input { flex: 1 1 240px; }
 
+/* Trakt search stays compact instead of inheriting the full-width settings
+   fields. The grid keeps the query dominant while the type and action remain
+   visually anchored to the right. */
+.v6-trakt-search {
+  max-width: 760px;
+  margin-bottom: 16px;
+}
+.v6-trakt-search__head {
+  display: flex;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.v6-trakt-search__head .v6-panel__title { margin: 0; }
+.v6-trakt-search__head .v6-panel__note { margin: 3px 0 0; }
+.v6-trakt-search__row {
+  display: grid;
+  grid-template-columns: minmax(200px, 420px) 104px max-content;
+  gap: 8px;
+  align-items: center;
+  justify-content: start;
+}
+.v6-trakt-search__row .v6-input,
+.v6-trakt-search__row .v6-select {
+  width: auto;
+  min-width: 0;
+}
+.v6-trakt-search__row .v6-btn { white-space: nowrap; }
+.v6-trakt-search__results { margin-top: 16px; }
+
 .v6-toggle-row { display: flex; align-items: center; gap: 9px; font-size: 13px; color: var(--v6-text); cursor: pointer; }
 .v6-toggle-row input { accent-color: var(--v6-accent); width: 16px; height: 16px; }
 
@@ -3382,6 +3411,8 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 
 @media (max-width: 780px) {
   .v6-main { padding: 16px; }
+  .v6-trakt-search { max-width: none; }
+  .v6-trakt-search__row { grid-template-columns: minmax(0, 1fr) 104px max-content; }
   .v6-home-statstrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .v6-chip--stat { padding: 10px 12px; gap: 9px; }
   .v6-chip__value { font-size: 19px; }
@@ -3397,6 +3428,12 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-row { align-items: flex-start; }
   .v6-row__actions { flex-direction: column; align-items: flex-end; }
   .v6-row__title, .v6-row__sub { white-space: normal; }
+}
+
+@media (max-width: 520px) {
+  .v6-trakt-search__row { grid-template-columns: 1fr 1fr; }
+  .v6-trakt-search__row .v6-input { grid-column: 1 / -1; }
+  .v6-trakt-search__row .v6-btn { width: 100%; }
 }
 
 /* Playlist physical delete (GUI v6 only) */
