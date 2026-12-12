@@ -94,9 +94,12 @@ confirmed the stream/status request boundary. `templates/roxxy.html` and
 `roxxy-entry.js` remain compatibility/test assets until the Fase 9 migration
 procedure moves their remaining tests.
 
-Fase 6's initial source/capability and operation-lifecycle slice is complete;
-the phase remains active for broader parity review across all Discovery
-channels. Fase 7 is active across Trakt connection, feed/list retry, and
+Fase 6's initial source/capability and operation-lifecycle slice is complete.
+Fase 6 is scoped to shared-contract parity across the Discovery channels; there
+is no plan to extract the whole inline Discover view (the deferred `v6-manual`
+direct-availability checker is the only extraction candidate, and it waits
+until the other phases are done).
+Fase 7 is active across Trakt connection, feed/list retry, and
 request cancellation. Trakt search/sync are explicitly queued because no safe
 backend endpoints exist yet.
 Fase 8 is complete at the implementation/contract level: every live manual

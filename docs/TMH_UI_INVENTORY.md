@@ -27,7 +27,7 @@ route registration, and tests remain authoritative when this document differs.
 | Home | `home` | `views/home-entry.js` | v6 entry boundary; controller domain renderer | Move hero/rails into Home module after parity fixtures |
 | Katalog/Library | `library` | `views/library-entry.js` | Native entry + `views/library-grid.js` (cards, grid, pagination) | Move bulk selection bar and subtitle audit panel out of controller |
 | Your Videos | `yourvideos` | `static/your-videos/` | Separate module | Align detail drawer and operation contract |
-| Discovery | `discover` | `views/discover-entry.js` | Controller renderer | Extract tabs and shared source results |
+| Discovery | `discover` | `views/discover-entry.js` | Controller renderer (inline in `gui-v6.js`) | None planned; only the `v6-manual` direct-availability checker is a deferred extraction candidate |
 | Series | `series` | `views/series-entry.js` | Native entry | Verify shared card/source/detail parity |
 | Trakt | `trakt` | `views/trakt-entry.js` | Native entry | Complete product sections from Trakt design document |
 | Roxxy | `roxxy` | `views/roxxy-native-entry.js` | Controller/native parity | Complete legacy feature parity, then remove old shell |
