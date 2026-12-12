@@ -644,6 +644,9 @@ class DiscoveryEndpointsIntegrationTests(unittest.TestCase):
 
     def test_adult_searchers_include_knaben_and_nzbking(self):
         self.assertIn("Knaben", adult_torrent._SEARCHERS)
+        self.assertIn("1337x", adult_torrent._SEARCHERS)
+        self.assertIn("BTDigg", adult_torrent._SEARCHERS)
+        self.assertIn("TorrentsCSV", adult_torrent._SEARCHERS)
         self.assertIn("nzbking", adult_nzb._SEARCHERS)
 
     def test_settings_save_accepts_nzbfinder_key_without_probe(self):
@@ -698,6 +701,120 @@ class DiscoveryEndpointsIntegrationTests(unittest.TestCase):
             with self.assertRaises(disc_idx.NzbDownloadError) as ctx:
                 disc_idx.download_public_nzb("newznab", "abc123")
         self.assertIn("429", str(ctx.exception))
+
+
+class AdultProviderWiringTests(unittest.TestCase):
+    """Configured and public provider wiring for the adult finder paths."""
+
+    def setUp(self):
+        disc_idx.reset_breakers()
+        adult_torrent._CACHE.clear()
+        adult_nzb._CACHE.clear()
+
+    def tearDown(self):
+        adult_torrent._CACHE.clear()
+        adult_nzb._CACHE.clear()
+
+    def test_adult_torrent_configured_searchers_respect_settings(self):
+        settings = {
+            "prowlarr_url": "http://127.0.0.1:9696",
+            "prowlarr_api_key": "pk",
+            "newznab_url": "http://127.0.0.1:9117/torznab",
+            "newznab_api_key": "nk",
+        }
+        with patch("database_manager.get_settings", return_value=settings):
+            searchers = adult_torrent._configured_searchers()
+        self.assertEqual(set(searchers), {"Prowlarr", "Newznab"})
+        with patch.object(disc_idx, "search_prowlarr", return_value=[]) as pr:
+            searchers["Prowlarr"]("Scene 2026")
+        self.assertEqual(pr.call_args.kwargs["want"], "torrent")
+        self.assertEqual(pr.call_args.kwargs["category"], "english_adult")
+        self.assertEqual(pr.call_args.kwargs["api_key"], "pk")
+        with patch.object(disc_idx, "search_newznab", return_value=[]) as nz:
+            searchers["Newznab"]("Scene 2026")
+        self.assertEqual(nz.call_args.kwargs["want"], "torrent")
+        self.assertEqual(nz.call_args.kwargs["base_url"], settings["newznab_url"])
+
+    def test_adult_torrent_configured_searchers_skip_incomplete_settings(self):
+        with patch("database_manager.get_settings", return_value={"prowlarr_url": "", "newznab_api_key": ""}):
+            searchers = adult_torrent._configured_searchers()
+        self.assertEqual(searchers, {})
+
+    def test_adult_torrent_search_merges_configured_provider(self):
+        row = {
+            "kind": "torrent", "hash": HASH_1, "title": "Scene 2026 1080p",
+            "magnet": f"magnet:?xt=urn:btih:{HASH_1}", "source": "Prowlarr",
+            "seeders": 7, "leechers": 1, "peers": 8, "size_bytes": 1234,
+            "size": 1234, "health_ratio": 7.0,
+        }
+        searcher = lambda query: {"items": [dict(row)], "status": "ok"}
+        with patch.object(adult_torrent, "_SEARCHERS", {}), \
+                patch.object(adult_torrent, "_configured_searchers", return_value={"Prowlarr": searcher}):
+            payload = adult_torrent.search("Scene 2026")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(payload["items"]), 1)
+        self.assertEqual(payload["items"][0]["sources"], ["Prowlarr"])
+        provider = {p["provider"]: p for p in payload["providers"]}
+        self.assertEqual(provider["Prowlarr"]["status"], "results")
+        self.assertEqual(provider["Prowlarr"]["count"], 1)
+
+    def test_adult_nzb_configured_searchers_include_nzbgeek(self):
+        settings = {"nzbgeek_api_key": " gk "}
+        with patch("database_manager.get_settings", return_value=settings):
+            searchers = adult_nzb._configured_searchers()
+        self.assertIn("nzbgeek", searchers)
+        with patch.object(disc_idx, "search_nzbgeek", return_value=[]) as gk:
+            searchers["nzbgeek"]("scene", "newest")
+        self.assertEqual(gk.call_args.kwargs["api_key"], "gk")
+        self.assertEqual(gk.call_args.kwargs["category"], "english_adult")
+
+    def test_search_nzbgeek_extracts_opaque_item_id(self):
+        payload = {
+            "channel": {
+                "item": [{
+                    "title": "Scene 2026 1080p",
+                    "link": "https://api.nzbgeek.info/api?t=get&id=abc123&apikey=SECRET",
+                    "pubDate": "Tue, 01 Dec 2026 12:00:00 +0000",
+                    "size": 2048,
+                }]
+            }
+        }
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            rows = disc_idx.search_nzbgeek("Scene 2026", category="english_adult", api_key="SECRET")
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["indexer"], "nzbgeek")
+        self.assertEqual(row["nzb_item_id"], "abc123")
+        self.assertEqual(row["nzb_url"], "")
+        self.assertNotIn("SECRET", json.dumps(row))
+
+    def test_download_configured_nzb_nzbgeek(self):
+        nzb = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+        with patch.object(disc_idx, "configured_credentials", return_value=(disc_idx._NZBGEEK_BASE, "gk")), \
+                patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=nzb)) as get:
+            filename, body = disc_idx.download_public_nzb("nzbgeek", "abc123")
+        self.assertTrue(filename.startswith("nzbgeek-"))
+        self.assertEqual(body, nzb)
+        params = dict(get.call_args.kwargs.get("params") or [])
+        self.assertEqual(params.get("t"), "get")
+        self.assertEqual(params.get("id"), "abc123")
+        self.assertEqual(params.get("apikey"), "gk")
+
+    def test_download_nzbgeek_follows_same_site_redirect(self):
+        nzb = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+        redirect = _FakeResp(status_code=302, headers={"Location": "https://api.nzbgeek.info/api/get/abc123?apikey=gk"})
+        with patch.object(disc_idx, "configured_credentials", return_value=(disc_idx._NZBGEEK_BASE, "gk")), \
+                patch.object(disc_idx.HTTP, "get", side_effect=[redirect, _FakeResp(content=nzb)]):
+            filename, body = disc_idx.download_public_nzb("nzbgeek", "abc123")
+        self.assertTrue(filename.startswith("nzbgeek-"))
+        self.assertEqual(body, nzb)
+
+    def test_download_nzbgeek_rejects_offsite_redirect(self):
+        redirect = _FakeResp(status_code=302, headers={"Location": "https://evil.example/leak.nzb"})
+        with patch.object(disc_idx, "configured_credentials", return_value=(disc_idx._NZBGEEK_BASE, "gk")), \
+                patch.object(disc_idx.HTTP, "get", return_value=redirect):
+            with self.assertRaises(disc_idx.NzbDownloadError):
+                disc_idx.download_public_nzb("nzbgeek", "abc123")
 
 
 if __name__ == "__main__":

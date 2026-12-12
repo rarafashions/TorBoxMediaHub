@@ -65,8 +65,13 @@ _NZB_INDEXER_HOSTS = {
 # Indexers configured through Settings. Their base URL and API key come from the
 # database, never from the request payload, and their NZBs are downloaded with a
 # server-side credential so nothing sensitive is serialized to the browser.
-_CONFIGURED_INDEXERS = {"newznab", "prowlarr", "nzbfinder"}
-_CONFIGURE_LABELS = {"newznab": "Newznab", "prowlarr": "Prowlarr", "nzbfinder": "NZBFinder"}
+_CONFIGURED_INDEXERS = {"newznab", "prowlarr", "nzbfinder", "nzbgeek"}
+_CONFIGURE_LABELS = {
+    "newznab": "Newznab",
+    "prowlarr": "Prowlarr",
+    "nzbfinder": "NZBFinder",
+    "nzbgeek": "NZBGeek",
+}
 
 # Health registry for the discovery surface. Each entry groups the internal job
 # keys (movie/series variants share one provider) so the UI can show one row per
@@ -138,6 +143,7 @@ _INDEXER_LABELS = {
     "newznab": "Newznab",
     "prowlarr": "Prowlarr",
     "nzbfinder": "NZBFinder",
+    "nzbgeek": "NZBGeek",
     "nzbindex": "NZBIndex",
     "binsearch": "Binsearch",
     "nzbking": "NZBKing",
@@ -152,6 +158,7 @@ class NzbDownloadError(ValueError):
         self.premium = premium
 
 _NZBFINDER_BASE = (os.environ.get("TBH_NZBFINDER_BASE") or "https://nzbfinder.ws").rstrip("/")
+_NZBGEEK_BASE = "https://api.nzbgeek.info"
 
 _NEWZNAB_CAT_MAP = {
     "general_movie": "2000",
@@ -487,6 +494,8 @@ def configured_credentials(indexer: str) -> Tuple[str, str]:
     settings = _configured_settings()
     if source == "nzbfinder":
         return _NZBFINDER_BASE, sanitize_api_key(settings.get("nzbfinder_api_key"))
+    if source == "nzbgeek":
+        return _NZBGEEK_BASE, sanitize_api_key(settings.get("nzbgeek_api_key"))
     base, _err = normalize_indexer_base_url(settings.get(f"{source}_url") or "")
     key = sanitize_api_key(settings.get(f"{source}_api_key"))
     return base, key
@@ -597,6 +606,15 @@ def _is_safe_nzb_item_id(value: str) -> bool:
     if not text or len(text) > _MAX_NZB_ITEM_ID:
         return False
     return not any(ch in text for ch in "\r\n\t ")
+
+
+def _same_nzbgeek_host(url: str) -> bool:
+    """NZBGeek may redirect between its own hosts, but never off-site."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "nzbgeek.info" or host.endswith(".nzbgeek.info")
 
 
 def _same_origin(url: str, base_url: str) -> bool:
@@ -1402,6 +1420,96 @@ def search_nzbfinder(
     return out
 
 
+def _nzbgeek_item_id(item: Dict[str, Any]) -> str:
+    """Extract the opaque NZBGeek item id, never the key-bearing download URL."""
+    for field in ("link", "guid"):
+        raw = str(item.get(field) or "").strip()
+        if not raw:
+            continue
+        try:
+            params = parse_qsl(urlparse(raw).query, keep_blank_values=True)
+        except Exception:
+            params = []
+        for name, value in params:
+            if name.lower() == "id" and value:
+                return value
+    return ""
+
+
+def search_nzbgeek(
+    query: str,
+    *,
+    category: str = "general_movie",
+    limit: int = 20,
+    api_key: str = "",
+) -> List[Dict[str, Any]]:
+    """Query NZBGeek's Newznab JSON API (premium) and normalize rows.
+
+    Only an opaque item id reaches the caller: the download URL embeds the API
+    key, so it is never stored in a row the browser can read.
+    """
+    clean_q = " ".join(str(query or "").split())[:160]
+    key = sanitize_api_key(api_key)
+    if len(clean_q) < 2 or not key:
+        return []
+    params: Dict[str, Any] = {
+        "t": "search",
+        "q": clean_q,
+        "apikey": key,
+        "o": "json",
+        "limit": max(1, min(int(limit), _MAX_CONFIGURED_RESULTS)),
+    }
+    cat = _NEWZNAB_CAT_MAP.get(str(category or "").lower())
+    if cat:
+        params["cat"] = cat
+    resp = HTTP.get(f"{_NZBGEEK_BASE}/api", params=params, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    try:
+        payload = json.loads(body or b"{}")
+    except Exception as exc:
+        raise RuntimeError("Respons NZBGeek bukan JSON yang valid.") from exc
+    channel = payload.get("channel") if isinstance(payload, dict) else None
+    items = channel.get("item") if isinstance(channel, dict) else None
+    if not items and isinstance(payload, dict):
+        items = payload.get("item")
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for entry in items[: _MAX_CONFIGURED_RESULTS]:
+        if not isinstance(entry, dict):
+            continue
+        title = " ".join(str(entry.get("title") or "").split())
+        item_id = _nzbgeek_item_id(entry)
+        if not title or not _is_safe_nzb_item_id(item_id):
+            continue
+        size = entry.get("size")
+        for attr in entry.get("attr") or []:
+            if not isinstance(attr, dict):
+                continue
+            inner = attr.get("@attributes") if isinstance(attr.get("@attributes"), dict) else attr
+            if str(inner.get("name") or "").strip().lower() in ("size", "usenetrage", "filesize"):
+                size = inner.get("value") or size
+        published = str(entry.get("pubDate") or entry.get("publishdate") or "").strip()
+        nzb_row = _nzb_candidate(
+            "nzbgeek",
+            _CONFIGURE_LABELS["nzbgeek"],
+            title,
+            nzb_item_id=item_id,
+            size_bytes=size,
+            published=published,
+        )
+        if nzb_row:
+            out.append(nzb_row)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # Additional Public Torrent Indexers
 # --------------------------------------------------------------------------- #
@@ -1804,6 +1912,12 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
         headers = {}
         safe_ref = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:60] or "item"
         filename = f"nzbfinder-{safe_ref}.nzb"
+    elif source == "nzbgeek":
+        url = f"{_NZBGEEK_BASE}/api"
+        params = [("t", "get"), ("id", ref), ("apikey", key)]
+        headers = {}
+        safe_ref = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:60] or "item"
+        filename = f"nzbgeek-{safe_ref}.nzb"
     else:
         if not ref.startswith("/api/") or ".." in ref:
             raise ValueError("Referensi NZB Prowlarr tidak valid.")
@@ -1827,12 +1941,15 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
                 resp.close()
                 url = urljoin(url, location)
                 base_for_redirect = _NZBFINDER_BASE if source == "nzbfinder" else base
-                if not _same_origin(url, base_for_redirect):
+                if source == "nzbgeek":
+                    base_for_redirect = _NZBGEEK_BASE
+                same_site = _same_nzbgeek_host(url) if source == "nzbgeek" else _same_origin(url, base_for_redirect)
+                if not same_site:
                     raise NzbDownloadError(
                         "Indexer mengalihkan unduhan NZB ke domain lain. Periksa URL indexer di Pengaturan."
                     )
                 params = None  # the redirect target already carries its query
-                if source in {"newznab", "nzbfinder"} and "apikey=" not in url.lower():
+                if source in {"newznab", "nzbfinder", "nzbgeek"} and "apikey=" not in url.lower():
                     separator = "&" if "?" in url else "?"
                     url = f"{url}{separator}apikey={quote(key)}"
                 continue

@@ -193,6 +193,7 @@ _INDEXER_LABELS = {
     "binsearch": "Binsearch",
     "nzbking": "NZBKing",
     "nzbfinder": "NZBFinder",
+    "nzbgeek": "NZBGeek",
     "newznab": "Newznab",
     "prowlarr": "Prowlarr",
 }
@@ -226,7 +227,7 @@ def _configured_searchers() -> Dict[str, Any]:
     """
     try:
         import database_manager as db
-        from discovery_support import normalize_indexer_base_url
+        from discovery_support import normalize_indexer_base_url, sanitize_api_key
     except Exception:
         return {}
     try:
@@ -247,6 +248,19 @@ def _configured_searchers() -> Dict[str, Any]:
             return {"items": _normalize_configured_rows(items), "status": "ok"}
 
         out["nzbfinder"] = _nzbfinder
+
+    nzbgeek_key = sanitize_api_key(settings.get("nzbgeek_api_key"))
+    if nzbgeek_key:
+        def _nzbgeek(query: str, sort: str, api_key: str = nzbgeek_key) -> Dict[str, Any]:
+            import discovery_indexers as disc_idx
+
+            items = disc_idx.search_nzbgeek(
+                query, category="english_adult",
+                limit=MAX_RESULTS_PER_INDEXER, api_key=api_key,
+            )
+            return {"items": _normalize_configured_rows(items), "status": "ok"}
+
+        out["nzbgeek"] = _nzbgeek
 
     for source in ("newznab", "prowlarr"):
         base, _err = normalize_indexer_base_url(settings.get(f"{source}_url") or "")
@@ -338,7 +352,7 @@ def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
     """
     source = str(indexer or "").strip().lower()
     ref = str(item_id or "").strip()
-    if source in {"newznab", "prowlarr", "nzbfinder"}:
+    if source in {"newznab", "prowlarr", "nzbfinder", "nzbgeek"}:
         import discovery_indexers as disc_idx
 
         return disc_idx.download_public_nzb(source, ref)

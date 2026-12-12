@@ -128,12 +128,74 @@ def _knaben(query: str) -> Dict[str, Any]:
     return {"items": items, "status": "ok"}
 
 
+def _x1337(query: str) -> Dict[str, Any]:
+    import discovery_indexers as disc_idx
+    items = disc_idx.search_1337x_torrents(query, limit=20)
+    return {"items": items, "status": "ok"}
+
+
+def _btdigg(query: str) -> Dict[str, Any]:
+    import discovery_indexers as disc_idx
+    items = disc_idx.search_btdigg_torrents(query, limit=20)
+    return {"items": items, "status": "ok"}
+
+
+def _torrentscsv(query: str) -> Dict[str, Any]:
+    import discovery_indexers as disc_idx
+    items = disc_idx.search_torrentscsv_torrents(query, limit=20)
+    return {"items": items, "status": "ok"}
+
+
 _SEARCHERS = {
     "SolidTorrents": _solidtorrents,
     "APIBay": _apibay,
     "Sukebei": _nyaa,
     "Knaben": _knaben,
+    "1337x": _x1337,
+    "BTDigg": _btdigg,
+    "TorrentsCSV": _torrentscsv,
 }
+
+
+def _configured_searchers() -> Dict[str, Any]:
+    """Torrent searchers for Prowlarr/Jackett configured in Settings.
+
+    Prowlarr and Jackett (Newznab/Torznab) index dozens of adult trackers behind
+    one credential, so they are only queried when both URL and key are present.
+    """
+    try:
+        import database_manager as db
+        from discovery_support import normalize_indexer_base_url
+    except Exception:
+        return {}
+    try:
+        settings = db.get_settings() or {}
+    except Exception:
+        return {}
+    out: Dict[str, Any] = {}
+    for source, label in (("prowlarr", "Prowlarr"), ("newznab", "Newznab")):
+        base, _err = normalize_indexer_base_url(settings.get(f"{source}_url") or "")
+        api_key = str(settings.get(f"{source}_api_key") or "").strip()
+        if not base or not api_key:
+            continue
+
+        def _configured(
+            query: str,
+            source: str = source,
+            base: str = base,
+            api_key: str = api_key,
+        ) -> Dict[str, Any]:
+            import discovery_indexers as disc_idx
+
+            search = disc_idx.search_prowlarr if source == "prowlarr" else disc_idx.search_newznab
+            items = search(
+                query, category="english_adult", limit=30,
+                base_url=base, api_key=api_key, want="torrent",
+            )
+            return {"items": items, "status": "ok"}
+
+        out[label] = _configured
+    return out
 
 
 def search(query: Any) -> Dict[str, Any]:
@@ -147,10 +209,12 @@ def search(query: Any) -> Dict[str, Any]:
         if cached and now - cached[0] < _TTL:
             return dict(cached[1])
 
-    states = [{"provider": name, "status": "pending", "count": 0} for name in _SEARCHERS]
     results: List[Dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=len(_SEARCHERS)) as pool:
-        futures = {pool.submit(searcher, cleaned): name for name, searcher in _SEARCHERS.items()}
+    searchers = dict(_SEARCHERS)
+    searchers.update(_configured_searchers())
+    states = [{"provider": name, "status": "pending", "count": 0} for name in searchers]
+    with ThreadPoolExecutor(max_workers=len(searchers)) as pool:
+        futures = {pool.submit(searcher, cleaned): name for name, searcher in searchers.items()}
         for future in as_completed(futures):
             name = futures[future]
             state = next(row for row in states if row["provider"] == name)
