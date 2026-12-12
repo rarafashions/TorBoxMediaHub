@@ -40,7 +40,7 @@ Native entry modules: Discovery, Home, Library, downloads, intelligence, playlis
 Roxxy is rendered natively by the v6 controller; the standalone page and
 `/roxxy` route are retired. `/roxxy` returns 404.
 
-## v1.7 checkpoint
+## v1.8 checkpoint
 
 - Fase 6 initial Adult/Indo source, capability, Library-state, and async-action
   slices are complete; provider-specific endpoints and adult safety gates remain
@@ -57,11 +57,10 @@ Roxxy is rendered natively by the v6 controller; the standalone page and
 - Latest validation: full suite **1301 passed / 964 subtests**, focused Fase 6
   suite **286 passed / 617 subtests**, RSS parser suite **67 passed**, and
   Playwright browser smoke confirmed zero page errors and rendered Home results.
-- Released as `v1.7` (see Release history). Next `v1.8` cycle started with the
-  Fase 3 Library card/grid/pagination extraction into
-  `static/ui/views/library-grid.js` (re-exported via `views/library-entry.js`),
-  plus idle-poll stopping and snapshot-diff rendering in
-  `static/ui/views/downloads-entry.js` and `static/ui/gui-v6.js`.
+- Released as `v1.8`; tag and GitHub Release are published. No release blocker
+  remains. Optional next-cycle candidates are Web Player progress-throttle
+  optimization, `v6-manual` extraction, and Trakt search/sync after safe
+  backend endpoints exist.
 
 The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
@@ -71,9 +70,8 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
 ### Release gate (completed)
 
-- Manual browser QA at 390px, 768px, and 1280px.
-- Verify empty Library, offline handling, adult gate, playback, and download
-  flows.
+- Manual browser QA passed at 390px, 768px, and 1280px, including empty
+  Library, offline handling, adult gate, playback, and download flows.
 - `APP_VERSION` is `v1.8`, the `v1.8` tag is published, and release notes are
   finalized.
 

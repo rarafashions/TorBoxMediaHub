@@ -1,13 +1,13 @@
 # TMH Development Roadmap
 
-Status: **active**  
+Status: **v1.8 released; next-cycle planning**
 Owner: TorBox Media Hub  
 Related contract: [`TMH_UI_CONTRACT.md`](TMH_UI_CONTRACT.md)
 
 Dokumen ini adalah rencana pengembangan utama setelah konsolidasi GUI v6.
 GUI v6 menjadi satu-satunya shell aplikasi aktif. Versi v2-v5, template
-legacy, dan standalone Roxxy hanya dipertahankan sementara untuk kompatibilitas
-dan tidak menerima fitur baru.
+legacy, dan standalone Roxxy sudah dihapus; tidak ada legacy shell yang menerima
+fitur baru.
 
 ## Tujuan akhir
 
@@ -50,8 +50,8 @@ Status checkpoint 2026-12-12 (v1.8):
 
 ## Current execution checkpoint
 
-The v1.7 baseline is released. The next development cycle is v1.8.
-Fase 0–9 are complete at the implementation/contract level:
+The v1.8 release is complete (`APP_VERSION=v1.8`, tag `v1.8`). Fase 0–10 are
+complete at the implementation, contract, QA, and release level:
 
 1. maintain `docs/TMH_UI_INVENTORY.md` as the source map for active v6 views,
    shared components, backend boundaries, and legacy removal conditions;
@@ -59,6 +59,17 @@ Fase 0–9 are complete at the implementation/contract level:
 3. add contract fixtures before changing individual view renderers;
 4. extract Home and Library incrementally, preserving existing behavior;
 5. review Your Videos against the resulting action and detail contracts.
+
+### Post-v1.8 candidates
+
+These are optional v1.9 candidates, not release blockers:
+
+1. Optimize Web Player watch-progress writes (longer throttle, final
+   `sendBeacon`, or minimum-delta suppression).
+2. Extract the Adult Finder `v6-manual` direct-availability checker into a
+   dedicated native module, only if maintenance benefit justifies the boundary.
+3. Add Trakt search/sync only after safe backend endpoints and an explicit
+   operation contract are available.
 
 Items 1–3 are complete for the Fase 1 foundation milestone. The Fase 2/3
 milestone now has explicit Home and Library native entry boundaries. The next
