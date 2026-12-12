@@ -65,11 +65,11 @@ class UiRouteTests(unittest.TestCase):
         self.assertEqual(urlparse(response.headers["Location"]).path, "/")
 
     def test_retired_intermediate_templates_are_gone(self):
-        # Fase 9: home_v2/v3/v4/v5 templates were removed after their test
-        # coverage was migrated to v6. Prove the files no longer exist so a
-        # stray reference fails.
+        # Fase 9: home_v2/v3/v4/v5 and the legacy index.html shell were
+        # removed after their test coverage was migrated to v6. Prove the
+        # files no longer exist so a stray reference fails.
         templates = Path(__file__).resolve().parent.parent / "templates"
-        for name in ("home_v2.html", "home_v3.html", "home_v4.html", "home_v5.html"):
+        for name in ("home_v2.html", "home_v3.html", "home_v4.html", "home_v5.html", "index.html"):
             with self.subTest(name=name):
                 self.assertFalse((templates / name).exists())
 

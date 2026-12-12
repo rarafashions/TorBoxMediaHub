@@ -103,6 +103,12 @@ Development after the `v1.7` release is reserved for `v1.8`.
   `gui-v6.js`, `core/discovery-index.js`, `gui-v6.css`, and `views/roxxy-entry.js`.
   `tests/test_ui_routes.py` now proves the retired templates and shell assets no
   longer exist.
+- **v1.8 Fase 9 legacy `templates/index.html` removed.** The pre-v6 legacy SPA
+  shell was never rendered in production (only `home_v6.html` is). Its adult
+  tab contracts moved to GUI v6: `tests/test_adult_ui.py` now asserts the
+  `/api/adult/*` endpoint wiring, Roxxy pipeline reuse, and unchanged mainstream
+  Discovery route in `gui-v6.js`; the Indonesia-movie stat contract in
+  `tests/test_roxxy_sources.py` now targets the v6 home stats mapping.
 
 - **v1.8 Fase 9 retired templates removed.** Deleted
   `templates/home_v3.html`, `templates/home_v4.html`, and

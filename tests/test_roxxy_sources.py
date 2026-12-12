@@ -390,12 +390,14 @@ class TelemetryCategoryCountTests(unittest.TestCase):
 
 
 class HomeStatsTemplateTests(unittest.TestCase):
-    def test_indonesia_movies_card_is_rendered_and_populated(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates", "index.html")
+    def test_indonesia_movies_feed_the_v6_home_stats(self):
+        # The retired index.html stat card is gone; GUI v6 maps the
+        # indo_movie_count telemetry onto its home stats aggregation.
+        path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static", "ui", "gui-v6.js")
         with open(path, encoding="utf-8") as fh:
-            html = fh.read()
-        self.assertIn('id="stat-indo"', html)
-        self.assertIn("stats.indo_movie_count", html)
+            js = fh.read()
+        self.assertIn('indo_movie: "indo_movie_count"', js)
+        self.assertIn('catCount("indo_movie")', js)
 
 
 class RoxxyTemplateGenreTests(unittest.TestCase):
