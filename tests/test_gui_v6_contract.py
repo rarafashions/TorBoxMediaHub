@@ -1520,7 +1520,13 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("e.currentTarget.disabled", self.js)
         self.assertNotIn("e.currentTarget.textContent", self.js)
         self.assertNotIn("finally { e.currentTarget", self.js)
-        self.assertGreaterEqual(self.js.count("= e.currentTarget;"), 5)
+        # Three live async handlers still capture the button before awaiting.
+        # (This count dropped from 5+ after the v1.8 Fase 3 dead-code sweep
+        # deleted never-called Series/Playlists/Downloads duplicates that the
+        # old threshold had been counting. The assertNotIn bug guards above are
+        # the real protection; this just confirms the live handlers still use
+        # the pattern.)
+        self.assertGreaterEqual(self.js.count("= e.currentTarget;"), 3)
 
     def test_notifications_confirm_and_a11y_regressions_stay_fixed(self):
         self.assertNotIn("window.confirm", self.js)

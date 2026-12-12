@@ -87,6 +87,23 @@ Development after the `v1.7` release is reserved for `v1.8`.
   `loadAdultProviders`, `loadFinderRegistry`) are intentionally left on their
   `loading`/`loaded` guards.
 
+### Removed
+
+- **v1.8 dead inline Series/Playlists/Downloads code sweep (Fase 3).** Removed
+  never-called duplicates from `static/ui/gui-v6.js` whose live versions
+  already migrated to the entry modules: the whole inline Series cluster
+  (`seriesGroups`, `seriesGroupStatus`, `seriesStatusLabel`,
+  `renderSeriesDownloads`, `renderEpisodeResults`, `renderSeriesCacheResults`,
+  `openSeriesDetail`, `episodeTag`, `seriesProgressItem`, `seriesCard`,
+  `featuredSeriesFor`), the inline Playlists pair (`playlistStorageLabel`,
+  `openPlaylistManager`), the inline Downloads panels (`torboxPanel`,
+  `localQueuePanel`, `libraryQueuePanel`), and `openLibrarySearch` — roughly
+  650 lines. The live delegating stubs (`renderSeries`, `renderPlaylists`,
+  `renderDownloads`, `renderIntelligence`) and the Downloads poll helpers are
+  untouched. The `assertGreaterEqual("= e.currentTarget;", 5)` contract
+  heuristic was corrected to the true live count (3) since the removed dead
+  code had been inflating it; the `e.currentTarget.*` bug guards are unchanged.
+
 ## [v1.7] - 2026-12-11
 
 ### Added
