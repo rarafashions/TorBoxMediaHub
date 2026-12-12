@@ -156,6 +156,7 @@ export function renderLibraryContent(host, ctx) {
     bulkBar, subtitleAuditPanel, startSubtitleAudit,
     filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
     statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, refreshBootstrap, loadMoreCatalog,
+    runTask,
   } = ctx;
 
   if (state.bootLoading && !state.items.length) {
@@ -182,6 +183,20 @@ export function renderLibraryContent(host, ctx) {
           }, { busyText: "Memuat..." });
         },
       })]
+    ));
+    return;
+  }
+
+  // Fresh install: no catalog, no error. Mirror the Home CTA so a brand-new
+  // library shows a "sync or scan" action instead of a filter-mismatch message.
+  if (!state.items.length) {
+    host.append(emptyState(
+      "Katalog masih kosong",
+      "Sinkronkan TorBox Cloud atau pindai folder lokal untuk mulai membangun katalog.",
+      [
+        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync Cloud", onclick: () => runTask("sync") }),
+        el("button", { class: "v6-btn", type: "button", text: "Scan Lokal", onclick: () => runTask("scan") }),
+      ]
     ));
     return;
   }

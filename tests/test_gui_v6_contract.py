@@ -1683,12 +1683,38 @@ class GuiV6ContractTests(unittest.TestCase):
             "openMediaDetail",
             "refreshBootstrap",
             "loadMoreCatalog",
+            "runTask",
             "AUDIT_BADGE_TEXT",
             "AUDIT_STATUS_LABEL",
             "HOVER_REVEAL_CATEGORIES",
         ):
             with self.subTest(ctx_key=key):
                 self.assertIn(key, ctx)
+
+    def test_library_empty_catalog_matches_home_cta(self):
+        # Cross-surface consistency (Fase 3): Home and Library must show the same
+        # "sync or scan" call-to-action on a fresh, empty catalog instead of a
+        # filter-mismatch message, and both must keep the bootLoading/bootError
+        # skeleton + retry contract.
+        library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        for needle in (
+            'if (state.bootLoading && !state.items.length) {',
+            'skeletonGrid(12, false)',
+            '!state.items.length && state.bootError',
+            '"Katalog gagal dimuat"',
+            'if (!state.items.length) {',
+            '"Katalog masih kosong"',
+            'onclick: () => runTask("sync")',
+            'onclick: () => runTask("scan")',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, library_grid)
+        # The mismatch-only empty state remains for the non-empty-catalog case.
+        self.assertIn('"Tidak ada item yang cocok"', library_grid)
+        home = self.js.split("function renderHome(host)", 1)[1].split("function selectInput", 1)[0]
+        self.assertIn('"Katalog masih kosong"', home)
+        self.assertIn('onclick: () => runTask("sync")', home)
+        self.assertIn('onclick: () => runTask("scan")', home)
 
     def test_downloads_poll_stops_when_idle_and_skips_unchanged_render(self):
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")

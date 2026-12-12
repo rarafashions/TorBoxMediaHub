@@ -10468,7 +10468,7 @@ function selectCuratedSub(subId) {
       bulkBar, subtitleAuditPanel, startSubtitleAudit, filterField, selectInput,
       filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
       statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters,
-      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog,
+      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog, runTask,
       AUDIT_BADGE_TEXT, AUDIT_STATUS_LABEL, HOVER_REVEAL_CATEGORIES,
     };
   }

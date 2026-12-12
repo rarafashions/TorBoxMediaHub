@@ -112,6 +112,14 @@ Development after the `v1.7` release is reserved for `v1.8`.
   `loadSettings`/`saveSettings` (`settings-entry.js`). A whole-source
   defined-but-never-called scan now reports zero dead functions in `gui-v6.js`.
 
+- **v1.8 Library empty-catalog CTA parity (Fase 3).** `renderLibraryContent`
+  (`static/ui/views/library-grid.js`) now renders the same "Katalog masih
+  kosong" Sync Cloud / Scan Lokal call-to-action Home shows on a fresh, empty
+  catalog, instead of the misleading "Tidak ada item yang cocok" filter-empty
+  state. The filter-empty state still applies when the catalog is non-empty but
+  no item matches the active filters. `runTask` was added to `libraryContext()`
+  in `gui-v6.js` so the Library view can trigger sync/scan tasks directly.
+
 ## [v1.7] - 2026-12-11
 
 ### Added
