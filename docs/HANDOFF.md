@@ -4,8 +4,8 @@
 
 ## Version
 
-Code current at `v1.8` (matches `APP_VERSION` and the `v1.8` release tag).
-Optional deferred work remains in the Pending tasks section below.
+Code current at `v1.9` (matches `APP_VERSION` and the `v1.9` release tag).
+No scheduled deferred work remains in the Pending tasks section below.
 
 ## Current UI
 
@@ -46,7 +46,7 @@ Native entry modules: Discovery, Home, Library, downloads, intelligence, playlis
 Roxxy is rendered natively by the v6 controller; the standalone page and
 `/roxxy` route are retired. `/roxxy` returns 404.
 
-## v1.8 checkpoint
+## v1.9 checkpoint
 
 - Fase 6 initial Adult/Indo source, capability, Library-state, and async-action
   slices are complete; provider-specific endpoints and adult safety gates remain
@@ -61,13 +61,11 @@ Roxxy is rendered natively by the v6 controller; the standalone page and
   async actions expose `queued/running/completed/failed/cancelled` through
   `data-operation-state` and an optional callback. Provider reads use
   endpoint-specific timeouts.
-- Latest validation: full suite **1301 passed / 964 subtests**, focused Fase 6
-  suite **286 passed / 617 subtests**, RSS parser suite **67 passed**, and
-  Playwright browser smoke confirmed zero page errors and rendered Home results.
-- Released as `v1.8`; tag and GitHub Release are published. No release blocker
-  remains. Optional next-cycle candidates are Web Player progress-throttle
-  optimization, `v6-manual` extraction, and Trakt search/sync after safe
-  backend endpoints exist.
+- Latest validation: full suite **1311 passed / 975 subtests**; focused UI,
+  Trakt, and Adult Finder checks passed; browser smoke confirmed zero page
+  errors on the active native surfaces.
+- Released as `v1.9`; tag and GitHub Release are published. No release blocker
+  or scheduled deferred work remains.
 
 The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
@@ -79,7 +77,7 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
 - Manual browser QA passed at 390px, 768px, and 1280px, including empty
   Library, offline handling, adult gate, playback, and download flows.
-- `APP_VERSION` is `v1.8`, the `v1.8` tag is published, and release notes are
+- `APP_VERSION` is `v1.9`, the `v1.9` tag is published, and release notes are
   finalized.
 
 ### Deferred, not scheduled
@@ -93,6 +91,15 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
   `finderManualNode`, `runManualAvailability`, availability grouping, and
   `finderSendSource`. The rest of the inline Discover view remains in
   `gui-v6.js`; there is no plan to extract the whole Discover view.
+
+- **Trakt search/sync:** completed in v1.9. Search is read-only and watched
+  history sync is explicit, one-way, and TMDB-ID based.
+
+- **Adult Finder multi-site search:** completed in v1.9. Selected registry
+  websites are sent as a merged backend search request.
+
+- **Application blueprint:** completed in
+  `docs/readme/TorBoxMediaHub-Application-Blueprint-v1.9.pdf`.
 
 ## Release history
 

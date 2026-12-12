@@ -4,7 +4,12 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-Future development after `v1.8` will be recorded here.
+Future development after `v1.9` will be recorded here.
+
+## [v1.9] - 2026-12-12
+
+The v1.9 release adds the source-linked application blueprint and completes the
+post-v1.8 UI, Trakt, Adult Finder, and operational improvements.
 
 ### Fixed
 

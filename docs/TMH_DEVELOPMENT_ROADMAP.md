@@ -1,6 +1,6 @@
 # TMH Development Roadmap
 
-Status: **v1.8 released; next-cycle planning**
+Status: **v1.9 released**
 Owner: TorBox Media Hub  
 Related contract: [`TMH_UI_CONTRACT.md`](TMH_UI_CONTRACT.md)
 
@@ -32,7 +32,7 @@ Setiap fase menggunakan status berikut:
 - **Blocked** — menunggu dependency atau keputusan.
 - **Done** — implementasi, test, dan dokumentasi selesai.
 
-Status checkpoint 2026-12-12 (v1.8):
+Status checkpoint 2026-12-12 (v1.9):
 
 | Fase | Status |
 | --- | --- |
@@ -50,7 +50,7 @@ Status checkpoint 2026-12-12 (v1.8):
 
 ## Current execution checkpoint
 
-The v1.8 release is complete (`APP_VERSION=v1.8`, tag `v1.8`). Fase 0–10 are
+The v1.9 release is complete (`APP_VERSION=v1.9`, tag `v1.9`). Fase 0–10 are
 complete at the implementation, contract, QA, and release level:
 
 1. maintain `docs/TMH_UI_INVENTORY.md` as the source map for active v6 views,
@@ -60,9 +60,10 @@ complete at the implementation, contract, QA, and release level:
 4. extract Home and Library incrementally, preserving existing behavior;
 5. review Your Videos against the resulting action and detail contracts.
 
-### Post-v1.8 candidates
+### Post-v1.9 candidates
 
-These are optional v1.9 candidates, not release blockers:
+No scheduled post-v1.9 candidate remains. The completed preparation slices are
+kept below as release history:
 
 1. ~~Optimize Web Player watch-progress writes (longer throttle, final
    `sendBeacon`, or minimum-delta suppression).~~ Done in the current v1.9
@@ -81,25 +82,13 @@ These are optional v1.9 candidates, not release blockers:
    token-safe read-only title search, and `/api/trakt/sync` explicitly sends
    watched local Library items with known TMDB IDs to Trakt History.
 
-Items 1–3 are complete for the Fase 1 foundation milestone. The Fase 2/3
-milestone now has explicit Home and Library native entry boundaries. The next
-slice moves their domain render helpers behind those boundaries while keeping
-rail order, filter semantics, pagination, and selection behavior unchanged.
-The first slice has extracted the Home Explore Hub and Library Filter Bar into
-`views/home-library-components.js`.
-The next Home slices have extracted smart, regular, and TMDb Top 10 rails into
-`views/home-rails.js` and the Hero carousel into `views/home-hero.js`. The
-latest UI audit removes the redundant Library-state badge from Katalog and
-Your Videos, while retaining it for discovery-backed Home Top 10 cards. The
-first
-v1.8 Library slice extracts Library media cards, `.v6-grid` rendering,
-pagination, and Library view layout into `views/library-grid.js` (re-exported
-via `views/library-entry.js`), while `bulkBar`, `subtitleAuditPanel`, and
-catalog fetch/mutation helpers remain injected from the controller until the
-remaining selection/audit extraction slice. In addition, the v1.8 Downloads
-poller now stops once no active/syncing/queued/task work remains and skips
-redundant re-renders on unchanged snapshots. The latest full verification
-passed with 1,301 tests and 964 subtests.
+Items 1–3 are complete. Home and Library now have explicit native entry
+boundaries, their shared helpers and rails are extracted, and the Library
+selection/audit actions are covered by the native boundary. The UI audit removes
+redundant Library-state badges from Katalog and Your Videos while retaining
+discovery-backed states. Downloads polling stops when no work remains and skips
+redundant renders for unchanged snapshots. The latest full verification passed
+with 1,311 tests and 975 subtests.
 
 Fase 4 is complete at the implementation/contract level: filter requests
 cancel stale fetches, navigation cancels pending work, watched plus bulk
@@ -118,11 +107,10 @@ migration (Slice F) after all their tests moved to the live v6 contract.
 
 Fase 6's initial source/capability and operation-lifecycle slice is complete.
 Fase 6 is scoped to shared-contract parity across the Discovery channels; there
-is no plan to extract the whole inline Discover view (the deferred `v6-manual`
-direct-availability checker is the only extraction candidate, and it waits
-until the other phases are done).
-Fase 7 is complete with search/sync explicitly deferred because no safe backend
-endpoints exist yet.
+is no plan to extract the whole inline Discover view. The `v6-manual`
+direct-availability checker has been extracted into its dedicated native module.
+Fase 7 is complete, including the server-side title search and explicit watched
+history sync endpoints.
 Fase 8 is complete at the implementation/contract level: every live manual
 `btn.disabled` async toggle was migrated to the shared `runAsyncAction()`
 lifecycle, and the background-operation audit gives every live loader and poller
@@ -133,9 +121,9 @@ never retries an explicitly cancelled request. The shared async-action helper
 exposes `queued/running/completed/failed/cancelled` on `data-operation-state`,
 and provider GET requests use the endpoint-specific timeout table instead of an
 unbounded default; callers may still explicitly request `timeout: 0`.
-The latest v1.8 verification passed with **1,301 full-suite tests** and
-**964 subtests**. Playwright smoke also confirmed the Home shell renders
-results without page errors after restoring the Home carousel state.
+The latest v1.9 verification passed with **1,311 full-suite tests** and
+**975 subtests**. Playwright smoke also confirmed the active native surfaces
+render without page errors.
 
 No legacy asset is removed until its inventory entry has no production/test
 dependency and its replacement has parity coverage.
@@ -383,11 +371,9 @@ serta terisolasi dari Discovery mainstream.
 
 ## Fase 7 — Trakt TV
 
-Status: **Done dengan scope terpangkas** (2026-12-12). Dashboard, feed
-(Up Next/Calendar), Watchlist/Lists, History, Recommendations, dan connection
-status selesai. **Search dan sync Trakt ditandai deferred** — keduanya
-membutuhkan endpoint backend Trakt yang belum tersedia; tidak ada safe path
-untuk menghubungkan UI ke backend tanpa endpoint baru.
+Status: **Done** (2026-12-12). Dashboard, feed (Up Next/Calendar),
+Watchlist/Lists, History, Recommendations, connection status, server-side
+title search, and explicit watched-history sync are complete.
 
 ### Scope
 
@@ -409,7 +395,8 @@ card, badge, button, loading, error, modal, dan operation contract.
 - Trakt memiliki visual dashboard sinematik yang konsisten dengan v6.
 - Sync memiliki progress, retry, cancellation, dan status yang jelas.
 - Tidak ada design system Trakt kedua.
-- ~~Search dan sync Trakt~~ — **deferred**: butuh endpoint backend Trakt baru.
+- Search is read-only and sync is explicit, one-way, and limited to watched
+  local items with known TMDB IDs.
 
 ## Fase 8 — Async operation dan observability
 
@@ -473,7 +460,7 @@ Tidak ada.
 
 Status: **Done** (2026-12-12). Manual browser QA passed at 390px, 768px, and
 1280px, including empty Library, offline handling, adult gate, playback, and
-download flows. `APP_VERSION` is `v1.8`; release tag and notes are finalized.
+download flows. `APP_VERSION` is `v1.9`; release tag and notes are finalized.
 
 ### Static checks
 

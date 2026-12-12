@@ -2,9 +2,9 @@
 
 ## Current version
 
-- Release version: `v1.7` (matches `APP_VERSION` in `app.py` and the git tag)
-- Development cycle: `v1.8` (unreleased)
-- Previous release: `v1.6` (tag on commit `a7da671`)
+- Release version: `v1.9` (matches `APP_VERSION` in `app.py` and the git tag)
+- Development cycle: `v1.9` (released)
+- Previous release: `v1.8`
 - Default UI: GUI v6 at `/`
 - GUI v6 alias: `/gui-v6`
 - Retired UI aliases (`/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy`, `/roxxy`): removed in v1.8 Fase 9 — unknown paths now return 404
@@ -56,21 +56,28 @@
 - **v1.7 Fase 7 Trakt retry slice:** feed and liked-list failures now expose explicit retry actions with shared busy/error cleanup.
 - **v1.7 Fase 7 Trakt cancellation:** feed and liked-list requests now use modal/view-scoped `AbortController` cancellation when navigation changes.
 - **v1.7 Fase 7 Trakt status cancellation:** connection-status refreshes now cancel stale requests during repeated refresh or navigation.
-- **v1.7 Fase 7 scope note:** Trakt search/sync remain queued because the current backend exposes no corresponding safe endpoints.
+- **Historical v1.7 Fase 7 scope note:** Trakt search/sync were queued at that
+  checkpoint; safe endpoints and UI were completed in v1.9.
 - **v1.7 Fase 8 operation classification:** shared v6 API errors now distinguish `cancelled`, `offline`, `timeout`, `network_error`, and `http_error`; explicit cancellation skips safe-read retry.
 - **v1.7 Fase 8 operation observability:** shared async actions now publish `queued`, `running`, `completed`, `failed`, or `cancelled` through button dataset state and an optional callback.
 - **v1.7 Fase 8 timeout audit:** provider GET requests now use endpoint-specific timeout rules; explicit `timeout: 0` remains available for intentional caller overrides.
 - **Roadmap checkpoint (2026-12-11):** Fase 0, Fase 1, Fase 2, Fase 4, and Fase 5 are marked **Done** at implementation/contract level. Fase 3, Fase 6, Fase 7, and Fase 8 remain **Active**. Fase 6's initial source/capability operation slice and Fase 8's cancellation/observability/timeout slices are complete; broader parity audit remains. Fase 9 remains **Blocked** pending legacy-test migration.
-- **Roadmap checkpoint (2026-12-12, v1.8):** **Fase 8 is now Done** at the implementation/contract level — the live `btn.disabled` async-toggle audit and the loader/poller cancellation/observability sweep are complete (see the v1.8 Fase 8 bullets above). Fase 3 (helper cleanup + Home/Library consistency) and Fase 7 (blocked search/sync) remain Active; Fase 9 stays Blocked. Fase 6 is scoped to shared-contract parity across Discovery channels — no full Discover extraction is planned (inline Discover stays in `gui-v6.js`; only the `v6-manual` direct-availability checker is a deferred extraction candidate).
+- **Historical roadmap checkpoint (2026-12-12, v1.8):** Fase 8 was marked
+  Done at that checkpoint; Fase 3, Fase 6, Fase 7, and Fase 9 were still being
+  closed. The current v1.9 checkpoint above is authoritative.
 - **Fase 5 acceptance:** `/roxxy` redirects to GUI v6, the active runtime has no iframe/legacy Roxxy shell, native Roxxy catalog/metadata/player/WebDL/cache/queue/D1-D2-D3 paths are covered, and manual browser smoke passed after fixing the modal request boundary. Compatibility template/module remain until Fase 9.
-- **Fase 9 checkpoint (2026-12-12):** legacy removal is **Active**. Completed and pushed: retired templates (`home_v2`–`home_v5`, `index.html`), the v2 shell module graph (`home.js`, `selection.js`, `components/{card,controls}.js`, dead `core/*.js`, non-entry `views/*.js`, `app/components/tokens.css`), the 9 dead `core/v6-*.js` adapters, `gui-v3/v4/v5.css`, and all bookmark route aliases. Surviving test contracts were migrated to v6 (`test_was_in_library_ui.py`, `test_adult_ui.py`, `test_roxxy_sources.py`, `test_gui_v6_contract.py`, `test_ui_routes.py`). Remaining: **Slice F** (`templates/roxxy.html` + `views/roxxy-entry.js`) stays **deferred** until Fase 5 is formally declared complete, per the roadmap gate and the compatibility-only rule for `roxxy-entry.js`. Full suite baseline after migration: **1301 OK**.
+- **Historical Fase 9 checkpoint (2026-12-12):** legacy removal was then
+  being closed. It is now complete in v1.9, including removal of the
+  standalone Roxxy assets and route aliases.
 - **v1.8 Fase 3 Library card/grid slice:** Library media cards (`renderLibraryCard`), grid composition (`renderLibraryGrid`), pagination (`renderLibraryPagination`), and Library view assembly (`renderLibraryContent`) now live in `static/ui/views/library-grid.js` and are re-exported by `static/ui/views/library-entry.js`. `gui-v6.js` delegates `mediaCard` and `renderLibrary` via `libraryContext()`, keeping bulk action bar, subtitle audit panel, and catalog fetch/mutation handlers injected until the next selection/audit slice.
 - **v1.8 Fase 3 Library bulk/audit slice:** Library bulk selection and batch actions (`renderBulkBar`, `toggleSelectPage`, `toggleSelectFiltered`, `bulkPlay`, `bulkSetWatched`, `bulkAddToPlaylist`, `bulkCreatePlaylist`) plus the subtitle audit lifecycle (`startSubtitleAudit`, `loadSubtitleAuditResults`, `renderSubtitleAuditPanel`) now live in `static/ui/views/library-actions.js` and are re-exported by `static/ui/views/library-entry.js`. `gui-v6.js` keeps only thin delegations wired through `libraryActionsContext()`.
 - **v1.8 Downloads idle-poll & snapshot fix:** Downloads polling in `static/ui/views/downloads-entry.js` and `static/ui/gui-v6.js` now stops automatically once no TorBox active/syncing, local queue, Library queue, or background `TASK_MGR` work remains active (`hasActiveDownloadsWork`), and skips redundant `render()` calls when `downloadsSnapshotKey` is unchanged.
 - **v1.8 Fase 8 Series detail async lifecycle:** the Series detail "Cari episode hilang", "Cek cache TorBox", and "Tandai season ditonton" actions in `static/ui/views/series-entry.js` now use `runAsyncAction()` with operation state and `aria-busy` instead of manual `btn.disabled` toggles; the cancellable episode-search path keeps its `AbortController` + Batal button.
 - **v1.8 Fase 8 GUI v6 live-action audit:** the remaining live manual `btn.disabled` toggles in `static/ui/gui-v6.js` were migrated to `runAsyncAction()` across the media detail modal (`findSubtitle`, `runStageRetry`, TorBox status, rating, enrich, cover, audit, metadata, classification, playlist, permanent delete, related), Your Videos playlist picker, Discover `add-cached`/adult torrent send buttons, the WebDL feed button, and the Settings key-test button. Terminal "Terkirim" release buttons keep an explicit post-success disabled flag. Derived disabled states, batch orchestrations (`refreshButton`, `roxxyPlayerBar`, the playlist delete toolbar), and the now-unused inline Series/Downloads panels in `gui-v6.js` were deliberately excluded.
 - **v1.8 Fase 8 playlists-entry live-action migration:** the live Playlist manager "Keluarkan" item action in `static/ui/views/playlists-entry.js` (the active v6 boundary) now uses `runAsyncAction()`; the equivalent `openPlaylistManager` inside `gui-v6.js` was confirmed dead (defined but never called). With this, **no live manual `btn.disabled`/`button.textContent` async toggle remains** anywhere in the gui-v6 shell or its native entry modules. All remaining manual toggles live in dead `views/*.js` (the retired `home.js` ecosystem) or compatibility-only `roxxy-entry.js`.
-- **v1.8 pending (deferred):** browser player watch-progress throttle in `openBrowserPlayer` (currently 10 s + forced save on pause/close; candidates: longer window, `navigator.sendBeacon()`, or server-side min-delta skip). Recorded in `docs/HANDOFF.md`; not scheduled.
+- **v1.8 pending item:** browser player watch-progress optimization was
+  completed in v1.9 with a 20-second throttle, minimum delta, and final close
+  snapshot.
 - **v1.8 Fase 8 Home rail cancellation:** `loadSmartHome` and `loadHomeTop10` in `gui-v6.js` now create and store `AbortController`s, pass `signal` to the shared API client, skip surfacing cancelled reads as errors, and `render()` calls `cancelHomeRequests(state)` whenever the active view is not Home. Before this, `cancelHomeRequests()` aborted controllers the loaders never created (a no-op). Next Fase 8 slice: Discover inline loaders still rely on `loading` guards only.
 - **v1.8 Fase 8 Discover mainstream stale-request fix:** `loadDiscover` in `gui-v6.js` now coalesces a mid-flight category/feed/query change via `pending` + a fresh `loadDiscover(true)` reload (the newest selection is never dropped) and rejects stale responses via a `loadKey` identity guard, matching `loadAdultFeed`/`loadFinderSearch`/`loadIndoFinder`/`loadFeedItems`/`loadCuratedItems`. State init gained `pending`/`loadKey` for the mainstream Discover object.
 - **v1.8 Fase 8 Discover movie-search stale guard:** `runMovieSearch` now rejects a stale `/api/movies/search` response when the query changed mid-flight (`if (s.q !== q) return;`), so a late result for an older keyword cannot overwrite the newer one. Load-once loaders (`loadFeedDefinitions`, `loadAdultProviders`, `loadFinderRegistry`) are intentionally kept on their `loading`/`loaded` guards.
@@ -80,11 +87,14 @@
 - **v1.8 Fase 3 Home entry wiring fix (re-audit):** a re-audit of Fase 3 found `renderHomeContent` in `home-entry.js` was exported but never called — Home actually rendered through an inline `renderHome(host)` duplicate in `gui-v6.js`. The controller now delegates `heroCarouselDestroy = renderHomeContent(host, homeContext())`, `homeContext()` gained `appendAll`/`refreshBootstrap` and lost its dead helper keys, and ~470 lines of dead Home helpers (`smartRailNode`, `smartHomeNode`, `top10Card`, `top10Rail`, `homeTop10Node`, `homeRail`, `heroSlides`, `renderHomeHero`) plus four unused imports were removed. `test_gui_v6_contract.py` was migrated to assert the funnel from `home-entry.js` (65 tests pass). This makes the earlier "functionally complete" claim structurally true: Home now dispatches through its native entry module exactly as Library does.
 - **Latest verification (2026-12-12):** full suite passed with **1,318 tests**; focused Downloads/Monitor/UI contract tests passed with **143 tests**; `node --check` and Node ESM runtime tests passed for `downloads-entry.js`, `library-grid.js`, `library-entry.js`, and `gui-v6.js`; local HTTP smoke passed for `/`, `/gui-v6`, `/roxxy` redirect, and native view assets.
 - **v1.8 Fase 5 closure + Fase 9 Slice F (2026-12-12):** Fase 5 is formally **Done** — all Roxxy functions are native in v6, the `/roxxy` route is gone entirely (Slice G policy, now 404 instead of redirect), and no runtime renders `roxxy.html`. Slice F removed `templates/roxxy.html` and `views/roxxy-entry.js` (2,579 + 2,234 lines) after migrating every surviving contract to the live v6 surface: `RoxxyTemplateGenreTests`→`RoxxyCatalogParityTests` (gui-v6.js + roxxy-catalog.js), `RoxxyTemplateAnalysisTests`→`RoxxyAnalysisContractTests`, `RoxxyTemplateContractTests`→`RoxxyViewContractTests` (gui-v6.js + downloads-entry.js for local-cancel), `test_was_in_library_ui.py` badge checks now read the native controller, and the proxy-decode contract test no longer asserts the deleted standalone copies. Full suite: **1299 passed + 2 pre-existing RSS failures** (`test_discovery_indexers.py` SubsPlease size, `test_series_release_search.py` Nyaa seeders — reproduced at the pre-Slice-F baseline via git stash, not caused by this slice).
-- **v1.8 Fase 7 scope decision (2026-12-12):** Trakt search/sync are formally **deferred** — no safe backend endpoint exists; dashboard/feed/watchlist/history/recommendations/status slices are Done. Fase 9 is now fully Done (slices A–G). Remaining before v1.8 release: Fase 6 parity audit closure and the Fase 10 release gate (full suite green + manual browser QA).
+- **Historical v1.8 Fase 7 scope decision:** search/sync were deferred at the
+  time; both were completed in v1.9 with safe backend contracts.
 - **v1.8 Fase 6 closure + RSS parser fix (2026-12-12):** Discovery/adult/Indo acceptance audit passed (`286 passed`, `617 subtests`): provider diagnostics remain separate from Library state, PornDB remains a separate curated catalogue, and adult surfaces remain explicitly gated/isolated. Fixed the shared RSS helper so XML namespace-stripped tags (`infoHash`, `size`) match their namespaced contract (`nyaa:infoHash`, `subsplease:size`). The two previously failing RSS tests now pass; the focused Discovery/series release suite is `67 passed`.
 - **v1.8 blank Home fix (2026-12-12):** Browser smoke found two undeclared Home carousel state variables (`heroCarouselDestroy` and `heroSlideIndex`) that stopped the ES module before bootstrap. Both are restored in `gui-v6.js`, regression assertions were added, and Playwright confirmed zero page errors, successful `/api/bootstrap`, and rendered Home results. Full suite remains **1301 passed / 964 subtests**.
-- **v1.8 release gate (2026-12-12):** Manual browser QA passed at 390/768/1280px, including empty Library, offline handling, adult gate, playback, and download flows. `APP_VERSION` is `v1.8`; Fase 10 is complete, tag `v1.8` and GitHub Release are published.
-- **Post-v1.8 pending:** No release blocker remains. Optional v1.9 candidates are Web Player progress-throttle optimization, `v6-manual` extraction, and Trakt search/sync after safe backend endpoints exist.
+- **v1.9 release gate (2026-12-12):** Manual browser QA passed at
+  390/768/1280px, including empty Library, offline handling, adult gate,
+  playback, and download flows. `APP_VERSION` is `v1.9`; Fase 10 is complete.
+- **Post-v1.9 pending:** No release blocker or scheduled feature remains.
 - **Post-v1.8 UI audit:** Corrected Library-state badge semantics. Katalog and Your Videos no longer show the tautological `IN LIBRARY` badge; Discovery and discovery-backed Home cards retain the three-state badge, while Home local/smart rails omit it. The Katalog category badge is no longer crowded out.
 - **v1.9 preparation — Web Player progress:** Completed the first next-cycle slice. Normal watch-progress writes now use a 20-second throttle and ignore changes below 5 seconds; closing the player sends the final JSON snapshot through `navigator.sendBeacon()` with a normal POST fallback. Pause/ended saves remain immediate and closing no longer duplicates the final save.
 - **v1.9 preparation — `v6-manual` extraction:** Completed the Adult Finder direct-availability extraction into `static/ui/views/finder-manual.js`. The module owns public indexer search results, cached/uncached/NZB grouping, retry state, and TorBox submission actions; the parent controller remains responsible for the adult gate and injected API/UI context.
@@ -111,7 +121,10 @@
 
 ## Git state
 
-`v1.5`, `v1.5.1`, `v1.6`, `v1.7`, and `v1.8` are released and `main` plus the release tags are pushed to `origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). The v1.8 GitHub Release is published. Verify `git status` rather than relying on this historical release note.
+`v1.5`, `v1.5.1`, `v1.6`, `v1.7`, `v1.8`, and `v1.9` are released and
+`main` plus the release tags are pushed to `origin` (remote:
+`https://github.com/rarafashions/TorBoxMediaHub.git`). The v1.9 GitHub Release
+is published. Verify `git status` rather than relying on this historical note.
 
 One versioning rule from now on: the git tag must equal `APP_VERSION` in `app.py`. Bump `APP_VERSION` in the same commit that finalizes a release, then tag that commit. The old `v1.xDT` / `v1.12.9` sync labels belong to commit messages only, never to `APP_VERSION` again.
 
@@ -128,6 +141,7 @@ Release commit history (staged by module, never mixed):
 
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
-- Latest full-suite result: `python -m unittest discover -s tests -p "test_*.py"` — **1,318 tests OK**.
+- Latest full-suite result: `PYTHONPATH=tests python -m pytest -q` —
+  **1,311 passed / 975 subtests**.
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.
