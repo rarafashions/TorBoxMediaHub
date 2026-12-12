@@ -10,7 +10,7 @@ import { renderHomeView } from "./views/home-entry.js";
 import { renderLibraryView } from "./views/library-entry.js";
 import { renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";
 import { renderHomeExplore, renderLibraryFilters } from "./views/home-library-components.js";
-import { renderHomeRail, renderSmartHome, renderHomeTop10 } from "./views/home-rails.js";
+import { renderHomeRail, renderSmartHome, renderHomeTop10, cancelHomeRequests } from "./views/home-rails.js";
 import { renderHomeHero as renderHomeHeroModule } from "./views/home-hero.js";
 import { renderRoxxyView } from "./views/roxxy-native-entry.js";
 import {
@@ -2218,16 +2218,22 @@ import {
     if (home.loading) return;
     home.loading = true;
     home.error = "";
+    const controller = new AbortController();
+    home.controller = controller;
     try {
-      const data = await api("/api/smart/home?limit=12");
+      const data = await api("/api/smart/home?limit=12", { signal: controller.signal });
       home.rails = Array.isArray(data.rails) ? data.rails : [];
       home.message = String(data.message || "");
       if (data.profile) state.smart.profile = data.profile;
       home.loaded = true;
     } catch (err) {
-      home.error = err.message;
-      home.rails = [];
+      // A cancelled request on navigation must not surface as an error.
+      if (!err.cancelled && err.code !== "cancelled") {
+        home.error = err.message;
+        home.rails = [];
+      }
     } finally {
+      if (home.controller === controller) home.controller = null;
       home.loading = false;
       if (state.view === "home") render();
     }
@@ -2271,17 +2277,22 @@ import {
     if (top.loading) return;
     top.loading = true;
     top.error = "";
+    const controller = new AbortController();
+    top.controller = controller;
     if (state.view === "home") render();
     try {
-      const data = await api(`/api/discover/top10?region=${encodeURIComponent(top.region || "US")}`);
+      const data = await api(`/api/discover/top10?region=${encodeURIComponent(top.region || "US")}`, { signal: controller.signal });
       top.region = data.region || top.region || "US";
       top.sections = Array.isArray(data.sections) ? data.sections : [];
       top.loaded = true;
     } catch (err) {
-      top.error = err.message;
-      top.sections = [];
-      top.loaded = true;
+      if (!err.cancelled && err.code !== "cancelled") {
+        top.error = err.message;
+        top.sections = [];
+        top.loaded = true;
+      }
     } finally {
+      if (top.controller === controller) top.controller = null;
       top.loading = false;
       if (state.view === "home") render();
     }
@@ -11686,6 +11697,7 @@ function selectCuratedSub(subId) {
       window.TorBoxYourVideos.cancelPendingRequests();
     }
     if (state.view !== "trakt") cancelTraktRequests(state);
+    if (state.view !== "home") cancelHomeRequests(state);
     host.replaceChildren();
 
     if (state.view === "home") renderHomeView(host, homeContext());

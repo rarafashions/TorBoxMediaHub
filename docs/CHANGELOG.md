@@ -61,6 +61,16 @@ Development after the `v1.7` release is reserved for `v1.8`.
 - **v1.8 Pending (deferred).** Browser player watch-progress throttle in
   `openBrowserPlayer` (10 s + forced saves) is parked; see
   `docs/HANDOFF.md` → Pending tasks.
+- **v1.8 Home rail cancellation (Fase 8).** `loadSmartHome` and `loadHomeTop10`
+  in `gui-v6.js` now create an `AbortController`, pass `signal` to the shared
+  API client, and clear the controller when finished; `render()` calls
+  `cancelHomeRequests(state)` whenever the active view is not Home. Previously
+  `cancelHomeRequests()` aborted controllers that the loaders never created, so
+  Home smart-rail and TMDb Top 10 reads were not actually cancellable. A
+  cancelled request is no longer surfaced as an error. Remaining Fase 8 gap:
+  the Discover inline loaders (`loadDiscover`, curated/adult/feed/indo) still
+  use only `loading` guards, so rapid category/feed switches can drop the newest
+  request or render a stale response — next slice.
 
 ## [v1.7] - 2026-12-11
 

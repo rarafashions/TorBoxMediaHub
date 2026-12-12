@@ -1406,6 +1406,17 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn('tabindex: "0"', card)
         self.assertIn('role: "button"', card)
         self.assertIn('event.key !== "Enter" && event.key !== " "', card)
+        # Home rail reads are cancellable on navigation so a stale smart/Top 10
+        # response cannot overwrite the shell after the view changes.
+        smart_block = self.js.split("async function loadSmartHome(", 1)[1].split("function ensureSmartProfile(", 1)[0]
+        self.assertIn("new AbortController()", smart_block)
+        self.assertIn("signal: controller.signal", smart_block)
+        self.assertNotIn('api("/api/smart/home?limit=12")', smart_block)
+        top_block = self.js.split("async function loadHomeTop10(", 1)[1].split("function top10Card(", 1)[0]
+        self.assertIn("new AbortController()", top_block)
+        self.assertIn("signal: controller.signal", top_block)
+        self.assertIn('if (state.view !== "home") cancelHomeRequests(state);', self.js)
+        self.assertIn('renderHomeTop10, cancelHomeRequests } from "./views/home-rails.js"', self.js)
 
     def test_smart_engine_ui_contract(self):
         # Local affinity rails, Finder personalisation, and related-video panels
