@@ -89,6 +89,11 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Removed
 
+- **v1.8 Fase 9 retired templates removed.** Deleted
+  `templates/home_v3.html`, `templates/home_v4.html`, and
+  `templates/home_v5.html` — they were intermediate preview shells with no
+  production or test reference. `tests/test_ui_routes.py` now proves they no
+  longer exist.
 - **v1.8 dead inline Series/Playlists/Downloads code sweep (Fase 3).** Removed
   never-called duplicates from `static/ui/gui-v6.js` whose live versions
   already migrated to the entry modules: the whole inline Series cluster

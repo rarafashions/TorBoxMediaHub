@@ -77,12 +77,9 @@ helper ownership is moved.
 | `/gui-v5` | Redirect compatibility | Same as above |
 | `/legacy` | Redirect compatibility | Same as above |
 | `/roxxy` | Redirect compatibility | Native v6 parity and test migration complete |
-| `templates/home_v2.html` | Retired artifact | No test or production dependency |
-| `templates/home_v3.html` | Retired artifact | No test or production dependency |
-| `templates/home_v4.html` | Retired artifact | No test or production dependency |
-| `templates/home_v5.html` | Retired artifact | No test or production dependency |
-| `templates/index.html` | Retired artifact | No test or production dependency |
-| `templates/roxxy.html` | Retired artifact | Roxxy parity and legacy test migration complete |
+| `templates/home_v2.html` | Retired artifact | Migrate `tests/test_v2_ui.py` + the one assertion in `tests/test_gui_v6_contract.py` |
+| `templates/index.html` | Retired artifact | Migrate `tests/test_adult_ui.py`, `tests/test_roxxy_sources.py`, `tests/test_was_in_library_ui.py` |
+| `templates/roxxy.html` | Retired artifact | Migrate `tests/test_roxxy_sources.py`, `tests/test_roxxy_ux.py`, `tests/test_was_in_library_ui.py`, `tests/test_gui_v6_contract.py` |
 
 No new feature may be implemented in these assets.
 

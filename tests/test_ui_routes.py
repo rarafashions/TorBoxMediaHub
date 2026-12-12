@@ -1,6 +1,7 @@
 """GUI v6 is default; retired preview routes redirect to it."""
 
 import unittest
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import app as tbh
@@ -62,6 +63,14 @@ class UiRouteTests(unittest.TestCase):
         response = self.client.get("/roxxy?embed=1")
         self.assertEqual(response.status_code, 301)
         self.assertEqual(urlparse(response.headers["Location"]).path, "/")
+
+    def test_retired_intermediate_templates_are_gone(self):
+        # Fase 9: home_v3/v4/v5 had no production or test dependency and were
+        # removed. Prove the files no longer exist so a stray reference fails.
+        templates = Path(__file__).resolve().parent.parent / "templates"
+        for name in ("home_v3.html", "home_v4.html", "home_v5.html"):
+            with self.subTest(name=name):
+                self.assertFalse((templates / name).exists())
 
 
 if __name__ == "__main__":
