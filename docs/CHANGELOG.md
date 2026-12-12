@@ -94,6 +94,12 @@ Development after the `v1.7` release is reserved for `v1.8`.
   `templates/home_v5.html` — they were intermediate preview shells with no
   production or test reference. `tests/test_ui_routes.py` now proves they no
   longer exist.
+- **v1.8 Fase 9 dead v6 adapter modules removed.** Deleted the isolated
+  `static/ui/core/v6-{api,discovery,downloads,library,modal,playback,settings,state,task}.js`
+  adapters — an abandoned first extraction attempt with zero references across
+  the repo (no runtime import, no test, no manifest entry). The live shared
+  modules (`v6-api-client.js`, `v6-domains.js`, `v6-request-policy.js`,
+  `v6-ui.js`, `state.js`) are untouched.
 - **v1.8 dead inline Series/Playlists/Downloads code sweep (Fase 3).** Removed
   never-called duplicates from `static/ui/gui-v6.js` whose live versions
   already migrated to the entry modules: the whole inline Series cluster
