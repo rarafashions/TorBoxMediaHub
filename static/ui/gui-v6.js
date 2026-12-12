@@ -345,6 +345,8 @@ import {
   let busyIndicator = null;
   const clickBusyButtons = new Set();
   let clickCandidates = [];
+  let heroCarouselDestroy = null;
+  let heroSlideIndex = 0;
   const baseTitle = document.title;
   let apiClient = null;
 

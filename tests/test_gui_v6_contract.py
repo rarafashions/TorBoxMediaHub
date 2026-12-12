@@ -712,6 +712,8 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(needle, hero if needle != "heroCarouselDestroy" else self.js)
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
         self.assertIn("renderHomeHero(host, ctx)", home_entry)
+        self.assertIn("let heroCarouselDestroy = null;", self.js)
+        self.assertIn("let heroSlideIndex = 0;", self.js)
         self.assertIn("heroCarouselDestroy = renderHomeContent(host, homeContext())", self.js)
         # Leaving #/home must destroy the animation loop before repainting.
         render_body = self.js.split("  function render() {", 1)[1]
