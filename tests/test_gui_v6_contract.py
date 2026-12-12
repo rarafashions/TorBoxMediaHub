@@ -179,6 +179,27 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("data.items", discover_block)
         self.assertIn("data.results", discover_block)
 
+    def test_discover_mainstream_loader_coalesces_and_rejects_stale_writes(self):
+        # The mainstream Discover loader must follow the same operation contract
+        # as the other Discover loaders (adult/feeds/indo/finder): a
+        # category/feed/query change during an in-flight read must queue a
+        # reload (never drop the newest request), and a stale response must
+        # not overwrite the newer selection.
+        block = self.js.split("async function loadDiscover(", 1)[1].split("function providerStatusNote(", 1)[0]
+        for needle in (
+            "d.pending = true;",
+            'const key = `${d.cat}|${d.feed}|',
+            "d.loadKey = key;",
+            "if (d.loadKey !== key) return;",
+            "d.pending = false;",
+            "loadDiscover(true);",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, block)
+        self.assertNotIn("if (d.loading) return;", block)
+        init = self.js.split("discover: {", 1)[1].split("adult: {", 1)[0]
+        self.assertIn("pending: false, loadKey: \"\",", init)
+
     def test_parity_features_call_the_v2_endpoints(self):
         # v6 must reproduce the curation and maintenance actions that exist in v2.
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")

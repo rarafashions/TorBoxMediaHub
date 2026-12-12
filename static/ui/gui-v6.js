@@ -190,6 +190,7 @@ import {
       tab: "mainstream",
       cat: "general_movie", feed: "trending", q: "", hideLibrary: false,
       items: [], loading: false, loaded: false, offset: 0, hasMore: false, error: "",
+      pending: false, loadKey: "",
       adult: {
         approved: false,
         providers: [], modes: [], providersLoading: false,
@@ -3134,7 +3135,15 @@ import {
 
   async function loadDiscover(reset) {
     const d = state.discover;
-    if (d.loading) return;
+    if (d.loading) {
+      // A category/feed/query change landed mid-flight; reload once it settles.
+      d.pending = true;
+      return;
+    }
+    // Capture the request identity so a stale response cannot overwrite a newer
+    // selection after the user switched category, feed, or query mid-flight.
+    const key = `${d.cat}|${d.feed}|${String(d.q || "").trim()}|${reset ? "1" : "0"}`;
+    d.loadKey = key;
     d.loading = true;
     d.error = "";
     if (reset) { d.items = []; d.offset = 0; d.hasMore = false; }
@@ -3148,17 +3157,24 @@ import {
         offset: String(d.offset),
       });
       const data = await api(`/api/discover?${params.toString()}`);
+      if (d.loadKey !== key) return;
       const rows = Array.isArray(data.results) ? data.results : [];
       d.items = reset ? rows : d.items.concat(rows);
       d.hasMore = Boolean(data.has_more);
       d.loaded = true;
       d.offset = d.items.length;
     } catch (err) {
+      if (d.loadKey !== key) return;
       d.error = err.message;
       if (reset) d.items = [];
       d.loaded = true;
     } finally {
       d.loading = false;
+      if (d.pending) {
+        d.pending = false;
+        loadDiscover(true);
+        return;
+      }
       render();
     }
   }

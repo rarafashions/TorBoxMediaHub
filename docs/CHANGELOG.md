@@ -71,6 +71,15 @@ Development after the `v1.7` release is reserved for `v1.8`.
   the Discover inline loaders (`loadDiscover`, curated/adult/feed/indo) still
   use only `loading` guards, so rapid category/feed switches can drop the newest
   request or render a stale response — next slice.
+- **v1.8 Discover mainstream stale-request fix (Fase 8).** `loadDiscover` in
+  `gui-v6.js` now follows the same operation contract as the other Discover
+  loaders (`loadAdultFeed`, `loadFinderSearch`, `loadIndoFinder`,
+  `loadFeedItems`, `loadCuratedItems`): a category/feed/query change during an
+  in-flight read sets `pending` and queues a fresh reload instead of silently
+  dropping the newest selection, and a `loadKey` identity guard rejects stale
+  responses so they cannot overwrite newer results. State init gained
+  `pending`/`loadKey` for the mainstream object. The remaining Discover loaders
+  already used key guards + coalescing, so no other change was needed.
 
 ## [v1.7] - 2026-12-11
 
