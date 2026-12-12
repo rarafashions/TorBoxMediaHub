@@ -24,6 +24,16 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Changed
 
+- **v1.8 Fase 6 closure.** Discovery/adult/Indo parity audit passed: provider
+  diagnostics remain separate from Library state, PornDB remains a separate
+  curated catalogue, and all adult surfaces retain their explicit gate and
+  provider-specific isolation. Contract/provider/adult test coverage passed
+  (`286 passed`, `617 subtests`).
+- **v1.8 RSS namespace parsing fix.** `feed_parser.feed_tag()` now accepts both
+  namespaced and namespace-stripped XML element names. This restores
+  SubsPlease size parsing and Nyaa seeders/size parsing without changing
+  expected values.
+
 - **v1.8 Home render now dispatches through its native entry (Fase 3).**
   `renderHomeContent` in `static/ui/views/home-entry.js` was exported but never
   called — `renderHomeView(host, ctx)` invoked `ctx.renderHome`, which pointed at

@@ -42,7 +42,7 @@ Status checkpoint 2026-12-12 (v1.8):
 | 3. Home dan Katalog | Done |
 | 4. Your Videos | Done |
 | 5. Roxxy parity | Done |
-| 6. Discovery/adult/Indo | Active |
+| 6. Discovery/adult/Indo | Done |
 | 7. Trakt TV | Done (search/sync deferred) |
 | 8. Async operations | Done |
 | 9. Penghapusan legacy | Done |
@@ -339,6 +339,11 @@ are specified.
   (Fase 9 Slice F), test dimigrasi ke kontrak v6.
 
 ## Fase 6 — Discovery, curated, adult, dan Indo
+
+Status: **Done** (2026-12-12). Audit acceptance lulus: provider status tetap
+terpisah dari Library state, PornDB tetap berada pada katalog/tabel curated
+terpisah tanpa merge ke `media_items`, dan seluruh adult surface tetap gated
+serta terisolasi dari Discovery mainstream.
 
 ### Scope
 

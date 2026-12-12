@@ -32,7 +32,12 @@ def feed_tag(node: Any, name: str) -> Optional[Any]:
     wanted = str(name or "").strip().lower()
     if not wanted or not hasattr(node, "find_all"):
         return None
+    wanted_local = wanted.rsplit(":", 1)[-1]
     for tag in node.find_all():
-        if str(getattr(tag, "name", "") or "").lower() == wanted:
+        tag_name = str(getattr(tag, "name", "") or "").lower()
+        # The XML builder may expose a namespaced element as only its local
+        # name (``nyaa:infoHash`` -> ``infoHash``), while html.parser keeps
+        # the prefix. Accept both representations.
+        if tag_name == wanted or tag_name.rsplit(":", 1)[-1] == wanted_local:
             return tag
     return None
