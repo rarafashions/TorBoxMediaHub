@@ -998,6 +998,7 @@ def _payload(
 def search(
     query: Any = "",
     site_id: Any = "",
+    site_ids: Any = None,
     content: Any = "all",
     page: Any = 1,
     per_page: Any = MAX_PER_PAGE,
@@ -1020,7 +1021,36 @@ def search(
     except (TypeError, ValueError):
         limit = MAX_PER_PAGE
 
-    site_key = str(site_id or "").strip().lower()
+    raw_site_ids = site_ids if site_ids is not None else site_id
+    if isinstance(raw_site_ids, str):
+        requested_site_keys = [
+            part.strip().lower() for part in raw_site_ids.split(",") if part.strip()
+        ]
+    elif isinstance(raw_site_ids, (list, tuple, set)):
+        requested_site_keys = [
+            str(part).strip().lower() for part in raw_site_ids if str(part).strip()
+        ]
+    else:
+        requested_site_keys = []
+    # Preserve order while preventing duplicate provider calls.
+    requested_site_keys = list(dict.fromkeys(requested_site_keys))
+    site_key = requested_site_keys[0] if requested_site_keys else ""
+    if len(requested_site_keys) > 1:
+        sites = []
+        for requested in requested_site_keys:
+            site = adult_registry.get_site(requested)
+            if not site:
+                raise SiteSearchError("Situs tidak dikenal.")
+            if selected != "all" and site["content"] != selected:
+                raise SiteSearchError("Situs tidak termasuk jenis konten yang dipilih.")
+            sites.append(site)
+        if not clean_query:
+            raise SiteSearchError("Pilih beberapa situs hanya setelah memasukkan kata kunci.")
+        results = _gather(tuple(sites), clean_query, page_number, order_key)
+        payload = _payload(clean_query, page_number, results, order_key)
+        payload["items"] = payload["items"][:limit]
+        payload["selected_sites"] = requested_site_keys
+        return payload
     if site_key:
         site = adult_registry.get_site(site_key)
         if not site:

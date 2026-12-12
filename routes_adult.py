@@ -662,6 +662,7 @@ def api_adult_finder_search():
         payload = adult_site_search.search(
             query=request.args.get("q") or "",
             site_id=request.args.get("site") or "",
+            site_ids=request.args.get("sites") or None,
             content=request.args.get("content") or "all",
             page=request.args.get("page") or 1,
             per_page=request.args.get("per_page") or adult_site_search.MAX_PER_PAGE,

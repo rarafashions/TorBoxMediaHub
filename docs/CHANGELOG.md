@@ -450,3 +450,7 @@ Initial public release: visual metadata catalog, auto-subtitles, `.m3u` playlist
 - **Trakt cinema dashboard refresh.** Reworked the Trakt view with a branded
   hero/status area, compact responsive search controls, feed summary cards,
   and a clearer Recommended/Watchlist/Liked Lists navigator.
+- **Adult Finder multi-site search.** Adults Media Finder can now select
+  several registry websites and merge their results in one request. Selecting
+  sites without a keyword now shows a clear instruction instead of presenting
+  an empty result as if the search had failed.

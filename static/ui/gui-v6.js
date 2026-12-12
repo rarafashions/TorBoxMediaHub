@@ -208,7 +208,7 @@ import {
         approved: false,
         sites: [], contentLabels: {}, kindLabels: {},
         sitesLoading: false, sitesLoaded: false, sitesError: "",
-        siteId: "", content: "all", q: "",
+        siteId: "", siteIds: [], content: "all", q: "",
         order: "relevance",
         smart: true, smartApplied: false,
         items: [], loading: false, loaded: false, error: "",
@@ -3783,6 +3783,11 @@ import {
       const site = f.sites.find((row) => row.id === f.siteId);
       if (!site || (f.content !== "all" && site.content !== f.content)) f.siteId = "";
     }
+    f.siteIds = (f.siteIds || []).filter((siteId) => {
+      const site = f.sites.find((row) => row.id === siteId);
+      return site && (f.content === "all" || site.content === f.content);
+    });
+    f.siteId = f.siteIds.length === 1 ? f.siteIds[0] : "";
     f.items = [];
     f.error = "";
     f.message = "";
@@ -3800,6 +3805,7 @@ import {
   function selectFinderSite(site) {
     const f = state.discover.finder;
     f.siteId = site.id;
+    f.siteIds = [site.id];
     f.q = "";
     f.items = [];
     f.error = "";
@@ -3817,6 +3823,7 @@ import {
   function resetFinder() {
     const f = state.discover.finder;
     f.siteId = "";
+    f.siteIds = [];
     f.q = "";
     f.items = [];
     f.error = "";
@@ -3843,7 +3850,7 @@ import {
   function runFinderSearch() {
     const f = state.discover.finder;
     const query = f.q.trim();
-    if (!query && !f.siteId) {
+    if (!query && !(f.siteIds || []).length && !f.siteId) {
       toast("Pilih situs atau masukkan kata kunci.");
       return;
     }
@@ -3858,7 +3865,10 @@ import {
   async function loadFinderSearch(force, append) {
     const f = state.discover.finder;
     const query = f.q.trim();
-    if (!query && !f.siteId) {
+    const selectedSiteIds = (f.siteIds && f.siteIds.length)
+      ? f.siteIds
+      : (f.siteId ? [f.siteId] : []);
+    if (!query && !selectedSiteIds.length) {
       f.items = [];
       f.error = "";
       f.message = "";
@@ -3873,7 +3883,7 @@ import {
     }
     const page = append ? f.page + 1 : 1;
     const smartFlag = f.smart && smartAdultFavorites() ? "1" : "0";
-    const key = `${f.siteId}|${f.content}|${f.order}|${smartFlag}|${query}|${page}`;
+    const key = `${selectedSiteIds.join(",")}|${f.content}|${f.order}|${smartFlag}|${query}|${page}`;
     if (!force && !append && f.loadedKey === key && f.loaded) {
       render();
       return;
@@ -3889,11 +3899,12 @@ import {
         order: f.order,
       });
       if (query) params.set("q", query);
-      if (f.siteId) params.set("site", f.siteId);
+      if (selectedSiteIds.length > 1) params.set("sites", selectedSiteIds.join(","));
+      else if (selectedSiteIds.length === 1) params.set("site", selectedSiteIds[0]);
       else if (f.content !== "all") params.set("content", f.content);
       if (smartFlag === "1") params.set("smart", "1");
       const data = await api(`/api/adult/finder/search?${params.toString()}`);
-      if (key !== `${f.siteId}|${f.content}|${f.order}|${f.smart && smartAdultFavorites() ? "1" : "0"}|${f.q.trim()}|${page}`) return;
+      if (key !== `${selectedSiteIds.join(",")}|${f.content}|${f.order}|${f.smart && smartAdultFavorites() ? "1" : "0"}|${f.q.trim()}|${page}`) return;
       const rows = Array.isArray(data.items) ? data.items : [];
       f.items = append ? f.items.concat(rows) : rows;
       f.hasMore = Boolean(data.has_more);
@@ -3906,7 +3917,7 @@ import {
       f.loadedKey = key;
       f.loaded = true;
     } catch (err) {
-      if (key !== `${f.siteId}|${f.content}|${f.order}|${f.smart && smartAdultFavorites() ? "1" : "0"}|${f.q.trim()}|${page}`) return;
+      if (key !== `${selectedSiteIds.join(",")}|${f.content}|${f.order}|${f.smart && smartAdultFavorites() ? "1" : "0"}|${f.q.trim()}|${page}`) return;
       if (append) f.page = page - 1;
       else f.items = [];
       f.error = err.message;
@@ -4597,7 +4608,7 @@ import {
     },
       finderQueryInput,
       el("button", { class: "v6-btn v6-btn--primary", type: "submit", text: "Cari di situs" }),
-      (f.q || f.siteId)
+      (f.q || f.siteId || (f.siteIds || []).length)
         ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Reset",
           onclick: resetFinder,
@@ -4618,26 +4629,50 @@ import {
       });
 
     const visibleSites = finderVisibleSites();
-    const siteOptions = [["", "Semua situs"]];
-    visibleSites.forEach((site) => {
-      siteOptions.push([site.id, `${site.label} · ${site.network || site.kind_label}`]);
-    });
-    if (f.siteId && !visibleSites.some((site) => site.id === f.siteId)) f.siteId = "";
-    const siteSelect = selectInput(siteOptions, f.siteId, (value) => {
-      if (!value) {
-        resetFinder();
-        return;
-      }
-      const site = f.sites.find((row) => row.id === value);
-      if (site) selectFinderSite(site);
-    }, "Filter situs registry");
+    f.siteIds = (f.siteIds || []).filter((siteId) => visibleSites.some((site) => site.id === siteId));
+    f.siteId = f.siteIds.length === 1 ? f.siteIds[0] : "";
+    const selectedLabels = visibleSites
+      .filter((site) => f.siteIds.includes(site.id))
+      .map((site) => site.label);
+    const sitePicker = el("details", { class: "v6-finder-site-picker" },
+      el("summary", {
+        text: f.siteIds.length
+          ? `${f.siteIds.length} situs dipilih`
+          : "Pilih situs (opsional)",
+      }),
+      el("div", { class: "v6-finder-site-picker__body" },
+        visibleSites.map((site) => {
+          const checked = f.siteIds.includes(site.id);
+          const checkbox = el("input", {
+            type: "checkbox", value: site.id, checked,
+            "aria-label": site.label,
+          });
+          checkbox.addEventListener("change", () => {
+            const next = new Set(f.siteIds);
+            if (checkbox.checked) next.add(site.id);
+            else next.delete(site.id);
+            f.siteIds = Array.from(next);
+            f.siteId = f.siteIds.length === 1 ? f.siteIds[0] : "";
+            f.items = [];
+            f.loadedKey = "";
+            f.loaded = false;
+            f.error = "";
+            render();
+          });
+          return el("label", { class: "v6-finder-site-picker__option" },
+            checkbox,
+            el("span", {}, el("strong", { text: site.label }), el("small", { text: site.network || site.kind_label || "" }))
+          );
+        })
+      )
+    );
 
     host.append(
       el("div", {
         class: "v6-inline",
         style: "gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px",
       },
-        filterField("Situs", siteSelect),
+        filterField(`Situs${selectedLabels.length ? `: ${selectedLabels.slice(0, 2).join(", ")}` : ""}`, sitePicker),
         el("div", { class: "v6-filter" },
           el("span", { class: "v6-filter__label", text: "Jenis konten" }),
           contentRow
@@ -4646,7 +4681,7 @@ import {
     );
 
     const activeSite = f.siteId ? f.sites.find((site) => site.id === f.siteId) : null;
-    const searching = Boolean(activeSite || f.q.trim());
+    const searching = Boolean(activeSite || (f.siteIds || []).length || f.q.trim());
     if (!searching) {
       if (!visibleSites.length) {
         host.append(emptyState("Tidak ada situs pada filter ini", "Pilih jenis konten lain."));
@@ -4661,6 +4696,13 @@ import {
       const registry = el("div", { class: "v6-registry" });
       visibleSites.forEach((site) => registry.append(finderRegistryCard(site, false)));
       host.append(registry);
+      return;
+    }
+    if (!f.q.trim()) {
+      host.append(emptyState(
+        "Masukkan kata kunci",
+        "Pilih satu atau beberapa situs, lalu masukkan judul, kode adegan, atau performer untuk mulai mencari."
+      ));
       return;
     }
 

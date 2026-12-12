@@ -174,6 +174,30 @@ class SearchBehaviourTests(SiteSearchTestBase):
         self.assertTrue(all("massage" in url for url in urls))
         self.assertEqual(payload["metadata_source"], "website")
 
+    def test_selected_multiple_sites_are_merged(self):
+        urls = []
+
+        def fake_fetch(url, site):
+            urls.append(site["id"])
+            return {"ok": True, "text": PAGES[site["id"]]}
+
+        with patch.object(adult_site_search, "_fetch", side_effect=fake_fetch):
+            payload = adult_site_search.search(
+                query="massage",
+                site_ids=["teamskeet", "private"],
+                content="english_adult",
+                per_page=24,
+            )
+        self.assertEqual(set(urls), {"teamskeet", "private"})
+        self.assertEqual(
+            {item["provider"] for item in payload["items"]},
+            {"teamskeet", "private"},
+        )
+
+    def test_multiple_sites_require_a_query(self):
+        with self.assertRaises(adult_site_search.SiteSearchError):
+            adult_site_search.search(site_ids=["teamskeet", "private"])
+
     def test_query_is_encoded_and_never_translated(self):
         urls = []
 
@@ -278,6 +302,17 @@ class FinderEndpointTests(SiteSearchTestBase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["metadata_source"], "website")
         self.assertEqual(len(body["items"]), 3)
+
+    def test_search_endpoint_accepts_multiple_sites(self):
+        rows = {"items": [{"provider": "teamskeet"}, {"provider": "private"}], "ok": True}
+        with patch.object(adult_site_search, "search", return_value=rows) as search:
+            response = self.client.get(
+                "/api/adult/finder/search",
+                query_string={"q": "massage", "sites": "teamskeet,private"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["items"], rows["items"])
+        self.assertEqual(search.call_args.kwargs["site_ids"], "teamskeet,private")
 
     def test_release_endpoint_returns_cached_card_and_page_metadata(self):
         with patch.object(
