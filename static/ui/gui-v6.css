@@ -2185,6 +2185,7 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
    fields. */
 .v6-trakt-search {
   max-width: 680px;
+  padding: 16px;
   margin-bottom: 16px;
 }
 .v6-trakt-search__head {
