@@ -31,17 +31,53 @@ function renderSmartRail(ctx, rail) {
   );
 }
 
+export function cancelHomeRequests(state) {
+  const smartHome = state && state.smart && state.smart.home;
+  if (smartHome && smartHome.controller) {
+    smartHome.controller.abort();
+    smartHome.controller = null;
+  }
+  const top = state && state.homeTop;
+  if (top && top.controller) {
+    top.controller.abort();
+    top.controller = null;
+  }
+}
+
 export function renderSmartHome(ctx) {
-  const { state, el } = ctx;
+  const { state, el, loadSmartHome, runAsyncAction } = ctx;
   const home = state.smart.home;
   if (home.error) {
-    return el("p", {
-      class: "v6-panel__note",
-      text: `Smart Engine belum dapat dimuat: ${home.error}`,
-    });
+    return el("section", { class: "v6-rail-section v6-rail-section--smart" },
+      el("div", { class: "v6-section-head" },
+        el("h2", { class: "v6-section-title", text: "Untuk Anda" }),
+        typeof loadSmartHome === "function"
+          ? el("button", {
+              class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
+              onclick: async (e) => {
+                const btn = e.currentTarget;
+                const retry = async () => {
+                  home.loaded = false;
+                  home.error = "";
+                  await loadSmartHome();
+                };
+                if (typeof runAsyncAction === "function") {
+                  await runAsyncAction(btn, retry, { busyText: "Memuat..." });
+                } else {
+                  await retry();
+                }
+              },
+            })
+          : null
+      ),
+      el("p", { class: "v6-panel__note", text: `Smart Engine belum dapat dimuat: ${home.error}` })
+    );
   }
   const rails = (home.rails || []).map((rail) => renderSmartRail(ctx, rail)).filter(Boolean);
-  return rails.length ? el("div", { class: "v6-home-smart" }, ...rails) : null;
+  if (rails.length) return el("div", { class: "v6-home-smart" }, ...rails);
+  return home.loading
+    ? el("p", { class: "v6-panel__empty", text: "Memuat rekomendasi Smart Engine..." })
+    : null;
 }
 
 function renderTop10Card(ctx, item, rank) {
@@ -109,7 +145,7 @@ function renderTop10Rail(ctx, section) {
 }
 
 export function renderHomeTop10(ctx) {
-  const { state, el, showView, loadHomeTop10 } = ctx;
+  const { state, el, showView, loadHomeTop10, runAsyncAction } = ctx;
   const top = state.homeTop;
   if (top.error) {
     return el("section", { class: "v6-rail-section v6-rail-section--top10" },
@@ -121,10 +157,18 @@ export function renderHomeTop10(ctx) {
         }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
-          onclick: () => {
-            top.loaded = false;
-            top.error = "";
-            loadHomeTop10();
+          onclick: async (e) => {
+            const btn = e.currentTarget;
+            const retry = async () => {
+              top.loaded = false;
+              top.error = "";
+              await loadHomeTop10();
+            };
+            if (typeof runAsyncAction === "function") {
+              await runAsyncAction(btn, retry, { busyText: "Memuat..." });
+            } else {
+              await retry();
+            }
           },
         })
       ),

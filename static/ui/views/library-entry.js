@@ -6,6 +6,24 @@ export const LIBRARY_VIEW = Object.freeze({
   status: "native",
 });
 export { renderLibraryFilters } from "./home-library-components.js";
+export {
+  renderLibraryCard,
+  renderLibraryGrid,
+  renderLibraryPagination,
+  renderLibraryContent,
+} from "./library-grid.js";
+export {
+  renderBulkBar,
+  renderSubtitleAuditPanel,
+  startSubtitleAudit,
+  loadSubtitleAuditResults,
+  toggleSelectPage,
+  toggleSelectFiltered,
+  bulkPlay,
+  bulkSetWatched,
+  bulkAddToPlaylist,
+  bulkCreatePlaylist,
+} from "./library-actions.js";
 
 export function renderLibraryView(host, ctx) {
   if (!ctx || typeof ctx.renderLibrary !== "function") {

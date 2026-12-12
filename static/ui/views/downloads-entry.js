@@ -5,10 +5,52 @@ export const DOWNLOADS_VIEW = Object.freeze({
   status: "migrated",
 });
 
+const ACTIVE_LOCAL_STATUSES = new Set(["queued", "downloading", "starting", "running", "retrying"]);
+const PENDING_LIBRARY_STATUSES = new Set([
+  "queued", "validating", "identified", "registering",
+  "metadata", "classification", "cover", "subtitle", "running",
+]);
+
+export function hasActiveDownloadsWork(downloadsState, globalTask) {
+  const d = downloadsState || {};
+  const watch = d.watch || {};
+  if (Number(watch.active_count || 0) > 0) return true;
+  if (Array.isArray(watch.active) && watch.active.length > 0) return true;
+  if (Array.isArray(watch.syncing) && watch.syncing.length > 0) return true;
+  if (d.task && d.task.running) return true;
+  if (globalTask && globalTask.running) return true;
+  const queue = Array.isArray(d.queue) ? d.queue : [];
+  if (queue.some((job) => {
+    const status = String((job && job.status) || "").toLowerCase();
+    const libStatus = String((job && job.library_status) || "").toLowerCase();
+    return ACTIVE_LOCAL_STATUSES.has(status) || PENDING_LIBRARY_STATUSES.has(libStatus);
+  })) return true;
+  const library = Array.isArray(d.library) ? d.library : [];
+  if (library.some((task) => PENDING_LIBRARY_STATUSES.has(String((task && task.status) || "").toLowerCase()))) {
+    return true;
+  }
+  return false;
+}
+
+export function downloadsSnapshotKey(downloadsState, globalTask) {
+  const d = downloadsState || {};
+  return JSON.stringify({
+    watch: d.watch || null,
+    task: d.task || globalTask || null,
+    queue: Array.isArray(d.queue) ? d.queue : [],
+    library: Array.isArray(d.library) ? d.library : [],
+    error: d.error || "",
+  });
+}
+
 export async function loadDownloadsView(ctx) {
-  const { state, api, syncTaskChip, startTaskWatch, render } = ctx;
+  const {
+    state, api, syncTaskChip, startTaskWatch, render,
+    startDownloadsPoll, stopDownloadsPoll,
+  } = ctx;
   if (state.downloads.loading) return;
   state.downloads.loading = true;
+  const prevKey = state.downloads.snapshotKey || "";
   const jobs = await Promise.allSettled([
     api("/api/torbox/watch-status?consume_imported=0"),
     api("/api/task/status"),
@@ -31,7 +73,18 @@ export async function loadDownloadsView(ctx) {
     : "";
   state.downloads.loading = false;
   state.downloads.lastLoaded = Date.now();
-  if (state.view === "downloads") render();
+  const nextKey = downloadsSnapshotKey(state.downloads, state.task);
+  state.downloads.snapshotKey = nextKey;
+  if (state.view === "downloads") {
+    if (nextKey !== prevKey) render();
+    if (hasActiveDownloadsWork(state.downloads, state.task)) {
+      if (typeof startDownloadsPoll === "function") startDownloadsPoll();
+    } else if (typeof stopDownloadsPoll === "function") {
+      stopDownloadsPoll();
+    }
+  } else if (typeof stopDownloadsPoll === "function") {
+    stopDownloadsPoll();
+  }
 }
 
 function buildTorboxPanel(ctx) {

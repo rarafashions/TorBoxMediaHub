@@ -1,6 +1,6 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
 import { renderSeriesView } from "./views/series-entry.js";
-import { renderDownloadsView } from "./views/downloads-entry.js";
+import { renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
 import { renderIntelligenceView } from "./views/intelligence-entry.js";
 import { renderStatsView } from "./views/stats-entry.js";
@@ -8,10 +8,23 @@ import { renderPlaylistsView } from "./views/playlists-entry.js";
 import { renderTraktView, cancelTraktRequests } from "./views/trakt-entry.js";
 import { renderHomeView } from "./views/home-entry.js";
 import { renderLibraryView } from "./views/library-entry.js";
+import { renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";
 import { renderHomeExplore, renderLibraryFilters } from "./views/home-library-components.js";
 import { renderHomeRail, renderSmartHome, renderHomeTop10 } from "./views/home-rails.js";
 import { renderHomeHero as renderHomeHeroModule } from "./views/home-hero.js";
 import { renderRoxxyView } from "./views/roxxy-native-entry.js";
+import {
+  renderBulkBar as renderBulkBarModule,
+  renderSubtitleAuditPanel as renderSubtitleAuditPanelModule,
+  startSubtitleAudit as startSubtitleAuditModule,
+  loadSubtitleAuditResults as loadSubtitleAuditResultsModule,
+  toggleSelectPage as toggleSelectPageModule,
+  toggleSelectFiltered as toggleSelectFilteredModule,
+  bulkPlay as bulkPlayModule,
+  bulkSetWatched as bulkSetWatchedModule,
+  bulkAddToPlaylist as bulkAddToPlaylistModule,
+  bulkCreatePlaylist as bulkCreatePlaylistModule,
+} from "./views/library-actions.js";
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "./components/source-display.js";
 import { libraryStatusNode } from "./components/library-status.js";
 import { runAsyncAction } from "./components/async-action.js";
@@ -238,7 +251,7 @@ import {
     },
     downloads: {
       loading: false, lastLoaded: 0, watch: null, task: null,
-      queue: [], library: [], error: "", timer: null,
+      queue: [], library: [], error: "", timer: null, snapshotKey: "",
     },
     seriesCat: "all",
     seriesQuery: "",
@@ -893,7 +906,7 @@ import {
       history.replaceState(null, "", `#/${view}`);
     } catch (_) { /* file:// or old browser */ }
     render();
-    if (view === "downloads") startDownloadsPoll();
+    if (view === "downloads" && !state.downloads.loading) loadDownloads();
     if (view === "series") {
       // Series grouping needs the whole catalog: drain remaining pages once,
       // then re-render so all series and episodes are accounted for.
@@ -2034,109 +2047,7 @@ import {
   /* --------------------------- Catalog & series --------------------------- */
 
   function mediaCard(item, selectable) {
-    const isLoadedLibraryItem = item && item.id != null
-      && state.items.some((candidate) => Number(candidate.id) === Number(item.id));
-    const statusItem = isLoadedLibraryItem
-      ? { ...item, library_state: "in_library", in_library: true }
-      : item;
-    const pUrl = posterUrl(item);
-    const media = el("div", { class: "v6-card__media" });
-    if (pUrl) {
-      const img = el("img", { src: pUrl, alt: "", loading: "lazy", decoding: "async" });
-      img.addEventListener("error", () => {
-        img.remove();
-        media.append(el("div", { class: "v6-card__fallback", text: initials(item.title || item.file_name) }));
-        if (!img.dataset.posterReported && item.id) {
-          img.dataset.posterReported = "1";
-          api(`/api/media/${item.id}/poster/load-error`, { method: "POST" }).catch(() => {});
-        }
-      });
-      media.append(img);
-    } else {
-      media.append(el("div", { class: "v6-card__fallback", text: initials(item.title || item.file_name) }));
-    }
-    const badges = el("div", { class: "v6-card__badges" },
-      el("span", { class: "v6-badge", text: CAT_LABELS[item.content_category] || "Media" })
-    );
-    if (item.has_subtitle) badges.append(el("span", { class: "v6-badge v6-badge--ok", text: "SUB" }));
-    const audit = state.library.audit.byId[Number(item.id)];
-    if (audit) {
-      const tone = audit.status === "healthy" ? "v6-badge--ok"
-        : audit.status === "invalid" ? "v6-badge--danger" : "v6-badge--warn";
-      badges.append(el("span", {
-        class: `v6-badge ${tone}`,
-        text: AUDIT_BADGE_TEXT[audit.status] || "SUBQ",
-        title: AUDIT_STATUS_LABEL[audit.status] || audit.status || "",
-      }));
-    }
-    media.append(badges);
-    media.append(libraryStatusNode(statusItem, { baseClass: "v6-badge" }));
-    const pos = Number(item.watch_position_sec || 0);
-    const dur = Number(item.watch_duration_sec || 0);
-    if (pos > 0 && dur > 0) {
-      media.append(el("div", { class: "v6-card__progress" }, el("span", { style: `width:${pct(pos, dur)}%` })));
-    }
-
-    // Bulk selection lives on the card media; the card body still opens the
-    // detail modal unless select mode is active.
-    const idNum = Number(item.id);
-    let toggleSelection = null;
-    if (selectable) {
-      media.classList.add("is-selectable");
-      const box = el("input", {
-        type: "checkbox", class: "v6-card__select",
-        checked: state.library.selection.has(idNum),
-        "aria-label": `Pilih ${item.title || item.file_name || "media"}`,
-      });
-      toggleSelection = () => {
-        box.checked = !box.checked;
-        box.dispatchEvent(new Event("change"));
-      };
-      box.addEventListener("click", (e) => e.stopPropagation());
-      box.addEventListener("change", () => {
-        if (box.checked) state.library.selection.add(idNum);
-        else state.library.selection.delete(idNum);
-        // Re-render so the bulk action buttons enable as soon as one card is picked.
-        render();
-      });
-      media.append(box);
-    }
-
-    const activateCard = () => {
-      if (state.library.selectMode && selectable && toggleSelection) toggleSelection();
-      else openMediaDetail(item);
-    };
-    const revealCover = HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase());
-    const card = el(
-      "article",
-      {
-        class: "v6-card"
-          + (revealCover ? " v6-card--hover-cover" : "")
-          + (selectable && state.library.selection.has(idNum) ? " is-selected" : ""),
-        tabindex: "0",
-        role: selectable ? null : "button",
-        "aria-label": item.title || item.file_name || "Media",
-        onclick: activateCard,
-        onkeydown: (event) => {
-          if (event.target !== card) return;
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          activateCard();
-        },
-      },
-      media,
-      el("div", { class: "v6-card__body" },
-        el("h3", { class: "v6-card__title", text: item.title || item.file_name }),
-        el("div", { class: "v6-card__sub" },
-          el("span", { text: item.year ? String(item.year) : "" }),
-          el("span", { text: item.source_type === "cloud" ? "TorBox" : "Lokal" })
-        ),
-        item.smart_reason
-          ? el("span", { class: "v6-card__reason", text: item.smart_reason, title: item.smart_reason })
-          : null
-      )
-    );
-    return card;
+    return renderLibraryCard(libraryContext(), item, selectable);
   }
 
   function passesLibraryFilters(item) {
@@ -2371,29 +2282,6 @@ import {
       }
     })();
     return catalogDrain;
-  }
-
-  function renderPagination(host, totalItems) {
-    const totalPages = Math.max(1, Math.ceil(totalItems / PAGE_SIZE));
-    if (state.page > totalPages) state.page = totalPages;
-    host.append(el("div", { class: "v6-pagination" },
-      el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Sebelumnya",
-        disabled: state.page <= 1,
-        onclick: () => { state.page--; render(); window.scrollTo({ top: 0, behavior: "smooth" }); },
-      }),
-      el("span", {
-        class: "v6-pagination__info",
-        text: state.catalogHasMore && !hasActiveLibraryFilters()
-          ? `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} dari ${numberLabel(state.catalogTotal)} item`
-          : `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} item`,
-      }),
-      el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Berikutnya",
-        disabled: state.page >= totalPages,
-        onclick: () => { state.page++; render(); window.scrollTo({ top: 0, behavior: "smooth" }); },
-      })
-    ));
   }
 
   function goLibrary(opts) {
@@ -2999,10 +2887,6 @@ import {
     );
   }
 
-  function selectedItems() {
-    return state.items.filter((item) => state.library.selection.has(Number(item.id)));
-  }
-
   function adoptTask(data, label) {
     if (!data || !data.task) return;
     state.task = data.task;
@@ -3011,345 +2895,58 @@ import {
     startTaskWatch();
   }
 
-  async function bulkSetWatched(value) {
-    const items = selectedItems();
-    if (!items.length || state.library.busy) return;
-    state.library.busy = value ? "watched" : "unwatched";
-    render();
-    const results = await Promise.allSettled(items.map((item) =>
-      api(`/api/media/${item.id}/watched`, jsonBody({ is_watched: value })).then(() => {
-        item.is_watched = value;
-      })
-    ));
-    state.library.busy = "";
-    const failed = results.filter((r) => r.status === "rejected").length;
-    state.library.selection.clear();
-    await refreshBootstrap(false);
-    render();
-    toast(failed
-      ? `${numberLabel(items.length - failed)} item diperbarui, ${numberLabel(failed)} gagal.`
-      : `${numberLabel(items.length)} item diperbarui.`);
+  /* Library bulk actions and subtitle audit now live in
+     views/library-actions.js; the controller only injects its context. */
+  function libraryActionsContext() {
+    return {
+      state, el, api, jsonBody, refreshBootstrap, render, toast, numberLabel,
+      runAsyncAction, adoptTask, filteredItems, selectInput, row, panel,
+      AUDIT_STATUS_LABEL,
+    };
   }
 
-  async function bulkAddToPlaylist() {
-    const target = Number(state.library.playlistTarget);
-    const ids = Array.from(state.library.selection);
-    if (!target) { toast("Pilih playlist tujuan lebih dulu."); return; }
-    if (!ids.length || state.library.busy) return;
-    const playlist = state.playlists.find((pl) => Number(pl.id) === target);
-    state.library.busy = "playlist";
-    render();
-    try {
-      const data = await api(`/api/playlists/${target}/items`, jsonBody({ media_ids: ids }));
-      adoptTask(data, `Menambah item ke playlist ${playlist ? playlist.name : target}`);
-      state.library.selection.clear();
-      toast(`Ditambahkan ke playlist ${playlist ? playlist.name : target}`);
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      state.library.busy = "";
-      render();
-    }
+  function bulkSetWatched(value, btn) {
+    return bulkSetWatchedModule(libraryActionsContext(), value, btn);
   }
 
-  async function bulkCreatePlaylist() {
-    const name = String(state.library.newPlaylistName || "").trim();
-    const ids = Array.from(state.library.selection);
-    if (!name) { toast("Isi nama playlist baru lebih dulu."); return; }
-    if (!ids.length || state.library.busy) return;
-    state.library.busy = "playlist";
-    render();
-    try {
-      const data = await api("/api/playlists", jsonBody({ name, media_ids: ids }));
-      adoptTask(data, `Membuat playlist ${name}`);
-      state.library.newPlaylistName = "";
-      state.library.selection.clear();
-      toast(`Playlist "${name}" sedang dibuat`);
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      state.library.busy = "";
-      render();
-    }
+  function bulkAddToPlaylist(btn) {
+    return bulkAddToPlaylistModule(libraryActionsContext(), btn);
   }
 
-  async function bulkPlay() {
-    const items = selectedItems();
-    if (!items.length || state.library.busy) return;
-    state.library.busy = "play";
-    render();
-    try {
-      const data = await api("/api/media/play-batch", jsonBody({
-        media_ids: items.map((item) => item.id),
-        label: "Pilihan Library",
-      }));
-      toast(data.message || `${numberLabel(items.length)} item dikirim ke player`);
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      state.library.busy = "";
-      render();
-    }
+  function bulkCreatePlaylist(btn) {
+    return bulkCreatePlaylistModule(libraryActionsContext(), btn);
+  }
+
+  function bulkPlay(btn) {
+    return bulkPlayModule(libraryActionsContext(), btn);
   }
 
   function toggleSelectFiltered() {
-    const ids = filteredItems().map((item) => Number(item.id)).filter((id) => id > 0);
-    if (!ids.length) return;
-    const allSelected = ids.every((id) => state.library.selection.has(id));
-    ids.forEach((id) => {
-      if (allSelected) state.library.selection.delete(id);
-      else state.library.selection.add(id);
-    });
-    toast(allSelected
-      ? `Pilihan ${numberLabel(ids.length)} item dibersihkan`
-      : `${numberLabel(ids.length)} item pada hasil filter dipilih`);
-    render();
+    toggleSelectFilteredModule(libraryActionsContext());
   }
 
   function toggleSelectPage() {
-    const ids = state.library.pageIds || [];
-    if (!ids.length) return;
-    const allSelected = ids.every((id) => state.library.selection.has(id));
-    ids.forEach((id) => {
-      if (allSelected) state.library.selection.delete(id);
-      else state.library.selection.add(id);
-    });
-    render();
+    toggleSelectPageModule(libraryActionsContext());
   }
 
   function bulkBar() {
-    const busy = Boolean(state.library.busy);
-    const count = state.library.selection.size;
-    const playlistOptions = [["", "Pilih playlist tujuan..."], ...state.playlists.map((pl) => [String(pl.id), pl.name || "Tanpa Nama"])];
-    const nameInput = el("input", {
-      class: "v6-input", type: "text", placeholder: "Nama playlist baru",
-      value: state.library.newPlaylistName || "",
-      "aria-label": "Nama playlist baru",
-      oninput: (e) => { state.library.newPlaylistName = e.target.value; },
-    });
-    return el("div", { class: "v6-bulkbar" + (count ? "" : " is-empty"), id: "v6-bulkbar" },
-      el("div", { class: "v6-bulkbar__head" },
-        el("strong", { id: "v6-bulk-count", text: `${numberLabel(count)} dipilih` }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Pilih semua di halaman", disabled: busy, onclick: toggleSelectPage }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Pilih semua hasil filter", disabled: busy, onclick: toggleSelectFiltered }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Bersihkan", disabled: busy || !count, onclick: () => { state.library.selection.clear(); render(); } })
-      ),
-      el("div", { class: "v6-bulkbar__actions" },
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putar terpilih", disabled: busy || !count, onclick: bulkPlay }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Tandai ditonton", disabled: busy || !count, onclick: () => bulkSetWatched(1) }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Tandai belum ditonton", disabled: busy || !count, onclick: () => bulkSetWatched(0) }),
-        el("div", { class: "v6-inline" },
-          selectInput(playlistOptions, state.library.playlistTarget, (v) => { state.library.playlistTarget = v; }, "Playlist tujuan"),
-          el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Tambahkan", disabled: busy || !count, onclick: bulkAddToPlaylist })
-        ),
-        el("div", { class: "v6-inline" },
-          nameInput,
-          el("button", { class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Buat playlist", disabled: busy || !count, onclick: bulkCreatePlaylist })
-        )
-      )
-    );
+    return renderBulkBarModule(libraryActionsContext());
   }
 
-  async function loadSubtitleAuditResults() {
-    const audit = state.library.audit;
-    try {
-      const data = await api("/api/subtitle-quality/audit-visible/results");
-      const results = Array.isArray(data.results) ? data.results : [];
-      const byId = {};
-      results.forEach((result) => { byId[Number(result.media_id)] = result; });
-      audit.results = results;
-      audit.byId = byId;
-      audit.summary = data.summary || null;
-      audit.error = "";
-      audit.busy = false;
-      if (state.view === "library") render();
-    } catch (err) {
-      audit.error = err.message;
-      audit.busy = false;
-      if (state.view === "library") render();
-    }
+  function loadSubtitleAuditResults() {
+    return loadSubtitleAuditResultsModule(libraryActionsContext());
   }
 
-  async function startSubtitleAudit() {
-    const audit = state.library.audit;
-    if (audit.busy) return;
-    if (state.task && state.task.running) {
-      toast("Tugas lain masih berjalan. Tunggu sampai selesai.");
-      return;
-    }
-    const ids = filteredItems().slice(0, 500).map((item) => Number(item.id)).filter((id) => id > 0);
-    if (!ids.length) {
-      toast("Tidak ada item yang terlihat untuk diaudit.");
-      return;
-    }
-    audit.busy = true;
-    audit.error = "";
-    render();
-    try {
-      const data = await api("/api/subtitle-quality/audit-visible", jsonBody({ media_ids: ids }));
-      adoptTask(data, "Audit subtitle terlihat");
-      toast(`${numberLabel(ids.length)} item masuk antrean audit subtitle.`);
-    } catch (err) {
-      audit.busy = false;
-      toast(err.message);
-      render();
-    }
+  function startSubtitleAudit() {
+    return startSubtitleAuditModule(libraryActionsContext());
   }
 
   function subtitleAuditPanel() {
-    const audit = state.library.audit;
-    if (audit.error) {
-      return el("p", { class: "v6-panel__note", text: `Audit subtitle gagal dimuat: ${audit.error}` });
-    }
-    if (!audit.summary) return null;
-    const counts = audit.summary.counts || {};
-    const flagged = audit.results
-      .filter((result) => result.status === "warning" || result.status === "invalid")
-      .slice(0, 12);
-    const body = [
-      el("p", {
-        class: "v6-panel__note",
-        text: `Audit: ${numberLabel(audit.summary.audited || 0)} media · ${numberLabel(counts.healthy || 0)} sehat · ${numberLabel(counts.warning || 0)} perlu dicek · ${numberLabel(counts.invalid || 0)} bermasalah · ${numberLabel(counts.not_applicable || 0)} embedded · ${numberLabel(counts.not_available || 0)} tanpa track.`,
-      }),
-      el("p", {
-        class: "v6-panel__note",
-        text: `Flag DB: ${numberLabel(audit.summary.db_has_subtitle_count || 0)} · media dengan track terverifikasi: ${numberLabel(audit.summary.verified_track_media_count || 0)} · selisih: ${numberLabel(audit.summary.db_flag_without_verified_tracks || 0)} flag-only, ${numberLabel(audit.summary.verified_tracks_without_db_flag || 0)} track-only.`,
-      }),
-    ];
-    if (flagged.length) {
-      body.push(el("div", { class: "v6-rowlist" }, ...flagged.map((result) => {
-        const tracks = Array.isArray(result.tracks) ? result.tracks : [];
-        const detail = tracks.map((track) => `${String(track.language || "?").toUpperCase()}: ${AUDIT_STATUS_LABEL[track.status] || track.status || "-"}`).join(" · ") || "Tidak ada track";
-        return row(
-          result.title || `Media ${result.media_id}`,
-          detail,
-          el("span", { class: "v6-panel__note", text: AUDIT_STATUS_LABEL[result.status] || result.status || "-" })
-        );
-      })));
-    }
-    return panel("Audit subtitle terlihat", [], el("div", null, ...body), `${numberLabel(audit.summary.audited || 0)} media`);
+    return renderSubtitleAuditPanelModule(libraryActionsContext());
   }
 
   function renderLibrary(host) {
-    if (state.bootLoading && !state.items.length) {
-      host.append(skeletonGrid(12, false));
-      return;
-    }
-    if (!state.items.length && state.bootError) {
-      host.append(emptyState(
-        "Katalog gagal dimuat",
-        state.bootError,
-        [el("button", {
-          class: "v6-btn v6-btn--primary", type: "button", text: "Coba lagi",
-           onclick: async (e) => {
-             const btn = e.currentTarget;
-             await runAsyncAction(btn, async () => {
-               state.bootLoading = true;
-               render();
-               try {
-                 await refreshBootstrap(true);
-               } finally {
-                 state.bootLoading = false;
-                 render();
-               }
-             }, { busyText: "Memuat..." });
-           },
-        })]
-      ));
-      return;
-    }
-    const chips = el("div", { class: "v6-chips" });
-    for (const [k, label] of Object.entries(CAT_LABELS)) {
-      chips.append(el("button", {
-        class: "v6-chip" + (state.cat === k ? " is-active" : ""),
-        type: "button", text: label,
-        onclick: () => { state.cat = k; state.page = 1; state.library.selection.clear(); render(); },
-      }));
-    }
-    const knownIds = new Set(state.items.map((item) => Number(item.id)));
-    for (const id of Array.from(state.library.selection)) {
-      if (!knownIds.has(id)) state.library.selection.delete(id);
-    }
-
-    const t = catalogTotals();
-    const total = t.total;
-    const withMeta = t.hasMeta;
-    const withSub = t.hasSub;
-    const movieCount = t.movie;
-    const seriesCount = t.series;
-    const adultCount = t.adult;
-    const indoCount = t.indo;
-    const watchedCount = t.watched;
-    const uncategorizedCount = t.uncategorized;
-    host.append(el("div", { class: "v6-stat-grid" },
-      statTile(numberLabel(total), "Total katalog", `${numberLabel(movieCount)} film · ${numberLabel(seriesCount)} serial`),
-      statTile(numberLabel(withMeta), "Metadata lengkap", `${numberLabel(Math.max(0, total - withMeta))} belum`),
-      statTile(numberLabel(withSub), "Subtitle siap", `${Math.round(pct(withSub, Math.max(1, total)))}% katalog`),
-      statTile(numberLabel(adultCount), "JAV & Adult", `${numberLabel(indoCount)} Indonesia`),
-      statTile(numberLabel(watchedCount), "Sudah ditonton", `${numberLabel(Math.max(0, total - watchedCount))} belum`),
-      statTile(numberLabel(uncategorizedCount), "Belum terkategori", "Perlu klasifikasi ulang")
-    ));
-
-    const list = filteredItems();
-    const start = (state.page - 1) * PAGE_SIZE;
-    const pageItems = list.slice(start, start + PAGE_SIZE);
-    state.library.pageIds = pageItems.map((item) => Number(item.id));
-
-    // Header count: when filters narrow the loaded rows, show that count (it is
-    // an exact client-side filter). With no extra filters active and only part
-    // of the catalog loaded, show the server total so the header never reads
-    // smaller than the library actually is.
-    const filteredHeaderCount = state.catalogHasMore && !hasActiveLibraryFilters()
-      ? state.catalogTotal
-      : list.length;
-
-    appendAll(host,
-      el("div", { class: "v6-section-head" },
-        el("h2", { class: "v6-section-title", text: `Katalog (${numberLabel(filteredHeaderCount)})` }),
-        state.catalogHasMore
-          ? el("span", {
-              class: "v6-panel__note",
-              text: `${numberLabel(state.items.length)} dari ${numberLabel(state.catalogTotal)} item dimuat`,
-            })
-          : null,
-        state.q ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Hapus pencarian", onclick: () => { state.q = ""; const input = document.getElementById("v6-search-input"); if (input) input.value = ""; state.page = 1; render(); } }) : null,
-        el("button", {
-          class: "v6-btn v6-btn--sm" + (state.library.selectMode ? " v6-btn--primary" : ""),
-          type: "button",
-          text: state.library.selectMode ? "Selesai pilih" : "Pilih item",
-          onclick: () => {
-            state.library.selectMode = !state.library.selectMode;
-            if (!state.library.selectMode) state.library.selection.clear();
-            render();
-          },
-        }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button",
-          text: state.library.audit.busy ? "Mengaudit..." : "Audit subtitle",
-          disabled: state.library.audit.busy,
-          onclick: () => startSubtitleAudit(),
-        })
-      ),
-      chips,
-       renderLibraryFilters(libraryContext()),
-      subtitleAuditPanel(),
-      state.library.selectMode ? bulkBar() : null,
-      pageItems.length
-        ? el("div", { class: "v6-grid" }, ...pageItems.map((item) => mediaCard(item, state.library.selectMode)))
-        : emptyState("Tidak ada item yang cocok", "Ubah kata kunci atau kombinasi filter."),
-      list.length ? el("div") : null
-    );
-    if (list.length) renderPagination(host, list.length);
-    if (state.catalogHasMore) {
-      host.append(el("div", { class: "v6-load-more" },
-        el("button", {
-          class: "v6-btn", type: "button",
-          text: state.catalogLoading ? "Memuat..." : `Muat lebih banyak (${numberLabel(state.catalogTotal - state.items.length)} item)`,
-          disabled: state.catalogLoading,
-          onclick: () => loadMoreCatalog(),
-        })
-      ));
-    }
+    return renderLibraryContent(host, libraryContext());
   }
 
   /* ------------------------------ Your Videos ----------------------------- */
@@ -9895,37 +9492,19 @@ function selectCuratedSub(subId) {
   /* ------------------------------- Downloads ------------------------------ */
 
   async function loadDownloads() {
-    if (state.downloads.loading) return;
-    state.downloads.loading = true;
-    const jobs = await Promise.allSettled([
-      api("/api/torbox/watch-status?consume_imported=0"),
-      api("/api/task/status"),
-      api("/api/roxxy/local/queue"),
-      api("/api/roxxy/library-queue"),
-    ]);
-    const [watch, task, queue, library] = jobs;
-    if (watch.status === "fulfilled") state.downloads.watch = watch.value;
-    if (task.status === "fulfilled") {
-      state.downloads.task = task.value.task || null;
-      if (task.value.task) state.task = task.value.task;
-      syncTaskChip();
-      if (state.task && state.task.running) startTaskWatch();
-    }
-    if (queue.status === "fulfilled") state.downloads.queue = queue.value.jobs || [];
-    if (library.status === "fulfilled") state.downloads.library = library.value.tasks || [];
-    const failures = jobs.filter((x) => x.status === "rejected");
-    state.downloads.error = failures.length
-      ? (failures.length === jobs.length ? "Gagal memuat status unduhan." : `${failures.length} sumber status gagal dimuat.`)
-      : "";
-    state.downloads.loading = false;
-    state.downloads.lastLoaded = Date.now();
-    if (state.view === "downloads") render();
+    return loadDownloadsView({
+      state, api, syncTaskChip, startTaskWatch, render,
+      startDownloadsPoll, stopDownloadsPoll,
+    });
   }
 
   function startDownloadsPoll() {
-    stopDownloadsPoll();
+    if (state.downloads.timer) return;
     state.downloads.timer = setInterval(() => {
-      if (state.view !== "downloads") { stopDownloadsPoll(); return; }
+      if (state.view !== "downloads" || !hasActiveDownloadsWork(state.downloads, state.task)) {
+        stopDownloadsPoll();
+        return;
+      }
       if (document.hidden) return;
       loadDownloads();
     }, 5000);
@@ -12235,10 +11814,12 @@ function selectCuratedSub(subId) {
 
   function libraryContext() {
     return {
-      state, el, renderLibrary, render, skeletonGrid, emptyState,
+      state, el, appendAll, renderLibrary, render, skeletonGrid, emptyState,
       bulkBar, subtitleAuditPanel, startSubtitleAudit, filterField, selectInput,
       filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
       statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters,
+      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog,
+      AUDIT_BADGE_TEXT, AUDIT_STATUS_LABEL, HOVER_REVEAL_CATEGORIES,
     };
   }
 
@@ -12407,7 +11988,7 @@ function selectCuratedSub(subId) {
     await loadTraktStatus();
     render();
     handleTraktReturn();
-    if (state.view === "downloads") startDownloadsPoll();
+    if (state.view === "downloads" && hasActiveDownloadsWork(state.downloads, state.task)) startDownloadsPoll();
     if (state.view === "trakt" && traktConnected()) loadTraktFeed(true);
   }
 

@@ -346,14 +346,21 @@ class GuiV6ContractTests(unittest.TestCase):
 
     def test_library_parity_controls_are_wired(self):
         self.assertIn("function qualityBucket(", self.js)
-        self.assertIn("state.library.selection", self.js)
         self.assertIn("function bulkBar(", self.js)
+        library_actions = (ROOT / "static" / "ui" / "views" / "library-actions.js").read_text(encoding="utf-8")
         library_components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
         library_entry = (ROOT / "static" / "ui" / "views" / "library-entry.js").read_text(encoding="utf-8")
+        library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        self.assertIn("state.library.selection", library_actions)
+        self.assertIn("export function renderBulkBar(", library_actions)
+        self.assertIn("export async function bulkSetWatched(", library_actions)
+        self.assertIn('from "./library-actions.js"', library_entry)
         self.assertIn("export function renderLibraryFilters(", library_components)
         self.assertIn("typeof ctx.renderLibrary", library_entry)
         self.assertIn("return ctx.renderLibrary(host)", library_entry)
-        self.assertIn("renderLibraryFilters(libraryContext())", self.js)
+        self.assertIn('from "./library-grid.js"', library_entry)
+        self.assertIn("renderLibraryFilters(ctx)", library_grid)
+        self.assertIn("renderLibraryContent(host, libraryContext())", self.js)
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
         self.assertIn("function settingsDbPanel(", settings_entry)
         self.assertIn("Folder unduhan lokal (yt-dlp/aria2c)", settings_entry)
@@ -447,6 +454,8 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("export function renderSeriesView(", series_entry)
         self.assertIn("export async function openSeriesDetailView(", series_entry)
         self.assertIn("renderSeriesView(host, seriesContext())", self.js)
+        self.assertIn("{ busyText: \"Memeriksa...\" }", series_entry)
+        self.assertIn("{ busyText: \"Menandai...\" }", series_entry)
         self.assertIn("export async function loadDownloadsView(", downloads_entry)
         self.assertIn("export function renderDownloadsView(", downloads_entry)
         self.assertIn("runAsyncAction", downloads_entry)
@@ -697,11 +706,12 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("host.append(...children.filter(isRenderable))", self.js)
         self.assertIn("host.replaceChildren(...children.filter(isRenderable))", self.js)
         series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
-        ui_js = self.js + "\n" + series_entry
+        library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        ui_js = self.js + "\n" + series_entry + "\n" + library_grid
         for call in (
             "appendAll(host, renderHomeRail(",
             "appendAll(host, controls, modeNode, manualRow)",
-            'appendAll(host,\n      el("div", { class: "v6-section-head" },',
+            'appendAll(host,\n    el("div", { class: "v6-section-head" },',
             'mountAll(box,\n          completeness,\n          seasonBar,',
             'mountAll(host,\n      el("div", { class: "v6-detail__head" }, poster, info),',
         ):
@@ -713,13 +723,15 @@ class GuiV6ContractTests(unittest.TestCase):
         # Home rails reuse the catalog card renderer. A catalog row is already
         # in Library even when the backend payload omits an explicit
         # library_state flag.
+        library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
         for needle in (
             "const isLoadedLibraryItem = item && item.id != null",
             'library_state: "in_library"',
             "libraryStatusNode(statusItem",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, library_grid)
+        self.assertIn("renderLibraryCard(libraryContext(), item, selectable)", self.js)
 
     def test_playlist_physical_delete_is_a_v6_only_bulk_action(self):
         # New destructive playlist work ships in GUI v6 only. GUI v2 keeps its
@@ -1208,6 +1220,8 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_hover_reveal_is_scoped_to_adult_and_indo_categories(self):
         # Adult/regional cards reveal the cover on hover/focus; mainstream
         # categories keep the poster visible at rest.
+        library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        combined_js = self.js + "\n" + library_grid
         for needle in (
             'const HOVER_REVEAL_CATEGORIES = new Set(["jav", "english_adult", "indo"]);',
             'const HOVER_REVEAL_ROXXY_SOURCES = new Set(["jav", "english_adult", "onlyfans"]);',
@@ -1216,7 +1230,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "v6-poster-card--cover-static",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, combined_js)
         self.assertGreaterEqual(
             self.js.count('class: "v6-card v6-card--adult v6-card--hover-cover"'),
             3,
@@ -1421,7 +1435,8 @@ class GuiV6ContractTests(unittest.TestCase):
         # Playlist chips, process-history retries, persistent subtitle state, and
         # the dialog keyboard/focus contract are all required v6 parity features.
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
-        combined_js = self.js + "\n" + settings_entry
+        library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        combined_js = self.js + "\n" + settings_entry + "\n" + library_grid
         for needle in (
             "function subtitleSummary(",
             "async function findSubtitle(",
@@ -1569,6 +1584,66 @@ class GuiV6ContractTests(unittest.TestCase):
         source = (ROOT / "static" / "ui" / "components" / "source-display.js").read_text(encoding="utf-8")
         self.assertIn('from "../core/media-contract.js"', library)
         self.assertIn('from "../core/media-contract.js"', source)
+
+    def test_library_card_grid_and_pagination_extracted_to_module(self):
+        library_entry = (ROOT / "static" / "ui" / "views" / "library-entry.js").read_text(encoding="utf-8")
+        library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        for exported in (
+            "renderLibraryCard",
+            "renderLibraryGrid",
+            "renderLibraryPagination",
+            "renderLibraryContent",
+            "renderLibraryFilters",
+        ):
+            with self.subTest(exported=exported):
+                self.assertIn(exported, library_entry)
+        for needle in (
+            "export function renderLibraryCard(",
+            "export function renderLibraryPagination(",
+            "export function renderLibraryGrid(",
+            "export function renderLibraryContent(",
+            'class: "v6-grid"',
+            'class: "v6-pagination"',
+            "state.library.selectMode",
+            "state.library.selection",
+            "renderLibraryFilters(ctx)",
+            "renderLibraryGrid(ctx, pageItems)",
+            "renderLibraryPagination(ctx, host, list.length)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, library_grid)
+        self.assertIn('import { renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";', self.js)
+        self.assertIn("return renderLibraryCard(libraryContext(), item, selectable);", self.js)
+        self.assertIn("return renderLibraryContent(host, libraryContext());", self.js)
+        ctx = self.js.split("function libraryContext()", 1)[1].split("}", 1)[0]
+        for key in (
+            "appendAll",
+            "posterUrl",
+            "initials",
+            "openMediaDetail",
+            "refreshBootstrap",
+            "loadMoreCatalog",
+            "AUDIT_BADGE_TEXT",
+            "AUDIT_STATUS_LABEL",
+            "HOVER_REVEAL_CATEGORIES",
+        ):
+            with self.subTest(ctx_key=key):
+                self.assertIn(key, ctx)
+
+    def test_downloads_poll_stops_when_idle_and_skips_unchanged_render(self):
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "export function hasActiveDownloadsWork(",
+            "export function downloadsSnapshotKey(",
+            "nextKey !== prevKey",
+            "hasActiveDownloadsWork(state.downloads, state.task)",
+            "stopDownloadsPoll",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, downloads_entry)
+        self.assertIn("loadDownloadsView", self.js)
+        self.assertIn("hasActiveDownloadsWork(state.downloads, state.task)", self.js)
+        self.assertIn('snapshotKey: ""', self.js)
 
 
 if __name__ == "__main__":

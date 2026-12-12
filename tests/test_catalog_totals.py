@@ -115,13 +115,18 @@ class GuiCatalogTotalsContractTests(unittest.TestCase):
         self.assertIn("state.catalogTotal", block)
 
     def test_library_grid_does_not_use_page_length_as_catalog_size(self):
-        library = self.js.split("function renderLibrary(host) {", 1)[1].split(
-            "/* ------------------------------ Your Videos", 1
-        )[0]
+        with open(
+            os.path.join(ROOT, "static", "ui", "views", "library-grid.js"),
+            encoding="utf-8",
+        ) as handle:
+            library = handle.read()
         self.assertIn("catalogTotals()", library)
         # The old bug: the whole stat grid derived from the loaded page.
         self.assertNotIn("const total = state.items.length;", library)
         self.assertNotIn("const movieCount = state.items.filter", library)
+        self.assertIn("renderLibraryContent(host, libraryContext())", self.js)
+        ctx = self.js.split("function libraryContext()", 1)[1].split("}", 1)[0]
+        self.assertIn("catalogTotals", ctx)
 
     def test_home_explore_hub_uses_aggregates(self):
         with open(
