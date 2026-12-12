@@ -3,7 +3,7 @@
 ## Current version
 
 - Release version: `v1.9` (matches `APP_VERSION` in `app.py` and the git tag)
-- Development cycle: `v1.9` (released)
+- Development cycle: `v1.10` (unreleased)
 - Previous release: `v1.8`
 - Default UI: GUI v6 at `/`
 - GUI v6 alias: `/gui-v6`
@@ -26,7 +26,7 @@
 - GUI v6 shared UI modules and modal stack
 - GUI v6 native view migration: native entry modules now cover downloads, intelligence, playlists, series, settings, stats, and Trakt
 - Discovery, Home, and Library now dispatch through native entry modules with explicit contexts, while Roxxy's active surface is native in `gui-v6.js` and no longer embeds the standalone page
-- **UI foundation contract:** `docs/TMH_UI_CONTRACT.md` is now the active design/UX boundary. GUI v6 is the only development shell; retired v2-v5/legacy and standalone Roxxy pages receive compatibility or security fixes only. The active home no longer contains a duplicate catalogue browser, and standalone `/roxxy` redirects to GUI v6.
+- **UI foundation contract:** `docs/TMH_UI_CONTRACT.md` is now the active design/UX boundary. GUI v6 is the only development shell; retired v2-v5/legacy and standalone Roxxy pages receive compatibility or security fixes only. The active home no longer contains a duplicate catalogue browser, and `/roxxy` now returns 404.
 - **Development roadmap:** `docs/TMH_DEVELOPMENT_ROADMAP.md` defines the phased migration from UI foundation through Roxxy parity, Your Videos, Trakt, legacy removal, and release QA.
 - **v1.7 starting inventory:** `docs/TMH_UI_INVENTORY.md` records current v6 view ownership, shared component gaps, backend boundaries, and the first extraction backlog.
 - **v1.7 Fase 1 foundation complete:** shared v6 API execution, request policy, async action lifecycle, media payload normalization, and native-view contract coverage are implemented. The next milestone is incremental Home and Library extraction.
@@ -65,7 +65,7 @@
 - **Historical roadmap checkpoint (2026-12-12, v1.8):** Fase 8 was marked
   Done at that checkpoint; Fase 3, Fase 6, Fase 7, and Fase 9 were still being
   closed. The current v1.9 checkpoint above is authoritative.
-- **Fase 5 acceptance:** `/roxxy` redirects to GUI v6, the active runtime has no iframe/legacy Roxxy shell, native Roxxy catalog/metadata/player/WebDL/cache/queue/D1-D2-D3 paths are covered, and manual browser smoke passed after fixing the modal request boundary. Compatibility template/module remain until Fase 9.
+- **Historical Fase 5 acceptance:** `/roxxy` was first redirected during migration; the active runtime now has no iframe/legacy Roxxy shell, native Roxxy catalog/metadata/player/WebDL/cache/queue/D1-D2-D3 paths are covered, and the standalone route returns 404.
 - **Historical Fase 9 checkpoint (2026-12-12):** legacy removal was then
   being closed. It is now complete in v1.9, including removal of the
   standalone Roxxy assets and route aliases.
@@ -85,7 +85,10 @@
 - **v1.8 Fase 3 dead Trakt/Settings/Intelligence helpers:** removed never-called `connectTrakt`, `disconnectTrakt`, `traktCardNode`, `traktListCardNode`, `loadTraktList`, `loadIntelligence`, `loadSettings`, `saveSettings` from `gui-v6.js` — live versions are in `trakt-entry.js`/`intelligence-entry.js`/`settings-entry.js`. A defined-but-never-called scan across the whole UI reports zero remaining dead functions in `gui-v6.js`.
 - **v1.8 Fase 3 Home+Library consistency:** `renderLibraryContent` now shows the same "Katalog masih kosong" Sync Cloud / Scan Lokal CTA Home shows on a fresh empty catalog (previously it showed the misleading "Tidak ada item yang cocok" filter-empty state). `runTask` added to `libraryContext()`. Home rail loading/error/retry and bootLoading/bootError skeletons were already consistent with Library after Fase 8. Fase 3 cleanup + consistency is now functionally complete at the implementation/contract level.
 - **v1.8 Fase 3 Home entry wiring fix (re-audit):** a re-audit of Fase 3 found `renderHomeContent` in `home-entry.js` was exported but never called — Home actually rendered through an inline `renderHome(host)` duplicate in `gui-v6.js`. The controller now delegates `heroCarouselDestroy = renderHomeContent(host, homeContext())`, `homeContext()` gained `appendAll`/`refreshBootstrap` and lost its dead helper keys, and ~470 lines of dead Home helpers (`smartRailNode`, `smartHomeNode`, `top10Card`, `top10Rail`, `homeTop10Node`, `homeRail`, `heroSlides`, `renderHomeHero`) plus four unused imports were removed. `test_gui_v6_contract.py` was migrated to assert the funnel from `home-entry.js` (65 tests pass). This makes the earlier "functionally complete" claim structurally true: Home now dispatches through its native entry module exactly as Library does.
-- **Latest verification (2026-12-12):** full suite passed with **1,318 tests**; focused Downloads/Monitor/UI contract tests passed with **143 tests**; `node --check` and Node ESM runtime tests passed for `downloads-entry.js`, `library-grid.js`, `library-entry.js`, and `gui-v6.js`; local HTTP smoke passed for `/`, `/gui-v6`, `/roxxy` redirect, and native view assets.
+- **Historical v1.9 release verification (2026-12-12):** full suite passed with
+  **1,311 tests**; focused Downloads/Monitor/UI contract tests passed, and
+  native v6 assets passed syntax and local HTTP smoke checks. The latest
+  v1.10 development verification is recorded below.
 - **v1.8 Fase 5 closure + Fase 9 Slice F (2026-12-12):** Fase 5 is formally **Done** — all Roxxy functions are native in v6, the `/roxxy` route is gone entirely (Slice G policy, now 404 instead of redirect), and no runtime renders `roxxy.html`. Slice F removed `templates/roxxy.html` and `views/roxxy-entry.js` (2,579 + 2,234 lines) after migrating every surviving contract to the live v6 surface: `RoxxyTemplateGenreTests`→`RoxxyCatalogParityTests` (gui-v6.js + roxxy-catalog.js), `RoxxyTemplateAnalysisTests`→`RoxxyAnalysisContractTests`, `RoxxyTemplateContractTests`→`RoxxyViewContractTests` (gui-v6.js + downloads-entry.js for local-cancel), `test_was_in_library_ui.py` badge checks now read the native controller, and the proxy-decode contract test no longer asserts the deleted standalone copies. Full suite: **1299 passed + 2 pre-existing RSS failures** (`test_discovery_indexers.py` SubsPlease size, `test_series_release_search.py` Nyaa seeders — reproduced at the pre-Slice-F baseline via git stash, not caused by this slice).
 - **Historical v1.8 Fase 7 scope decision:** search/sync were deferred at the
   time; both were completed in v1.9 with safe backend contracts.
@@ -105,6 +108,9 @@
 - **Trakt watched two-way sync:** Added an explicit `scope=two_way` operation.
   It pushes local watched items, pulls Trakt watched movies/episodes, and
   additively marks exact Library matches watched without clearing local state.
+- **Latest v1.10 validation:** full suite passed with **1,314 tests / 975
+  subtests**; focused Trakt route/client tests passed, and active v6 assets
+  passed syntax checks.
 - `static/ui/core/v6-domains.js` is migration source of truth; `native` and `bridges` lists must match entry-module behavior
 - Content-derived asset cache buster: `?v={{ asset_version }}` hashes all JS/CSS under `static/ui` and `static/your-videos` at startup, so browser caches refresh after any front-end edit without bumping `APP_VERSION`
 - Stable playback redirects: `/stream/id/<media_id>` (opaque, used in generated M3U files) and legacy `/stream/<unique_key>`; both resolve fresh TorBox `requestdl` links at playback time, never cache the 302, and reject non-http(s) targets
@@ -124,8 +130,9 @@
 
 ## Git state
 
-`v1.5`, `v1.5.1`, `v1.6`, `v1.7`, `v1.8`, and `v1.9` are released and
-`main` plus the release tags are pushed to `origin` (remote:
+`v1.5`, `v1.5.1`, `v1.6`, `v1.7`, `v1.8`, and `v1.9` are released.
+`main` includes the unreleased v1.10 Trakt watched two-way sync and is pushed
+to `origin` (remote:
 `https://github.com/rarafashions/TorBoxMediaHub.git`). The v1.9 GitHub Release
 is published. Verify `git status` rather than relying on this historical note.
 
@@ -145,6 +152,6 @@ Release commit history (staged by module, never mixed):
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
 - Latest full-suite result: `PYTHONPATH=tests python -m pytest -q` —
-  **1,311 passed / 975 subtests**.
+  **1,314 passed / 975 subtests**.
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.

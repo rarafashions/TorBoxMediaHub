@@ -58,7 +58,7 @@
     <div class="lead">A source-linked guide to the active Flask backend, native GUI v6, database, providers, download pipelines, and operational rules.</div>
     <div class="meta">
       <b>Code scope:</b> current repository state · APP_VERSION <b>v1.9</b> · v1.9 release<br>
-      <b>Generated:</b> 12 December 2026 · <b>Primary runtime:</b> Windows, Flask, Python, SQLite, native ES modules<br>
+      <b>Generated:</b> 13 December 2026 · <b>Primary runtime:</b> Windows, Flask, Python, SQLite, native ES modules<br>
       <b>Source of truth:</b> the files and route contracts named throughout this document
     </div>
   </div>
@@ -138,7 +138,7 @@
     <tr><td>Your Videos</td><td><code>yourvideos</code></td><td>External Your Videos assets</td><td>Premium local/cloud video surface and playback-oriented catalog.</td></tr>
     <tr><td>Series</td><td><code>series</code></td><td><code>views/series-entry.js</code></td><td>Series grouping, seasons, episodes, gaps, episode status and release search.</td></tr>
     <tr><td>Discovery</td><td><code>discover</code></td><td><code>views/discover-entry.js</code> + controller</td><td>Movies, TV, Anime, Donghua, curated films, adult feeds, adult registry, Indo Finder, Finder Manual.</td></tr>
-    <tr><td>Trakt</td><td><code>trakt</code></td><td><code>views/trakt-entry.js</code></td><td>PKCE connection, Recommended, Watchlist, Liked Lists, search and explicit watched sync.</td></tr>
+    <tr><td>Trakt</td><td><code>trakt</code></td><td><code>views/trakt-entry.js</code></td><td>PKCE connection, Recommended, Watchlist, Liked Lists, search, explicit one-way sync, and additive two-way watched sync.</td></tr>
     <tr><td>Video Feeds</td><td><code>roxxy</code></td><td><code>views/roxxy-native-entry.js</code></td><td>Manifest catalogs, source cards, WebDL/torrent/NZB/direct local routes.</td></tr>
     <tr><td>Playlist</td><td><code>playlists</code></td><td><code>views/playlists-entry.js</code></td><td>Create, assign, play, download, and physically delete playlist media.</td></tr>
     <tr><td>Unduhan</td><td><code>downloads</code></td><td><code>views/downloads-entry.js</code></td><td>Local queue, TorBox watch status, task state, progress, retry and completion.</td></tr>
@@ -364,7 +364,7 @@
   <h3>Current development checkpoint</h3>
   <div class="grid2">
     <div class="card green"><b>Completed in current cycle</b>GUI v6 consolidation, Home/Library native boundaries, Web Player progress optimization, v6-manual extraction and standalone Finder Manual tab, Trakt search/sync, Trakt cinema dashboard, Adult Finder multi-site search.</div>
-    <div class="card amber"><b>Operational note</b>APP_VERSION remains <code>v1.8</code>; current work is development/pre-release scope. Asset hashes change independently of release version.</div>
+    <div class="card amber"><b>Operational note</b>APP_VERSION remains <code>v1.9</code>; additive Trakt two-way watched sync is unreleased v1.10 development scope. Asset hashes change independently of release version.</div>
   </div>
   <div class="callout"><b>Source-of-truth rule:</b> when this PDF conflicts with code, trust the code, tests, schema migrations, and live route contract. Regenerate this blueprint after any major boundary, menu, pipeline, or persistence change.</div>
   <p class="footer-note">TorBox Media Hub — Application Blueprint · Generated from the current repository structure and route/module contracts · See file references inline for the authoritative implementation.</p>

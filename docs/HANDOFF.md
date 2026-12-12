@@ -4,8 +4,9 @@
 
 ## Version
 
-Code current at `v1.9` (matches `APP_VERSION` and the `v1.9` release tag).
-No scheduled deferred work remains in the Pending tasks section below.
+Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
+contains unreleased v1.10 Trakt watched two-way sync work.
+No scheduled deferred work remains.
 
 ## Current UI
 
@@ -53,15 +54,16 @@ Roxxy is rendered natively by the v6 controller; the standalone page and
   unchanged. Adult discovery cache reads reject invalid/non-positive monotonic
   timestamps.
 - Fase 7 Trakt feed, liked-list, connection-status retry/cancellation, title
-  search, and explicit watched-history sync are complete. Search remains
-  read-only; sync submits only local watched items with known TMDB IDs and is
-  never automatic.
+  search, and watched-history sync are complete. Search remains read-only;
+  `scope=watched` submits local watched items, while explicit `scope=two_way`
+  also pulls exact remote movie/episode matches and never marks local rows
+  unwatched.
 - Fase 8 shared API errors distinguish `cancelled`, `offline`, `timeout`,
   `network_error`, and `http_error`; cancelled requests skip retry. Shared
   async actions expose `queued/running/completed/failed/cancelled` through
   `data-operation-state` and an optional callback. Provider reads use
   endpoint-specific timeouts.
-- Latest validation: full suite **1311 passed / 975 subtests**; focused UI,
+- Latest validation: full suite **1314 passed / 975 subtests**; focused UI,
   Trakt, and Adult Finder checks passed; browser smoke confirmed zero page
   errors on the active native surfaces.
 - Released as `v1.9`; tag and GitHub Release are published. No release blocker
@@ -80,7 +82,7 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 - `APP_VERSION` is `v1.9`, the `v1.9` tag is published, and release notes are
   finalized.
 
-### Deferred, not scheduled
+No scheduled pending task remains. Completed follow-ups:
 
 - **Web player progress throttle:** completed in the v1.9 preparation slice.
   `openBrowserPlayer` saves normal progress at most once per 20 seconds and
@@ -101,7 +103,7 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 - **Application blueprint:** completed in
   `docs/readme/TorBoxMediaHub-Application-Blueprint-v1.9.pdf`.
 
-- **Trakt watched two-way sync:** available through the explicit
+- **Trakt watched two-way sync:** completed in the unreleased v1.10 cycle through
   `POST /api/trakt/sync` payload `{"scope":"two_way"}`. Pull matching is
   TMDB-based for movies and TMDB + season + episode for shows; it is additive
   and never marks local rows unwatched.

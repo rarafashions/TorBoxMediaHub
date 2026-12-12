@@ -49,7 +49,7 @@ Define these tokens in the root stylesheet and use them strictly instead of raw 
 ## 4. Layout & Navigation Architecture
 - **Shell Structure:**
   - **Left Sidebar (`240px` fixed on desktop, collapsible drawer on mobile):** Logo, primary views (*Dashboard*, *Up Next / Calendar*, *Watchlist & Lists*, *History*, *Recommendations*), and Trakt connection status pill at the bottom.
-  - **Top Utility Bar (`64px` height, `backdrop-filter: blur(12px)`):** Global search input (for resolving Trakt/IMDb/TMDB IDs), quick-sync trigger button, and user avatar.
+  - **Top Utility Bar (`64px` height, `backdrop-filter: blur(12px)`):** Global search input (for resolving Trakt/IMDb/TMDB IDs), explicit watched sync controls, and user avatar.
   - **Main Content Area:** Max width `1440px`, centered with `24px` (`1.5rem`) outer padding and `32px` vertical spacing between sections.
   - **Persistent Bottom Scrobble Bar (`72px` height, fixed bottom when active):** Displays currently playing title, episode code, live progress bar (`--accent-primary`), and **Pause / Stop** scrobble controls.
 
@@ -74,6 +74,10 @@ Define these tokens in the root stylesheet and use them strictly instead of raw 
 - **Optimistic UI:** Watchlist toggles and "Mark Watched" buttons must swap button state immediately (`hx-swap="outerHTML"`) with a subtle loading spinner during API calls.
 - **Skeleton Loaders:** Use pulsing `--bg-surface` placeholders matching exact `2:3` or `16:9` card dimensions while fetching `/recommendations` or `/calendars`.
 - **Empty States:** Every list or calendar view must include a clean empty-state card with a clear call-to-action button (e.g., *"No episodes airing this week — Browse Recommendations"*).
+- **Watched synchronization:** `scope=watched` is an explicit local-to-Trakt
+  push. `scope=two_way` additionally pulls watched movies and exact show
+  episodes, then additively marks matching local Library rows watched; it never
+  clears local watched state.
 - **Responsive Breakpoints:**
   - Poster Grids: `grid-template-columns: repeat(auto-fill, minmax(165px, 1fr))` with `16px` gap.
   - Episode Grids: `grid-template-columns: repeat(auto-fill, minmax(280px, 1fr))` with `16px` gap.

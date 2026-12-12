@@ -35,14 +35,14 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 
 | Area | File utama | Catatan |
 | --- | --- | --- |
-| Entry & konstanta | `app.py` | `APP_VERSION = "v1.7"` sumber tunggal versi; tag git harus sama |
+| Entry & konstanta | `app.py` | `APP_VERSION = "v1.9"` sumber tunggal versi; tag git harus sama; v1.10 work remains unreleased |
 | HTTP routes | `routes_*.py` (admin, adult, curated, discovery, media, movies, pages, playlists, smart, subtitle_quality, system, tasks, trakt) | Semua response `/api/*` memakai kontrak error JSON global |
 | Database | `database_manager.py` | SQLite; skema dibuat lewat fungsi `migrate_*_schema` saat startup |
 | Film Kurasi | `curated_films.py`, `routes_curated.py` | Parser offline + crawl incremental Porn DB |
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.316 OK** (lihat bagian 4) |
+| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.314 passed / 975 subtests** |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -235,7 +235,7 @@ Bagian ini **melengkapi** (tidak menggantikan) seluruh aturan di `docs/AI_INSTRU
 ### 1. Disiplin Konteks & Hemat Kuota
 - **Jangan membaca seluruh file besar sekaligus.** Untuk file berukuran besar (seperti `static/ui/gui-v6.js` atau modul Python ribuan baris), gunakan pencarian simbol/`grep` terlebih dahulu dan baca hanya rentang baris yang relevan.
 - **Jangan memuat seluruh histori `CHANGELOG.md` ke memori permanen.** Baca dokumen status hanya saat dibutuhkan di awal dan akhir sesi.
-- **Kerjakan satu slice kecil per eksekusi.** Fokus pada satu target aktif dari `docs/TMH_DEVELOPMENT_ROADMAP.md` (siklus `v1.8`) agar perubahan mudah diaudit dan tidak boros token.
+- **Kerjakan satu slice kecil per eksekusi.** Fokus pada satu target aktif dari `docs/TMH_DEVELOPMENT_ROADMAP.md` (siklus v1.10) agar perubahan mudah diaudit dan tidak boros token.
 
 ### 2. Alur Kerja Otomatis per Slice
 Setiap kali diminta mengerjakan tugas pengembangan, jalankan urutan berikut:
@@ -251,7 +251,7 @@ Setiap kali diminta mengerjakan tugas pengembangan, jalankan urutan berikut:
    - `docs/TMH_DEVELOPMENT_ROADMAP.md` (checkpoint & status fase)
    - `docs/HANDOFF.md` (status serah-terima terbaru)
    - `docs/DEVELOPMENT_STATUS.md` (ringkasan pekerjaan terbaru & jumlah test)
-   - `docs/CHANGELOG.md` (tambahkan di bawah `## [Unreleased]` untuk `v1.8`)
+   - `docs/CHANGELOG.md` (tambahkan di bawah `## [Unreleased]` untuk siklus setelah v1.9)
 
 ### 3. Batasan Eksekusi CLI
 - Jangan menjalankan `git commit` atau `git push` otomatis kecuali diminta secara eksplisit.

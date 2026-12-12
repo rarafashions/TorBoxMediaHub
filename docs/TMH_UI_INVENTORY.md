@@ -1,7 +1,7 @@
 # TMH UI and Runtime Inventory
 
 Status: **active baseline**  
-Last reviewed: 2026-12-10  
+Last reviewed: 2026-12-13
 Related documents:
 
 - [`TMH_UI_CONTRACT.md`](TMH_UI_CONTRACT.md)
@@ -27,9 +27,9 @@ route registration, and tests remain authoritative when this document differs.
 | Home | `home` | `views/home-entry.js` | v6 entry boundary; controller domain renderer | Move hero/rails into Home module after parity fixtures |
 | Katalog/Library | `library` | `views/library-entry.js` | Native entry + `views/library-grid.js` (cards, grid, pagination) | Move bulk selection bar and subtitle audit panel out of controller |
 | Your Videos | `yourvideos` | `static/your-videos/` | Separate module | Align detail drawer and operation contract |
-| Discovery | `discover` | `views/discover-entry.js` | Controller renderer (inline in `gui-v6.js`) | None planned; only the `v6-manual` direct-availability checker is a deferred extraction candidate |
+| Discovery | `discover` | `views/discover-entry.js` | Controller renderer (inline in `gui-v6.js`) | None planned; Finder Manual extraction is complete |
 | Series | `series` | `views/series-entry.js` | Native entry | Verify shared card/source/detail parity |
-| Trakt | `trakt` | `views/trakt-entry.js` | Native entry | Complete product sections from Trakt design document |
+| Trakt | `trakt` | `views/trakt-entry.js` | Native entry | Feed/search, explicit one-way sync, and additive two-way watched sync complete |
 | Roxxy | `roxxy` | `views/roxxy-native-entry.js` | Controller/native parity | Complete legacy feature parity, then remove old shell |
 | Playlists | `playlists` | `views/playlists-entry.js` | Native entry | Verify destructive action and empty/error states |
 | Downloads | `downloads` | `views/downloads-entry.js` | Native entry | Finish stage, cancellation, and retry consistency |
@@ -103,14 +103,14 @@ The next work items are deliberately small and testable:
    Done.
 6. Update this inventory and the migration registry after each extraction.
 7. Release gate: manual responsive/offline/adult-gate QA, then version bump and
-   `v1.8` tag.
+   release tag. v1.9 is released; v1.10 two-way Trakt sync remains unreleased.
 
 ## Baseline verification
 
 Before starting a new work item:
 
 ```powershell
-python -m unittest discover -s tests -p "test_*.py"
+PYTHONPATH=tests python -m pytest -q
 node --check static/ui/gui-v6.js
 git diff --check
 ```

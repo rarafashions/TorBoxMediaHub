@@ -32,7 +32,7 @@ Setiap fase menggunakan status berikut:
 - **Blocked** — menunggu dependency atau keputusan.
 - **Done** — implementasi, test, dan dokumentasi selesai.
 
-Status checkpoint 2026-12-12 (v1.9):
+Status checkpoint 2026-12-13 (v1.9 + v1.10 development):
 
 | Fase | Status |
 | --- | --- |
@@ -60,10 +60,10 @@ complete at the implementation, contract, QA, and release level:
 4. extract Home and Library incrementally, preserving existing behavior;
 5. review Your Videos against the resulting action and detail contracts.
 
-### Post-v1.9 candidates
+### Post-v1.9 development
 
-No scheduled post-v1.9 candidate remains. The completed preparation slices are
-kept below as release history:
+No scheduled post-v1.9 candidate remains. The completed follow-up slice is
+tracked below as unreleased v1.10 development history:
 
 1. ~~Optimize Web Player watch-progress writes (longer throttle, final
    `sendBeacon`, or minimum-delta suppression).~~ Done in the current v1.9
@@ -80,7 +80,9 @@ kept below as release history:
 3. ~~Add Trakt search/sync only after safe backend endpoints and an explicit
    operation contract are available.~~ Done: `/api/trakt/search` is a
    token-safe read-only title search, and `/api/trakt/sync` explicitly sends
-   watched local Library items with known TMDB IDs to Trakt History.
+    watched local Library items with known TMDB IDs to Trakt History. The
+    follow-up `scope=two_way` operation also pulls exact watched movie/episode
+    matches and additively marks local Library rows watched.
 
 Items 1–3 are complete. Home and Library now have explicit native entry
 boundaries, their shared helpers and rails are extracted, and the Library
@@ -88,7 +90,7 @@ selection/audit actions are covered by the native boundary. The UI audit removes
 redundant Library-state badges from Katalog and Your Videos while retaining
 discovery-backed states. Downloads polling stops when no work remains and skips
 redundant renders for unchanged snapshots. The latest full verification passed
-with 1,311 tests and 975 subtests.
+with 1,314 tests and 975 subtests.
 
 Fase 4 is complete at the implementation/contract level: filter requests
 cancel stale fetches, navigation cancels pending work, watched plus bulk
@@ -121,7 +123,7 @@ never retries an explicitly cancelled request. The shared async-action helper
 exposes `queued/running/completed/failed/cancelled` on `data-operation-state`,
 and provider GET requests use the endpoint-specific timeout table instead of an
 unbounded default; callers may still explicitly request `timeout: 0`.
-The latest v1.9 verification passed with **1,311 full-suite tests** and
+The latest v1.10 development verification passed with **1,314 full-suite tests** and
 **975 subtests**. Playwright smoke also confirmed the active native surfaces
 render without page errors.
 
@@ -283,7 +285,7 @@ The first v1.7 slice extracts pure Roxxy manifest/catalog helpers into
 `static/ui/views/roxxy-catalog.js`; the active v6 controller now uses that
 contract for manifest normalization, catalog keys, search capability, required
 genres, file-size parsing, and sorting.
-The next slice extracts pure metadata and stream-shape helpers into
+The follow-up slice extracted pure metadata and stream-shape helpers into
 `static/ui/views/roxxy-playback.js`; player orchestration remains in the
 controller.
 The source/stream slice now also applies the shared async-action lifecycle to
