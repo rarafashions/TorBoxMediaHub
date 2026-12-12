@@ -100,6 +100,10 @@ Development after the `v1.7` release is reserved for `v1.8`.
   the repo (no runtime import, no test, no manifest entry). The live shared
   modules (`v6-api-client.js`, `v6-domains.js`, `v6-request-policy.js`,
   `v6-ui.js`, `state.js`) are untouched.
+- **v1.8 Fase 9 retired intermediate stylesheets removed.** Deleted
+  `static/ui/gui-v3.css`, `gui-v4.css`, and `gui-v5.css`, the intermediate
+  preview stylesheets matched to the removed `home_v3`–`home_v5` templates and
+  referenced nowhere else.
 - **v1.8 dead inline Series/Playlists/Downloads code sweep (Fase 3).** Removed
   never-called duplicates from `static/ui/gui-v6.js` whose live versions
   already migrated to the entry modules: the whole inline Series cluster
