@@ -2181,40 +2181,6 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   font-size: 20px;
   line-height: 1;
 }
-.v6-trakt-feedbar {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 14px;
-  padding: 4px;
-  border: 1px solid var(--v6-border);
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.035);
-}
-.v6-trakt-feedbar__tab {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 130px;
-  padding: 9px 13px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--v6-text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.v6-trakt-feedbar__tab strong {
-  color: var(--v6-text-dim);
-  font-size: 11px;
-}
-.v6-trakt-feedbar__tab.is-active {
-  background: rgba(226, 45, 82, 0.18);
-  color: #fff;
-}
-.v6-trakt-feedbar__tab.is-active strong { color: #f58aa4; }
-
 /* Search stays compact and balanced instead of inheriting full-width settings
    fields. */
 .v6-trakt-search {
@@ -2222,8 +2188,7 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   margin-bottom: 16px;
 }
 .v6-trakt-search__head {
-  display: flex;
-  align-items: center;
+  display: block;
   margin-bottom: 10px;
 }
 .v6-trakt-search__head .v6-panel__title { margin: 0; }
@@ -3549,8 +3514,6 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-trakt-hero__actions { justify-content: flex-start; }
   .v6-trakt-summary { gap: 7px; }
   .v6-trakt-summary__item { padding: 10px; }
-  .v6-trakt-feedbar { overflow-x: auto; }
-  .v6-trakt-feedbar__tab { min-width: 120px; }
   .v6-trakt-search__row { grid-template-columns: minmax(0, 1fr) 104px 76px; }
   .v6-home-statstrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .v6-chip--stat { padding: 10px 12px; gap: 9px; }

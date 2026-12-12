@@ -2,8 +2,6 @@
 import { discoveryStatusNode } from "../core/discovery-index.js";
 export const TRAKT_VIEW = Object.freeze({ name: "trakt", fallback: "gui-v6.js", status: "migrated" });
 
-const TRAKT_FEEDS = [["recommended", "Recommended"], ["watchlist", "Watchlist"], ["liked", "Liked Lists"]];
-
 export function cancelTraktRequests(state) {
   const t = state && state.trakt;
   if (!t) return;
@@ -177,17 +175,11 @@ export function renderTraktView(host, ctx) {
     t.searchError ? el("p", { class: "v6-error", text: t.searchError }) : null,
     t.searchItems.length ? el("div", { class: "v6-grid v6-trakt-search__results" }, ...t.searchItems.map((item) => card({ el, openDiscoverDetail, initials }, item))) : null
   ));
-  const tabs = el("div", { class: "v6-trakt-feedbar", role: "tablist", "aria-label": "Feed Trakt" });
-  TRAKT_FEEDS.forEach(([key, label]) => tabs.append(el("button", {
-    class: "v6-trakt-feedbar__tab" + (t.tab === key ? " is-active" : ""),
-    type: "button", role: "tab", "aria-selected": t.tab === key ? "true" : "false",
-    onclick: () => { if (t.tab !== key) { t.tab = key; t.listItems = []; t.listSlug = ""; load(false); } },
-  }, el("span", { text: label }), el("strong", { text: String(feedCount(key)) }))));
   host.append(el("div", { class: "v6-trakt-summary" },
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", onclick: () => { t.tab = "recommended"; load(false); } }, el("span", { text: "Recommended" }), el("strong", { text: String(feedCount("recommended")) })),
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", onclick: () => { t.tab = "watchlist"; load(false); } }, el("span", { text: "Watchlist" }), el("strong", { text: String(feedCount("watchlist")) })),
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", onclick: () => { t.tab = "liked"; load(false); } }, el("span", { text: "Liked Lists" }), el("strong", { text: String(feedCount("liked")) }))
-  ), tabs);
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "recommended" ? "true" : "false", onclick: () => { if (t.tab !== "recommended") { t.tab = "recommended"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Recommended" }), el("strong", { text: String(feedCount("recommended")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "watchlist" ? "true" : "false", onclick: () => { if (t.tab !== "watchlist") { t.tab = "watchlist"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Watchlist" }), el("strong", { text: String(feedCount("watchlist")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "liked" ? "true" : "false", onclick: () => { if (t.tab !== "liked") { t.tab = "liked"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Liked Lists" }), el("strong", { text: String(feedCount("liked")) }))
+  ));
    if (t.error) {
      host.append(emptyState("Feed Trakt tidak dapat dimuat", t.error, [
        el("button", {
