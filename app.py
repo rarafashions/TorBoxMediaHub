@@ -212,6 +212,10 @@ def _api_exception_handler(error):
             app.logger.exception("Unhandled API error: %s", error)
             message = "Kesalahan internal server."
         return jsonify({"ok": False, "error": message}), status
+    if isinstance(error, HTTPException):
+        # Non-API routing/HTTP misses keep their real status (e.g. 404 for a
+        # removed route) instead of bubbling into a 500 here.
+        return error.get_response()
     raise error
 
 

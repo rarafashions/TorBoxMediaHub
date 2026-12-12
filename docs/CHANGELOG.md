@@ -8,6 +8,12 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Fixed
 
+- **v1.8 non-API routing misses return 404 instead of 500.** The JSON API
+  catch-all handler in `app.py` intercepted every `HTTPException` and re-raised
+  it for non-`/api/` paths, which surfaced as a propagated 500 instead of the
+  normal status. Non-API `HTTPException`s now return their own response, so an
+  unknown URL — including the removed legacy routes — yields a plain 404.
+  `tests/test_ui_routes.py` covers this.
 - **v1.8 Downloads idle polling and redundant re-render.** `loadDownloadsView`
   (`static/ui/views/downloads-entry.js`) and GUI v6's Downloads poller
   (`static/ui/gui-v6.js`) now stop the 5-second interval once no TorBox
@@ -89,6 +95,12 @@ Development after the `v1.7` release is reserved for `v1.8`.
 
 ### Removed
 
+- **v1.8 Fase 9 legacy route aliases removed.** Dropped the bookmark redirect
+  routes `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy` (in
+  `routes_pages.py`) and the standalone `/roxxy` page redirect (in
+  `roxxy_module.py`). GUI v6 is the only shell; unknown paths now return 404.
+  `tests/test_ui_routes.py` asserts the former routes are gone. The `/api/roxxy/*`
+  surface is untouched.
 - **v1.8 Fase 9 retired v2 shell removed.** Deleted the v2 Discovery shell and
   its dead module graph after migrating the surviving contracts to v6:
   `templates/home_v2.html`; the v2 entry and selection layer

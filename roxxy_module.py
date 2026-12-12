@@ -18,7 +18,7 @@ from urllib.parse import quote, urlparse
 from typing import Any, Dict, List, Optional
 
 import requests
-from flask import Blueprint, current_app, jsonify, redirect, request
+from flask import Blueprint, current_app, jsonify, request
 from download_service import standardize_source
 
 import database_manager as db
@@ -597,12 +597,6 @@ def _annotate_episodes(meta: Dict[str, Any], index: Dict[str, Dict[str, Any]]) -
     meta["series"] = series
     meta["is_series"] = True
     return True
-
-
-@roxxy_bp.get("/roxxy")
-def page():
-    """Retired standalone shell; Roxxy now lives natively in GUI v6."""
-    return redirect("/", code=301)
 
 
 @roxxy_bp.get("/api/roxxy/config")

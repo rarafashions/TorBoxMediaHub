@@ -1,8 +1,7 @@
-"""GUI v6 is default; retired preview routes redirect to it."""
+"""GUI v6 is the default and only shell; retired routes are removed."""
 
 import unittest
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 import app as tbh
 
@@ -28,27 +27,22 @@ class UiRouteTests(unittest.TestCase):
                      'href="/gui-v5"', 'href="/legacy"'):
             self.assertNotIn(href, body)
 
-    def test_retired_ui_routes_redirect_to_v6(self):
-        for path in ("/v2", "/gui-preview", "/gui-preview-2", "/gui-v5"):
+    def test_retired_ui_routes_are_gone(self):
+        # Fase 9: the bookmark redirections were removed; no compatibility
+        # window remains.
+        for path in ("/v2", "/gui-preview", "/gui-preview-2", "/gui-v5", "/legacy"):
             with self.subTest(path=path):
-                response = self.client.get(path)
-                self.assertEqual(response.status_code, 301)
-                self.assertEqual(urlparse(response.headers["Location"]).path, "/")
+                self.assertEqual(self.client.get(path).status_code, 404)
 
-    def test_legacy_route_redirects_to_v6(self):
-        response = self.client.get("/legacy")
-        self.assertEqual(response.status_code, 301)
-        self.assertEqual(urlparse(response.headers["Location"]).path, "/")
+    def test_unknown_paths_return_404_not_500(self):
+        # Non-API routing misses must keep their normal 404 status instead of
+        # bubbling through the JSON API exception handler into a 500.
+        self.assertEqual(self.client.get("/definitely-not-a-route").status_code, 404)
 
     def test_discovery_deeplink_stays_on_v6(self):
         response = self.client.get("/?discover=1")
         self.assertEqual(response.status_code, 200)
         self.assertIn('class="v6-body"', response.get_data(as_text=True))
-
-    def test_legacy_discovery_route_redirects_to_v6(self):
-        response = self.client.get("/legacy?discover=1")
-        self.assertEqual(response.status_code, 301)
-        self.assertEqual(urlparse(response.headers["Location"]).path, "/")
 
     def test_gui_v6_route_serves_v6_shell(self):
         response = self.client.get("/gui-v6")
@@ -59,10 +53,8 @@ class UiRouteTests(unittest.TestCase):
         self.assertIn("gui-v6.css", body)
         self.assertIn("gui-v6-entry.js", body)
 
-    def test_standalone_roxxy_route_redirects_to_v6(self):
-        response = self.client.get("/roxxy?embed=1")
-        self.assertEqual(response.status_code, 301)
-        self.assertEqual(urlparse(response.headers["Location"]).path, "/")
+    def test_standalone_roxxy_route_is_gone(self):
+        self.assertEqual(self.client.get("/roxxy?embed=1").status_code, 404)
 
     def test_retired_intermediate_templates_are_gone(self):
         # Fase 9: home_v2/v3/v4/v5 and the legacy index.html shell were

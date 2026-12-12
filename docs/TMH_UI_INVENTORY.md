@@ -69,13 +69,7 @@ helper ownership is moved.
 
 | Asset/route | Runtime state | Removal condition |
 | --- | --- | --- |
-| `/v2` | Redirect compatibility | No supported bookmark requirement, or permanent redirect policy approved |
-| `/gui-preview` | Redirect compatibility | Same as above |
-| `/gui-preview-2` | Redirect compatibility | Same as above |
-| `/gui-v5` | Redirect compatibility | Same as above |
-| `/legacy` | Redirect compatibility | Same as above |
-| `/roxxy` | Redirect compatibility | Native v6 parity and test migration complete |
-| `templates/index.html` | Removed (Fase 9) | Adult-tab contracts migrated to `gui-v6.js`; v6 home stats mapping covered |
+| `/v2`, `/gui-preview`, `/gui-preview-2`, `/gui-v5`, `/legacy`, `/roxxy` | Removed (Fase 9) | Gone; unknown paths return 404 |
 | `templates/roxxy.html` | Retired artifact | Migrate `tests/test_roxxy_sources.py`, `tests/test_roxxy_ux.py`, `tests/test_gui_v6_contract.py` |
 
 The `home_v2.html`–`home_v5.html` preview shells, their stylesheets
