@@ -2976,39 +2976,6 @@ import {
     }
   }
 
-  async function connectTrakt() {
-    try {
-      const data = await api("/api/trakt/device/start", jsonBody({}));
-      if (data && data.authorize_url) {
-        window.open(data.authorize_url, "_blank", "noopener");
-        toast("Selesaikan izin di halaman Trakt, lalu kembali ke tab ini.");
-      }
-    } catch (err) {
-      toast(err.message);
-    }
-  }
-
-  async function disconnectTrakt() {
-    if (!await confirmDialog({
-      title: "Putuskan Trakt",
-      message: "Putuskan koneksi Trakt? Token akan dihapus dari server.",
-      confirmLabel: "Putuskan",
-    })) return;
-    try {
-      await api("/api/trakt/disconnect", jsonBody({}));
-      state.trakt.items = [];
-      state.trakt.loadedTab = "";
-      state.trakt.cache = { recommended: null, watchlist: null, liked: null };
-      state.trakt.listItems = [];
-      state.trakt.listSlug = "";
-      await loadTraktStatus();
-      toast("Koneksi Trakt diputuskan.");
-      render();
-    } catch (err) {
-      toast(err.message);
-    }
-  }
-
   async function loadTraktFeed(force) {
     const t = state.trakt;
     if (!traktConnected()) return;
@@ -3047,75 +3014,6 @@ import {
         render();
       }
     }
-  }
-
-  async function loadTraktList(user, slug) {
-    const t = state.trakt;
-    t.listUser = user;
-    t.listSlug = slug;
-    t.listItems = [];
-    t.listError = "";
-    t.listLoading = true;
-    render();
-    try {
-      const qs = new URLSearchParams({ user, slug, limit: "100" });
-      const data = await api(`/api/trakt/list?${qs.toString()}`);
-      t.listItems = Array.isArray(data.results) ? data.results : [];
-    } catch (err) {
-      t.listError = err.message;
-    } finally {
-      t.listLoading = false;
-      render();
-    }
-  }
-
-  function traktCardNode(item) {
-    const media = el("div", { class: "v6-card__media" },
-      el("div", { class: "v6-card__fallback", text: initials(item.title) })
-    );
-    if (item.poster_url) {
-      const img = el("img", { src: item.poster_url, alt: "", referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" });
-      img.addEventListener("error", () => img.remove());
-      media.append(img);
-    }
-    media.append(el("div", { class: "v6-card__badges" },
-      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
-      Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
-      discoveryBadgeNode({ ...item, category: item.category || "general_movie" })
-    ));
-    return el("article", {
-      class: "v6-card",
-      tabindex: "0",
-      onclick: () => openDiscoverDetail({ ...item, category: item.category || "general_movie" }),
-      onkeydown: (e) => { if (e.key === "Enter") openDiscoverDetail({ ...item, category: item.category || "general_movie" }); },
-    },
-      media,
-      el("div", { class: "v6-card__body" },
-        el("h3", { class: "v6-card__title", text: item.title }),
-        el("div", { class: "v6-card__sub" },
-          el("span", { text: item.year ? String(item.year) : "" }),
-          item.genres && item.genres.length ? el("span", { text: item.genres.slice(0, 2).join(", ") }) : null
-        )
-      )
-    );
-  }
-
-  function traktListCardNode(list) {
-    return el("article", {
-      class: "v6-card v6-card--list",
-      tabindex: "0",
-      onclick: () => loadTraktList(list.user, list.slug),
-      onkeydown: (e) => { if (e.key === "Enter") loadTraktList(list.user, list.slug); },
-    },
-      el("div", { class: "v6-card__body" },
-        el("h3", { class: "v6-card__title", text: list.name }),
-        el("div", { class: "v6-card__sub" },
-          el("span", { text: list.user ? `@${list.user}` : "" }),
-          list.item_count != null ? el("span", { text: `${numberLabel(list.item_count)} item` }) : null
-        ),
-        list.description ? el("p", { class: "v6-panel__note", text: list.description }) : null
-      )
-    );
   }
 
   /* Trakt rendering migrated to views/trakt-entry.js. */
@@ -8523,32 +8421,6 @@ function selectCuratedSub(subId) {
 
   /* ----------------------------- Intelligence ----------------------------- */
 
-  async function loadIntelligence(force) {
-    const intel = state.intelligence;
-    if (intel.loading || (!force && intel.data && Date.now() - intel.loadedAt < 30000)) return;
-    intel.loading = true;
-    intel.error = "";
-    render();
-    const [main, deletions] = await Promise.allSettled([
-      api("/api/library-intelligence"),
-      api("/api/library-intelligence/deletions?days=7&limit=30"),
-    ]);
-    if (main.status === "fulfilled") {
-      intel.data = main.value;
-    } else {
-      intel.error = (main.reason && main.reason.message) || "Gagal memuat Library Intelligence.";
-    }
-    if (deletions.status === "fulfilled") {
-      intel.deletions = deletions.value;
-      intel.deletionsError = "";
-    } else {
-      intel.deletionsError = (deletions.reason && deletions.reason.message) || "Gagal memuat laporan penghapusan.";
-    }
-    intel.loadedAt = Date.now();
-    intel.loading = false;
-    render();
-  }
-
   /* Intelligence rendering migrated to views/intelligence-entry.js. */
   function renderIntelligence(host) {
     return renderIntelligenceView(host, intelligenceContext());
@@ -8634,62 +8506,6 @@ function selectCuratedSub(subId) {
     };
     s.tmdbDraft = "";
     s.error = "";
-  }
-
-  async function loadSettings(force) {
-    const s = state.settings;
-    if (s.loading || (s.data && !force)) return;
-    s.loading = true;
-    s.error = "";
-    render();
-    try {
-      applySettingsData(await api("/api/settings"));
-    } catch (err) {
-      s.error = err.message;
-    } finally {
-      s.loading = false;
-      if (state.view === "settings") render();
-    }
-  }
-
-  async function saveSettings() {
-    const s = state.settings;
-    if (s.saving || !s.data) return;
-    const defaults = s.data.default_paths || {};
-    const payload = {
-      local_scan_paths: s.localPaths.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
-      local_download_path: (s.downloadPath || "").trim(),
-      media_player: s.player,
-      vlc_path: s.playerPaths.vlc || defaults.vlc || "",
-      mpv_path: s.playerPaths.mpv || defaults.mpv || "",
-      custom_player_path: s.playerPaths.custom || "",
-      custom_player_args: (s.customArgs || "").trim(),
-      indonesian_enabled: s.indonesian,
-      newznab_url: (s.indexerDrafts.newznabUrl || "").trim(),
-      prowlarr_url: (s.indexerDrafts.prowlarrUrl || "").trim(),
-    };
-    for (const field of SECRET_FIELDS) {
-      const value = (s.keyDrafts[field.draft] || "").trim();
-      if (value) payload[field.setting] = value;
-    }
-    const tmdbDraft = String(s.tmdbDraft || "").trim();
-    if (tmdbDraft) payload.tmdb_api_key = tmdbDraft;
-
-    s.saving = true;
-    render();
-    try {
-      const saved = await api("/api/settings", jsonBody(payload));
-      applySettingsData(await api("/api/settings"));
-      if (saved.repair_hint) toast(saved.repair_hint);
-      else if (saved.warnings && saved.warnings.length) toast(saved.warnings[0]);
-      else toast("Pengaturan disimpan");
-      await refreshBootstrap(false);
-    } catch (err) {
-      toast(err.message);
-    } finally {
-      s.saving = false;
-      if (state.view === "settings") render();
-    }
   }
 
   function addLocalScanPath(path) {

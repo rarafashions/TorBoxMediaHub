@@ -104,6 +104,14 @@ Development after the `v1.7` release is reserved for `v1.8`.
   heuristic was corrected to the true live count (3) since the removed dead
   code had been inflating it; the `e.currentTarget.*` bug guards are unchanged.
 
+- **v1.8 dead inline Trakt/Settings/Intelligence helpers (Fase 3).** Removed
+  never-called leftovers from `static/ui/gui-v6.js` whose live versions live in
+  the entry modules: `connectTrakt`, `disconnectTrakt`, `traktCardNode`,
+  `traktListCardNode`, `loadTraktList` (list rendering/loading migrated to
+  `trakt-entry.js`), `loadIntelligence` (`intelligence-entry.js`), and
+  `loadSettings`/`saveSettings` (`settings-entry.js`). A whole-source
+  defined-but-never-called scan now reports zero dead functions in `gui-v6.js`.
+
 ## [v1.7] - 2026-12-11
 
 ### Added
