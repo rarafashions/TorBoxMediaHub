@@ -1,11 +1,9 @@
 """Static contract checks for the "WAS IN LIBRARY" badge.
 
-The badge must appear on every live v6 surface: Discovery/Home cards
-(``static/ui/gui-v6.js`` + ``static/ui/core/discovery-index.js``) and the native
-v6 Roxxy detail/catalog view (inline ``renderRoxxy`` in ``gui-v6.js``). The
-retired v2 shell and the standalone legacy templates (``roxxy.html`` /
-``roxxy-entry.js``) were removed in Fase 9 Slice F. These checks only assert
-wiring; server behaviour lives in ``tests/test_media_tombstones.py``.
+The badge belongs on discovery candidates, including the Home Top 10 discovery
+rail and native v6 Roxxy/Finder surfaces. It must not be added to Katalog or
+Your Videos, because those views already contain Library rows. These checks
+only assert wiring; server behaviour lives in ``tests/test_media_tombstones.py``.
 """
 
 import unittest

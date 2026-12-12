@@ -49,9 +49,22 @@ Other state families must not be mixed into Library badges:
 
 ### Video cards
 
-The compact order is poster, state badges, title, one metadata line, and one
-primary action. Secondary metadata belongs in hover/focus detail or the detail
-drawer. Do not put a paragraph of provider text inside a card.
+The compact order is poster, relevant state badges, title, one metadata line,
+and one primary action. Secondary metadata belongs in hover/focus detail or the
+detail drawer. Do not put a paragraph of provider text inside a card.
+
+Library-state badges answer a discovery question: whether a provider result
+already exists in the user's Library, existed there before, or has never been
+added. Therefore:
+
+- **Discovery, Video Feeds, Adult/Indo Finder, and Home discovery rails** may
+  show `IN LIBRARY`, `WAS IN LIBRARY`, or `NOT IN LIBRARY`.
+- **Katalog** is already the Library surface, so its cards must not show an
+  `IN LIBRARY` badge. The category badge remains visible.
+- **Your Videos** is also a Library subset, so its cards and detail drawer must
+  not show an `IN LIBRARY` badge.
+- **Home local/smart rails** are Library rows and must not show the badge;
+  only discovery-backed Home rails use the three-state status.
 
 ### Search and filters
 

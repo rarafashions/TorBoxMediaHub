@@ -761,18 +761,13 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(call, ui_js)
         self.assertNotIn("host.append(homeRail(", self.js)
 
-    def test_home_media_cards_mark_loaded_catalog_items_in_library(self):
-        # Home rails reuse the catalog card renderer. A catalog row is already
-        # in Library even when the backend payload omits an explicit
-        # library_state flag.
+    def test_library_cards_do_not_show_redundant_library_state_badge(self):
+        # Katalog and Home's local rails are already Library surfaces. The
+        # three-state badge belongs on discovery candidates, not on every row
+        # the user is already browsing inside Library.
         library_grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
-        for needle in (
-            "const isLoadedLibraryItem = item && item.id != null",
-            'library_state: "in_library"',
-            "libraryStatusNode(statusItem",
-        ):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, library_grid)
+        self.assertNotIn("libraryStatusNode", library_grid)
+        self.assertNotIn('library_state: "in_library"', library_grid)
         self.assertIn("renderLibraryCard(libraryContext(), item, selectable)", self.js)
 
     def test_playlist_physical_delete_is_a_v6_only_bulk_action(self):
@@ -1161,6 +1156,7 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, yv_js)
+        self.assertNotIn("IN LIBRARY", yv_js)
         for needle in (
             'id="yv-app"',
             'id="yv-search-input"',

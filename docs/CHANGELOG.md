@@ -6,6 +6,15 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 Future development after `v1.8` will be recorded here.
 
+### Fixed
+
+- **Library-state badge surface semantics.** Removed the redundant `IN LIBRARY`
+  badge from Katalog cards and Your Videos cards/detail, where every displayed
+  item is already in Library. Discovery and discovery-backed Home cards retain
+  `IN/WAS/NOT IN LIBRARY` so users can distinguish a new candidate from a
+  current or previously removed Library item. This also keeps the Katalog
+  category badge visible.
+
 ## [v1.8] - 2026-12-12
 
 The v1.8 release completes the GUI v6 migration, Discovery/adult/Indo parity,

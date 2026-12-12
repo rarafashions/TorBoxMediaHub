@@ -28,7 +28,13 @@ are gone; unknown legacy paths return 404.
 - Discovery/Series and other provider reads use the shared endpoint-specific timeout policy with `AbortController`. Keep explicit `timeout: 0` only where an intentionally unbounded operation has a nearby cancellation escape hatch; do not use it as a blanket default.
 - `gui-v6.js` also registers cancellable `/api/discover`, `/api/series`, `/api/adult`, `/api/curated`, and `/api/roxxy` read/search requests in the global busy indicator. Mutating WebDL/local/player/add routes remain excluded from global cancellation.
 - Source grouping is centralized in `static/ui/components/source-display.js` (`groupedSourceNodes`). Keep source actions separate from grouping so cached/uncached ordering and capability messaging remain consistent across Discovery, Series, Adult feeds, and Roxxy.
-- Library-card state presentation is centralized in `static/ui/components/library-status.js`; `in_library` always wins over `was_in_library`, and cards without either flag explicitly show `NOT IN LIBRARY`. Keep `NEEDS REVIEW`, watched, and source badges separate from the Library-state badge.
+- Discovery Library-state presentation is centralized in
+  `static/ui/components/library-status.js`; `in_library` always wins over
+  `was_in_library`, and candidates without either flag explicitly show
+  `NOT IN LIBRARY`. Do not add this badge to Katalog or Your Videos: both are
+  already Library surfaces. Home local/smart rails likewise omit it; only
+  discovery-backed Home rails show the three states. Keep `NEEDS REVIEW`,
+  watched, category, and source badges separate.
 - Curated catalogue endpoints annotate `general_movie` and `english_adult` rows through `adult_service.annotate_title_library()`. Do not merge ThePornDB records into `media_items`; PornDB is an external catalogue and its state must remain a safe, title/category-scoped hint.
 - Offline detection and clear network errors.
 - V6 domain registry and native/bridge migration contract in `static/ui/core/v6-domains.js`.

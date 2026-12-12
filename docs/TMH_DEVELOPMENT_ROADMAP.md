@@ -79,8 +79,9 @@ The first slice has extracted the Home Explore Hub and Library Filter Bar into
 `views/home-library-components.js`.
 The next Home slices have extracted smart, regular, and TMDb Top 10 rails into
 `views/home-rails.js` and the Hero carousel into `views/home-hero.js`. The
-latest Home slice also fixes catalog cards that incorrectly displayed
-`NOT IN LIBRARY` when the item came from the loaded Library catalog. The first
+latest UI audit removes the redundant Library-state badge from Katalog and
+Your Videos, while retaining it for discovery-backed Home Top 10 cards. The
+first
 v1.8 Library slice extracts Library media cards, `.v6-grid` rendering,
 pagination, and Library view layout into `views/library-grid.js` (re-exported
 via `views/library-entry.js`), while `bulkBar`, `subtitleAuditPanel`, and

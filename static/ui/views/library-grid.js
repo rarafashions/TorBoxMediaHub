@@ -4,7 +4,6 @@
  * and subtitle audit fetches, while this module owns the DOM contract for
  * Library media cards, grid composition, and pagination controls.
  */
-import { libraryStatusNode } from "../components/library-status.js";
 import { renderLibraryFilters } from "./home-library-components.js";
 
 export function renderLibraryCard(ctx, item, selectable) {
@@ -14,11 +13,6 @@ export function renderLibraryCard(ctx, item, selectable) {
     openMediaDetail, HOVER_REVEAL_CATEGORIES,
   } = ctx;
 
-  const isLoadedLibraryItem = item && item.id != null
-    && state.items.some((candidate) => Number(candidate.id) === Number(item.id));
-  const statusItem = isLoadedLibraryItem
-    ? { ...item, library_state: "in_library", in_library: true }
-    : item;
   const pUrl = posterUrl(item);
   const media = el("div", { class: "v6-card__media" });
   if (pUrl) {
@@ -50,7 +44,6 @@ export function renderLibraryCard(ctx, item, selectable) {
     }));
   }
   media.append(badges);
-  media.append(libraryStatusNode(statusItem, { baseClass: "v6-badge" }));
   const pos = Number(item.watch_position_sec || 0);
   const dur = Number(item.watch_duration_sec || 0);
   if (pos > 0 && dur > 0) {

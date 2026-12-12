@@ -398,10 +398,9 @@
             ${sub ? `<span class="yv-badge">${escapeHtml(sub)}</span>` : ""}
             ${watched ? '<span class="yv-badge yv-badge--emerald">✓</span>' : ""}
           </div>
-          <div class="yv-card__bl">
-            <span class="yv-badge yv-badge--emerald">IN LIBRARY</span>
-            ${needsReview ? '<span class="yv-badge yv-badge--amber">NEEDS REVIEW</span>' : ""}
-          </div>
+          ${needsReview
+            ? '<div class="yv-card__bl"><span class="yv-badge yv-badge--amber">NEEDS REVIEW</span></div>'
+            : ""}
           <div class="yv-card__overlay">
             <div class="yv-card__quick-row">
               <button type="button" class="yv-card__play-cta" data-action="play" data-id="${item.id}">▶ Play Now</button>
@@ -518,7 +517,6 @@
           ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           ${formatBytes(item.file_size) ? `<span class="yv-badge">${formatBytes(item.file_size)}</span>` : ""}
           ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
-           <span class="yv-badge yv-badge--emerald">IN LIBRARY</span>
            ${item.classification_status === "needs_review" ? '<span class="yv-badge yv-badge--amber">NEEDS REVIEW</span>' : ""}
           ${progress > 0 ? `<span class="yv-badge">${progress}% ditonton</span>` : ""}
         </div>
