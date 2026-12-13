@@ -15,6 +15,7 @@ import roxxy_module as rm
 
 ROOT = Path(__file__).resolve().parent.parent
 GUI_JS = (ROOT / "static" / "ui" / "gui-v6.js").read_text(encoding="utf-8")
+STATUS_JS = (ROOT / "static" / "ui" / "core" / "status.js").read_text(encoding="utf-8")
 GUI_CSS = (ROOT / "static" / "ui" / "gui-v6.css").read_text(encoding="utf-8")
 
 
@@ -186,16 +187,19 @@ class CatalogApiTests(unittest.TestCase):
 
 class FinderBadgeContractTests(unittest.TestCase):
     def test_cards_and_detail_render_the_three_labels(self):
+        # Fase 11.3 moved the label strings into the shared status module; the
+        # Finder badge only wires item data into that vocabulary.
         for marker in (
             "function finderLibraryBadge(item, showMissing)",
-            "IN LIBRARY",
-            "WAS IN LIBRARY",
-            "NOT IN LIBRARY",
             "item.library_match",
             "item.was_library_match",
+            "libraryStatusNode({",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, GUI_JS)
+        for label in ("IN LIBRARY", "WAS IN LIBRARY", "NOT IN LIBRARY"):
+            with self.subTest(label=label):
+                self.assertIn(label, STATUS_JS)
 
     def test_finder_card_and_detail_use_the_badge(self):
         card = GUI_JS.split("function finderCard(item)")[1].split("function finderAvailabilityMeta")[0]

@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='your-videos/your-videos.css') }}?v={{ asset_version }}">
 </head>
 <body class="v6-body">
+  <a class="v6-skip" href="#v6-main">Lewati ke konten utama</a>
   <div class="v6-shell">
     <header class="v6-header">
       <a class="v6-brand" href="/">
@@ -41,14 +42,14 @@
         </label>
 
         <div class="v6-actions">
-          <button type="button" class="v6-task-chip" id="v6-task-chip" hidden>Memuat tugas...</button>
+          <button type="button" class="v6-task-chip" id="v6-task-chip" hidden role="status" aria-live="polite" aria-atomic="true">Memuat tugas...</button>
           <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sinkronkan TorBox Cloud">Sync Cloud</button>
           <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Pindai folder lokal">Scan Lokal</button>
         </div>
       </div>
     </header>
 
-    <main class="v6-main" id="v6-main" role="main">
+    <main class="v6-main" id="v6-main" role="main" tabindex="-1">
       <p style="color:var(--v6-text-muted)">Memuat katalog TorBox Media Hub...</p>
     </main>
 

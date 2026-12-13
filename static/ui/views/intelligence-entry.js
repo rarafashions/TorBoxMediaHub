@@ -111,7 +111,6 @@ export function renderIntelligenceView(host, ctx) {
   const storageLabel = (value) => (value === "local" ? "Local Disk" : value === "cloud" ? "TorBox Cloud" : "Sumber tidak dikenal");
   const deletionRows = recentDeletions.map((entry) => {
     const status = ["deleted", "skipped", "failed"].includes(entry.status) ? entry.status : "failed";
-    const statusText = status === "deleted" ? "Dihapus" : status === "skipped" ? "Dilewati" : "Gagal";
     const detail = [
       storageLabel(entry.source_type),
       discoveryDateLabel(entry.created_at),
@@ -121,7 +120,7 @@ export function renderIntelligenceView(host, ctx) {
     return row(
       entry.title || entry.file_name || `Media #${entry.media_id || "?"}`,
       detail,
-      el("span", { class: `v6-pill v6-pill--${status}`, text: statusText.toUpperCase() })
+      pill(status)
     );
   });
   const sourceRows = (deletionData.by_source || []).map((entry) => row(

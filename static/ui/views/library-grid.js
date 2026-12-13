@@ -253,7 +253,7 @@ export function renderLibraryContent(host, ctx) {
     : list.length;
 
   appendAll(host,
-    el("div", { class: "v6-section-head" },
+    el("div", { class: "v6-section-head v6-page-header" },
       el("h2", { class: "v6-section-title", text: `Katalog (${numberLabel(filteredHeaderCount)})` }),
       state.catalogHasMore
         ? el("span", {

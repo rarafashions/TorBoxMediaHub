@@ -884,7 +884,7 @@ class GuiV6ContractTests(unittest.TestCase):
         for call in (
             "appendAll(host, renderHomeRail(",
             "appendAll(host, controls, modeNode, manualRow)",
-            'appendAll(host,\n    el("div", { class: "v6-section-head" },',
+            'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header" },',
             'mountAll(box,\n          completeness,\n          seasonBar,',
             'mountAll(host,\n      el("div", { class: "v6-detail__head" }, poster, info),',
         ):
@@ -1744,11 +1744,21 @@ class GuiV6ContractTests(unittest.TestCase):
             "AbortController",
             'from "./core/v6-api-client.js"',
             "function stageChips(",
-            "const PILL_CLASS = {",
-            'cancelled: "cancelled"',
+            'from "./core/status.js"',
+            "operationStatusTone(status)",
+            "operationStatusLabel(status)",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        status_module = (ROOT / "static" / "ui" / "core" / "status.js").read_text(encoding="utf-8")
+        for needle in (
+            "export const LIBRARY_STATUS",
+            "export const OPERATION_STATUS",
+            "cancelled: { tone: \"cancelled\"",
+            "export function statusToneClass(",
+        ):
+            with self.subTest(status=needle):
+                self.assertIn(needle, status_module)
         request_policy = (ROOT / "static" / "ui" / "core" / "v6-request-policy.js").read_text(encoding="utf-8")
         api_client = (ROOT / "static" / "ui" / "core" / "v6-api-client.js").read_text(encoding="utf-8")
         for needle in (
@@ -1913,6 +1923,240 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("loadDownloadsView", self.js)
         self.assertIn("hasActiveDownloadsWork(state.downloads, state.task)", self.js)
         self.assertIn('snapshotKey: ""', self.js)
+
+
+class StatusVocabularyTests(unittest.TestCase):
+    """Fase 11.3: one status vocabulary for every surface.
+
+    Before this, four dialects lived apart: LIBRARY_STATES in
+    components/library-status.js, pill(), the discovery/audit badge, and the
+    Roxxy/Finder category badge. The same state could render with a different
+    label, tone, or reason depending on the view.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.status = (ROOT / "static" / "ui" / "core" / "status.js").read_text(encoding="utf-8")
+        cls.js = JS_PATH.read_text(encoding="utf-8")
+        cls.discovery = (ROOT / "static" / "ui" / "core" / "discovery-index.js").read_text(encoding="utf-8")
+        cls.css = CSS_PATH.read_text(encoding="utf-8")
+
+    @staticmethod
+    def _strip_comments(source):
+        lines = []
+        for line in source.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+                continue
+            lines.append(line)
+        return "\n".join(lines)
+
+    def test_library_literals_live_only_in_the_status_module(self):
+        for literal in ("IN LIBRARY", "WAS IN LIBRARY", "NOT IN LIBRARY"):
+            with self.subTest(literal=literal):
+                self.assertIn(literal, self.status)
+                self.assertNotIn(literal, self._strip_comments(self.js))
+                self.assertNotIn(literal, self._strip_comments(self.discovery))
+        views = (ROOT / "static" / "ui" / "views")
+        for path in views.glob("*.js"):
+            source = self._strip_comments(path.read_text(encoding="utf-8"))
+            for literal in ("IN LIBRARY", "WAS IN LIBRARY", "NOT IN LIBRARY"):
+                with self.subTest(file=path.name, literal=literal):
+                    self.assertNotIn(literal, source)
+
+    def test_every_library_state_exports_label_tone_icon_hint_and_aria(self):
+        block = self.status.split("export const LIBRARY_STATUS")[1].split("export function libraryStatusMeta")[0]
+        for key in ("label:", "tone:", "icon:", "hint:", "aria:"):
+            with self.subTest(key=key):
+                self.assertEqual(block.count(key), 3, f"{key} must exist for all three states")
+
+    def test_render_sites_call_the_shared_builders(self):
+        # Discovery badge, Roxxy/Finder badge, and the operation pill all route
+        # through the shared vocabulary instead of building their own strings.
+        self.assertIn("libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), {", self.js)
+        self.assertIn('baseClass: "v6-badge"', self.js)
+        self.assertIn('baseClass: "v6-tag"', self.js)
+        self.assertIn("function roxxyLibraryBadge(meta) {", self.js)
+        self.assertIn("libraryStatusNode(meta, {", self.js)
+        self.assertIn('const tone = statusToneClass("v6-pill", operationStatusTone(status)) || "v6-pill--idle";', self.js)
+        self.assertIn("const meta = libraryStatusMeta(LIBRARY_STATES.IN);", self.discovery)
+        self.assertIn("const meta = libraryStatusMeta(LIBRARY_STATES.WAS);", self.discovery)
+
+    def test_removal_reasons_have_one_source(self):
+        reason = "file lokal hilang atau mungkin dipindahkan"
+        self.assertIn(reason, self.status)
+        self.assertNotIn(reason, self._strip_comments(self.js))
+        self.assertNotIn(reason, self._strip_comments(self.discovery))
+        self.assertIn("removalReasonLabel", self.js)
+        self.assertIn("removalReasonLabel", self.discovery)
+
+    def test_tone_map_covers_the_css_families_it_names(self):
+        for selector in (
+            "library-status--in",
+            "library-status--was",
+            "v6-badge--ok",
+            "v6-badge--was",
+            "v6-tag--ok",
+            "v6-tag--warn",
+            "v6-pill--cancelled",
+        ):
+            with self.subTest(selector=selector):
+                self.assertIn(selector, self.status)
+                self.assertIn(selector, self.css)
+
+    def test_operation_metadata_keeps_aliases_and_unknown_states(self):
+        for needle in (
+            "pending: \"queued\"",
+            "needs_review: \"queued\"",
+            "canceled: \"cancelled\"",
+            "export function operationStatusTone(",
+            "export function operationStatusLabel(",
+            "export function auditStatusMeta(",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.status)
+
+
+class AccessibilityContractTests(unittest.TestCase):
+    """Fase 11.6: keyboard and screen-reader affordances are part of the shell."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.html = HTML_PATH.read_text(encoding="utf-8")
+        cls.css = CSS_PATH.read_text(encoding="utf-8")
+        cls.js = JS_PATH.read_text(encoding="utf-8")
+        cls.ui = (ROOT / "static" / "ui" / "core" / "v6-ui.js").read_text(encoding="utf-8")
+        cls.async_action = (ROOT / "static" / "ui" / "components" / "async-action.js").read_text(encoding="utf-8")
+
+    def test_shell_has_a_skip_link_targeting_main(self):
+        for needle in (
+            'class="v6-skip"',
+            'href="#v6-main"',
+            "Lewati ke konten utama",
+            'id="v6-main"',
+            'role="main" tabindex="-1"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.html)
+        self.assertIn(".v6-skip:focus", self.css)
+        self.assertIn("#v6-main:focus", self.css)
+
+    def test_nav_and_task_chip_expose_state(self):
+        self.assertIn('class="v6-nav" aria-label="Navigasi GUI v6"', self.html)
+        self.assertIn('role="status" aria-live="polite" aria-atomic="true"', self.html)
+        self.assertIn('"aria-current", "page"', self.js)
+        self.assertIn("btn.removeAttribute(\"aria-current\")", self.js)
+
+    def test_modal_is_labelled_and_traps_focus(self):
+        for needle in (
+            'role: "dialog", "aria-modal": "true"',
+            "const focusable = () =>",
+            "previouslyFocused.focus()",
+            'if (event.key !== "Tab") return;',
+            'event.key === "Escape"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # The dialog title becomes its accessible name.
+        self.assertIn('"aria-label": String(title || "Dialog")', self.js)
+
+    def test_async_results_are_announced(self):
+        self.assertIn('role: "status", "aria-live": "polite"', self.ui)
+        for needle in ('node.setAttribute("aria-busy", "true")', 'node.removeAttribute("aria-busy")'):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.async_action)
+
+    def test_focus_visible_is_defined_globally(self):
+        self.assertIn(":focus-visible {", self.css)
+        self.assertIn("outline: 2px solid var(--v6-accent);", self.css)
+
+
+class PagePrimitiveTests(unittest.TestCase):
+    """Fase 11.7: one page-header primitive and grouped Settings."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.css = CSS_PATH.read_text(encoding="utf-8")
+        cls.js = JS_PATH.read_text(encoding="utf-8")
+        cls.settings = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+
+    def test_page_header_primitive_is_defined(self):
+        for needle in (
+            ".v6-page-header {",
+            ".v6-page-header::after {",
+            "background: linear-gradient(90deg, var(--v6-accent), transparent);",
+            ".v6-page-header .v6-section-title {",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.css)
+
+    def test_every_plain_view_uses_the_page_header(self):
+        self.assertIn('class: "v6-dash__head v6-page-header"', self.js)
+        for view in ("library-grid.js", "stats-entry.js", "playlists-entry.js"):
+            source = (ROOT / "static" / "ui" / "views" / view).read_text(encoding="utf-8")
+            with self.subTest(view=view):
+                self.assertIn("v6-section-head v6-page-header", source)
+        self.assertIn('el("h2", { class: "v6-section-title", text: "Discovery" })', self.js)
+        self.assertIn('class: "v6-section-head v6-page-header"', self.js)
+
+    def test_settings_groups_are_fieldsets_with_pill_legends(self):
+        self.assertIn('el("fieldset", { class: "v6-panel v6-panel--fieldset" }', self.settings)
+        self.assertIn('el("legend", { class: "v6-legend", text: title })', self.settings)
+        for needle in (".v6-panel--fieldset {", ".v6-legend {", ".v6-panel--fieldset > .v6-legend {"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.css)
+
+    def test_settings_field_names_are_untouched(self):
+        # Grouping must be presentational only: every settings input keeps its
+        # existing handlers and drafts.
+        for needle in (
+            "s.keyDrafts",
+            "s.indexerDrafts",
+            "s.playerPaths",
+            "s.localPaths",
+            "s.downloadPath",
+            "/api/settings",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.settings)
+
+
+class ColorTokenTests(unittest.TestCase):
+    """Fase 11.9: repeated alpha literals are tokens, not copies."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.css = CSS_PATH.read_text(encoding="utf-8")
+        cls.tokens = dict(
+            re.findall(
+                r"(--v6-(?:white|black|accent|sky|emerald|amber|rose)-a\d{3}):\s*(rgba\([^)]*\));",
+                cls.css,
+            )
+        )
+
+    def test_alpha_ramp_exists_for_the_shared_families(self):
+        self.assertGreaterEqual(len(self.tokens), 30)
+        for family in ("white", "accent", "sky", "emerald", "amber", "rose", "black"):
+            with self.subTest(family=family):
+                self.assertTrue(any(name.startswith(f"--v6-{family}-a") for name in self.tokens))
+
+    def test_every_ramp_variable_is_defined_once(self):
+        for name, value in self.tokens.items():
+            with self.subTest(token=name):
+                self.assertEqual(self.css.count(f"{name}:"), 1)
+                self.assertRegex(value, r"^rgba\(\d", )
+
+    def test_no_undefined_ramp_reference(self):
+        used = set(re.findall(r"var\((--v6-(?:white|black|accent|sky|emerald|amber|rose)-a\d{3})\)", self.css))
+        missing = used - set(self.tokens)
+        self.assertEqual(missing, set())
+        self.assertGreaterEqual(len(used), 30)
+
+    def test_ramp_replaced_the_bulk_of_alpha_literals(self):
+        # 269 literals before; the repeated ones now reference tokens. The ramp
+        # definitions themselves hold one literal each, so subtract them.
+        raw = len(re.findall(r"rgba\(", self.css)) - len(self.tokens)
+        self.assertLess(raw, 130)
 
 
 if __name__ == "__main__":

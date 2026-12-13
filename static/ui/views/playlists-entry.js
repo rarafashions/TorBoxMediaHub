@@ -239,7 +239,7 @@ export function renderPlaylistsView(host, ctx) {
     confirmDialog, refreshBootstrap, render, numberLabel, runAsyncAction,
   } = ctx;
 
-  host.append(el("div", { class: "v6-section-head" },
+  host.append(el("div", { class: "v6-section-head v6-page-header" },
     el("h2", { class: "v6-section-title", text: `Playlist (${numberLabel(state.playlists.length)})` }),
     el("span", { class: "v6-panel__note", text: "Playlist dikelola dari sini dan dari Katalog (pilih item lalu buat playlist)." })
   ));

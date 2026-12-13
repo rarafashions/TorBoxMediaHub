@@ -1,6 +1,9 @@
-/* One library-state vocabulary for every video card surface. */
+/* Library-state node builder. Labels, tones, hints, and aria text live in
+ * core/status.js so discovery badges, Roxxy history, and Finder cards cannot
+ * drift apart again. */
 import { el } from "../core/dom.js";
 import { LIBRARY_STATES, normalizeLibraryState } from "../core/media-contract.js";
+import { libraryStatusMeta, statusToneClass } from "../core/status.js";
 export { LIBRARY_STATES };
 
 export function libraryState(item) {
@@ -8,29 +11,27 @@ export function libraryState(item) {
 }
 
 export function libraryStatusLabel(item, { count = 0, date = "" } = {}) {
-  const state = libraryState(item);
-  const suffix = count > 1 ? ` (${count})` : "";
-  const dateSuffix = state === LIBRARY_STATES.WAS && date ? ` · ${date}` : "";
-  return state === LIBRARY_STATES.IN
-    ? `IN LIBRARY${suffix}`
-    : state === LIBRARY_STATES.WAS
-      ? `WAS IN LIBRARY${suffix}${dateSuffix}`
-      : "NOT IN LIBRARY";
+  return libraryStatusMeta(libraryState(item)).label({ count, date });
+}
+
+export function libraryStatusTone(item) {
+  return libraryStatusMeta(libraryState(item)).tone;
 }
 
 export function libraryStatusNode(item, options = {}) {
   const state = libraryState(item);
+  const meta = libraryStatusMeta(state);
   const date = options.date || item?.was_library_match?.deleted_at || "";
   const count = Number(options.count || item?.library_count || 0);
+  const title = options.title || item?.library_match?.title || "";
   const base = options.baseClass || (options.tag ? "tag tag--lib" : "library-status");
+  const family = base.split(/\s+/)[0];
+  const toneClass = statusToneClass(family, meta.tone);
   const node = el("span", {
-    class: `${base} library-status--${state.replace("_library", "")}${options.className ? ` ${options.className}` : ""}`,
-    text: libraryStatusLabel(item, { count, date }),
-    title: state === LIBRARY_STATES.IN
-      ? "Video ini sudah ada di Library"
-      : state === LIBRARY_STATES.WAS
-        ? "Video ini pernah ada di Library, tetapi sudah dihapus"
-        : "Video ini belum ada di Library",
+    class: `${base}${toneClass ? ` ${toneClass}` : ""}${options.className ? ` ${options.className}` : ""}`,
+    text: meta.label({ count, date }),
+    title: options.hint || meta.hint({ count, date, reason: options.reason, title }),
+    "aria-label": meta.aria({ count, date }),
   });
   node.dataset.libraryState = state;
   return node;

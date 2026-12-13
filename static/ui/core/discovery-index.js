@@ -2,6 +2,7 @@
 import { ICON, el } from "./dom.js";
 import { state } from "./state.js";
 import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "../components/library-status.js";
+import { formatStatusDate, libraryStatusMeta, removalReasonLabel, statusToneClass } from "./status.js";
 /* ------------------- Library match untuk Discovery --------------------- */
 
   let libraryIndexCache = null;
@@ -169,42 +170,37 @@ function discoverTombstoneMatch(item) {
 function libraryBadgeNode(count, opts) {
     if (!count) return null;
     const options = opts || {};
-    const label = `IN LIBRARY${count > 1 ? ` (${count})` : ""}`;
+    const meta = libraryStatusMeta(LIBRARY_STATES.IN);
+    const base = options.tag ? "tag tag--lib" : "card__lib-badge";
+    const toneClass = statusToneClass("tag", meta.tone);
     const node = el("span", {
-      class: options.tag ? "tag tag--ok tag--lib" : "card__lib-badge",
-      html: `${ICON.check}<span>${label}</span>`,
+      class: `${base}${toneClass ? ` ${toneClass}` : ""}`,
+      html: `${ICON.check}<span>${meta.label({ count })}</span>`,
     });
-    node.title = `Sudah ada di Library${count > 1 ? ` (${count} item)` : ""}`;
+    node.title = meta.hint({ count });
     return node;
   }
 
 function libraryHistoryReason(reason) {
-    if (reason === "physical_delete") return "file dihapus";
-    if (reason === "missing_local_file") return "file lokal hilang atau mungkin dipindahkan";
-    if (reason === "missing_cloud_file") return "file sudah tidak ada di TorBox Cloud";
-    if (reason === "record_delete") return "record dihapus dari Library";
-    return "pernah ada di Library";
+    return removalReasonLabel(reason);
   }
 
 function formatLibraryDate(value) {
-    if (!value) return "";
-    const date = new Date(String(value).replace(" ", "T"));
-    return Number.isNaN(date.getTime())
-      ? String(value)
-      : date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
+    return formatStatusDate(value);
   }
 
 function wasLibraryBadgeNode(count, opts, match) {
     if (!count) return null;
     const options = opts || {};
-    const date = formatLibraryDate(match && match.deleted_at);
-    const label = `WAS IN LIBRARY${count > 1 ? ` (${count})` : ""}${date ? ` · ${date}` : ""}`;
+    const meta = libraryStatusMeta(LIBRARY_STATES.WAS);
+    const date = formatStatusDate(match && match.deleted_at);
+    const base = options.tag ? "tag tag--lib" : "card__lib-badge";
+    const toneClass = statusToneClass(options.tag ? "tag" : "card__lib-badge", meta.tone);
     const node = el("span", {
-      class: options.tag ? "tag tag--was tag--lib" : "card__lib-badge card__lib-badge--was",
-      html: `${ICON.refresh}<span>${label}</span>`,
+      class: `${base}${toneClass ? ` ${toneClass}` : ""}`,
+      html: `${ICON.refresh}<span>${meta.label({ count, date })}</span>`,
     });
-    const reason = libraryHistoryReason(match && match.delete_reason);
-    node.title = `${reason}${date ? ` · ${date}` : ""}${count > 1 ? ` · ${count} item` : ""}`;
+    node.title = meta.hint({ count, date, reason: match && match.delete_reason });
     return node;
   }
 

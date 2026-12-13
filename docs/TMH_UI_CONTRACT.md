@@ -110,6 +110,24 @@ Discovery cards use the shared Library state, source card, capability, and
 operation contracts. Direct Link, playback, torrents, NZB, and local engines
 retain their provider-specific rules but share presentation.
 
+### Status vocabulary
+
+Every status on every surface comes from `static/ui/core/status.js`. The module
+exports, for each state, a `label`, `tone`, `icon`, `hint`, and `aria`:
+
+- `LIBRARY_STATUS` — `IN LIBRARY`, `WAS IN LIBRARY`, `NOT IN LIBRARY`.
+- `OPERATION_STATUS` — queued, downloading, running, starting, completed, ok,
+  failed, cancelled, skipped, deleted, idle.
+- `AUDIT_STATUS` — verified, flagged, missing, failed.
+
+Views must not hard-code a status label or tone class. `statusToneClass()`
+maps a tone to the CSS family (`v6-badge`, `v6-tag`, `library-status`, `tag`,
+`card__lib-badge`, `v6-pill`, `pill`), so one state cannot render with a
+different colour in another view. Removal reasons come from
+`removalReasonLabel()`, and every date rendered inside a status uses
+`formatStatusDate()` (id-ID, e.g. `13 Des 2026, 01.01`) instead of a raw ISO
+string.
+
 ### Trakt
 
 Trakt follows the existing `docs/TraktTV-Base-Design.md` cinema dashboard

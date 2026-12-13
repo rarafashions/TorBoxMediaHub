@@ -32,6 +32,7 @@ import {
 } from "./views/library-actions.js";
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "./components/source-display.js";
 import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./components/library-status.js";
+import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
 import {
@@ -653,11 +654,7 @@ import {
   }
 
   function discoveryRemovalReason(reason) {
-    if (reason === "physical_delete") return "file dihapus";
-    if (reason === "missing_local_file") return "file lokal hilang atau mungkin dipindahkan";
-    if (reason === "missing_cloud_file") return "file sudah tidak ada di TorBox Cloud";
-    if (reason === "record_delete") return "record dihapus dari Library";
-    return "pernah ada di Library";
+    return removalReasonLabel(reason);
   }
 
   function discoveryInLibrary(item) {
@@ -673,26 +670,21 @@ import {
     if (!category) return null;
     const library = discoveryGlobalLibraryMatch(item);
     if (library.count) {
-      return el("span", {
-        class: "v6-badge v6-badge--ok",
-        text: `IN LIBRARY${library.count > 1 ? ` (${library.count})` : ""}`,
-        title: `Sudah ada di Library${library.count > 1 ? ` (${library.count} item)` : ""}`,
+      return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), {
+        baseClass: "v6-badge",
+        count: library.count,
       });
     }
     const removed = matchDiscoveryBucket(discoveryTombstoneIndex().get(category), item, { allowContainment: false });
     if (removed.count) {
-      const date = discoveryDateLabel(removed.deleted_at);
-      return el("span", {
-        class: "v6-badge v6-badge--was",
-        text: `WAS IN LIBRARY${removed.count > 1 ? ` (${removed.count})` : ""}${date ? ` · ${date}` : ""}`,
-        title: `${discoveryRemovalReason(removed.delete_reason)}${date ? ` · ${date}` : ""}`,
+      return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.WAS, { was_library_match: removed }), {
+        baseClass: "v6-badge",
+        count: removed.count,
+        date: removed.deleted_at,
+        reason: removed.delete_reason,
       });
     }
-    return el("span", {
-      class: "v6-badge",
-      text: "NOT IN LIBRARY",
-      title: "Belum ada judul serupa di Library",
-    });
+    return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.NOT), { baseClass: "v6-badge" });
   }
 
   // Status variant for surfaces outside this controller (Trakt). It reads the
@@ -712,7 +704,7 @@ import {
     if (removed.count) {
       return libraryStatusNode(
         withLibraryState(item, LIBRARY_STATES.WAS, { was_library_match: removed }),
-        { ...options, count: removed.count, date: removed.deleted_at }
+        { ...options, count: removed.count, date: removed.deleted_at, reason: removed.delete_reason }
       );
     }
     return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.NOT), options);
@@ -720,20 +712,12 @@ import {
 
   const progressBar = sharedProgressBar;
 
-  // Status vocabulary across surfaces: queued/running/downloading/starting in
-  // flight, completed/ok/failed/cancelled terminal. Unknown statuses fall back
-  // to the neutral idle pill instead of silently collapsing into it.
-  const PILL_CLASS = {
-    queued: "queued", downloading: "downloading", running: "running", starting: "starting",
-    completed: "completed", ok: "ok", failed: "failed",
-    cancelled: "cancelled", canceled: "cancelled", skipped: "skipped", deleted: "deleted",
-    missing: "queued", pending: "queued", needs_review: "queued", info: "idle",
-  };
-
+  // Status vocabulary across surfaces: every operation state renders through
+  // core/status.js so a "pending" job keeps the word PENDING but shares the
+  // queued tone, and unknown states fall back to the neutral idle pill.
   function pill(status) {
-    const normalized = String(status || "idle").toLowerCase();
-    const cls = PILL_CLASS[normalized] || "idle";
-    return el("span", { class: `v6-pill v6-pill--${cls}`, text: normalized.toUpperCase() });
+    const tone = statusToneClass("v6-pill", operationStatusTone(status)) || "v6-pill--idle";
+    return el("span", { class: `v6-pill ${tone}`, text: operationStatusLabel(status) });
   }
 
   // Per-stage checklist for downloads and background imports. The server sends
@@ -2952,6 +2936,12 @@ import {
 
   function renderDiscover(host) {
     const d = state.discover;
+    host.append(el("div", { class: "v6-section-head v6-page-header" },
+      el("div", null,
+        el("h2", { class: "v6-section-title", text: "Discovery" }),
+        el("p", { class: "v6-panel__note", text: "Sumber publik, kurasi, dan Finder dalam satu tempat." })
+      )
+    ));
     const tabs = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Sumber Discovery" });
     [["mainstream", "Film & Serial"], ["movies", "Film Kurasi"], ["adult", "English Adult 18+"], ["feeds", "Discovery Feeds 18+"], ["finder", "Adults Media Finder"], ["indo", "Smart Indo Finder"], ["manual", "Finder Manual"]].forEach(([key, label]) => {
       const active = d.tab === key;
@@ -4079,6 +4069,8 @@ import {
     }, {
       baseClass: "v6-tag",
       date,
+      reason: wasMatched.delete_reason,
+      title: inLibrary ? (matched.title || matched.file_name || "") : "",
     });
   }
 
@@ -7858,7 +7850,7 @@ function selectCuratedSub(subId) {
   // layar: judul ringkas + tiga kolom yang masing-masing menggulir sendiri.
 
   function dashHead(title, sub, actions) {
-    return el("div", { class: "v6-dash__head" },
+    return el("div", { class: "v6-dash__head v6-page-header" },
       el("h1", { class: "v6-dash__title", text: title }),
       sub ? el("p", { class: "v6-dash__sub", text: sub }) : el("span", { style: "flex:1 1 auto" }),
       ...(actions || []).filter(Boolean)
@@ -8433,11 +8425,7 @@ function selectCuratedSub(subId) {
   }
 
   function roxxyHistoryReason(reason) {
-    if (reason === "physical_delete") return "file dihapus";
-    if (reason === "missing_local_file") return "file lokal hilang atau mungkin dipindahkan";
-    if (reason === "missing_cloud_file") return "file sudah tidak ada di TorBox Cloud";
-    if (reason === "record_delete") return "record dihapus dari Library";
-    return "pernah ada di Library";
+    return removalReasonLabel(reason);
   }
 
   async function loadRoxxyManifest(force) {
@@ -8798,20 +8786,13 @@ function selectCuratedSub(subId) {
 
   function roxxyLibraryBadge(meta) {
     const inLibrary = Boolean(meta.in_library);
-    const wasInLibrary = !inLibrary && Boolean(meta.was_in_library);
     const matched = inLibrary ? (meta.library_match || {}) : {};
-    const wasMatched = wasInLibrary ? (meta.was_library_match || {}) : {};
-    const date = roxxyHistoryDate(wasMatched.deleted_at);
-    return el("span", {
-      class: "v6-tag " + (inLibrary ? "v6-tag--ok" : wasInLibrary ? "v6-tag--warn" : ""),
-      text: inLibrary
-        ? "✓ IN LIBRARY"
-        : wasInLibrary ? `WAS IN LIBRARY${date ? ` · ${date}` : ""}` : "NOT IN LIBRARY",
-      title: inLibrary
-        ? `Sudah ada di Library: ${matched.title || matched.file_name || "item"}`
-        : wasInLibrary
-          ? `${roxxyHistoryReason(wasMatched.delete_reason)}${date ? ` (${date})` : ""}`
-          : "Belum ada di Library",
+    const wasMatched = !inLibrary && meta.was_in_library ? (meta.was_library_match || {}) : {};
+    return libraryStatusNode(meta, {
+      baseClass: "v6-tag",
+      count: Number(meta.library_count || 0),
+      reason: wasMatched.delete_reason,
+      title: inLibrary ? (matched.title || matched.file_name || "") : "",
     });
   }
 
@@ -9582,7 +9563,7 @@ function selectCuratedSub(subId) {
   function renderRoxxy(host) {
     const r = state.roxxy;
     if (!r.loaded && !r.loading) loadRoxxyManifest();
-    host.append(el("div", { class: "v6-section-head" },
+    host.append(el("div", { class: "v6-section-head v6-page-header" },
       el("div", null,
         el("h2", { class: "v6-section-title", text: "Roxxy" }),
         el("p", { class: "v6-panel__note", text: "Video Feeds, katalog, dan sumber unduhan dalam satu tampilan native." })

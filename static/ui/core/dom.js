@@ -1,5 +1,6 @@
 /* TorBox Media Hub - module: core/dom.js (dipisah dari home.js) */
 import { clampPercent } from "./format.js";
+import { operationStatusLabel, operationStatusTone, statusToneClass } from "./status.js";
 /* --------------------------- DOM helpers ------------------------------ */
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -71,9 +72,7 @@ function progressBar(value, extraClass) {
   const main = () => $("#v2-main");
 
 function pill(status) {
-    const normalized = String(status || "idle").toLowerCase();
-    const known = ["queued", "downloading", "completed", "failed", "ok", "idle"];
-    const cls = known.includes(normalized) ? normalized : "idle";
-    return el("span", { class: `pill pill--${cls}`, text: normalized.toUpperCase() });
+    const tone = statusToneClass("pill", operationStatusTone(status)) || "pill--idle";
+    return el("span", { class: `pill ${tone}`, text: operationStatusLabel(status) });
   }
 export { $, ICON, el, main, pill, progressBar, svg };

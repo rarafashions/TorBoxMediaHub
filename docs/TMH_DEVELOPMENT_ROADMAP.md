@@ -624,7 +624,7 @@ konsol.
 
 ### 11.3 Satu kosakata status
 
-Status: **Planned** · Prioritas: **P1** · Dependency: —
+Status: **Done** (2026-12-13) · Prioritas: **P1** · Dependency: —
 
 **Masalah.** Ada empat bahasa status yang hidup sendiri: `LIBRARY_STATES` di
 `components/library-status.js`, `pill()`, badge audit (`gui-v6.js:656`), dan
@@ -645,10 +645,46 @@ setiap keadaan punya label+tone; tes label adult tetap lulus.
 
 **Dokumen.** Aturan visual di `UI_STREAMING_STYLE.md` §2; pemetaan di sini.
 
+**Hasil (2026-12-13).** Modul baru `static/ui/core/status.js` menjadi
+satu-satunya kosakata. Ia mengekspor `LIBRARY_STATUS`, `OPERATION_STATUS`,
+`AUDIT_STATUS`, `removalReasonLabel`, `formatStatusDate`, dan `statusToneClass`
+— masing-masing keadaan membawa `label`, `tone`, `icon`, `hint`, dan `aria`.
+`components/library-status.js` kini hanya membangun node dari metadata itu
+(label/tone/aria ikut), sehingga satu keadaan tidak bisa lagi punya warna
+berbeda tergantung view. Titik render yang disatukan:
+
+- `discoveryBadgeNode` dan `discoveryStatusNode` (Home/Discover/Trakt) memakai
+  `libraryStatusNode` dengan `baseClass: "v6-badge"`.
+- `roxxyLibraryBadge` dan `finderLibraryBadge` memakai builder yang sama dengan
+  `baseClass: "v6-tag"` (sebelumnya Roxxy menulis `✓ IN LIBRARY` sendiri).
+- `pill()` controller dan `pill()` di `core/dom.js` memakai
+  `operationStatusTone`/`operationStatusLabel`; alias (`pending`,
+  `needs_review`, `canceled`) tetap menampilkan kata aslinya tetapi berbagi
+  tone yang benar.
+- `libraryBadgeNode`/`wasLibraryBadgeNode` di `core/discovery-index.js` memakai
+  metadata yang sama dan `statusToneClass` untuk keluarga `tag`/`card__lib-badge`.
+- Panel Library Intelligence memakai `pill()` untuk baris hapus, bukan lagi
+  memetakan "Dihapus/Dilewati/Gagal" secara lokal.
+
+Tambahan perbaikan yang muncul dari unifikasi: tanggal "WAS IN LIBRARY"
+sebelumnya bisa tampil sebagai ISO mentah di jalur discovery (hanya Roxxy yang
+memformat); sekarang `formatStatusDate` dipakai semua jalur, jadi hasilnya
+selalu `13 Des 2026, 01.01`. `removalReasonLabel` juga menjadi satu sumber
+untuk "file lokal hilang atau mungkin dipindahkan" dan kawan-kawan.
+
+Diukur di server nyata: Home/Discover/Trakt memakai kelas yang sama
+(`v6-badge v6-badge--ok`, `v6-badge--was`, `v6-badge`), teks Trakt tidak lagi
+memakai kelas `tag` legacy, dan tidak ada error konsol. Contract test baru
+`StatusVocabularyTests` menegaskan literal `IN LIBRARY`/`WAS IN LIBRARY`/
+`NOT IN LIBRARY` hanya ada di modul status, setiap keadaan punya
+label+tone+icon+hint+aria, dan semua titik render memanggil builder bersama.
+Tabel subtitle sengaja ditunda ke WP 11.11 karena belum ada titik render jenis
+track (`full`/`sdh`/`forced`); yang ada sekarang baru ketersediaan subtitle.
+
 ### 11.4 Konsistensi In / Was / Not In Library di Discovery
 
 Status: **Done** (2026-12-13) · Prioritas: **P0** · Dependency: **11.3**
-(sebagian; lihat catatan hasil)
+(selesai; label/tone kini dari `core/status.js`)
 
 **Masalah.** Matcher klien (`core/discovery-index.js`) mencari baris hidup
 **per kategori** lebih dulu, lalu jatuh ke indeks tombstone. Dua celah membuat
@@ -702,7 +738,7 @@ saat paging, sehingga indeks tetap memuat 250 baris pertama. Sekarang:
 Diukur: `Resident Evil (2026)` — baris hidup di indeks 411/416 dari 1121 —
 sebelumnya "WAS IN LIBRARY", sekarang "IN LIBRARY (2)"; `Dune: Part Three`
 tetap "WAS" karena yang ada hanya `Dune Part Two (2024)` (riwayat sah).
-Unifikasi kosakata penuh tetap WP 11.3.
+Kosakata label/tone-nya kini dari WP 11.3 (`core/status.js`).
 
 ### 11.5 Keandalan sinkronisasi Trakt
 
@@ -759,7 +795,7 @@ punya TMDB). Tes klien menambah kasus balasan bertingkat dan baris tanpa
 
 ### 11.6 Pass aksesibilitas
 
-Status: **Planned** · Prioritas: **P2** · Dependency: **11.3**
+Status: **Done** (2026-12-13) · Prioritas: **P2** · Dependency: **11.3**
 
 **Scope.** `aria-label` untuk tombol berikon, `aria-live` untuk hasil aksi
 asinkron, `aria-current` pada navigasi, skip-link ke konten, dan fokus terlihat
@@ -772,9 +808,29 @@ yang konsisten. Tambahan murni, tanpa perubahan perilaku.
 mengumumkan selesai/gagal; skip-link berfungsi di keyboard; contract test
 menambah asersi `aria-*`.
 
+**Hasil (2026-12-13).** Audit DOM di server nyata untuk 12 view (termasuk modal
+kartu, Pengaturan Roxxy, dan WebDL) menemukan **0** tombol/tautan tanpa nama
+aksesibel, jadi tidak ada `aria-label` tambahan yang perlu ditambal. Yang
+ditambahkan:
+
+- Skip-link `.v6-skip` → `#v6-main` (target `role="main" tabindex="-1"`),
+  tersembunyi sampai fokus keyboard lalu menempel di atas header.
+- `#v6-main:focus { outline: none }` supaya lompatan skip-link tidak
+  menggambar ring selebar halaman; elemen interaktif di dalamnya tetap memakai
+  `:focus-visible`.
+- Task chip `#v6-task-chip` memakai `role="status" aria-live="polite"
+  aria-atomic="true"`, sehingga progres tugas dibacakan.
+- `aria-current="page"` pada navigasi aktif sudah ada; kini dijaga contract
+  test bersama trap fokus modal (`Tab`/`Escape`, `aria-modal`, `aria-label`).
+
+Diukur dengan Playwright: `Tab` pertama memfokuskan `.v6-skip`, link terlihat
+di dalam viewport, `Enter` memindahkan fokus ke `#v6-main`; tidak ada error
+konsol. Contract test `AccessibilityContractTests` menjaga skip-link, label
+navigasi, status chip, dan fokus modal.
+
 ### 11.7 Primitif halaman dan pengelompokan Settings
 
-Status: **Planned** · Prioritas: **P2** · Dependency: **11.3**
+Status: **Done** (2026-12-13) · Prioritas: **P2** · Dependency: **11.3**
 
 **Scope.** `.page-header` (garis + aksen bagian) dan `fieldset`/`legend` bergaya
 pil untuk Settings agar bobot visual tidak rata. Murni CSS + markup, tanpa
@@ -784,6 +840,24 @@ fungsi baru.
 
 **Acceptance.** Setiap halaman punya kepala beridentitas; Settings terbagi
 kelompok yang terbaca; tidak ada perubahan id/name setting.
+
+**Hasil (2026-12-13).** Primitif baru `.v6-page-header` (hairline + aksen
+gradien 64px) dipakai oleh kepala halaman yang sebelumnya polos: Katalog,
+Statistik, Playlist, Roxxy, dan Discovery (kepala baru bernama "Discovery"),
+plus `dashHead()` sehingga Unduhan, Library Intelligence, dan Pengaturan ikut
+serta. Home, Serial, Trakt, dan Your Videos sudah punya hero sendiri, jadi
+tidak diduplikasi.
+
+Settings kini memakai `fieldset.v6-panel--fieldset` dengan `legend.v6-legend`
+bergaya pil untuk 8 kelompok: API keys, Indexer terkonfigurasi, Kesehatan
+indexer, Lingkungan runtime, Media player, Folder unduhan, Pemindaian lokal &
+subtitle, dan Database & cache. Tidak ada id/name/input yang berubah — hanya
+pembungkus dan legenda. Tombol aksi kelompok (mis. "Periksa") tampil di atas
+isi kelompok, bukan di kepala panel.
+
+Diukur di server nyata: 8 fieldset, 8 legenda, warna legenda
+`rgb(34, 195, 245)` (accent-strong) dengan radius 999px; 16 input + 1 textarea
+tetap ada dan tombol Simpan tetap aktif; tidak ada error konsol.
 
 ### 11.8 Poster bertingkat ukuran (`srcset`)
 
@@ -798,10 +872,26 @@ detail tetap resolusi tinggi; cache tidak tumbuh tanpa batas.
 
 ### 11.9 Tokenisasi warna sisa
 
-Status: **Planned** · Prioritas: **P3** · Dependency: —
+Status: **Done** (2026-12-13) · Prioritas: **P3** · Dependency: —
 
 **Scope.** Ganti ~265 `rgba()` hard-coded menjadi token yang sudah ada/dibuat.
 Mekanis; verifikasi visual identik.
+
+**Hasil (2026-12-13).** `gui-v6.css` punya **269** literal `rgba()`. Tujuh
+keluarga warna sudah dipakai konsisten — putih, hitam, accent (`0,168,225`),
+sky (`56,189,248`), emerald (`16,185,129`), amber (`245,158,11`), rose
+(`244,63,94`) — jadi nilai yang muncul lebih dari sekali dipromosikan menjadi
+token alpha: `--v6-<fam>-a<permil>` (mis. `a040` = 0.04, `a400` = 0.4).
+Hasilnya **41 token** menggantikan **157 literal** (58%); 112 literal sisa
+adalah nilai sekali pakai atau warna di luar tujuh keluarga.
+
+Verifikasi identik dilakukan dengan memperluas kembali setiap `var()` ke
+literal asalnya lalu membandingkan file lama dan baru baris per baris
+(perbedaan: **0 baris**). Di browser, `--v6-white-a040` tetap
+`rgba(255, 255, 255, 0.04)`, `--v6-accent-a600` tetap
+`rgba(0, 168, 225, 0.6)`, dan gradien aksen halaman terhitung sama; tidak ada
+error konsol. Contract test `ColorTokenTests` menjaga tidak ada token ganda,
+tidak ada `var()` tanpa definisi, dan jumlah literal mentah tetap turun.
 
 ### 11.10 Ketahanan operasional provider dan job
 

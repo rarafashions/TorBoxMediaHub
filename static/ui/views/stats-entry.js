@@ -43,7 +43,7 @@ export function renderStatsView(host, ctx) {
   ];
 
   host.append(
-    el("div", { class: "v6-section-head" },
+    el("div", { class: "v6-section-head v6-page-header" },
       el("h2", { class: "v6-section-title", text: "Statistik" }),
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: async (e) => {
         await runAsyncAction(e.currentTarget, async () => {

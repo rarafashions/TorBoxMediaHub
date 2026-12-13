@@ -236,11 +236,17 @@ function keyFieldNode(ctx, opts) {
 }
 
 function settingsPanel(ctx, title, note, children, actions) {
-  const { el, panel } = ctx;
-  return panel(title, actions, el("div", { class: "v6-settings" },
-    note ? el("p", { class: "v6-panel__note", text: note }) : null,
-    ...children.filter(Boolean)
-  ));
+  const { el } = ctx;
+  // Fase 11.7: a real fieldset + pill legend groups each Settings block.
+  // No id/name/value of any input changes here.
+  return el("fieldset", { class: "v6-panel v6-panel--fieldset" },
+    el("legend", { class: "v6-legend", text: title }),
+    el("div", { class: "v6-settings" },
+      note ? el("p", { class: "v6-panel__note", text: note }) : null,
+      ...(actions || []).filter(Boolean),
+      ...children.filter(Boolean)
+    )
+  );
 }
 
 function probeSummary(ctx, data) {

@@ -85,7 +85,7 @@ function card(ctx, item) {
   const media = el("div", { class: "v6-card__media" }, el("div", { class: "v6-card__fallback", text: initials(item.title) }));
   if (item.poster_url) { const img = el("img", { src: item.poster_url, alt: "", referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" }); img.addEventListener("error", () => img.remove()); media.append(img); }
   media.append(el("div", { class: "v6-card__badges" }, el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }), Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null));
-  media.append((ctx.discoveryStatusNode || discoveryStatusNode)({ ...item, category: item.category || "general_movie" }, { tag: true }));
+  media.append((ctx.discoveryStatusNode || discoveryStatusNode)({ ...item, category: item.category || "general_movie" }, { baseClass: "v6-badge" }));
   const open = () => openDiscoverDetail({ ...item, category: item.category || "general_movie" });
   return el("article", { class: "v6-card", tabindex: "0", onclick: open, onkeydown: (e) => { if (e.key === "Enter") open(); } }, media, el("div", { class: "v6-card__body" }, el("h3", { class: "v6-card__title", text: item.title }), el("div", { class: "v6-card__sub" }, el("span", { text: item.year ? String(item.year) : "" }), item.genres?.length ? el("span", { text: item.genres.slice(0, 2).join(", ") }) : null)));
 }

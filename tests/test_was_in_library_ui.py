@@ -16,11 +16,12 @@ VIEWS = UI_DIR / "views"
 
 
 def read_live_ui_js():
-    """Controller plus the shared discovery helpers that render the badge."""
+    """Controller plus the shared status/discovery modules that render the badge."""
     return "\n".join(
         (
             (UI_DIR / "gui-v6.js").read_text(encoding="utf-8"),
             (CORE / "discovery-index.js").read_text(encoding="utf-8"),
+            (CORE / "status.js").read_text(encoding="utf-8"),
         )
     )
 
