@@ -1,5 +1,5 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
-import { coverAttrs, coverUrlFrom } from "./core/cover.js";
+import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";
 import { subLine, subRow, videoCard } from "./core/video-card.js";
 import { renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, setDetailCover } from "./core/discovery/detail.js";
@@ -1475,7 +1475,10 @@ import {
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
     if (image) {
-      const img = el("img", { src: image, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
+      const img = el("img", {
+        src: coverSrc(image), alt: "", loading: "lazy", decoding: "async",
+        referrerpolicy: "no-referrer",
+      });
       img.addEventListener("error", () => img.remove());
       media.append(img);
     }
@@ -4058,7 +4061,7 @@ import {
     );
     if (cover) {
       const img = el("img", {
-        src: cover, alt: "", loading: "lazy", decoding: "async",
+        ...posterAttrs(cover), alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
       img.addEventListener("error", () => img.remove());
@@ -4836,7 +4839,7 @@ import {
       );
       if (siteCover) {
         const img = el("img", {
-          src: siteCover, alt: "", loading: "lazy", decoding: "async",
+          ...posterAttrs(siteCover), alt: "", loading: "lazy", decoding: "async",
           referrerpolicy: "no-referrer",
         });
         img.addEventListener("error", () => img.remove());
@@ -7265,15 +7268,8 @@ function selectCuratedSub(subId) {
 
   // Covers from DNS-hijacked catalogue hosts are served through the local
   // poster proxy (the server resolves them via DoH + a pinned address), so an
-  // ISP block page cannot black out the grid. Everything else stays hotlinked.
-  // Adult and Indo thumbnails live on tube/scraper hosts whose DNS the ISP
-  // sinkholes just as aggressively as the catalogue; route every cover on
-  // those surfaces through the local proxy so the grid never goes dark.
-  function proxiedImage(url) {
-    const raw = String(url || "").trim();
-    if (!/^https?:\/\//i.test(raw)) return "";
-    return `/api/discover/poster-proxy?url=${encodeURIComponent(raw)}`;
-  }
+  // ISP block page cannot black out the grid. `posterAttrs` is the only
+  // implementation of that policy; do not re-add a local proxy wrapper.
 
   // Cover attributes for one URL. Delegates to the shared resolver so the
   // proxy policy and TMDb width variants have exactly one implementation.
@@ -8642,7 +8638,10 @@ function selectCuratedSub(subId) {
 
     const media = el("div", { class: "v6-poster-card__media" });
     if (poster) {
-      const img = el("img", { src: poster, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
+      const img = el("img", {
+        ...posterAttrs(poster), alt: "", loading: "lazy", decoding: "async",
+        referrerpolicy: "no-referrer",
+      });
       img.addEventListener("error", () => {
         img.remove();
         media.prepend(el("div", { class: "v6-poster-card__fallback", text: initials(title) }));
@@ -9140,7 +9139,6 @@ function selectCuratedSub(subId) {
     const source = String(meta._roxxySource || state.roxxy.source || "");
     const sourceLabel = ROXXY_SOURCE_LABELS[source] || source || "Roxxy";
     const category = roxxyCategoryForSource(source);
-    const posterValue = proxiedImage(meta.poster || "");
     const description = String(meta.description || "").trim();
     const runtime = typeof meta.runtime === "number"
       ? roxxyCardRuntime({ runtime: meta.runtime })
@@ -9291,7 +9289,9 @@ function selectCuratedSub(subId) {
               provider,
               provider_id: downloadMeta.id,
               title: downloadMeta.name || meta.name || "Roxxy",
-              poster_url: posterValue,
+              // The server re-downloads the cover, so this must be the raw
+              // HTTPS URL, never the local proxy path used for display.
+              poster_url: /^https:\/\//i.test(String(meta.poster || "")) ? String(meta.poster) : "",
               metadata: downloadMeta,
               subtitles: streamState.subtitles,
               category,

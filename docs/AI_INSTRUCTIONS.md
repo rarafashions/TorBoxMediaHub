@@ -227,8 +227,9 @@ python -m unittest discover -s tests
 - **Cover dewasa wajib lewat proxy** — ISP memblokir host situs dewasa, jadi hanya TMDb
   yang boleh di-hotlink. Semua cover lain (adult, Indo, feed, registry, banner, antrean
   Roxxy) wajib lewat `/api/discover/poster-proxy` melalui `coverAttrs`/`coverSrc`/`resolveCover`;
-  jangan menulis `src` eksternal mentah di layar baru. Endpoint ini sudah memakai DoH
-  pin untuk host yang di-sinkhole.
+  jangan menulis `src` eksternal mentah di layar baru dan jangan menambah pembungkus proxy
+  lokal kedua. Endpoint ini sudah memakai DoH pin untuk host yang di-sinkhole. Payload
+  server (mis. `poster_url` WebDL) justru wajib URL HTTPS mentah, bukan path proxy.
 - **Detail satu shell** — poster detail wajib memakai `detailPoster`/`setDetailCover` dari
   `core/discovery/detail.js`; jangan menulis ulang markup `v6-detail__poster` atau
   `v6-detail__head`. Detail tanpa cover menampilkan tombol **Cari cover** yang memanggil

@@ -134,7 +134,7 @@ class PosterSrcsetContractTests(unittest.TestCase):
     def test_app_builds_attrs_and_uses_them_for_cards(self):
         cover = (self.ui / "core" / "cover.js").read_text(encoding="utf-8")
         self.assertIn('import { posterAttributes, CARD_SIZES } from "./posters.js";', cover)
-        self.assertIn('import { coverAttrs, coverUrlFrom } from "./core/cover.js";', self.app)
+        self.assertIn('import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";', self.app)
         self.assertIn("function posterAttrs(url) {", self.app)
         self.assertIn("return coverAttrs(url);", self.app)
         self.assertGreaterEqual(self.app.count("posterAttrs("), 7)

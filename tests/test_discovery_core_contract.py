@@ -192,5 +192,36 @@ class CoverResolverContractTests(unittest.TestCase):
         self.assertIn('return { url: "", source: "none", status: "missing" };', self.cover)
 
 
+class CoverProxySweepTests(unittest.TestCase):
+    """Fase 12.10 (D8): no raw external cover outside the shared proxy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
+
+    def block(self, start, end):
+        return self.app.split(start, 1)[1].split(end, 1)[0]
+
+    def test_registry_and_banner_covers_use_the_proxy(self):
+        registry = self.block("function finderRegistryCard(", "\n  function finderCard(")
+        self.assertIn("...posterAttrs(cover)", registry)
+        self.assertNotIn("src: cover,", registry)
+        banner = self.block('if (activeSite) {', "host.append(el(\"p\", {\n        class: \"v6-panel__note\",\n        text: [activeSite.network")
+        self.assertIn("...posterAttrs(siteCover)", banner)
+
+    def test_roxxy_poster_and_related_cards_use_the_proxy(self):
+        roxxy = self.block("function roxxyPosterCard(", "\n  function roxxyLibraryBadge(")
+        self.assertIn("...posterAttrs(poster)", roxxy)
+        self.assertNotIn("src: poster,", roxxy)
+        related = self.block("function relatedCard(", "\n  function relatedGrid(")
+        self.assertIn("src: coverSrc(image)", related)
+
+    def test_roxxy_webdl_sends_the_raw_cover_not_the_proxy_path(self):
+        block = self.block('submit.addEventListener("click", async () => {', "note.textContent = data.message")
+        self.assertIn("poster_url: /^https:\\/\\//i.test(String(meta.poster || \"\")) ? String(meta.poster) : \"\"", block)
+        self.assertNotIn("poster_url: posterValue", block)
+        self.assertNotIn("function proxiedImage(", self.app)
+
+
 if __name__ == "__main__":
     unittest.main()

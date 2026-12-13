@@ -393,7 +393,7 @@ Diurutkan dari yang paling mahal untuk dirawat.
     12 jam, 600 s, tanpa cache. Retry/force pun tidak seragam.
 14. **Registry card dan banner situs mem-bypass proxy** (`site.cover_url`
     di-hotlink, `:4087-4098, 4889-4908`), satu-satunya cover yang tidak lewat
-    `posterAttrs`.
+    `posterAttrs`. **Status: selesai di D8.**
 15. **Tidak ada `id` stabil di tab adult**, sehingga detail memakai
     `provider+provider_id`, sementara tab lain memakai `id`.
 16. **Metadata yang sudah tersedia dibuang**: `tpdb.poster_url` (adult detail),
@@ -430,6 +430,13 @@ Diurutkan dari yang paling mahal untuk dirawat.
     `site.cover_url` mentah, kartu Roxxy memakai `item.poster` mentah
     (`:8842`), dan detail Film & Serial hotlink AniList (`:2948`). Di ISP yang
     memblokir host tersebut, cover gagal padahal server bisa mengambilnya.
+    **Status: selesai di D8.** Kartu registry, banner situs, kartu Roxxy, dan
+    `relatedCard` memakai `posterAttrs`/`coverSrc`; tidak ada lagi
+    `proxiedImage` lokal. Payload WebDL Roxxy mengirim URL HTTPS mentah (bukan
+    path proxy) agar server bisa mengunduh cover. Tes:
+    `test_registry_and_banner_covers_use_the_proxy`,
+    `test_roxxy_poster_and_related_cards_use_the_proxy`,
+    `test_roxxy_webdl_sends_the_raw_cover_not_the_proxy_path`.
 
 ---
 
@@ -646,10 +653,10 @@ didukung TorBox hosted. Karena itu capability-nya:
 
 ### 6.9 Proxy cover wajib di seluruh permukaan dewasa
 
-**Status: sebagian (D1/D3).** Semua kartu dan semua poster detail sudah lewat
-`coverAttrs()`/`coverSrc()` → proxy; `<img>` di banner situs, kartu registry,
-dan kartu Roxxy (`v6-poster-card`) menyusul di D8. Detail juga punya tombol
-**Cari cover** lewat `POST /api/discovery/cover/resolve`.
+**Status: selesai (D1/D3/D8).** Semua kartu, semua poster detail, banner situs,
+kartu registry, dan kartu Roxxy (`v6-poster-card`) lewat `coverAttrs()`/`coverSrc()`
+→ proxy. Detail juga punya tombol **Cari cover** lewat
+`POST /api/discovery/cover/resolve`.
 
 ISP pengguna memblokir host situs dewasa (DNS sinkhole/halaman blokir). Karena
 itu browser tidak boleh memuat cover langsung dari host mana pun selain TMDb.

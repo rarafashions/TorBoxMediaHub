@@ -1059,7 +1059,7 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1-D7 done)
+## Fase 12 - Discovery Core: satu standar, banyak varian (D1-D8 done; D4b/D5b/D1b deferred)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
@@ -1076,8 +1076,10 @@ Rotten Tomatoes dipisah menjadi `rt_sexiest_all_time` (id lama jadi alias); dan
 sort ukuran hanya berlaku pada mode `size`. D7 selesai: situs Indo tidak lagi
 menawarkan TorBox/WebDL (`webdl: "unsupported"` dari payload, kartu/detail
 tanpa tombol, tempel-tautan hanya untuk hoster terdaftar, route menolak host
-lain). Sisa D4b (shim server + `discovery_sources.py`), D5b (12.1 normalisasi
-katalog), dan D8 masih Planned. Pemilik bukti:
+lain). D8 selesai: registry, banner, kartu Roxxy, dan `relatedCard` memakai
+proxy yang sama. Sisa D4b (shim server + `discovery_sources.py`), D5b (12.1
+normalisasi katalog), dan D1b (keluarga `v6-poster-card`/`v6-related-card`).
+Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1368,7 +1370,7 @@ situs, bukan magnet/NZB, dan hostnya tidak dapat diunduh oleh TorBox hosted.
 `test_webdl_endpoint_rejects_unknown_hoster`); pemutar dan unduhan lokal tetap
 berfungsi.
 
-### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Sebagian (kartu + detail done di D1/D3; banner/registry/Roxxy = D8)
+### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Done (kartu + detail D1/D3; banner/registry/Roxxy D8)
 
 ISP pengguna memblokir host Discovery dewasa (DNS sinkhole / halaman blokir).
 Browser karena itu tidak boleh memuat cover langsung; semua gambar harus lewat
@@ -1401,12 +1403,13 @@ Aturan:
   (b) host ter-pin dilayani lewat DoH, (c) host privat/metadata ditolak 403,
   (d) cache hit tidak melakukan request keluar.
 
-**Status D1/D3.** Semua kartu (adult, feed/kurasi, finder, Indo, Film & Serial,
-Trakt, Top 10, Library, Serial, tempel Indo) dan **semua poster detail**
+**Status D1/D3/D8.** Semua kartu (adult, feed/kurasi, finder, Indo, Film &
+Serial, Trakt, Top 10, Library, Serial, tempel Indo) dan **semua poster detail**
 (Film & Serial, Kurasi, Adult, Finder, Indo, Roxxy, Library) sudah lewat
-`coverAttrs()`/`coverSrc()` → proxy. Yang **belum** adalah `<img>` di luar
-kartu dan detail: kartu registry situs (`:4087`), banner situs aktif (`:4889`),
-dan kartu Roxxy (`v6-poster-card`). Itu sisa D8.
+`coverAttrs()`/`coverSrc()` → proxy. D8 menutup `<img>` di luar kartu/detail:
+kartu registry situs, banner situs aktif, kartu Roxxy (`v6-poster-card`), dan
+`relatedCard`; `proxiedImage` lokal dihapus. Payload WebDL Roxxy kini mengirim
+URL HTTPS mentah, bukan path proxy, agar server dapat mengunduh cover.
 
 **Catatan batas.** Proxy ini untuk **gambar**. Pemutaran media langsung tetap
 memakai URL stream apa adanya (opsi VLC/MPV/lokal tetap tersedia); membuat
@@ -1424,7 +1427,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | D5 | 12.6 poster promise (+ 12.1) | D4 | **Done 2026-12-13 (promise)**: `download_service.poster_promise`, hint promise, `torbox_sync._resolve_import_posters`; `tests/test_discovery_poster_promise.py`. D5b: 12.1 `discovery_catalog.py` |
 | D6 | 12.7 gate + 12.8 nama/sort | D2 | **Done 2026-12-13**: gate per sub (`gate: true`), `rt_sexiest_all_time` + alias, sort hanya mode `size` |
 | D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | **Done 2026-12-13**: payload `webdl: "unsupported"` untuk `indo_site`, kartu/detail/paste tanpa jalur TorBox, route menolak host non-hoster |
-| D8 | 12.10 proxy cover seluruh permukaan dewasa | D1 | Tidak ada `img[src^="http"]` di permukaan adult; DoH/cache/403 teruji |
+| D8 | 12.10 proxy cover seluruh permukaan dewasa | D1 | **Done 2026-12-13**: registry, banner, Roxxy, `relatedCard` via `posterAttrs`/`coverSrc`; `proxiedImage` dihapus; WebDL Roxxy kirim URL mentah |
 
 Aturan: setiap tahap harus lulus suite penuh dan tidak boleh menambah
 duplikasi baru. `TMH_UI_INVENTORY.md` dan `TMH_UI_CONTRACT.md` diperbarui pada
