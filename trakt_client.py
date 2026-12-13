@@ -642,38 +642,107 @@ def fetch_list_items(user: str, slug: str, limit: int = 100) -> List[Dict[str, A
     return _dedupe_sort(rows)
 
 
+def _trakt_media_kind(row: Dict[str, Any]) -> str:
+    """Classify a Library row as ``movie`` or ``show`` for Trakt.
+
+    ``media_items`` has no ``media_type`` column; the catalog stores
+    ``content_category`` plus season/episode numbers. Trakt rows from other
+    callers may still carry ``media_type``, so honour it first and then fall
+    back to the catalog fields instead of defaulting every row to a movie.
+    """
+    media_type = str(row.get("media_type") or "").lower()
+    if media_type in ("tv", "show", "series"):
+        return "show"
+    if media_type in ("movie", "film"):
+        return "movie"
+    category = str(row.get("content_category") or "").lower()
+    if category in ("tv_show", "anime", "donghua"):
+        return "show"
+    if row.get("season_num") is not None or row.get("episode_num") is not None:
+        return "show"
+    return "movie"
+
+
+def _as_positive_int(value: Any) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return number if number >= 0 else 0
+
+
+def _trakt_sync_count(value: Any) -> int:
+    """Total a Trakt sync counter, which can be an int or a nested mapping.
+
+    ``/sync/history`` answers ``{"added": {"movies": 2, "episodes": 3},
+    "existing": {...}, "not_found": {...}}``. ``int(dict)`` raised a
+    TypeError and turned every real sync into a 500.
+    """
+    if isinstance(value, dict):
+        return sum(_trakt_sync_count(item) for item in value.values())
+    if isinstance(value, (list, tuple, set)):
+        return len(value)
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def sync_watched_library(limit: int = 500) -> Dict[str, Any]:
     """Send watched Library items with TMDB IDs to Trakt history.
 
     This is deliberately one-way and explicit: the local Library is read,
     nothing is deleted or marked unwatched, and rows without a TMDB ID are
-    skipped instead of guessing by title.
+    skipped instead of guessing by title. Shows are pushed as exact episodes;
+    a show row without season/episode numbers is skipped rather than marking
+    an entire series watched.
     """
     limit = max(1, min(int(limit), 500))
     local_rows = db.query_media_items(watched_status="watched", limit=limit)
     movies: List[Dict[str, Any]] = []
-    shows: List[Dict[str, Any]] = []
-    skipped = 0
+    # tmdb id -> {season number -> set of episode numbers}
+    show_episodes: Dict[int, Dict[int, set]] = {}
+    skipped_no_id = 0
+    skipped_no_episode = 0
     seen_movies = set()
-    seen_shows = set()
     for row in local_rows:
         try:
             tmdb_id = int(row.get("tmdb_id") or 0)
         except (TypeError, ValueError):
             tmdb_id = 0
         if tmdb_id <= 0:
-            skipped += 1
+            skipped_no_id += 1
             continue
-        media_type = str(row.get("media_type") or "").lower()
-        target = shows if media_type in ("tv", "show", "series") else movies
-        seen = seen_shows if target is shows else seen_movies
-        if tmdb_id in seen:
+        if _trakt_media_kind(row) == "show":
+            season_num = _as_positive_int(row.get("season_num"))
+            episode_num = _as_positive_int(row.get("episode_num"))
+            if episode_num <= 0:
+                skipped_no_episode += 1
+                continue
+            seasons = show_episodes.setdefault(tmdb_id, {})
+            seasons.setdefault(season_num, set()).add(episode_num)
             continue
-        seen.add(tmdb_id)
-        target.append({"ids": {"tmdb": tmdb_id}})
+        if tmdb_id in seen_movies:
+            continue
+        seen_movies.add(tmdb_id)
+        movies.append({"ids": {"tmdb": tmdb_id}})
+
+    shows: List[Dict[str, Any]] = []
+    for tmdb_id, seasons in show_episodes.items():
+        shows.append({
+            "ids": {"tmdb": tmdb_id},
+            "seasons": [
+                {
+                    "number": season_num,
+                    "episodes": [{"number": episode_num} for episode_num in sorted(episodes)],
+                }
+                for season_num, episodes in sorted(seasons.items())
+            ],
+        })
 
     added = 0
     existing = 0
+    not_found = 0
     for start in range(0, max(len(movies), len(shows)), 100):
         payload: Dict[str, Any] = {}
         if movies[start:start + 100]:
@@ -684,15 +753,19 @@ def sync_watched_library(limit: int = 500) -> Dict[str, Any]:
             continue
         result = api_post("/sync/history", payload)
         if isinstance(result, dict):
-            added += int(result.get("added") or 0)
-            existing += int(result.get("existing") or 0)
+            added += _trakt_sync_count(result.get("added"))
+            existing += _trakt_sync_count(result.get("existing"))
+            not_found += _trakt_sync_count(result.get("not_found"))
     return {
         "submitted": len(movies) + len(shows),
         "movies": len(movies),
         "shows": len(shows),
-        "skipped": skipped,
+        "skipped": skipped_no_id + skipped_no_episode,
+        "skipped_no_id": skipped_no_id,
+        "skipped_no_episode": skipped_no_episode,
         "added": added,
         "existing": existing,
+        "not_found": not_found,
     }
 
 
@@ -770,10 +843,9 @@ def pull_watched_library(limit: int = 5000) -> Dict[str, Any]:
             tmdb_id = int(row.get("tmdb_id") or 0)
         except (TypeError, ValueError):
             tmdb_id = 0
-        media_type = str(row.get("media_type") or "").lower()
-        if media_type in ("movie", "film") and ("movie", tmdb_id) in movie_keys:
-            key_matches = True
-        elif media_type in ("tv", "show", "series"):
+        if _trakt_media_kind(row) == "movie":
+            key_matches = ("movie", tmdb_id) in movie_keys
+        else:
             try:
                 season_num = int(row.get("season_num"))
                 episode_num = int(row.get("episode_num"))
@@ -781,8 +853,6 @@ def pull_watched_library(limit: int = 5000) -> Dict[str, Any]:
                 key_matches = False
             else:
                 key_matches = ("show", tmdb_id, season_num, episode_num) in episode_keys
-        else:
-            key_matches = False
         if not key_matches:
             continue
         if int(row.get("is_watched") or 0):

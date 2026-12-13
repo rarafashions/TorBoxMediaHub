@@ -85,7 +85,7 @@ function card(ctx, item) {
   const media = el("div", { class: "v6-card__media" }, el("div", { class: "v6-card__fallback", text: initials(item.title) }));
   if (item.poster_url) { const img = el("img", { src: item.poster_url, alt: "", referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" }); img.addEventListener("error", () => img.remove()); media.append(img); }
   media.append(el("div", { class: "v6-card__badges" }, el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }), Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null));
-  media.append(discoveryStatusNode({ ...item, category: item.category || "general_movie" }, { tag: true }));
+  media.append((ctx.discoveryStatusNode || discoveryStatusNode)({ ...item, category: item.category || "general_movie" }, { tag: true }));
   const open = () => openDiscoverDetail({ ...item, category: item.category || "general_movie" });
   return el("article", { class: "v6-card", tabindex: "0", onclick: open, onkeydown: (e) => { if (e.key === "Enter") open(); } }, media, el("div", { class: "v6-card__body" }, el("h3", { class: "v6-card__title", text: item.title }), el("div", { class: "v6-card__sub" }, el("span", { text: item.year ? String(item.year) : "" }), item.genres?.length ? el("span", { text: item.genres.slice(0, 2).join(", ") }) : null)));
 }
@@ -129,12 +129,23 @@ export function renderTraktView(host, ctx) {
   }, { busyText: "Membuka..." }).catch((e) => toast(e.message));
   const syncWatched = (button) => runAsyncAction(button, async () => {
     const data = await api("/api/trakt/sync", jsonBody({ scope: "watched" }));
-    toast(`Sinkronisasi selesai: ${data.added || 0} ditambahkan, ${data.existing || 0} sudah ada.`);
-  }, { busyText: "Sinkronisasi..." }).catch((e) => toast(e.message));
+    const parts = [`${data.submitted || 0} item dikirim`, `${data.added || 0} baru`, `${data.existing || 0} sudah ada`];
+    if (data.not_found) parts.push(`${data.not_found} tidak dikenal Trakt`);
+    if (data.skipped) {
+      const reasons = [];
+      if (data.skipped_no_id) reasons.push(`${data.skipped_no_id} tanpa TMDB ID`);
+      if (data.skipped_no_episode) reasons.push(`${data.skipped_no_episode} tanpa nomor episode`);
+      parts.push(`${data.skipped} dilewati${reasons.length ? ` (${reasons.join(", ")})` : ""}`);
+    }
+    toast(data.submitted
+      ? `Sinkronisasi selesai: ${parts.join(", ")}.`
+      : `Tidak ada item watched yang bisa dikirim. ${parts.join(", ")}.`);
+  }, { busyText: "Sinkronisasi..." }).catch((e) => toast(e.message || "Sinkronisasi Trakt gagal."));
   const syncWatchedTwoWay = (button) => runAsyncAction(button, async () => {
     const data = await api("/api/trakt/sync", jsonBody({ scope: "two_way" }));
-    toast(`Dua arah selesai: ${data.added || 0} dikirim, ${data.pulled || 0} item Library ditandai watched.`);
-  }, { busyText: "Sync dua arah..." }).catch((e) => toast(e.message));
+    const skipped = data.skipped ? ` · ${data.skipped} lokal dilewati` : "";
+    toast(`Dua arah selesai: ${data.submitted || 0} item dikirim, ${data.pulled || 0} item Library ditandai watched${skipped}.`);
+  }, { busyText: "Sync dua arah..." }).catch((e) => toast(e.message || "Sinkronisasi Trakt gagal."));
   const disconnect = async (button) => {
     if (!await confirmDialog({ title: "Putuskan Trakt", message: "Putuskan koneksi Trakt? Token akan dihapus dari server.", confirmLabel: "Putuskan" })) return;
     try {

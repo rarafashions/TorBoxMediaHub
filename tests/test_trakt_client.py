@@ -191,17 +191,66 @@ class TraktFeedTests(unittest.TestCase):
     def test_sync_watched_library_posts_only_identified_tmdb_rows(self):
         local = [
             {"tmdb_id": 10, "media_type": "movie"},
-            {"tmdb_id": 20, "media_type": "tv"},
+            {"tmdb_id": 20, "media_type": "tv", "season_num": 1, "episode_num": 2},
+            {"tmdb_id": 20, "media_type": "tv", "season_num": 1, "episode_num": 2},
             {"tmdb_id": None, "media_type": "movie"},
+            {"tmdb_id": 30, "media_type": "tv", "season_num": 2},
         ]
         with patch.object(trakt.db, "query_media_items", return_value=local), \
              patch.object(trakt, "api_post", return_value={"added": 2, "existing": 0}) as post:
             result = trakt.sync_watched_library()
         self.assertEqual(result["submitted"], 2)
-        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(result["skipped"], 2)
+        self.assertEqual(result["skipped_no_id"], 1)
+        self.assertEqual(result["skipped_no_episode"], 1)
         post.assert_called_once_with(
             "/sync/history",
-            {"movies": [{"ids": {"tmdb": 10}}], "shows": [{"ids": {"tmdb": 20}}]},
+            {
+                "movies": [{"ids": {"tmdb": 10}}],
+                "shows": [{
+                    "ids": {"tmdb": 20},
+                    "seasons": [{"number": 1, "episodes": [{"number": 2}]}],
+                }],
+            },
+        )
+        self.assertEqual(result["added"], 2)
+        self.assertEqual(result["existing"], 0)
+
+    def test_sync_watched_library_totals_trakt_nested_counters(self):
+        # Trakt answers with nested per-type counters, not plain integers.
+        # `int(dict)` used to raise and turn every real sync into a 500.
+        local = [{"tmdb_id": 10, "content_category": "general_movie"}]
+        response = {
+            "added": {"movies": 1, "episodes": 0},
+            "existing": {"movies": 0, "episodes": 2},
+            "not_found": {"movies": [], "shows": [{"ids": {"tmdb": 99}}]},
+        }
+        with patch.object(trakt.db, "query_media_items", return_value=local), \
+             patch.object(trakt, "api_post", return_value=response):
+            result = trakt.sync_watched_library()
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(result["existing"], 2)
+        self.assertEqual(result["not_found"], 1)
+
+    def test_sync_watched_library_classifies_rows_without_media_type(self):
+        # `media_items` has no media_type column; type comes from
+        # content_category/season numbers. Before the fallback every row was
+        # pushed as a movie, so a series never reached Trakt as a show.
+        local = [
+            {"tmdb_id": 40, "content_category": "general_movie"},
+            {"tmdb_id": 50, "content_category": "tv_show", "season_num": 1, "episode_num": 1},
+            {"tmdb_id": 60, "content_category": "anime", "season_num": 0, "episode_num": 3},
+        ]
+        with patch.object(trakt.db, "query_media_items", return_value=local), \
+             patch.object(trakt, "api_post", return_value={"added": 3, "existing": 0}) as post:
+            result = trakt.sync_watched_library()
+        self.assertEqual(result["movies"], 1)
+        self.assertEqual(result["shows"], 2)
+        payload = post.call_args.args[1]
+        self.assertEqual(payload["movies"], [{"ids": {"tmdb": 40}}])
+        self.assertEqual(
+            sorted(show["ids"]["tmdb"] for show in payload["shows"]),
+            [50, 60],
         )
 
     def test_pull_watched_library_matches_movies_and_exact_show_episodes(self):
@@ -224,6 +273,26 @@ class TraktFeedTests(unittest.TestCase):
         self.assertEqual(result["remote_episodes"], 1)
         self.assertEqual(result["matched"], 2)
         self.assertEqual(result["already_watched"], 1)
+        self.assertEqual([call.args for call in update.call_args_list], [(1, 1), (2, 1)])
+
+    def test_pull_watched_library_matches_rows_without_media_type(self):
+        # Real Library rows have no media_type. Movies matched by TMDB id and
+        # series by exact season/episode, derived from content_category.
+        remote_movies = [{"movie": {"ids": {"tmdb": 10}}}]
+        remote_shows = [{
+            "show": {"ids": {"tmdb": 20}},
+            "seasons": [{"number": 1, "episodes": [{"number": 2}]}],
+        }]
+        local = [
+            {"id": 1, "tmdb_id": 10, "content_category": "general_movie", "is_watched": 0},
+            {"id": 2, "tmdb_id": 20, "content_category": "tv_show", "season_num": 1, "episode_num": 2, "is_watched": 0},
+            {"id": 3, "tmdb_id": 20, "content_category": "tv_show", "season_num": 1, "episode_num": 4, "is_watched": 0},
+        ]
+        with patch.object(trakt, "api_get", side_effect=[remote_movies, remote_shows]), \
+             patch.object(trakt.db, "query_media_items", return_value=local), \
+             patch.object(trakt.db, "update_media_watched") as update:
+            result = trakt.pull_watched_library()
+        self.assertEqual(result["matched"], 2)
         self.assertEqual([call.args for call in update.call_args_list], [(1, 1), (2, 1)])
 
     def test_sync_watched_two_way_combines_push_and_pull_counts(self):
