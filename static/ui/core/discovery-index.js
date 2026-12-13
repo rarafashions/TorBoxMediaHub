@@ -55,23 +55,28 @@ function buildDiscoveryIndex(rows) {
 
 function discoveryLibraryIndex() {
     const items = Array.isArray(state.items) ? state.items : [];
-    if (libraryIndexCache && libraryIndexCache.items === items) return libraryIndexCache.byCategory;
+    // Catalog paging appends to the same array, so the length must be part of
+    // the cache key or the index stays pinned to the first page.
+    if (libraryIndexCache && libraryIndexCache.items === items && libraryIndexCache.count === items.length) {
+      return libraryIndexCache.byCategory;
+    }
     const byCategory = buildDiscoveryIndex(items);
-    libraryIndexCache = { items, byCategory };
+    libraryIndexCache = { items, count: items.length, byCategory };
     return byCategory;
   }
 
 function discoveryTombstoneIndex() {
     const marks = Array.isArray(state.marks) ? state.marks : [];
-    if (tombstoneIndexCache && tombstoneIndexCache.marks === marks) {
+    if (tombstoneIndexCache && tombstoneIndexCache.marks === marks && tombstoneIndexCache.count === marks.length) {
       return tombstoneIndexCache.byCategory;
     }
     const byCategory = buildDiscoveryIndex(marks);
-    tombstoneIndexCache = { marks, byCategory };
+    tombstoneIndexCache = { marks, count: marks.length, byCategory };
     return byCategory;
   }
 
-function matchDiscoveryBucket(bucket, item) {
+function matchDiscoveryBucket(bucket, item, options) {
+    const allowContainment = !options || options.allowContainment !== false;
     if (!bucket || !item) return { count: 0 };
     const result = (rows, count = rows.length) => {
       const latest = rows
@@ -106,6 +111,12 @@ function matchDiscoveryBucket(bucket, item) {
     const direct = bucket.exact.get(`${norm}|${year}`);
     if (direct) return result(bucket.rows.filter((row) => row.norm === norm && row.year === year), direct);
 
+    // Tombstones must not use loose substring containment: a short removed
+    // title ("Spider-Man") would otherwise mark an unrelated still-present
+    // title as "WAS IN LIBRARY". Only canonical IDs, codes, and exact
+    // title+year are safe historical signals.
+    if (!allowContainment) return { count: 0 };
+
     const matchedRows = [];
     const isAdult = String(item.category || "").toLowerCase() === "english_adult";
     for (const row of bucket.rows) {
@@ -134,11 +145,25 @@ function discoverLibraryMatch(item) {
     return matchDiscoveryBucket(discoveryLibraryIndex().get(category), item);
   }
 
+// A live row can sit under a different content category than the discovery
+// item (classifier drift, adult vs mainstream, provider category). A tombstone
+// must never win over a live row that exists anywhere, so check every bucket.
+function discoverGlobalLibraryMatch(item) {
+    if (!item) return { count: 0 };
+    const direct = discoverLibraryMatch(item);
+    if (direct.count) return direct;
+    for (const bucket of discoveryLibraryIndex().values()) {
+      const match = matchDiscoveryBucket(bucket, item);
+      if (match.count) return match;
+    }
+    return { count: 0 };
+  }
+
 function discoverTombstoneMatch(item) {
     if (!item) return { count: 0 };
     const category = String(item.category || "").toLowerCase();
     if (!category) return { count: 0 };
-    return matchDiscoveryBucket(discoveryTombstoneIndex().get(category), item);
+    return matchDiscoveryBucket(discoveryTombstoneIndex().get(category), item, { allowContainment: false });
   }
 
 function libraryBadgeNode(count, opts) {
@@ -184,7 +209,7 @@ function wasLibraryBadgeNode(count, opts, match) {
   }
 
 function discoveryBadgeNode(item, opts) {
-    const lib = discoverLibraryMatch(item);
+    const lib = discoverGlobalLibraryMatch(item);
     if (lib.count) return libraryBadgeNode(lib.count, opts);
     const was = discoverTombstoneMatch(item);
     if (was.count) return wasLibraryBadgeNode(was.count, opts, was);
@@ -192,10 +217,10 @@ function discoveryBadgeNode(item, opts) {
 }
 
 function discoveryStatusNode(item, opts) {
-    const lib = discoverLibraryMatch(item);
+    const lib = discoverGlobalLibraryMatch(item);
     if (lib.count) return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), { ...(opts || {}), count: lib.count });
     const was = discoverTombstoneMatch(item);
     if (was.count) return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.WAS, { was_library_match: was }), { ...(opts || {}), count: was.count, date: was.deleted_at });
     return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.NOT), opts);
 }
-export { buildDiscoveryIndex, discoverLibraryMatch, discoverTombstoneMatch, discoveryBadgeNode, discoveryStatusNode, discoveryLibraryIndex, discoveryTombstoneIndex, formatLibraryDate, libraryBadgeNode, libraryHistoryReason, libraryIndexCache, matchDiscoveryBucket, normalizeMatchText, tombstoneIndexCache, wasLibraryBadgeNode };
+export { buildDiscoveryIndex, discoverLibraryMatch, discoverGlobalLibraryMatch, discoverTombstoneMatch, discoveryBadgeNode, discoveryStatusNode, discoveryLibraryIndex, discoveryTombstoneIndex, formatLibraryDate, libraryBadgeNode, libraryHistoryReason, libraryIndexCache, matchDiscoveryBucket, normalizeMatchText, tombstoneIndexCache, wasLibraryBadgeNode };

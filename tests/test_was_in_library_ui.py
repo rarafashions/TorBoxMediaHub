@@ -52,6 +52,25 @@ class WasInLibraryUiTests(unittest.TestCase):
     def test_was_badge_styles_exist(self):
         self.assertIn(".v6-badge--was", self.css)
 
+    def test_tombstone_match_is_strict_and_live_wins_globally(self):
+        # A short removed title must not mark a still-present title as "WAS"
+        # through substring containment, and a live row in any category must
+        # beat the tombstone. Both matchers (controller + shared module) share
+        # the rule so Home, Discover, and Trakt agree.
+        self.assertIn("discoverGlobalLibraryMatch", self.js)
+        self.assertIn("if (!allowContainment) return { count: 0 };", self.js)
+        self.assertIn("{ allowContainment: false }", self.js)
+
+    def test_trakt_uses_the_controller_status_matcher(self):
+        # trakt-entry used the shared core matcher, whose `core/state.js` is not
+        # populated by the v6 controller, so every Trakt card said NOT IN
+        # LIBRARY. The controller now supplies its own status node.
+        trakt = (ROOT / "static" / "ui" / "views" / "trakt-entry.js").read_text(encoding="utf-8")
+        controller = (ROOT / "static" / "ui" / "gui-v6.js").read_text(encoding="utf-8")
+        self.assertIn("ctx.discoveryStatusNode", trakt)
+        self.assertIn("discoveryStatusNode,", controller)
+        self.assertIn("function discoveryStatusNode(item, opts) {", controller)
+
     def test_roxxy_surfaces_show_the_removed_state(self):
         for marker in (
             "was_in_library",

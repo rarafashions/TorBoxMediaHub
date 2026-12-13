@@ -134,6 +134,7 @@ class GuiV6ContractTests(unittest.TestCase):
         cls.js = JS_PATH.read_text(encoding="utf-8")
         cls.manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
         cls.css = CSS_PATH.read_text(encoding="utf-8")
+        cls.discovery_js = (ROOT / "static" / "ui" / "core" / "discovery-index.js").read_text(encoding="utf-8")
         cls.html = HTML_PATH.read_text(encoding="utf-8")
         cls.calls = _api_calls(cls.js + "\n" + cls.manual_module)
         cls.rules = [(_rule_regex(rule), rule) for rule in tbh.app.url_map.iter_rules()]
@@ -752,9 +753,66 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("grid-template-columns: repeat(2, minmax(0, 1fr));", tools.group(1))
         self.assertIn(".v6-detail-tools > .v6-tool--wide { grid-column: 1 / -1; }", self.css)
         # The wide shell must collapse back to one column on narrow screens.
+        # minmax(0, 1fr), not 1fr: a bare 1fr column refuses to shrink below the
+        # min-content of a long release name or a cast row, which made the sheet
+        # scroll sideways on a phone.
         narrow = re.search(r"@media \(max-width: 780px\) \{(.*?)\n\}", self.css, re.S)
         self.assertIsNotNone(narrow)
-        self.assertIn(".v6-detail-tools { grid-template-columns: 1fr; }", narrow.group(1))
+        self.assertIn(".v6-detail-tools { grid-template-columns: minmax(0, 1fr); }", narrow.group(1))
+        self.assertIn(".v6-modal__detail { grid-template-columns: minmax(0, 1fr); }", narrow.group(1))
+        self.assertIn(".v6-detail__head { grid-template-columns: minmax(0, 1fr); }", narrow.group(1))
+
+    def test_dashboard_scrolls_instead_of_clipping(self):
+        # The dashboard used to lock its height to the viewport with
+        # `overflow: hidden`, so content taller than the screen was clipped and
+        # the page had no scrollbar. It now caps height but scrolls.
+        dash = re.search(r"\.v6-dash \{([^}]*)\}", self.css)
+        self.assertIsNotNone(dash)
+        body = dash.group(1)
+        self.assertIn("max-height: calc(100dvh", body)
+        self.assertIn("overflow-y: auto;", body)
+        self.assertNotIn("overflow: hidden;", body)
+        self.assertIsNone(re.search(r"(?<!max-)height: calc\(100dvh", body))
+
+    def test_back_to_top_affordance(self):
+        self.assertIn("function initBackToTop(", self.js)
+        self.assertIn('class: "v6-to-top"', self.js)
+        self.assertIn('"aria-label": "Kembali ke atas"', self.js)
+        self.assertIn("initBackToTop();", self.js)
+        self.assertIn(".v6-to-top {", self.css)
+        self.assertIn(".v6-to-top.is-visible", self.css)
+
+    def test_modal_releases_page_lock_only_after_last_sheet(self):
+        # Capturing body overflow per sheet re-applied `hidden` when stacked
+        # sheets closed; the lock must be released only when the stack empties.
+        self.assertIn('if (!modalStack.length) document.body.style.overflow = "";', self.js)
+        self.assertNotIn("previousOverflow", self.js)
+
+    def test_library_drains_catalog_before_client_filter_pagination(self):
+        # Filters run on loaded rows only, so a category that is sparse in the
+        # first 250-row page rendered almost empty until "Muat lebih banyak".
+        # Any active filter must drain the remaining pages before paginating.
+        grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        self.assertIn("state.catalogHasMore && hasActiveLibraryFilters()", grid)
+        self.assertIn("ensureFullCatalog().then(", grid)
+        self.assertIn("ensureFullCatalog,", self.js)
+
+    def test_discovery_badge_views_drain_catalog_once(self):
+        # Discovery badges match a candidate against Library rows anywhere in
+        # the catalog, but `state.items` only holds the first 250-row page at
+        # boot. Home/Discover/Trakt must therefore drain before trusting an
+        # IN/WAS/NOT verdict, or a present title shows "WAS IN LIBRARY".
+        self.assertIn('const BADGE_VIEWS = new Set(["home", "discover", "trakt"]);', self.js)
+        self.assertIn('if (view === "series" || BADGE_VIEWS.has(view)) {', self.js)
+        self.assertIn('state.view === "series" || BADGE_VIEWS.has(state.view)', self.js)
+
+    def test_discovery_index_cache_tracks_growing_catalog(self):
+        # Paging appends to `state.items` in place, so an identity-only cache
+        # key kept the badge index pinned to the first page forever.
+        self.assertIn("discoveryLibraryCache.count === items.length", self.js)
+        self.assertIn("discoveryTombstoneCache.count === marks.length", self.js)
+        self.assertIn("libraryIndexCache.count === items.length", self.discovery_js)
+        self.assertIn("tombstoneIndexCache.count === marks.length", self.discovery_js)
 
     def test_home_hero_carousel_contract(self):
         # Home opens with a cosmetic 3-slide carousel: auto-advance every 6s,

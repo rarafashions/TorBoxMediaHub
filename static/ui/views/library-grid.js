@@ -149,7 +149,7 @@ export function renderLibraryContent(host, ctx) {
     bulkBar, subtitleAuditPanel, startSubtitleAudit,
     filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
     statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, refreshBootstrap, loadMoreCatalog,
-    runTask,
+    ensureFullCatalog, runTask,
   } = ctx;
 
   if (state.bootLoading && !state.items.length) {
@@ -227,6 +227,19 @@ export function renderLibraryContent(host, ctx) {
   ));
 
   const list = filteredItems();
+
+  // Client-side filters only see the rows already fetched (the first page is
+  // 250 rows). A category with hundreds of server rows can therefore match a
+  // handful of loaded rows and render a nearly empty first page until the user
+  // clicks "Muat lebih banyak". When any filter is active and part of the
+  // catalog is still unloaded, drain the remaining pages once, then repaint so
+  // the first page is genuinely full. The guard on `catalogLoading` keeps this
+  // to a single fetch chain; after it resolves `catalogHasMore` is false.
+  const drainingForFilter = state.catalogHasMore && hasActiveLibraryFilters();
+  if (drainingForFilter && !state.catalogLoading && typeof ensureFullCatalog === "function") {
+    ensureFullCatalog().then(() => { if (state.view === "library") render(); });
+  }
+
   const start = (state.page - 1) * PAGE_SIZE;
   const pageItems = list.slice(start, start + PAGE_SIZE);
   state.library.pageIds = pageItems.map((item) => Number(item.id));
@@ -247,6 +260,9 @@ export function renderLibraryContent(host, ctx) {
             class: "v6-panel__note",
             text: `${numberLabel(state.items.length)} dari ${numberLabel(state.catalogTotal)} item dimuat`,
           })
+        : null,
+      state.catalogLoading && state.catalogHasMore && hasActiveLibraryFilters()
+        ? el("span", { class: "v6-panel__note", text: "Memuat seluruh katalog untuk filter…" })
         : null,
       state.q ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Hapus pencarian", onclick: () => { state.q = ""; const input = document.getElementById("v6-search-input"); if (input) input.value = ""; state.page = 1; render(); } }) : null,
       el("button", {

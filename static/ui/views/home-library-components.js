@@ -5,6 +5,8 @@
  * store.
  */
 
+import { ICON } from "../core/dom.js";
+
 export function renderHomeExplore(ctx) {
   const {
     state, el, catalogTotals, catalogCategoryCounts, CAT_LABELS,
@@ -58,7 +60,7 @@ export function renderLibraryFilters(ctx) {
     state.library.selection.clear();
     render();
   };
-  return el("div", { class: "v6-filters" },
+  const panel = el("div", { class: "v6-filters", id: "v6-library-filters" },
     filterField("Urutkan", selectInput([
       ["newest", "Terbaru"], ["oldest", "Terlama"], ["title", "Judul A-Z"],
       ["rating", "Rating bintang"], ["rated", "Rating metadata"], ["runtime", "Durasi terpanjang"],
@@ -74,4 +76,45 @@ export function renderLibraryFilters(ctx) {
     filterField("Klasifikasi", selectInput([["all", "Semua"], ["classified", "Terklasifikasi"], ["needs_review", "Perlu tinjauan"], ["manual", "Manual"], ["pending", "Belum tercatat"]], f.review, (v) => update({ review: v }), "Filter klasifikasi")),
     filterField("Playlist", selectInput([["all", "Semua item"], ["unassigned", "Belum di playlist"], ["assigned", "Sudah di playlist"]], f.scope, (v) => update({ scope: v }), "Filter playlist"))
   );
+
+  // The fold matters on a phone only (CSS hides the toggle elsewhere). Start
+  // closed there so ten selects do not fill the viewport, open on a desktop.
+  if (typeof state.library.filtersOpen !== "boolean") {
+    const narrow = typeof window !== "undefined" && window.matchMedia
+      && window.matchMedia("(max-width: 899px)").matches;
+    state.library.filtersOpen = !narrow;
+  }
+  const activeCount = Object.values(f).filter((v) => v && v !== "all").length;
+
+  // Toggling in place keeps keyboard focus; the flag survives a re-render.
+  const toggle = el("button", {
+    class: "v6-btn v6-btn--sm v6-filters-toggle" + (state.library.filtersOpen ? " is-open" : ""),
+    type: "button",
+    "aria-expanded": state.library.filtersOpen ? "true" : "false",
+    "aria-controls": "v6-library-filters",
+    onclick: (event) => {
+      const btn = event.currentTarget;
+      const wrap = btn.closest(".v6-filters-wrap");
+      if (!wrap) return;
+      const open = wrap.classList.contains("is-collapsed");
+      state.library.filtersOpen = open;
+      wrap.classList.toggle("is-collapsed", !open);
+      btn.classList.toggle("is-open", open);
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+    },
+  },
+    el("span", { class: "v6-filters-icon", html: ICON.filter }),
+    el("span", { text: "Filter & urutan" }),
+    activeCount
+      ? el("span", {
+        class: "v6-filters-count", text: String(activeCount),
+        "aria-label": `${activeCount} filter aktif`,
+      })
+      : null,
+    el("span", { class: "v6-filters-chevron", html: ICON.chevD })
+  );
+
+  return el("div", {
+    class: "v6-filters-wrap" + (state.library.filtersOpen ? "" : " is-collapsed"),
+  }, el("div", { class: "v6-filters-head" }, toggle), panel);
 }

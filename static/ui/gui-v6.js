@@ -31,7 +31,7 @@ import {
   bulkCreatePlaylist as bulkCreatePlaylistModule,
 } from "./views/library-actions.js";
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "./components/source-display.js";
-import { libraryStatusNode } from "./components/library-status.js";
+import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./components/library-status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
 import {
@@ -85,6 +85,10 @@ import {
     "home", "library", "yourvideos", "discover", "trakt", "series", "roxxy", "playlists",
     "downloads", "intelligence", "stats", "settings",
   ]);
+  // Views that render discovery candidates with an IN/WAS/NOT IN LIBRARY badge.
+  // Those badges match against the whole catalog, so the catalog is drained
+  // before they are trusted (see the drain in `showView`).
+  const BADGE_VIEWS = new Set(["home", "discover", "trakt"]);
   const TASKS = {
     sync: { path: "/api/tasks/sync-torbox", label: "Sinkronisasi TorBox Cloud" },
     scan: { path: "/api/tasks/scan-local", label: "Pemindaian folder lokal" },
@@ -506,8 +510,8 @@ import {
   /* Discovery badges mirror GUI v2: match a discovery row against Library
      entries first, then against removed-title tombstones. Canonical TMDb /
      AniList IDs win; title+year is the fallback signal. */
-  let discoveryLibraryCache = { items: null, byCategory: null };
-  let discoveryTombstoneCache = { marks: null, byCategory: null };
+  let discoveryLibraryCache = { items: null, count: -1, byCategory: null };
+  let discoveryTombstoneCache = { marks: null, count: -1, byCategory: null };
 
   function normalizeMatchText(value) {
     return String(value || "")
@@ -550,21 +554,28 @@ import {
     return byCategory;
   }
 
+  // `state.items` is grown in place by catalog paging, so identity alone would
+  // pin the index to the first page forever. The row count is part of the key.
   function discoveryLibraryIndex() {
     const items = Array.isArray(state.items) ? state.items : [];
-    if (discoveryLibraryCache.items === items) return discoveryLibraryCache.byCategory;
-    discoveryLibraryCache = { items, byCategory: buildDiscoveryIndex(items) };
+    if (discoveryLibraryCache.items === items && discoveryLibraryCache.count === items.length) {
+      return discoveryLibraryCache.byCategory;
+    }
+    discoveryLibraryCache = { items, count: items.length, byCategory: buildDiscoveryIndex(items) };
     return discoveryLibraryCache.byCategory;
   }
 
   function discoveryTombstoneIndex() {
     const marks = Array.isArray(state.marks) ? state.marks : [];
-    if (discoveryTombstoneCache.marks === marks) return discoveryTombstoneCache.byCategory;
-    discoveryTombstoneCache = { marks, byCategory: buildDiscoveryIndex(marks) };
+    if (discoveryTombstoneCache.marks === marks && discoveryTombstoneCache.count === marks.length) {
+      return discoveryTombstoneCache.byCategory;
+    }
+    discoveryTombstoneCache = { marks, count: marks.length, byCategory: buildDiscoveryIndex(marks) };
     return discoveryTombstoneCache.byCategory;
   }
 
-  function matchDiscoveryBucket(bucket, item) {
+  function matchDiscoveryBucket(bucket, item, options) {
+    const allowContainment = !options || options.allowContainment !== false;
     if (!bucket || !item) return { count: 0 };
     const result = (rows, count) => {
       const latest = rows
@@ -595,6 +606,8 @@ import {
     if (direct) {
       return result(bucket.rows.filter((row) => row.norm === norm && row.year === year), direct);
     }
+    // Tombstones never use loose substring containment (see discovery-index.js).
+    if (!allowContainment) return { count: 0 };
     const matchedRows = [];
     const isAdult = String(item.category || "").toLowerCase() === "english_adult";
     for (const row of bucket.rows) {
@@ -611,6 +624,24 @@ import {
       matchedRows.push(row);
     }
     return result(matchedRows, matchedRows.length);
+  }
+
+  // A live row can sit under a different content category than the discovery
+  // item. A tombstone must never win over a live row that exists anywhere, so
+  // check every category bucket before falling back to history (see
+  // core/discovery-index.js for the shared twin).
+  function discoveryGlobalLibraryMatch(item) {
+    if (!item) return { count: 0 };
+    const category = String(item.category || "").toLowerCase();
+    const direct = category
+      ? matchDiscoveryBucket(discoveryLibraryIndex().get(category), item)
+      : { count: 0 };
+    if (direct.count) return direct;
+    for (const bucket of discoveryLibraryIndex().values()) {
+      const match = matchDiscoveryBucket(bucket, item);
+      if (match.count) return match;
+    }
+    return { count: 0 };
   }
 
   function discoveryDateLabel(value) {
@@ -633,14 +664,14 @@ import {
     if (!item) return false;
     const category = String(item.category || "").toLowerCase();
     if (!category) return false;
-    return matchDiscoveryBucket(discoveryLibraryIndex().get(category), item).count > 0;
+    return discoveryGlobalLibraryMatch(item).count > 0;
   }
 
   function discoveryBadgeNode(item) {
     if (!item) return null;
     const category = String(item.category || "").toLowerCase();
     if (!category) return null;
-    const library = matchDiscoveryBucket(discoveryLibraryIndex().get(category), item);
+    const library = discoveryGlobalLibraryMatch(item);
     if (library.count) {
       return el("span", {
         class: "v6-badge v6-badge--ok",
@@ -648,7 +679,7 @@ import {
         title: `Sudah ada di Library${library.count > 1 ? ` (${library.count} item)` : ""}`,
       });
     }
-    const removed = matchDiscoveryBucket(discoveryTombstoneIndex().get(category), item);
+    const removed = matchDiscoveryBucket(discoveryTombstoneIndex().get(category), item, { allowContainment: false });
     if (removed.count) {
       const date = discoveryDateLabel(removed.deleted_at);
       return el("span", {
@@ -662,6 +693,29 @@ import {
       text: "NOT IN LIBRARY",
       title: "Belum ada judul serupa di Library",
     });
+  }
+
+  // Status variant for surfaces outside this controller (Trakt). It reads the
+  // same complete indexes as `discoveryBadgeNode`, so every discovery page
+  // agrees on IN / WAS / NOT IN LIBRARY. The shared core module cannot be used
+  // here: it reads `core/state.js`, which this controller does not populate.
+  function discoveryStatusNode(item, opts) {
+    const options = opts || {};
+    const lib = discoveryGlobalLibraryMatch(item);
+    if (lib.count) {
+      return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), { ...options, count: lib.count });
+    }
+    const category = String((item && item.category) || "").toLowerCase();
+    const removed = category
+      ? matchDiscoveryBucket(discoveryTombstoneIndex().get(category), item, { allowContainment: false })
+      : { count: 0 };
+    if (removed.count) {
+      return libraryStatusNode(
+        withLibraryState(item, LIBRARY_STATES.WAS, { was_library_match: removed }),
+        { ...options, count: removed.count, date: removed.deleted_at }
+      );
+    }
+    return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.NOT), options);
   }
 
   const progressBar = sharedProgressBar;
@@ -769,9 +823,21 @@ import {
 
   const modalStack = [];
 
+  // The detail sheet reuses the item's own artwork as a soft backdrop, the way
+  // a streaming app lets the key art continue behind the title. Only the first
+  // image in the body is used, and only for wide (detail) sheets.
+  function modalArtUrl(bodyEl) {
+    if (!bodyEl || !bodyEl.querySelector) return "";
+    const img = bodyEl.querySelector(
+      ".v6-detail__poster img, .v6-card__media img, .v6-poster-card__media img, img"
+    );
+    if (!img) return "";
+    const raw = img.getAttribute("src") || img.currentSrc || "";
+    return String(raw).replace(/["\\]/g, "");
+  }
+
   function openModal(title, bodyEl, onClose) {
     const previouslyFocused = document.activeElement;
-    const previousOverflow = document.body.style.overflow;
     const backdrop = el("div", { class: "v6-modal-backdrop" });
     const closeBtn = el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Tutup", "aria-label": "Tutup dialog" });
     const wide = isDetailBody(bodyEl);
@@ -782,9 +848,17 @@ import {
         role: "dialog", "aria-modal": "true",
         "aria-label": String(title || "Dialog"), tabindex: "-1",
       },
-      el("div", { class: "v6-modal__head" }, el("h2", { style: "margin:0;font-size:18px", text: title }), closeBtn),
+      el("div", { class: "v6-modal__head" }, el("h2", { class: "v6-modal__title", text: title }), closeBtn),
       bodyEl
     );
+    if (wide) {
+      const art = modalArtUrl(bodyEl);
+      if (art) {
+        modal.classList.add("v6-modal--art");
+        modal.style.setProperty("--v6-hero-art", `url("${art}")`);
+        modal.prepend(el("div", { class: "v6-modal__art", "aria-hidden": "true" }));
+      }
+    }
     const focusable = () => Array.from(modal.querySelectorAll(
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
     )).filter((node) => node.offsetParent !== null);
@@ -796,11 +870,17 @@ import {
       if (stackIndex >= 0) modalStack.splice(stackIndex, 1);
       document.removeEventListener("keydown", onKey);
       backdrop.removeEventListener("keydown", onKey);
-      if (onClose) onClose();
-      backdrop.remove();
-      document.body.style.overflow = previousOverflow;
-      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
-        previouslyFocused.focus();
+      try {
+        if (onClose) onClose();
+      } finally {
+        backdrop.remove();
+        // Only release the page lock when no sheet remains. Nested sheets each
+        // set `hidden`; restoring a captured value would re-apply `hidden` from
+        // the parent and leave the page stuck without a scrollbar.
+        if (!modalStack.length) document.body.style.overflow = "";
+        if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+          previouslyFocused.focus();
+        }
       }
     };
     const onKey = (event) => {
@@ -921,10 +1001,13 @@ import {
     } catch (_) { /* file:// or old browser */ }
     render();
     if (view === "downloads" && !state.downloads.loading) loadDownloads();
-    if (view === "series") {
-      // Series grouping needs the whole catalog: drain remaining pages once,
-      // then re-render so all series and episodes are accounted for.
-      ensureFullCatalog().then(() => { if (state.view === "series") render(); });
+    if (view === "series" || BADGE_VIEWS.has(view)) {
+      // Series grouping needs every episode, and discovery badges match a
+      // candidate against Library rows anywhere in the catalog. Draining the
+      // remaining pages once (then re-rendering) keeps a title that exists
+      // beyond the first 250 rows from falling through to its tombstone and
+      // showing "WAS IN LIBRARY" while it is still present.
+      ensureFullCatalog().then(() => { if (state.view === view) render(); });
     }
     if (view === "trakt") {
       loadTraktStatus().then(() => {
@@ -1124,7 +1207,7 @@ import {
     video.addEventListener("timeupdate", () => save(false));
     video.addEventListener("pause", () => { if (!closing) save(true); });
     video.addEventListener("ended", () => { if (!closing) save(true); });
-    const note = el("p", { style: "color:var(--v6-text-muted);font-size:12px;margin-top:10px", text: "Jika codec MKV/HEVC tidak didukung browser, gunakan tombol Putar VLC/MPV." });
+    const note = el("p", { style: "color:var(--v6-text-muted);font-size:var(--v6-text-xs);margin-top:10px", text: "Jika codec MKV/HEVC tidak didukung browser, gunakan tombol Putar VLC/MPV." });
     const fallback = el("div", { class: "v6-inline", style: "margin-top:10px" },
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Coba VLC/MPV",
@@ -1954,10 +2037,10 @@ import {
     const info = el(
       "div",
       null,
-      el("p", { style: "color:var(--v6-text-muted);font-size:13px;margin:0 0 8px", text: facts.join(" · ") }),
+      el("p", { style: "color:var(--v6-text-muted);font-size:var(--v6-text-sm);margin:0 0 8px;overflow-wrap:anywhere", text: facts.join(" · ") }),
       richMeta,
       ratingStars(item, () => { if (state.library.sort === "rating") render(); }),
-      el("p", { style: "font-size:13.5px;line-height:1.55;color:#cbd5e1", text: item.plot || "Belum ada sinopsis." }),
+      el("p", { style: "font-size:var(--v6-text-base);line-height:var(--v6-leading);color:#cbd5e1", text: item.plot || "Belum ada sinopsis." }),
       castBlock,
       (Array.isArray(item.genres) && item.genres.length) || (!rich && Array.isArray(item.actresses) && item.actresses.length)
         ? el("div", { class: "v6-tagrow" },
@@ -2849,7 +2932,7 @@ import {
       el("div", { class: "v6-detail__head" },
         poster,
         el("div", { class: "v6-detail__info" },
-          el("p", { style: "font-size:13.5px;line-height:1.55;color:#cbd5e1;margin:0", text: item.overview || item.plot || "Belum ada sinopsis dari sumber katalog." }),
+          el("p", { style: "font-size:var(--v6-text-base);line-height:var(--v6-leading);color:#cbd5e1;margin:0", text: item.overview || item.plot || "Belum ada sinopsis dari sumber katalog." }),
           badges,
           isSeries ? el("div", { class: "v6-inline" },
             settingsField("Season", seasonInput),
@@ -4295,7 +4378,7 @@ import {
     const duration = durationLabel(merged.duration_sec);
 
     const info = el("div", { class: "v6-detail__info" },
-      el("h2", { style: "margin:0;font-size:20px;line-height:1.35", text: title }),
+      el("h2", { class: "v6-detail__title", style: "margin:0", text: title }),
       el("div", { class: "v6-tagrow" },
         finderLibraryBadge(merged),
         merged.site ? el("span", { class: "v6-tag", text: merged.site }) : null,
@@ -4595,11 +4678,10 @@ import {
       class: "v6-input", type: "search", value: f.q,
       placeholder: "Cari judul, kode adegan, atau performer...",
       "aria-label": "Cari metadata adult",
-      style: "flex:1 1 280px",
     });
     finderQueryInput.addEventListener("input", () => { f.q = finderQueryInput.value; });
     const form = el("form", {
-      style: "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px",
+      class: "v6-searchbar",
       onsubmit: (event) => {
         event.preventDefault();
         f.q = finderQueryInput.value;
@@ -9780,6 +9862,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, jsonBody, render, toast, emptyState, numberLabel,
       confirmDialog, openDiscoverDetail, showView, initials, runAsyncAction,
+      discoveryStatusNode,
     };
   }
 
@@ -9801,7 +9884,8 @@ function selectCuratedSub(subId) {
       bulkBar, subtitleAuditPanel, startSubtitleAudit, filterField, selectInput,
       filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
       statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters,
-      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog, runTask,
+      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog,
+      ensureFullCatalog, runTask,
       AUDIT_BADGE_TEXT, AUDIT_STATUS_LABEL, HOVER_REVEAL_CATEGORIES,
     };
   }
@@ -9855,6 +9939,59 @@ function selectCuratedSub(subId) {
     document.documentElement.style.setProperty("--v6-header-h", `${height}px`);
   }
 
+  // One shared "back to top" affordance for every view. It stays hidden until
+  // the page is scrolled past the hero, so it never covers content at the top,
+  // and respects reduced-motion (jump instead of smooth scroll).
+  function initBackToTop() {
+    if (document.querySelector(".v6-to-top")) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns, "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("fill", "none");
+    icon.setAttribute("stroke", "currentColor");
+    icon.setAttribute("stroke-width", "2.2");
+    icon.setAttribute("stroke-linecap", "round");
+    icon.setAttribute("stroke-linejoin", "round");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("class", "btn__svg");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", "M12 19V5m0 0-6 6m6-6 6 6");
+    icon.append(path);
+    const reduceMotion = window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false;
+    const button = el("button", {
+      class: "v6-to-top",
+      type: "button",
+      "aria-label": "Kembali ke atas",
+      title: "Kembali ke atas",
+      onclick: () => {
+        window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+        // Dashboard views scroll an inner `.v6-dash`, not the window.
+        for (const dash of document.querySelectorAll(".v6-dash")) {
+          if (reduceMotion) dash.scrollTop = 0;
+          else dash.scrollTo({ top: 0, behavior: "smooth" });
+        }
+      },
+    }, icon);
+    document.body.append(button);
+    let ticking = false;
+    const update = () => {
+      ticking = false;
+      const dashScrolled = Array.from(document.querySelectorAll(".v6-dash"))
+        .some((node) => node.scrollTop > 200);
+      button.classList.toggle("is-visible", window.scrollY > 600 || dashScrolled);
+    };
+    // Scroll events do not bubble, so listen in the capture phase to also hear
+    // the dashboard's inner scroller.
+    document.addEventListener("scroll", () => {
+      if (ticking) return;
+      ticking = true;
+      window.requestAnimationFrame(update);
+    }, { capture: true, passive: true });
+    update();
+  }
+
   async function boot() {
     // Shared primitives load from native ES module; controller remains here during migration.
     const updateNetworkState = () => {
@@ -9872,6 +10009,7 @@ function selectCuratedSub(subId) {
     updateActivityTitle();
     restoreRoxxyUiState();
     syncHeaderHeight();
+    initBackToTop();
     window.addEventListener("resize", syncHeaderHeight);
     document.querySelectorAll("[data-v6-view]").forEach((btn) => {
       btn.addEventListener("click", () => showView(btn.getAttribute("data-v6-view") || "home"));
@@ -9968,7 +10106,7 @@ function selectCuratedSub(subId) {
     render();
     await refreshBootstrap(true);
     state.bootLoading = false;
-    if (state.view === "series") await ensureFullCatalog();
+    if (state.view === "series" || BADGE_VIEWS.has(state.view)) await ensureFullCatalog();
     await loadTraktStatus();
     render();
     handleTraktReturn();
