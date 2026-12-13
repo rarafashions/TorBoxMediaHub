@@ -1059,13 +1059,15 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1, D2 done)
+## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1, D2, D3 done)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
 bersama. D2 selesai: `core/discovery/catalog.js` menjadi satu ekor katalog
-untuk Film & Serial, Film Kurasi, dan Discovery Feeds 18+. Tahap D3–D8 masih
-Planned. Pemilik bukti:
+untuk Film & Serial, Film Kurasi, dan Discovery Feeds 18+. D3 selesai:
+`core/discovery/detail.js` menjadi shell detail bersama dan
+`POST /api/discovery/cover/resolve` mengisi tombol **Cari cover**. Tahap
+D4–D8 masih Planned. Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1185,22 +1187,37 @@ guard `loadedKey`/`pending`, dan force refresh; ketiganya masih di pemanggil
 dan menjadi syarat D2 lanjutan sebelum 12.5. Tidak ada perubahan perilaku
 fetch pada tahap ini.
 
-### 12.4 Detail bersama dan tombol Cari cover — Planned
+### 12.4 Detail bersama dan tombol Cari cover — Done (D3, 2026-12-13)
 
-`openDiscoveryDetail(item, spec)` memiliki poster, baris metadata, daftar
-rilis, aksi, dan panel status unduh. Spec berisi `coverOrder`,
-`metadataRows(item, data)`, `sources(data)`, `capabilities[]`.
+Modul: `static/ui/core/discovery/detail.js`.
 
-- Tombol **Cari cover** memanggil `POST /api/discovery/cover/resolve`
-  (`{item, source}`), tipis di atas
-  `metadata_engine.download_poster_image_result`, dan menyimpan hasilnya ke
-  state detail.
-- Metadata yang sudah tersedia tidak lagi dibuang: `tpdb.poster_url`,
-  `page_meta` non-film, `rank/quality/rating_source`.
+- `detailPoster`, `setDetailCover`, `detailHead`, `detailInfo`, `detailTagRow`,
+  `detailSection` menjadi shell bersama. Tujuh detail memakai `detailPoster`:
+  Film & Serial, Kurasi (feed), English Adult, Finder, Indo, Roxxy, dan detail
+  Library (`openMediaDetail`). Tidak ada lagi markup `v6-detail__poster`,
+  `v6-detail__head`, atau `v6-detail__info` yang ditulis di `gui-v6.js`.
+- Poster detail kini mengikuti kebijakan kartu: TMDb langsung, host lain lewat
+  `/api/discover/poster-proxy`. `setDetailCover` dipakai saat feed movie
+  mengirim cover setelah detail terbuka, sehingga cover susulan juga diproksi.
+- Tombol **Cari cover** (`coverSearchNode`) ada di enam detail Discovery dan
+  memanggil `POST /api/discovery/cover/resolve`. Route itu tipis di atas
+  `metadata_engine.resolve_cover_url`, yang mengulang urutan kunci
+  `poster_url → thumb → background_url → cover_url → image → poster.url →
+  page_meta.poster → tpdb.poster_url`, lalu satu lookup provider (JAV/TPDB,
+  English Adult/TPDB, atau TMDb). Setiap kandidat divalidasi
+  `_poster_url_is_public` dan diunduh lewat cache poster yang sama; status
+  `found` hanya bila gambar nyata tersimpan.
+- `displayImageUrl` (proksi khusus `film-adult.video`) dihapus karena kartu
+  dan detail sudah memakai resolver bersama.
 
-**Acceptance:** tujuh detail memakai satu painter; tes cover mencakup enam
-langkah fallback; detail tanpa cover tetap dapat mencari rilis dan mengirim
-unduhan; tidak ada detail yang mengabaikan `tpdb.poster_url`.
+**Acceptance (D3):** `tests/test_discovery_cover_resolve.py` menutup urutan
+kunci, fallback provider, guard SSRF, route 200/400/404, dan larangan markup
+poster ganda; `tests/test_poster_variants.py` menutup detail tanpa `srcset`.
+Suite penuh hijau: **1.482 tes, 1.271 subtes**.
+
+**Sisa D3b.** `paintFeedItem` masih menyusun baris sumber sendiri (stream,
+cached/uncached, NZB) dan tiap detail masih merakit section aksi; pemindahan
+itu menunggu D4 (registry unduhan) agar tidak menduplikasi dispatcher.
 
 ### 12.5 Unduh bersama dan registry kategori — Planned
 
@@ -1281,7 +1298,7 @@ Saat ini kartu (`:5637-5697`), detail (`:5882-5946`), dan tempel-tautan
 `indo_site` vs torrent/NZB; pemutar dan unduhan lokal tetap berfungsi; tes
 route membuktikan host non-hoster ditolak sebelum memanggil TorBox.
 
-### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Sebagian (kartu done di D1; detail/banner = D8)
+### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Sebagian (kartu + detail done di D1/D3; banner/registry/Roxxy = D8)
 
 ISP pengguna memblokir host Discovery dewasa (DNS sinkhole / halaman blokir).
 Browser karena itu tidak boleh memuat cover langsung; semua gambar harus lewat
@@ -1314,12 +1331,12 @@ Aturan:
   (b) host ter-pin dilayani lewat DoH, (c) host privat/metadata ditolak 403,
   (d) cache hit tidak melakukan request keluar.
 
-**Status D1.** Semua kartu (adult, feed/kurasi, finder, Indo, Film & Serial,
-Trakt, Top 10, Library, Serial, tempel Indo) sudah lewat `coverAttrs()` →
-proxy. Yang **belum** adalah `<img>` di luar builder: poster detail feed
-(`displayImageUrl` hanya memproksikan `film-adult.video`), poster film di detail
-(`:7608`), kartu registry situs (`:4087`), banner situs aktif (`:4889`), detail
-Film & Serial (`:2948`), dan kartu Roxxy (`:8842`). Itu sisa D8.
+**Status D1/D3.** Semua kartu (adult, feed/kurasi, finder, Indo, Film & Serial,
+Trakt, Top 10, Library, Serial, tempel Indo) dan **semua poster detail**
+(Film & Serial, Kurasi, Adult, Finder, Indo, Roxxy, Library) sudah lewat
+`coverAttrs()`/`coverSrc()` → proxy. Yang **belum** adalah `<img>` di luar
+kartu dan detail: kartu registry situs (`:4087`), banner situs aktif (`:4889`),
+dan kartu Roxxy (`v6-poster-card`). Itu sisa D8.
 
 **Catatan batas.** Proxy ini untuk **gambar**. Pemutaran media langsung tetap
 memakai URL stream apa adanya (opsi VLC/MPV/lokal tetap tersedia); membuat
@@ -1332,7 +1349,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | D1 | 12.2 cover + kartu (10 permukaan) | — | **Done 2026-12-13**: `tests/test_discovery_core_contract.py`; tidak ada markup `v6-card__media` di permukaan |
 | D1b | Keluarga `v6-poster-card` (Roxxy) dan `v6-related-card` | D1 | Keduanya memakai `coverAttrs()` + badge Library |
 | D2 | 12.3 katalog | D1 | **Done 2026-12-13**: `core/discovery/catalog.js`; urutan/empty/paging/provider dijaga tes |
-| D3 | 12.4 detail + Cari cover | D1 | Tes 6 langkah cover; detail tanpa cover tetap bisa unduh |
+| D3 | 12.4 detail + Cari cover | D1 | **Done 2026-12-13**: `core/discovery/detail.js`; `tests/test_discovery_cover_resolve.py` |
 | D4 | 12.5 unduh + registry | D2, D3 | Matriks 7×4 kategori/payload |
 | D5 | 12.1 payload + 12.6 poster promise | D4 | Import tanpa cover menghasilkan status tercatat |
 | D6 | 12.7 gate + 12.8 nama/sort | D2 | Tes gate Film Kurasi dan tes feed bernama ganda |

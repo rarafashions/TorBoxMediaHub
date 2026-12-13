@@ -886,7 +886,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "appendAll(host, controls, modeNode, manualRow)",
             'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header" },',
             'mountAll(box,\n          completeness,\n          seasonBar,',
-            'mountAll(host,\n      el("div", { class: "v6-detail__head" }, poster, info),',
+            'mountAll(host,\n      detailHead(poster, info),',
         ):
             with self.subTest(call=call.split("(")[0]):
                 self.assertIn(call, ui_js)
@@ -1228,13 +1228,9 @@ class GuiV6ContractTests(unittest.TestCase):
         resolver while the import hint keeps the original URL because the
         server downloads it itself.
         """
-        for needle in (
-            "function displayImageUrl(url)",
-            "/api/discover/poster-proxy?url=${encodeURIComponent(raw)}",
-            r"/^https:\/\/film-adult\.video\//i",
-        ):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+        cover = (ROOT / "static" / "ui" / "core" / "cover.js").read_text(encoding="utf-8")
+        self.assertIn("const PROXY_PATH = \"/api/discover/poster-proxy\";", cover)
+        self.assertIn("?url=${encodeURIComponent(raw)}", cover)
         feed_card = self.js.split("function feedCard(item)", 1)[1]
         feed_card = feed_card.split("function feedDownloadMeta", 1)[0]
         self.assertIn('coverUrlFrom(item, ["thumb", "poster_url"])', feed_card)
@@ -1242,7 +1238,8 @@ class GuiV6ContractTests(unittest.TestCase):
         open_item = self.js.split("function openFeedItem(item)", 1)[1].split(
             "function paintFeedItem", 1
         )[0]
-        self.assertIn("displayImageUrl(", open_item)
+        self.assertIn("detailPoster(", open_item)
+        self.assertNotIn("displayImageUrl(", open_item)
         # Import metadata must keep the real URL for the server-side download.
         download_meta = self.js.split("function feedDownloadMeta(item)", 1)[1].split(
             "function openFeedItem", 1

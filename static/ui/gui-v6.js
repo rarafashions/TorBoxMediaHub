@@ -2,6 +2,7 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
 import { coverAttrs, coverUrlFrom } from "./core/cover.js";
 import { subLine, subRow, videoCard } from "./core/video-card.js";
 import { renderCatalog } from "./core/discovery/catalog.js";
+import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, setDetailCover } from "./core/discovery/detail.js";
 import { renderSeriesView } from "./views/series-entry.js";
 import { renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
@@ -1581,21 +1582,17 @@ import {
     }
     let modal = null;
     const pUrl = posterUrl(item);
-    const poster = el("div", { class: "v6-detail__poster", style: "aspect-ratio:2/3;width:100%" },
-      el("div", { class: "v6-card__fallback", text: initials(item.title || item.file_name) })
-    );
-    if (pUrl) {
-      const img = el("img", { src: pUrl, alt: "", loading: "lazy", decoding: "async" });
-      img.addEventListener("error", () => {
-        img.remove();
-        if (img.dataset.posterReported) return;
-        img.dataset.posterReported = "1";
+    const poster = detailPoster({
+      url: pUrl,
+      title: item.title || item.file_name,
+      initials,
+      style: "aspect-ratio:2/3;width:100%",
+      onError: () => {
         // The server records the failure so the next poster retry knows which
         // cached file the browser could not render.
         api(`/api/media/${item.id}/poster/load-error`, { method: "POST" }).catch(() => {});
-      });
-      poster.append(img);
-    }
+      },
+    });
 
     const reopen = () => {
       if (modal) modal.close();
@@ -2943,22 +2940,21 @@ import {
       ? el("input", { class: "v6-input", type: "number", min: "1", placeholder: "Episode (opsional)", "aria-label": "Episode" })
       : null;
 
-    const poster = el("div", { class: "v6-detail__poster", style: "aspect-ratio:2/3" },
-      el("div", { class: "v6-card__fallback", text: initials(item.title), "aria-hidden": "true" })
-    );
-    if (item.poster_url) {
-      const img = el("img", { src: item.poster_url, alt: "", referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" });
-      img.addEventListener("error", () => img.remove());
-      poster.append(img);
-    }
+    const poster = detailPoster({
+      url: coverUrlFrom(item, ["poster_url", "thumb", "background_url"]),
+      title: item.title,
+      initials,
+      style: "aspect-ratio:2/3",
+      fallbackHidden: true,
+    });
 
-    const badges = el("div", { class: "v6-tagrow" },
+    const badges = detailTagRow([
       el("span", { class: "v6-tag", text: CAT_LABELS[category] || "Media" }),
       item.year ? el("span", { class: "v6-tag", text: String(item.year) }) : null,
       Number(item.rating) > 0 ? el("span", { class: "v6-tag", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
       item.episodes ? el("span", { class: "v6-tag", text: `${numberLabel(item.episodes)} episode` }) : null,
-      discoveryBadgeNode(item)
-    );
+      discoveryBadgeNode(item),
+    ]);
 
     const searchHost = el("div", { class: "v6-tool__result" });
     const note = el("p", { class: "v6-panel__note", text: "Rilis CACHED siap instan. UNCACHED tetap bisa dikirim, tetapi TorBox mengunduh lebih dulu sebelum impor ke Library." });
@@ -2992,23 +2988,17 @@ import {
     });
 
     const body = el("div", { class: "v6-detail" },
-      el("div", { class: "v6-detail__head" },
-        poster,
-        el("div", { class: "v6-detail__info" },
-          el("p", { style: "font-size:var(--v6-text-base);line-height:var(--v6-leading);color:#cbd5e1;margin:0", text: item.overview || item.plot || "Belum ada sinopsis dari sumber katalog." }),
-          badges,
-          isSeries ? el("div", { class: "v6-inline" },
-            settingsField("Season", seasonInput),
-            settingsField("Episode", episodeInput)
-          ) : null,
-           el("div", { class: "v6-inline" }, searchButton, cancelButton)
-        )
-      ),
-      el("div", { class: "v6-tool" },
-        el("h3", { class: "v6-tool__title", text: "Kirim ke TorBox Cloud" }),
-        searchHost,
-        note
-      )
+      detailHead(poster, detailInfo([
+        el("p", { style: "font-size:var(--v6-text-base);line-height:var(--v6-leading);color:#cbd5e1;margin:0", text: item.overview || item.plot || "Belum ada sinopsis dari sumber katalog." }),
+        badges,
+        isSeries ? el("div", { class: "v6-inline" },
+          settingsField("Season", seasonInput),
+          settingsField("Episode", episodeInput)
+        ) : null,
+        coverSearchFor(item),
+        el("div", { class: "v6-inline" }, searchButton, cancelButton),
+      ])),
+      detailSection("Kirim ke TorBox Cloud", [searchHost, note], { tag: "div" })
     );
     const modal = openModal(item.title || "Tanpa judul", body);
   }
@@ -4383,15 +4373,11 @@ import {
   function paintFinderDetail(host, item, detail, error, availability, sources, ctx) {
     const merged = Object.assign({}, item, detail || {});
     const title = merged.title || "Tanpa judul";
-    const posterValue = proxiedImage(merged.poster_url || merged.background_url || "");
-    const poster = el("div", { class: "v6-detail__poster" },
-      el("div", { class: "v6-card__fallback", text: initials(title) })
-    );
-    if (posterValue) {
-      const img = el("img", { src: posterValue, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
-      img.addEventListener("error", () => img.remove());
-      poster.append(img);
-    }
+    const poster = detailPoster({
+      url: merged.poster_url || merged.background_url,
+      title,
+      initials,
+    });
 
     const tags = [...new Set(
       (Array.isArray(merged.tags) ? merged.tags : []).map((tag) => String(tag).trim()).filter(Boolean)
@@ -4399,9 +4385,9 @@ import {
     const performers = Array.isArray(merged.performers) ? merged.performers.filter(Boolean) : [];
     const duration = durationLabel(merged.duration_sec);
 
-    const info = el("div", { class: "v6-detail__info" },
+    const info = detailInfo([
       el("h2", { class: "v6-detail__title", style: "margin:0", text: title }),
-      el("div", { class: "v6-tagrow" },
+      detailTagRow([
         finderLibraryBadge(merged),
         merged.site ? el("span", { class: "v6-tag", text: merged.site }) : null,
         merged.network && merged.network !== merged.site
@@ -4412,8 +4398,8 @@ import {
         Number(merged.rating) > 0
           ? el("span", { class: "v6-tag", text: `★ ${Number(merged.rating).toFixed(1)}` })
           : null,
-        merged.external_id ? el("span", { class: "v6-tag", text: merged.external_id }) : null
-      ),
+        merged.external_id ? el("span", { class: "v6-tag", text: merged.external_id }) : null,
+      ]),
       performers.length
         ? el("p", { class: "v6-panel__note", text: `Pemain: ${performers.slice(0, 8).join(", ")}` })
         : null,
@@ -4423,10 +4409,10 @@ import {
           ? el("p", { class: "v6-panel__note", text: ctx.sinopsisNote || "Sinopsis belum tersedia di halaman rilis." })
           : null),
       tags.length
-        ? el("div", { class: "v6-tagrow" },
-          ...tags.slice(0, 10).map((tag) => el("span", { class: "v6-tag", text: tag })))
-        : null
-    );
+        ? detailTagRow(tags.slice(0, 10))
+        : null,
+      coverSearchFor(merged, { adult: true }),
+    ]);
 
     const pageUrl = String(merged.url || "").trim();
     if (/^https:\/\//i.test(pageUrl)) {
@@ -4451,7 +4437,7 @@ import {
         : null
     );
     host.replaceChildren(
-      el("div", { class: "v6-detail__head" }, poster, info),
+      detailHead(poster, info),
       notes,
       finderRelatedPanel(merged, ctx),
       finderAvailabilityPanel(availability),
@@ -5796,14 +5782,11 @@ import {
     const description = String(item.description || "").trim();
     const duration = durationLabel(item.duration_sec);
 
-    const poster = el("div", { class: "v6-detail__poster" },
-      el("div", { class: "v6-card__fallback", text: initials(item.title) })
-    );
-    if (/^https:\/\//i.test(posterValue)) {
-      const img = el("img", { src: posterValue, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
-      img.addEventListener("error", () => img.remove());
-      poster.append(img);
-    }
+    const poster = detailPoster({
+      url: item.poster_url || item.thumb,
+      title: item.title,
+      initials,
+    });
 
     const webdlState = String(streamData && streamData.webdl || item.webdl || "").toLowerCase();
     const canWebdl = webdlState !== "unsupported";
@@ -5822,19 +5805,20 @@ import {
       text: "Halaman rilis",
     }) : null;
 
-    const info = el("div", { class: "v6-detail__info" },
-      el("div", { class: "v6-tagrow" },
+    const info = detailInfo([
+      detailTagRow([
         el("span", { class: "v6-tag", text: item.site_label || item.provider || "Situs Indo" }),
         el("span", { class: "v6-tag v6-tag--ok", text: "Indo" }),
         finderLibraryBadge(item, false),
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
         Number(item.views) > 0 ? el("span", { class: "v6-tag", text: `${numberLabel(item.views)} tayangan` }) : null,
-        webdlTag
-      ),
+        webdlTag,
+      ]),
       description
         ? el("p", { class: "v6-hero__plot", text: description })
-        : el("p", { class: "v6-panel__note", text: "Sinopsis tidak dipublikasikan di halaman ini." })
-    );
+        : el("p", { class: "v6-panel__note", text: "Sinopsis tidak dipublikasikan di halaman ini." }),
+      coverSearchFor(item, { adult: true, category: "indo" }),
+    ]);
 
     const note = el("p", {
       class: "v6-panel__note",
@@ -5864,7 +5848,7 @@ import {
     });
 
     host.replaceChildren(
-      el("div", { class: "v6-detail__head" }, poster, info),
+      detailHead(poster, info),
       el("section", { class: "v6-tool" },
         el("h3", { class: "v6-tool__title", text: "Simpan ke Library" }),
         el("div", { class: "v6-inline" }, webdlButton, pageLink),
@@ -5973,18 +5957,14 @@ import {
       .map((tag) => String(tag).trim())
       .filter(Boolean);
     const uniqueTags = [...new Set(tags)];
-    const posterValue = proxiedImage(page.poster || merged.poster || merged.thumb || "");
     const description = String(page.description || tpdb.plot || merged.description || "").trim();
     const duration = durationLabel(merged.duration_sec || page.duration_sec);
 
-    const poster = el("div", { class: "v6-detail__poster" },
-      el("div", { class: "v6-card__fallback", text: initials(merged.title) })
-    );
-    if (posterValue) {
-      const img = el("img", { src: posterValue, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
-      img.addEventListener("error", () => img.remove());
-      poster.append(img);
-    }
+    const poster = detailPoster({
+      url: page.poster || merged.poster || merged.thumb,
+      title: merged.title,
+      initials,
+    });
 
     const libraryNote = el("p", {
       class: "v6-panel__note",
@@ -6012,22 +5992,23 @@ import {
       text: "Halaman rilis",
     }) : null;
 
-    const info = el("div", { class: "v6-detail__info" },
-      el("div", { class: "v6-tagrow" },
+    const info = detailInfo([
+      detailTagRow([
         el("span", { class: "v6-tag", text: merged.site_label || merged.provider || "Adult" }),
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
         Number(merged.rating) > 0 ? el("span", { class: "v6-tag", text: `★ ${Number(merged.rating).toFixed(1)}` }) : null,
         merged.views ? el("span", { class: "v6-tag", text: `${numberLabel(merged.views)} tayangan` }) : null,
-        webdlTag
-      ),
+        webdlTag,
+      ]),
       description
         ? el("p", { class: "v6-hero__plot", text: description })
         : el("p", { class: "v6-panel__note", text: "Sinopsis belum tersedia dari halaman provider." }),
       uniqueTags.length
-        ? el("div", { class: "v6-tagrow" }, ...uniqueTags.slice(0, 8).map((tag) => el("span", { class: "v6-tag", text: tag })))
+        ? detailTagRow(uniqueTags.slice(0, 8))
         : null,
-      libraryNote
-    );
+      libraryNote,
+      coverSearchFor(merged, { adult: true }),
+    ]);
 
     const note = el("p", {
       class: "v6-panel__note",
@@ -6065,7 +6046,7 @@ import {
     });
 
     host.replaceChildren(
-      el("div", { class: "v6-detail__head" }, poster, info),
+      detailHead(poster, info),
       el("section", { class: "v6-tool" },
         el("h3", { class: "v6-tool__title", text: "Simpan ke Library" }),
         el("div", { class: "v6-inline" }, webdlButton, pageLink),
@@ -7293,15 +7274,6 @@ function selectCuratedSub(subId) {
   // Covers from DNS-hijacked catalogue hosts are served through the local
   // poster proxy (the server resolves them via DoH + a pinned address), so an
   // ISP block page cannot black out the grid. Everything else stays hotlinked.
-  function displayImageUrl(url) {
-    const raw = String(url || "").trim();
-    if (!raw) return "";
-    if (/^https:\/\/film-adult\.video\//i.test(raw)) {
-      return `/api/discover/poster-proxy?url=${encodeURIComponent(raw)}`;
-    }
-    return raw;
-  }
-
   // Adult and Indo thumbnails live on tube/scraper hosts whose DNS the ISP
   // sinkholes just as aggressively as the catalogue; route every cover on
   // those surfaces through the local proxy so the grid never goes dark.
@@ -7315,6 +7287,28 @@ function selectCuratedSub(subId) {
   // proxy policy and TMDb width variants have exactly one implementation.
   function posterAttrs(url) {
     return coverAttrs(url);
+  }
+
+  // "Cari cover" sends only the fields the server needs; the resolver repeats
+  // the documented fallback order and validates every candidate itself.
+  function coverSearchFor(item, { adult = false, category = "" } = {}) {
+    const payload = {
+      title: item.title || item.name || "",
+      year: item.year || null,
+      category: category || item.category || "",
+      jav_code: item.jav_code || item.code || item.external_id || "",
+      site: item.site || item.provider || item.network || "",
+      poster_url: item.poster_url || "",
+      thumb: item.thumb || "",
+      background_url: item.background_url || "",
+      poster: item.poster && typeof item.poster === "object" ? item.poster : null,
+      page_meta: item.page_meta || null,
+      tpdb: item.tpdb || null,
+      is_adult: adult ? 1 : 0,
+    };
+    return coverSearchNode(payload, {
+      request: (data) => api("/api/discovery/cover/resolve", jsonBody({ item: data })),
+    });
   }
 
   function feedCard(item) {
@@ -7378,41 +7372,31 @@ function selectCuratedSub(subId) {
     const modal = openModal(item.title || "Discovery Feed", box, () => { ctx.alive = false; });
     const meta = feedDownloadMeta(item);
     const isMovie = item.media_type === "movie";
-    const posterValue = displayImageUrl(
-      /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
-        ? String(item.thumb || item.poster_url)
-        : ""
-    );
-    const poster = el("div", { class: "v6-detail__poster" },
-      el("div", { class: "v6-card__fallback", text: initials(item.title) })
-    );
-    if (posterValue) {
-      const img = el("img", {
-        src: posterValue, alt: "", loading: "lazy", decoding: "async",
-        referrerpolicy: "no-referrer",
-      });
-      img.addEventListener("error", () => img.remove());
-      poster.append(img);
-    }
-    const info = el("div", { class: "v6-detail__info" },
-      el("div", { class: "v6-tagrow" },
+    const poster = detailPoster({
+      url: item.thumb || item.poster_url,
+      title: item.title,
+      initials,
+    });
+    const info = detailInfo([
+      detailTagRow([
         el("span", { class: "v6-tag", text: item.site_label || item.provider || (isMovie ? "Film" : "Adult") }),
         isMovie && item.year ? el("span", { class: "v6-tag", text: String(item.year) }) : null,
         isMovie && Number(item.tomato_score) > 0 ? el("span", { class: "v6-tag", text: `Tomat ${Number(item.tomato_score)}%` }) : null,
         Number(item.rating) > 0 ? el("span", { class: "v6-tag", text: `Rating ${Number(item.rating).toFixed(1)}` }) : null,
         item.views ? el("span", { class: "v6-tag", text: `${numberLabel(item.views)} tayangan` }) : null,
-        durationLabel(item.duration_sec) ? el("span", { class: "v6-tag", text: durationLabel(item.duration_sec) }) : null
-      ),
+        durationLabel(item.duration_sec) ? el("span", { class: "v6-tag", text: durationLabel(item.duration_sec) }) : null,
+      ]),
       el("p", {
         class: "v6-panel__note",
         text: isMovie
           ? "Saat dibuka, TMH memeriksa Cached TorBox, torrent uncached, dan NZB; cover, sinopsis, serta trailer diambil dari TMDB."
           : "Saat dibuka, TMH memeriksa Cached TorBox, torrent uncached, NZB, serta sumber yt-dlp/aria2c dari halaman asli.",
-      })
-    );
+      }),
+      coverSearchFor(item, { adult: !isMovie }),
+    ]);
     const sourceHost = el("div");
     sourceHost.append(el("p", { class: "v6-panel__note", text: "Menganalisis sumber... Hasil langsung muncul per bagian." }));
-    box.append(el("div", { class: "v6-detail__head" }, poster, info), sourceHost);
+    box.append(detailHead(poster, info), sourceHost);
 
     (async () => {
       try {
@@ -7450,19 +7434,7 @@ function selectCuratedSub(subId) {
         : "";
       const posterBox = host.querySelector(".v6-detail__poster");
       if (posterUrl && posterBox) {
-        const existing = posterBox.querySelector("img");
-        if (existing) {
-          existing.src = posterUrl;
-        } else {
-          const img = el("img", {
-            src: posterUrl, alt: "", loading: "lazy", decoding: "async",
-            referrerpolicy: "no-referrer",
-          });
-          img.addEventListener("error", () => img.remove());
-          posterBox.append(img);
-        }
-        const fallback = posterBox.querySelector(".v6-card__fallback");
-        if (fallback) fallback.remove();
+        setDetailCover(posterBox, posterUrl, { removeFallback: true });
       }
     }
 
@@ -9182,34 +9154,31 @@ function selectCuratedSub(subId) {
       ? roxxyCardRuntime({ runtime: meta.runtime })
       : String(meta.runtime || "");
 
-    const poster = el("div", { class: "v6-detail__poster" },
-      el("div", { class: "v6-card__fallback", text: initials(meta.name) })
-    );
-    if (posterValue) {
-      const img = el("img", { src: posterValue, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer" });
-      img.addEventListener("error", () => img.remove());
-      poster.append(img);
-    }
+    const poster = detailPoster({
+      url: meta.poster,
+      title: meta.name,
+      initials,
+    });
 
-    const tags = el("div", { class: "v6-tagrow" },
+    const tags = detailTagRow([
       el("span", { class: "v6-tag", text: sourceLabel }),
       meta.jav_code ? el("span", { class: "v6-tag", text: meta.jav_code }) : null,
       roxxyCardYear(meta) ? el("span", { class: "v6-tag", text: roxxyCardYear(meta) }) : null,
       runtime ? el("span", { class: "v6-tag", text: runtime }) : null,
       meta.studio ? el("span", { class: "v6-tag", text: meta.studio }) : null,
-      roxxyLibraryBadge(meta)
-    );
-    const info = el("div", { class: "v6-detail__info" },
+      roxxyLibraryBadge(meta),
+    ]);
+    const info = detailInfo([
       tags,
       el("h2", { class: "v6-detail__title", text: meta.name || "Tanpa judul" }),
       description
         ? el("p", { class: "v6-hero__plot", text: description })
         : el("p", { class: "v6-panel__note", text: "Sinopsis belum tersedia." }),
       Array.isArray(meta.genres) && meta.genres.length
-        ? el("div", { class: "v6-tagrow" },
-          ...meta.genres.filter(Boolean).slice(0, 8).map((genre) => el("span", { class: "v6-tag", text: genre })))
-        : null
-    );
+        ? detailTagRow(meta.genres.filter(Boolean).slice(0, 8))
+        : null,
+      coverSearchFor(meta, { adult: true }),
+    ]);
 
     const webdlHost = el("div");
     const streamHost = el("div", { class: "v6-roxxy-stream" });
@@ -9302,7 +9271,7 @@ function selectCuratedSub(subId) {
     }
 
     mountAll(host,
-      el("div", { class: "v6-detail__head" }, poster, info),
+      detailHead(poster, info),
       torboxPanel,
       seriesPanel,
       webdlHost,

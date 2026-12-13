@@ -86,7 +86,7 @@ export function coverAttrs(url, { sizes = CARD_SIZES } = {}) {
 export function coverSrc(url) {
   const raw = String(url || "").trim();
   if (!raw) return "";
-  if (isProxied(raw)) return raw;
+  if (isProxied(raw) || raw.startsWith("/")) return raw;
   return isTmdb(raw) ? raw : proxyCover(raw);
 }
 

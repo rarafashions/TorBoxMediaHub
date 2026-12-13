@@ -140,11 +140,16 @@ class PosterSrcsetContractTests(unittest.TestCase):
         self.assertGreaterEqual(self.app.count("posterAttrs("), 7)
 
     def test_detail_poster_stays_high_resolution(self):
-        # The detail sheet keeps its own single high-res source (no small srcset).
+        # Detail sheets keep one high-res source (no small srcset) and share the
+        # proxy-aware poster builder from `core/discovery/detail.js`.
+        detail = (self.ui / "core" / "discovery" / "detail.js").read_text(encoding="utf-8")
+        self.assertIn("export function detailPoster(", detail)
+        self.assertIn("const src = coverSrc(spec.url);", detail)
         self.assertIn(
-            'const poster = el("div", { class: "v6-detail__poster", style: "aspect-ratio:2/3" }',
+            'url: coverUrlFrom(item, ["poster_url", "thumb", "background_url"])',
             self.app,
         )
+        self.assertIn('style: "aspect-ratio:2/3"', self.app)
 
 
 if __name__ == "__main__":

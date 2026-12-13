@@ -801,6 +801,34 @@ def api_discover_poster_proxy():
         session.close()
 
 
+@bp.route("/api/discovery/cover/resolve", methods=["POST"])
+def api_discovery_cover_resolve():
+    """Resolve a cover for a Discovery detail sheet ("Cari cover").
+
+    Thin wrapper over ``metadata_engine.resolve_cover_url``. The item arrives as
+    JSON, never as a URL the client expects the server to trust blindly: each
+    candidate is validated against the public-host guard before any request.
+    """
+    payload = request.get_json(silent=True) or {}
+    item = payload.get("item")
+    if not isinstance(item, dict) or not (item.get("title") or item.get("name")):
+        return jsonify({"ok": False, "error": "Item with a title is required."}), 400
+    result = meta_eng.resolve_cover_url(
+        item,
+        db.get_settings(),
+        force_download=bool(payload.get("force")),
+    )
+    status_code = 200 if result.get("status") == "found" else 404
+    return jsonify({
+        "ok": result.get("status") == "found",
+        "url": result.get("url") or "",
+        "source": result.get("source") or "none",
+        "status": result.get("status") or "missing",
+        "error": result.get("error"),
+        "attempts": result.get("attempts") or [],
+    }), status_code
+
+
 @bp.route("/api/discover/search-cache", methods=["POST"])
 def api_discover_search_cache():
     """

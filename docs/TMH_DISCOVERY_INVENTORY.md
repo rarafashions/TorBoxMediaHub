@@ -614,8 +614,10 @@ didukung TorBox hosted. Karena itu capability-nya:
 
 ### 6.9 Proxy cover wajib di seluruh permukaan dewasa
 
-**Status: sebagian (D1).** Semua kartu sudah lewat `coverAttrs()` → proxy;
-`<img>` di detail/banner/registry/Roxxy menyusul di D8.
+**Status: sebagian (D1/D3).** Semua kartu dan semua poster detail sudah lewat
+`coverAttrs()`/`coverSrc()` → proxy; `<img>` di banner situs, kartu registry,
+dan kartu Roxxy (`v6-poster-card`) menyusul di D8. Detail juga punya tombol
+**Cari cover** lewat `POST /api/discovery/cover/resolve`.
 
 ISP pengguna memblokir host situs dewasa (DNS sinkhole/halaman blokir). Karena
 itu browser tidak boleh memuat cover langsung dari host mana pun selain TMDb.
@@ -645,14 +647,14 @@ pekerjaan terpisah.
 |---|---|---|---|
 | **D1** | `cover.js` + `video-card.js`; migrasikan sepuluh permukaan kartu | Rendah, visual identik | **Done 2026-12-13**: `tests/test_discovery_core_contract.py` |
 | **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (ekor katalog bersama) | Rendah, tanpa perubahan fetch | **Done 2026-12-13**: urutan tetap, delegasi tiga tab, paging/provider dijaga tes |
-| **D3** | `detail.js`; migrasikan tujuh detail, termasuk tombol "Cari cover" | Sedang | Tes cover fallback 6 langkah; detail tanpa cover tetap bisa unduh |
+| **D3** | `detail.js`; shell detail bersama + tombol "Cari cover" | Sedang | **Done 2026-12-13**: `tests/test_discovery_cover_resolve.py` (urutan 8 kunci, fallback provider, SSRF, route) |
 | **D4** | `download.js` + `/api/download/submit` + registry sumber/kategori | Sedang-tinggi | Matriks kategori: 7 tab × 4 kind = hasil sama seperti sekarang |
 | **D5** | Normalisasi payload server (`id`, `library_state`, `poster{status}`) + poster promise | Rendah bila D4 stabil | Import tanpa cover menghasilkan `poster_status="pending"→"found"` |
 | **D6** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
 | **D7** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
 
 Setiap tahap harus menjaga perilaku (bukan menambah fitur), dan setiap tahap
-menghapus minimal satu duplikasi dari §5. Suite saat ini **1.469 tes** menjadi
+menghapus minimal satu duplikasi dari §5. Suite saat ini **1.482 tes** menjadi
 jaring pengaman; tambahkan tes kontrak per tahap.
 
 ### 6.11 Hasil yang diharapkan

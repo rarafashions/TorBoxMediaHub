@@ -202,9 +202,14 @@ python -m unittest discover -s tests
   `v6-card`/`v6-card__badges` ke layar baru.
 - **Cover dewasa wajib lewat proxy** — ISP memblokir host situs dewasa, jadi hanya TMDb
   yang boleh di-hotlink. Semua cover lain (adult, Indo, feed, registry, banner, antrean
-  Roxxy) wajib lewat `/api/discover/poster-proxy` melalui `coverAttrs`/`resolveCover`;
+  Roxxy) wajib lewat `/api/discover/poster-proxy` melalui `coverAttrs`/`coverSrc`/`resolveCover`;
   jangan menulis `src` eksternal mentah di layar baru. Endpoint ini sudah memakai DoH
   pin untuk host yang di-sinkhole.
+- **Detail satu shell** — poster detail wajib memakai `detailPoster`/`setDetailCover` dari
+  `core/discovery/detail.js`; jangan menulis ulang markup `v6-detail__poster` atau
+  `v6-detail__head`. Detail tanpa cover menampilkan tombol **Cari cover** yang memanggil
+  `POST /api/discovery/cover/resolve` (urutan 8 kunci + satu lookup provider, tervalidasi
+  SSRF). Jangan menambah endpoint cover baru per tab.
 - **Timestamp cache** — cache berbasis `time.monotonic()` harus menolak timestamp non-positif
   sebagai invalid/expired. Jangan menulis test expiry yang bergantung pada uptime proses
   tanpa mempertimbangkan bahwa `monotonic()` pada proses baru bisa lebih kecil dari TTL.

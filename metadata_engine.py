@@ -739,6 +739,127 @@ def download_poster_image(poster_url: Optional[str], unique_key: str, force_down
     return download_poster_image_result(poster_url, unique_key, force_download).get("local_poster_path")
 
 
+# Documented fallback order for the Discovery "Cari cover" action. The client
+# reads the same keys through `core/cover.js`; the server repeats them so a
+# detail sheet can recover a cover without trusting a client-supplied value.
+COVER_RESOLVE_KEYS = (
+    "poster_url",
+    "thumb",
+    "background_url",
+    "cover_url",
+    "image",
+    "poster.url",
+    "page_meta.poster",
+    "tpdb.poster_url",
+)
+
+
+def _cover_item_value(item: Dict[str, Any], key: str) -> str:
+    value: Any = item
+    for part in key.split("."):
+        if not isinstance(value, dict):
+            return ""
+        value = value.get(part)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def resolve_cover_url(
+    item: Dict[str, Any],
+    settings: Optional[Dict[str, str]] = None,
+    force_download: bool = False,
+) -> Dict[str, Any]:
+    """Resolve and cache a cover for a Discovery item.
+
+    Order: URLs already on the item (documented key order), then one provider
+    lookup chosen from ``category`` (JAV/TPDB, English Adult/TPDB, else TMDb).
+    Every candidate is validated and downloaded through the same SSRF guard and
+    poster cache as Library posters, so the result reports `found` only when a
+    real image was stored. Returns ``{url, source, status, error, attempts}``.
+    """
+    item = item or {}
+    settings = settings or {}
+    title = str(item.get("title") or item.get("name") or "").strip()
+    unique_key = str(item.get("unique_key") or item.get("id") or title or "discovery-cover")
+    attempts: List[Dict[str, Any]] = []
+    seen = set()
+
+    def try_url(url: Any, source: str) -> Optional[Dict[str, Any]]:
+        candidate = str(url or "").strip()
+        if not candidate or candidate in seen:
+            return None
+        seen.add(candidate)
+        allowed, reason = _poster_url_is_public(candidate)
+        if not allowed:
+            attempts.append({"source": source, "status": "invalid_url", "error": reason})
+            return None
+        result = download_poster_image_result(
+            candidate, f"{unique_key}:cover", force_download=force_download
+        )
+        status = result.get("poster_status") or "unreachable"
+        attempts.append({"source": source, "status": status, "error": result.get("poster_error")})
+        if status != "found":
+            return None
+        return {
+            "url": candidate,
+            "source": source,
+            "status": "found",
+            "error": None,
+            "local_poster_path": result.get("local_poster_path"),
+            "attempts": attempts,
+        }
+
+    for key in COVER_RESOLVE_KEYS:
+        found = try_url(_cover_item_value(item, key), key)
+        if found:
+            return found
+
+    category = str(item.get("category") or item.get("content_category") or "").strip().lower()
+    diagnostics: List[Dict[str, Any]] = []
+    meta: Dict[str, Any] = {}
+    try:
+        jav_code = str(item.get("jav_code") or item.get("code") or item.get("external_id") or "").strip()
+        if category == "jav" or jav_code:
+            if jav_code:
+                meta = _fetch_tpdb_jav_metadata(
+                    jav_code, settings.get("tpdb_api_key", ""), item=item, diagnostics=diagnostics
+                ) or {}
+        elif category in ("english_adult", "adult") or int(item.get("is_adult") or 0):
+            studio = str(item.get("site") or item.get("provider") or item.get("network") or "").strip()
+            meta = _fetch_tpdb_metadata(
+                title, settings.get("tpdb_api_key", ""), studio_hint=studio or None,
+                diagnostics=diagnostics,
+            ) or {}
+        elif title:
+            year = item.get("year")
+            try:
+                year = int(year) if year else None
+            except (TypeError, ValueError):
+                year = None
+            meta = _fetch_tmdb_metadata(
+                title,
+                settings.get("tmdb_api_key", ""),
+                year=year,
+                prefer_tv=bool(item.get("is_series") or category in ("tv_show", "series")),
+                diagnostics=diagnostics,
+            ) or {}
+    except Exception as exc:  # provider lookup must never break the detail sheet
+        attempts.append({"source": "provider", "status": "error", "error": type(exc).__name__})
+
+    provider_url = str(meta.get("poster_url") or "").strip()
+    if provider_url:
+        found = try_url(provider_url, str(meta.get("metadata_source") or "provider"))
+        if found:
+            return found
+
+    return {
+        "url": "",
+        "source": "none",
+        "status": "missing",
+        "error": "No cover found for this item.",
+        "attempts": attempts,
+    }
+
+
 def probe_video_duration_minutes(target: Optional[str]) -> int:
     """Probes actual video duration in minutes using ffprobe (supports local paths and HTTP streams)."""
     if not target or not shutil.which("ffprobe"):

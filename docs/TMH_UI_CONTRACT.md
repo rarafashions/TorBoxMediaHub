@@ -164,8 +164,14 @@ full-resolution source.
   `TBH_PINNED_HOSTS` are pinned eagerly; other hosts are retried after a
   sinkhole-looking failure.
 - One `coverAttrs(url)` helper (TMDb `srcset` vs proxied `src`) is used by
-  cards, detail sheets, registry banners, and the Roxxy queue. Provider-specific
-  cover hosts are not handled per screen.
+  cards, detail sheets, registry banners, and the Roxxy queue. Details use
+  `coverSrc(url)` through `core/discovery/detail.js`; provider-specific cover
+  hosts are not handled per screen.
+- A detail sheet with no cover shows the initials fallback and a **Cari cover**
+  control. It calls `POST /api/discovery/cover/resolve` (thin over
+  `metadata_engine.resolve_cover_url`), which repeats the same fallback order,
+  validates every candidate, and caches the image server-side. The returned
+  URL is applied through `setDetailCover`, so it obeys this policy too.
 - Streaming URLs are not proxied by this endpoint; playback keeps its
   VLC/MPV/local fallbacks.
 
