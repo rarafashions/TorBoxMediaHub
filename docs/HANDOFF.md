@@ -196,7 +196,17 @@ All eleven WPs are complete and pushed (`e419597`, `cb723f1`, `0d1d355`,
 No scheduled pending task remains. Fase 11 post-UI hardening is complete
 (`docs/TMH_DEVELOPMENT_ROADMAP.md` §Fase 11) and the Manual Finder slice,
 including the P4 Settings connection test and Prowlarr/Jackett XXX guidance, is
-complete ([`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)).
+complete ([`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)). Fase 12 (Discovery
+Core, D1-D8 + D1b/D4b/D5b) is done at `fb9d9a8` with **1.553 tests / 1.345
+subtests**.
+
+### Next planned phase (not started)
+
+Fase 13 closes the Discovery contract end-to-end: client reads server
+`capabilities`, `/api/discover` annotates `library_state`, client switches to
+`POST /api/download/submit`, plus a read-only cover-health panel and dead-symbol
+cleanup. Plan and per-package acceptance:
+[`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md).
 
 Open follow-ups that are not part of a phase:
 

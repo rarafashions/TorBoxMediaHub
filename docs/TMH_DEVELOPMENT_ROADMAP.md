@@ -1497,6 +1497,27 @@ Aturan: setiap tahap harus lulus suite penuh dan tidak boleh menambah
 duplikasi baru. `TMH_UI_INVENTORY.md` dan `TMH_UI_CONTRACT.md` diperbarui pada
 tahap yang mengubah boundary atau payload.
 
+## Fase 13 - Discovery Contract End-to-End (rencana)
+
+Fase 12 menyatukan bentuk data dan markup kartu, tetapi dua ujung kontraknya
+masih terbelah: klien belum membaca `capabilities` server, Film & Serial masih
+mengirim `library_state = "unknown"`, dan klien masih menembak lima endpoint
+unduhan lama walau semuanya sudah shim.
+
+Rencana lengkap, kondisi kode saat ini, dan acceptance per paket ada di
+[`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md).
+
+| Paket | Isi | Bergantung pada |
+|---|---|---|
+| E1 | Klien membaca `capabilities` server (izin aksi, bukan label) | — |
+| E2 | Anotasi Library server untuk `/api/discover` | E1 (opsional) |
+| E3 | Klien memakai `POST /api/download/submit` | E1, E2 |
+| E4 | Panel kesehatan cover + metrik proxy (read-only) | — (paralel) |
+| E5 | Pembersihan simbol mati (`CAPABILITY_KEYS`, `posterAttrs`, `roxxyCategoryForSource`) | E1-E3 |
+
+Fase 13 tidak menambah fitur pengguna selain panel read-only E4, dan tidak
+mengubah URL, skema database, atau gate 18+.
+
 ## Dependency and sequencing rules
 
 - Fase 1 harus mendahului refactor besar pada Fase 3–7.

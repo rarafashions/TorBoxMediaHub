@@ -288,6 +288,7 @@ python -m unittest discover -s tests
 - Status & serah-terima: `docs/DEVELOPMENT_STATUS.md`, `docs/HANDOFF.md`
 - Riwayat perubahan: `docs/CHANGELOG.md` (wajib diisi per perubahan)
 - Manual Finder (provider torrent/NZB, broadening, skor): `docs/TMH_MANUAL_FINDER.md`
+- Rencana Fase 13 (Discovery contract end-to-end, belum dimulai): `docs/TMH_FASE13_PLAN.md`
 - Nilai konstanta kunci Film Kurasi: lihat `curated_films.py`
   (`FILMADULT_PAGE_ITEMS`, `CRAWL_BATCH_PAGES`, `CURATED_TTL_SECONDS`)
 - Sampel HTML sumber untuk parser offline: `%TEMP%\opencode\curated_samples\`
