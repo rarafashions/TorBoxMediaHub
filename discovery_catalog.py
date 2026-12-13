@@ -27,6 +27,8 @@ stays at the top level, so a duplicate would double each response for nothing.
 
 from typing import Any, Dict, Iterable, List, Optional
 
+import discovery_sources
+
 LIBRARY_STATES = ("in_library", "was_in_library", "not_in_library")
 
 # Mirrors DEFAULT_COVER_KEYS in static/ui/core/cover.js, in the same order.
@@ -124,34 +126,12 @@ def library_state_for(item: Any) -> str:
 def capabilities_for(item: Any, source_kind: str = "") -> Dict[str, bool]:
     """Which channels can act on this row.
 
-    A site page (`indo_site`) is never a TorBox source: the TorBox host cannot
-    fetch it, so only the player and the local downloader are offered. Every
-    other row follows the fields it already publishes.
+    The rules live in ``discovery_sources`` so a card, a download request, and
+    the source table cannot disagree. A site page (`indo_site`) is never a
+    TorBox source: the TorBox host cannot fetch it.
     """
 
-    row = item if isinstance(item, dict) else {}
-    kind = str(source_kind or row.get("source_kind") or "").strip().lower()
-    page_url = bool(str(row.get("page_url") or row.get("url") or "").strip())
-    webdl = str(row.get("webdl") or ("ok" if row.get("webdl_supported") else "")).strip().lower()
-    kind_value = str(row.get("kind") or "").strip().lower()
-
-    if kind == "indo_site":
-        return {
-            "torbox": False,
-            "webdl": False,
-            "stream": page_url,
-            "nzb": False,
-            "local": page_url,
-        }
-
-    sendable = webdl in _WEBDL_SENDABLE
-    return {
-        "torbox": bool(sendable or kind_value in {"torrent", "usenet"}),
-        "webdl": sendable,
-        "stream": page_url,
-        "nzb": kind_value == "usenet",
-        "local": page_url,
-    }
+    return discovery_sources.capabilities_for_item(item, source_kind)
 
 
 def _native_id(item: Dict[str, Any]) -> str:

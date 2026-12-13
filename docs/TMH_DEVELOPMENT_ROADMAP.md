@@ -1059,7 +1059,7 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (D1-D8 + D5b done; D4b/D1b deferred)
+## Fase 12 - Discovery Core: satu standar, banyak varian (D1-D8 + D4b/D5b done; D1b deferred)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
@@ -1079,8 +1079,10 @@ tanpa tombol, tempel-tautan hanya untuk hoster terdaftar, route menolak host
 lain). D8 selesai: registry, banner, kartu Roxxy, dan `relatedCard` memakai
 proxy yang sama. D5b selesai: `discovery_catalog.py` memberi ketujuh adapter
 satu bentuk item/respons (`id`, `poster`, `library_state`, `capabilities`).
-Sisa D4b (shim server + `discovery_sources.py`) dan D1b (keluarga
-`v6-poster-card`/`v6-related-card`). Pemilik bukti:
+D4b selesai: `discovery_sources.py` menjadi satu tabel sumber dan
+`POST /api/download/submit` menjadi dispatcher bersama; endpoint lama tetap
+sebagai shim. Sisa D1b (keluarga `v6-poster-card`/`v6-related-card`).
+Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1256,7 +1258,7 @@ Suite penuh hijau: **1.482 tes, 1.271 subtes**.
 cached/uncached, NZB) dan tiap detail masih merakit section aksi; pemindahan
 itu menunggu D4 (registry unduhan) agar tidak menduplikasi dispatcher.
 
-### 12.5 Unduh bersama dan registry kategori — Sebagian (D4 klien done; shim server + `discovery_sources.py` = D4b)
+### 12.5 Unduh bersama dan registry kategori — Done (D4 + D4b, 2026-12-13)
 
 **D4 (2026-12-13):** `static/ui/core/discovery/download.js` menjadi satu
 registry permintaan unduhan. `downloadRequest(kind, spec)` mengembalikan
@@ -1275,19 +1277,52 @@ busy indicator, abort, dan request policy tidak berubah. Kind: `torrent`,
 - `engine` lokal bersifat opsional: Indo paste membiarkan server memilih
   yt-dlp/aria2c dari hasil inspeksi, sedangkan stream analysis tetap mengirim
   pilihan pengguna. `convert_mp4` tetap didukung.
-- Endpoint lama **belum** menjadi shim dan kategori masih ditentukan klien;
-  itu D4b di bawah, karena keduanya menyentuh semua route unduhan sekaligus.
+- Endpoint lama dan kategori klien masih tersisa di D4; D4b menutup keduanya
+  tanpa mengubah URL.
 
-**D4b (belum).** `POST /api/download/submit` sebagai dispatcher bersama,
-endpoint lama menjadi shim, dan `discovery_sources.py` sebagai satu-satunya
-tabel `source_key → kategori, gate, metadata, capabilities` sehingga lima tabel
-kategori klien dihapus.
+**D4b (2026-12-13).** `discovery_sources.py` sekarang menjadi satu-satunya
+tabel `source_key → kategori, gate, metadata, capabilities`, dan
+`POST /api/download/submit` menjadi dispatcher bersama.
+
+- Tabel berisi `mainstream`, `curated`, `curated_adult`, `adult_feed`,
+  `adult_finder`, `manual`, `indo`, `indo_site`, dan lima selector Roxxy
+  (`jav`, `english_adult`, `onlyfans`, `indo_movie`, `donghua`). Alias lama
+  `main`/`extra` tetap dikenali; key tak dikenal tidak menghasilkan kategori
+  dan tidak menyalakan gate.
+- `prepare(payload)` hanya **mengisi** yang kosong: kategori eksplisit dari
+  klien selalu menang, metadata tambahan bersifat aditif. Core submit
+  (`_add_cached_payload`, `_adult_webdl_payload`, `_link_webdl_payload`,
+  `webdl_service._webdl_submit`) memanggilnya, sehingga `source_key` cukup
+  dikirim tanpa `category`.
+- `capabilities` kartu Discovery kini berasal dari
+  `discovery_sources.capabilities_for_item`; tabel hanya boleh **mencabut**
+  channel, tidak menambah. `source_kind = "indo_site"` tetap selalu
+  `{torbox:false, webdl:false, stream, local}`.
+- `POST /api/download/submit` menerima body gabungan lama + `source_key`
+  (+ `kind` opsional) dan memanggil core yang sama. `kind` tak dikenal
+  ditolak `400`; tanpa `kind`, sumber yang mengizinkan WebDL dan membawa
+  `url` dikirim sebagai WebDL, sumber `indo` sebagai `webdl_link`, sisanya
+  torrent (default lama).
+- Endpoint lama menjadi shim tipis: `api_torbox_add_cached`,
+  `api_adult_webdl`, `api_adult_link_webdl`, dan `api_local_start` hanya
+  meneruskan body ke `_add_cached_payload`, `_adult_webdl_payload`,
+  `_link_webdl_payload`, dan `_local_start_payload`. Tidak ada URL yang
+  berubah dan payload lama tetap jalan.
+- Klien berhenti menebak kategori: `download.js` meneruskan `sourceKey`, dan
+  pemanggil Roxxy/Adult/Indo mengirim `source_key` alih-alih tabel kategori
+  lokal. `roxxyCategoryForSource` tidak lagi dipakai untuk submission.
 
 **Acceptance D4:** `tests/test_discovery_download_registry.py` menutup tabel
 endpoint vs route Flask (POST), field envelope torrent/usenet/WebDL/lokal,
 aturan poster HTTPS-only, `category` khusus Indo, engine opsional, fallback
 kind tak dikenal, dan larangan payload inline di `gui-v6.js`. Suite penuh
 hijau: **1.490 tes, 1.308 subtes**.
+
+**Acceptance D4b:** `tests/test_discovery_sources.py` menutup isi tabel,
+alias, gate, metadata, `prepare` (isi vs pertahankan), kemampuan yang hanya
+bisa dicabut, capability Indo, dispatcher untuk keenam kind, reject kind/body
+tak dikenal, default kind, dan shim `add-cached`. Suite penuh hijau:
+**1.553 tes, 1.344 subtes**.
 
 ### 12.6 Poster promise saat auto-add — Done (D5, 2026-12-13)
 
@@ -1441,7 +1476,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | D1b | Keluarga `v6-poster-card` (Roxxy) dan `v6-related-card` | D1 | Keduanya memakai `coverAttrs()` + badge Library |
 | D2 | 12.3 katalog | D1 | **Done 2026-12-13**: `core/discovery/catalog.js`; urutan/empty/paging/provider dijaga tes |
 | D3 | 12.4 detail + Cari cover | D1 | **Done 2026-12-13**: `core/discovery/detail.js`; `tests/test_discovery_cover_resolve.py` |
-| D4 | 12.5 unduh + registry | D2, D3 | **Done 2026-12-13 (klien)**: `core/discovery/download.js`; `tests/test_discovery_download_registry.py`. D4b: shim server + `discovery_sources.py` |
+| D4 | 12.5 unduh + registry | D2, D3 | **Done 2026-12-13**: `core/discovery/download.js` + `discovery_sources.py`; `POST /api/download/submit`; endpoint lama jadi shim; `tests/test_discovery_download_registry.py`, `tests/test_discovery_sources.py` |
 | D5 | 12.6 poster promise (+ 12.1) | D4 | **Done 2026-12-13 (D5b)**: `discovery_catalog.py` menormalkan tujuh adapter (`id`, `poster`, `library_state`, `capabilities`); `tests/test_discovery_catalog.py`. Promise cover: `download_service.poster_promise`, `torbox_sync._resolve_import_posters` |
 | D6 | 12.7 gate + 12.8 nama/sort | D2 | **Done 2026-12-13**: gate per sub (`gate: true`), `rt_sexiest_all_time` + alias, sort hanya mode `size` |
 | D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | **Done 2026-12-13**: payload `webdl: "unsupported"` untuk `indo_site`, kartu/detail/paste tanpa jalur TorBox, route menolak host non-hoster |

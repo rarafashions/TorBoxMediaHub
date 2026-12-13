@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import database_manager as db
+import discovery_sources
 import metadata_engine as meta_eng
 import webdl_resolver as webdl
 from download_service import DownloadRequestError, attach_request_envelope
@@ -144,6 +145,7 @@ def _webdl_submit(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
     Shared by the generic hoster route and the English Adult route so both use
     the same dedupe, hourly limit and error translation.
     """
+    payload = discovery_sources.prepare(payload)
     try:
         payload = attach_request_envelope(payload, source_type="webdl", surface="webdl")
     except DownloadRequestError as exc:

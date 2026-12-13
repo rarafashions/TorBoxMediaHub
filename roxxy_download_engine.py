@@ -1440,7 +1440,12 @@ def api_local_inspect():
 
 @localdl_bp.post("/api/roxxy/local/start")
 def api_local_start():
-    data = request.get_json(silent=True) or {}
+    """Adapter kept for older clients; the shared dispatcher calls the core."""
+    return _local_start_payload(request.get_json(silent=True) or {})
+
+
+def _local_start_payload(data: Any) -> Any:
+    data = dict(data) if isinstance(data, dict) else {}
     stream = data.get("stream") or {}
     try:
         meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}

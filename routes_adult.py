@@ -19,6 +19,7 @@ import adult_torrent_discovery as adult_torrent
 from download_service import standardize_source
 import database_manager as db
 import discovery_catalog as catalog
+import discovery_sources as sources
 import indo_media
 import indo_play
 import indo_sites
@@ -584,13 +585,19 @@ def api_adult_link():
 
 @bp.route("/api/adult/webdl", methods=["POST"])
 def api_adult_webdl():
+    """Adapter kept for older clients; the shared dispatcher calls the core."""
+    return _adult_webdl_payload(request.get_json(silent=True) or {})
+
+
+def _adult_webdl_payload(payload: Dict[str, Any]) -> Any:
     """Submit an English Adult page URL to TorBox WebDL.
 
     The catalogue already carries the real page URL; a URL pasted by hand is
     accepted through the same validation as ``/api/adult/link``. Only the page
     URL is sent, never a media/stream URL.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = dict(payload) if isinstance(payload, dict) else {}
+    payload = sources.prepare(payload)
     try:
         item = adult_disc.link(str(payload.get("url") or "").strip())["item"]
     except adult_disc.AdultDiscoveryError as exc:
@@ -655,11 +662,17 @@ def api_adult_link_resolve():
 
 @bp.route("/api/adult/link/webdl", methods=["POST"])
 def api_adult_link_webdl():
+    """Adapter kept for older clients; the shared dispatcher calls the core."""
+    return _link_webdl_payload(request.get_json(silent=True) or {})
+
+
+def _link_webdl_payload(payload: Dict[str, Any]) -> Any:
     """Send a pasted page URL to TorBox WebDL after validating it.
 
     Only the page URL is forwarded; metadata stays a hint for the monitor.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = dict(payload) if isinstance(payload, dict) else {}
+    payload = sources.prepare(payload)
     try:
         hosters = webdl_service._torbox_webdl_hosters()
     except Exception:

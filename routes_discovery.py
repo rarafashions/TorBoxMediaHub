@@ -18,6 +18,7 @@ import adult_nzb_discovery as adult_nzb
 import database_manager as db
 import discovery_catalog as catalog
 import discovery_indexers as disc_idx
+import discovery_sources
 import dns_pin
 import hashlib
 import logging
@@ -1206,11 +1207,17 @@ def api_series_episode_search():
 
 @bp.route("/api/torbox/add-cached", methods=["POST"])
 def api_torbox_add_cached():
+    """Adapter kept for older clients; the shared dispatcher calls the core."""
+    return _add_cached_payload(request.get_json(silent=True) or {})
+
+
+def _add_cached_payload(payload: Dict[str, Any]) -> Any:
     """
     Adds a cached or uncached magnet torrent / NZB link directly to TorBox Cloud and monitors completion.
     Supports optional `replace_media_id` for Quality Upgrade (deletes old physical file after import).
     """
-    payload = request.get_json(silent=True) or {}
+    payload = dict(payload) if isinstance(payload, dict) else {}
+    payload = discovery_sources.prepare(payload)
     kind = (payload.get("kind") or "torrent").strip().lower()
     try:
         payload = attach_request_envelope(

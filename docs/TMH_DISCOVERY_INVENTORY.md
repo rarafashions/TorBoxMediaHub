@@ -497,10 +497,11 @@ boleh berada di `static/ui/core/`)
 
 `download.js` (D4, done) mengembalikan `{endpoint, body}` dan pemanggil tetap
 mengirim lewat `api()` bersama; aturan kategori/poster/field hanya ada di satu
-tempat. Endpoint yang dituju masih yang lama; penggantian ke satu endpoint
-kanonik `POST /api/download/submit` (di atas
-`download_service.canonicalize_request`, dispatch `torrent|usenet|webdl|direct`)
-dan konversi endpoint lama menjadi *shim* adalah D4b.
+tempat. D4b (done) menambahkan `POST /api/download/submit` sebagai dispatcher
+kanonik di atas `discovery_sources.prepare` + `download_service`, dan endpoint
+lama (`/api/torbox/add-cached`, `/api/adult/webdl`, `/api/adult/link/webdl`,
+`/api/torbox/webdl/add`, `/api/roxxy/local/start`) menjadi shim tipis ke core
+yang sama. Tidak ada URL yang berubah.
 
 ### 6.3 Resolusi cover berlapis (menjawab "detail tanpa cover")
 
@@ -533,28 +534,31 @@ Aturan tambahan:
 
 ### 6.4 Satu registry sumber & kategori (server)
 
-**Status: sebagian (D4 klien).** Registry permintaan unduhan sudah tunggal di
-`static/ui/core/discovery/download.js`; tabel sumber/kategori di server
-(`discovery_sources.py`) masih D4b.
+**Status: selesai (D4b, 2026-12-13).** Registry permintaan unduhan sudah tunggal
+di `static/ui/core/discovery/download.js`, dan tabel sumber/kategori ada di
+`discovery_sources.py`. Klien mengirim `source_key`; server mengisi kategori,
+gate, metadata, dan capabilities, lalu dispatcher memilih core submit.
 
 Satu tabel di `discovery_sources.py`:
 
 ```
 SOURCE = {
-  "mainstream": {categories: [general_movie, tv_show, anime, donghua],
-                 metadata: tmdb|anilist, capabilities: [torrent, nzb, webdl:no]},
-  "curated":    {...},
-  "adult":      {gate: true, categories: [english_adult, jav, onlyfans]},
-  "feeds":      {gate: true, categories: [english_adult, general_movie]},
-  "finder":     {gate: true, ...},
-  "indo":       {gate: true, category: "indo"},
-  "manual":     {gate: true, category: derived}
+  "mainstream":   {category: "", gate: false, capabilities: [torbox, nzb, stream, local]},
+  "curated":      {category: ""},
+  "curated_adult":{gate: true, category: "english_adult"},
+  "adult_feed":   {gate: true, category: "english_adult", capabilities: [torbox, webdl, nzb, local]},
+  "adult_finder": {gate: true, category: "english_adult"},
+  "manual":       {gate: true, category: "english_adult"},
+  "indo":         {gate: true, category: "indo", capabilities: [stream, local]},
+  "indo_site":    {gate: true, category: "indo", capabilities: [stream, local]},
+  "jav" / "english_adult" / "onlyfans" / "indo_movie" / "donghua": selector Roxxy
 }
 ```
 
-Kategori akhir ditentukan **server** dari `source_key` + `item.raw`, bukan
-dari klien. Ini menghapus lima tabel kategori klien dan memperbaiki
-inkonsistensi #5–#6.
+Kategori akhir ditentukan **server** dari `source_key` + metadata, bukan dari
+klien; kategori eksplisit yang dikirim klien tetap menang, jadi tidak ada
+perubahan perilaku untuk klien lama. Ini menghapus tabel kategori klien dan
+memperbaiki inkonsistensi #5–#6.
 
 ### 6.5 Bentuk pemanggilan per tab (setelah refactor)
 
@@ -693,17 +697,16 @@ pekerjaan terpisah.
 | **D1** | `cover.js` + `video-card.js`; migrasikan sepuluh permukaan kartu | Rendah, visual identik | **Done 2026-12-13**: `tests/test_discovery_core_contract.py` |
 | **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (ekor katalog bersama) | Rendah, tanpa perubahan fetch | **Done 2026-12-13**: urutan tetap, delegasi tiga tab, paging/provider dijaga tes |
 | **D3** | `detail.js`; shell detail bersama + tombol "Cari cover" | Sedang | **Done 2026-12-13**: `tests/test_discovery_cover_resolve.py` (urutan 8 kunci, fallback provider, SSRF, route) |
-| **D4** | `download.js`; registry permintaan unduhan | Sedang | **Done 2026-12-13 (klien)**: `tests/test_discovery_download_registry.py`. D4b: `/api/download/submit` + `discovery_sources.py` |
-| **D5** | Poster promise (`poster{url,source,status}`) + resolusi import | Rendah bila D4 stabil | **Done 2026-12-13 (promise)**: `tests/test_discovery_poster_promise.py`. D5b: `discovery_catalog.py` (`id`, `library_state`, capability) |
+| **D4** | `download.js`; registry permintaan unduhan + `discovery_sources.py` | Selesai | **Done 2026-12-13 (D4+D4b)**: `tests/test_discovery_download_registry.py`, `tests/test_discovery_sources.py`; `POST /api/download/submit`; endpoint lama = shim |
+| **D5** | Poster promise (`poster{url,source,status}`) + resolusi import | Rendah bila D4 stabil | **Done 2026-12-13 (D5+D5b)**: `tests/test_discovery_poster_promise.py`, `tests/test_discovery_catalog.py` (`id`, `poster`, `library_state`, `capabilities`) |
 | **D6** | Gate 18+ Film Kurasi + nama feed ganda + sort | Rendah | **Done 2026-12-13**: `curated gate` per sub, `rt_sexiest_all_time` + alias, sort hanya mode `size` |
 | **D7** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | **Done 2026-12-13**: `webdl: "unsupported"` dari server, kartu/detail/paste tanpa tombol, `/link/webdl` menolak host non-hoster |
 | **D8** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
 
 Setiap tahap harus menjaga perilaku (bukan menambah fitur), dan setiap tahap
-menghapus minimal satu duplikasi dari §5. Suite saat ini **1.503 tes** menjadi
-jaring pengaman; tambahkan tes kontrak per tahap. (D4b menambah shim server dan
-registry kategori; D5b menormalkan payload katalog; D7–D8 mengikuti urutan
-roadmap.)
+menghapus minimal satu duplikasi dari §5. Suite penuh hijau saat ini **1.553
+tes, 1.344 subtes**; D4b menambah shim server + registry kategori, D5b
+menormalkan payload katalog.
 
 ### 6.11 Hasil yang diharapkan
 

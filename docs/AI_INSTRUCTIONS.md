@@ -209,7 +209,12 @@ python -m unittest discover -s tests
   (`FEED_ALIASES` hanya untuk kompatibilitas); `sexiest_all_time` adalah kurasi dewasa.
   Sort ukuran hasil adult hanya boleh terjadi pada mode `size` yang benar-benar ditawarkan.
 - **Satu registry unduhan dan janji cover** — payload unduhan Discovery dibangun
-  `core/discovery/download.js` (`downloadRequest`), bukan inline di view. Server menambahkan
+  `core/discovery/download.js` (`downloadRequest`), bukan inline di view. Kirim
+  `sourceKey`; kategori, gate, dan metadata berasal dari `discovery_sources.py` di server,
+  bukan tabel kategori di klien. Surface baru memakai `POST /api/download/submit`; endpoint
+  lama (`/api/torbox/add-cached`, `/api/adult/webdl`, `/api/adult/link/webdl`,
+  `/api/torbox/webdl/add`, `/api/roxxy/local/start`) hanya shim ke core yang sama, jadi URL
+  tidak boleh berubah. Server menambahkan
   `poster: {url, source, status}` (`download_service.poster_promise`, HTTPS saja) dan worker
   import menyelesaikan `pending` sekali lewat `metadata_engine.resolve_cover_url`, lalu mencatat
   `poster_status`/`poster_source`. Jangan menambah jalur resolusi cover kedua; impor

@@ -3819,6 +3819,7 @@ import {
           const request = downloadRequest("webdl", {
             url: item.page_url,
             title,
+            sourceKey: item.source_kind === "registry_site" ? "adult_finder" : "adult_feed",
           });
           const data = await api(request.endpoint, jsonBody(request.body));
           if (data && data.message) toast(data.message);
@@ -4140,7 +4141,7 @@ import {
       event.stopPropagation();
       if (!canSend) return;
       try {
-        const request = downloadRequest("webdl", { url: item.page_url, title });
+        const request = downloadRequest("webdl", { url: item.page_url, title, sourceKey: item.source_kind === "registry_site" ? "adult_finder" : "adult_feed" });
         const data = await api(request.endpoint, jsonBody(request.body));
         if (data && data.message) toast(data.message);
       } catch (err) {
@@ -5217,6 +5218,7 @@ import {
           const request = downloadRequest("webdl_link", {
             url: p.item.page_url,
             title: p.item.title,
+            sourceKey: "indo",
             posterUrl: p.item.poster_url,
           });
           const data = await api(request.endpoint, jsonBody(request.body));
@@ -5236,6 +5238,7 @@ import {
         await runAsyncAction(event.currentTarget, async () => {
           const request = downloadRequest("local", {
             stream: { url: mediaUrl, name: p.item.title || "Situs Indo" },
+            sourceKey: "indo",
             meta: {
               name: p.item.title || "Situs Indo",
               description: p.item.description || "",
@@ -5621,6 +5624,7 @@ import {
           const request = downloadRequest("webdl", {
             url: item.page_url,
             title,
+            sourceKey: item.source_kind === "registry_site" ? "adult_finder" : "adult_feed",
           });
           const data = await api(request.endpoint, jsonBody(request.body));
           if (data && data.message) toast(data.message);
@@ -5900,6 +5904,7 @@ import {
     return downloadRequest("webdl", {
       url: merged.page_url,
       title: merged.title,
+      sourceKey: "adult_feed",
       metadata,
       posterUrl: metadata.poster,
     });
@@ -6306,9 +6311,8 @@ import {
     const kind = option.kind === "usenet" ? "usenet" : "torrent";
     const subtitleList = Array.isArray(subtitles) ? subtitles : [];
     if (!await confirmIfInLibrary(downloadMeta, "kirim ke TorBox")) return;
-    // Roxxy payloads carry their addon source; adult provider results default
-    // to English Adult. The server still re-derives the category from metadata.
-    const category = roxxyCategoryForSource(downloadMeta._roxxySource) || "english_adult";
+    // The server derives the Library category from the source key; the client
+    // no longer keeps a second category table.
     try {
       await runAsyncAction(button, async () => {
         const request = downloadRequest(kind, {
@@ -6322,7 +6326,7 @@ import {
           posterUrl: downloadMeta.poster || "",
           metadata: downloadMeta,
           subtitles: subtitleList,
-          category,
+          sourceKey: downloadMeta._roxxySource || "english_adult",
           deleteRemoteOnReplace: true,
         });
         const data = await api(request.endpoint, jsonBody(request.body));
@@ -6349,6 +6353,7 @@ import {
       await runAsyncAction(button, async () => {
         const request = downloadRequest("local", {
           stream,
+          sourceKey: downloadMeta._roxxySource || "english_adult",
           meta: downloadMeta,
           subtitles: Array.isArray(subtitles) ? subtitles : [],
           engine: label,
@@ -6391,7 +6396,7 @@ import {
             nzbIndexer: item.indexer,
             nzbItemId: item.nzb_item_id,
             title: item.title || "English Adult NZB",
-            category: "english_adult",
+            sourceKey: "adult_feed",
             metadata,
           });
           const data = await api(request.endpoint, jsonBody(request.body));
@@ -6489,7 +6494,7 @@ import {
               magnet: torrent.magnet,
               cacheMode: "uncached",
               title: torrent.title || metadata.name || "English Adult torrent",
-              category: "english_adult",
+              sourceKey: "adult_feed",
               metadata: torrentMetadata,
             });
             const result = await api(request.endpoint, jsonBody(request.body));
@@ -6538,7 +6543,7 @@ import {
           magnet: item.magnet,
           cacheMode: "uncached",
           title: item.title || "English Adult torrent",
-          category: "english_adult",
+          sourceKey: "adult_feed",
           metadata,
         });
         const result = await api(request.endpoint, jsonBody(request.body));
@@ -7604,6 +7609,7 @@ function selectCuratedSub(subId) {
             cacheMode: kind === "cached" ? "cached" : "uncached",
             title: row.title || meta.name,
             category: meta.category || "english_adult",
+            sourceKey: "adult_feed",
             metadata,
             posterUrl: kind === "usenet" ? "" : meta.poster,
           });
@@ -7648,6 +7654,7 @@ function selectCuratedSub(subId) {
             const request = downloadRequest("webdl_hoster", {
               url: card.original_url || stream.url,
               title: stream.name || meta.name || "Direct Link",
+              sourceKey: "adult_feed",
             });
             const result = await api(request.endpoint, jsonBody(request.body));
             sendStatus.textContent = result.message || "Direct Link dikirim ke TorBox. Progress dipantau di status unduhan.";

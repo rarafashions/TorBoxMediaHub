@@ -38,6 +38,7 @@ export function downloadablePoster(url) {
 function appendCommon(body, spec) {
   if (spec.title != null) body.title = spec.title;
   if (spec.category) body.category = spec.category;
+  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   if (spec.metadata) body.metadata = spec.metadata;
   if (spec.subtitles != null) body.subtitles = Array.isArray(spec.subtitles) ? spec.subtitles : [];
   if (spec.expectedFilename) body.expected_filename = spec.expectedFilename;
@@ -72,6 +73,7 @@ export function torboxRequest(spec = {}) {
 /** Provider page -> TorBox WebDL (English Adult detail). */
 export function webdlPageRequest(spec = {}) {
   const body = { url: spec.url || "", title: spec.title || "" };
+  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   if (spec.metadata) body.metadata = spec.metadata;
   const poster = downloadablePoster(spec.posterUrl);
   if (poster) body.poster_url = poster;
@@ -82,6 +84,7 @@ export function webdlPageRequest(spec = {}) {
 export function webdlLinkRequest(spec = {}) {
   const body = { url: spec.url || "", title: spec.title || "" };
   if (spec.category) body.category = spec.category;
+  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   const poster = downloadablePoster(spec.posterUrl);
   if (poster) body.poster_url = poster;
   return { endpoint: DOWNLOAD_ENDPOINTS.webdl_link, body };
@@ -90,6 +93,7 @@ export function webdlLinkRequest(spec = {}) {
 /** Generic hoster/direct link -> TorBox WebDL (feed stream rows). */
 export function webdlHosterRequest(spec = {}) {
   const body = { url: spec.url || "", title: spec.title || "" };
+  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   if (spec.posterUrl) {
     const poster = downloadablePoster(spec.posterUrl);
     if (poster) body.poster_url = poster;
@@ -104,6 +108,7 @@ export function localRequest(spec = {}) {
     meta: spec.meta || {},
     subtitles: Array.isArray(spec.subtitles) ? spec.subtitles : [],
   };
+  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   if (spec.engine === "yt-dlp" || spec.engine === "aria2c") body.engine = spec.engine;
   if (spec.convertMp4) body.convert_mp4 = true;
   return { endpoint: DOWNLOAD_ENDPOINTS.local, body };
