@@ -5,6 +5,7 @@
  * Library media cards, grid composition, and pagination controls.
  */
 import { renderLibraryFilters } from "./home-library-components.js";
+import { subRow, videoCard } from "../core/video-card.js";
 
 export function renderLibraryCard(ctx, item, selectable) {
   const {
@@ -14,40 +15,27 @@ export function renderLibraryCard(ctx, item, selectable) {
   } = ctx;
 
   const pUrl = posterUrl(item);
-  const media = el("div", { class: "v6-card__media" });
-  if (pUrl) {
-    const img = el("img", { src: pUrl, alt: "", loading: "lazy", decoding: "async" });
-    img.addEventListener("error", () => {
-      img.remove();
-      media.append(el("div", { class: "v6-card__fallback", text: initials(item.title || item.file_name) }));
-      if (!img.dataset.posterReported && item.id) {
-        img.dataset.posterReported = "1";
-        api(`/api/media/${item.id}/poster/load-error`, { method: "POST" }).catch(() => {});
-      }
-    });
-    media.append(img);
-  } else {
-    media.append(el("div", { class: "v6-card__fallback", text: initials(item.title || item.file_name) }));
-  }
-  const badges = el("div", { class: "v6-card__badges" },
-    el("span", { class: "v6-badge", text: CAT_LABELS[item.content_category] || "Media" })
-  );
-  if (item.has_subtitle) badges.append(el("span", { class: "v6-badge v6-badge--ok", text: "SUB" }));
+  const title = item.title || item.file_name;
+  const badges = [
+    el("span", { class: "v6-badge", text: CAT_LABELS[item.content_category] || "Media" }),
+  ];
+  if (item.has_subtitle) badges.push(el("span", { class: "v6-badge v6-badge--ok", text: "SUB" }));
   const audit = state.library.audit.byId[Number(item.id)];
   if (audit) {
     const tone = audit.status === "healthy" ? "v6-badge--ok"
       : audit.status === "invalid" ? "v6-badge--danger" : "v6-badge--warn";
-    badges.append(el("span", {
+    badges.push(el("span", {
       class: `v6-badge ${tone}`,
       text: AUDIT_BADGE_TEXT[audit.status] || "SUBQ",
       title: AUDIT_STATUS_LABEL[audit.status] || audit.status || "",
     }));
   }
-  media.append(badges);
+
+  const mediaNodes = [];
   const pos = Number(item.watch_position_sec || 0);
   const dur = Number(item.watch_duration_sec || 0);
   if (pos > 0 && dur > 0) {
-    media.append(el("div", { class: "v6-card__progress" }, el("span", { style: `width:${pct(pos, dur)}%` })));
+    mediaNodes.push(el("div", { class: "v6-card__progress" }, el("span", { style: `width:${pct(pos, dur)}%` })));
   }
 
   // Bulk selection lives on the card media; the card body still opens the
@@ -55,7 +43,6 @@ export function renderLibraryCard(ctx, item, selectable) {
   const idNum = Number(item.id);
   let toggleSelection = null;
   if (selectable) {
-    media.classList.add("is-selectable");
     const box = el("input", {
       type: "checkbox", class: "v6-card__select",
       checked: state.library.selection.has(idNum),
@@ -72,7 +59,7 @@ export function renderLibraryCard(ctx, item, selectable) {
       // Re-render so the bulk action buttons enable as soon as one card is picked.
       render();
     });
-    media.append(box);
+    mediaNodes.push(box);
   }
 
   const activateCard = () => {
@@ -80,36 +67,33 @@ export function renderLibraryCard(ctx, item, selectable) {
     else openMediaDetail(item);
   };
   const revealCover = HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase());
-  const card = el(
-    "article",
-    {
-      class: "v6-card"
-        + (revealCover ? " v6-card--hover-cover" : "")
-        + (selectable && state.library.selection.has(idNum) ? " is-selected" : ""),
-      tabindex: "0",
-      role: selectable ? null : "button",
-      "aria-label": item.title || item.file_name || "Media",
-      onclick: activateCard,
-      onkeydown: (event) => {
-        if (event.target !== card) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        activateCard();
-      },
+  return videoCard(item, {
+    title,
+    fallbackText: title || "Media",
+    initials,
+    cover: pUrl ? { src: pUrl } : null,
+    onCoverError: (img) => {
+      if (img.dataset.posterReported || !item.id) return;
+      img.dataset.posterReported = "1";
+      api(`/api/media/${item.id}/poster/load-error`, { method: "POST" }).catch(() => {});
     },
-    media,
-    el("div", { class: "v6-card__body" },
-      el("h3", { class: "v6-card__title", text: item.title || item.file_name }),
-      el("div", { class: "v6-card__sub" },
-        el("span", { text: item.year ? String(item.year) : "" }),
-        el("span", { text: item.source_type === "cloud" ? "TorBox" : "Lokal" })
-      ),
+    mediaClass: "v6-card__media" + (selectable ? " is-selectable" : ""),
+    badges,
+    mediaNodes,
+    cardClass: "v6-card"
+      + (revealCover ? " v6-card--hover-cover" : "")
+      + (selectable && state.library.selection.has(idNum) ? " is-selected" : ""),
+    role: selectable ? null : "button",
+    ariaLabel: title || "Media",
+    onOpen: activateCard,
+    guardTarget: true,
+    bodyNodes: [
+      subRow([item.year ? String(item.year) : "", item.source_type === "cloud" ? "TorBox" : "Lokal"]),
       item.smart_reason
         ? el("span", { class: "v6-card__reason", text: item.smart_reason, title: item.smart_reason })
-        : null
-    )
-  );
-  return card;
+        : null,
+    ],
+  });
 }
 
 export function renderLibraryPagination(ctx, host, totalItems) {

@@ -132,11 +132,12 @@ class PosterSrcsetContractTests(unittest.TestCase):
                 self.assertIn(needle, self.posters)
 
     def test_app_builds_attrs_and_uses_them_for_cards(self):
-        self.assertIn('import { posterAttributes, CARD_SIZES } from "./core/posters.js";', self.app)
+        cover = (self.ui / "core" / "cover.js").read_text(encoding="utf-8")
+        self.assertIn('import { posterAttributes, CARD_SIZES } from "./posters.js";', cover)
+        self.assertIn('import { coverAttrs, coverUrlFrom } from "./core/cover.js";', self.app)
         self.assertIn("function posterAttrs(url) {", self.app)
+        self.assertIn("return coverAttrs(url);", self.app)
         self.assertGreaterEqual(self.app.count("posterAttrs("), 7)
-        self.assertIn("...posterAttrs(", self.app)
-        self.assertIn("const thumb = posterAttrs(item.thumb || item.poster_url || \"\")", self.app)
 
     def test_detail_poster_stays_high_resolution(self):
         # The detail sheet keeps its own single high-res source (no small srcset).

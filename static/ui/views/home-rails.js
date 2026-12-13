@@ -4,6 +4,9 @@
  * owns the DOM contract for smart rails, regular rails, and TMDb Top 10 rails.
  */
 
+import { coverAttrs, coverUrlFrom } from "../core/cover.js";
+import { subRow, videoCard } from "../core/video-card.js";
+
 export function renderHomeRail(ctx, title, items, onMore) {
   const { el, mediaCard } = ctx;
   if (!Array.isArray(items) || !items.length) return null;
@@ -81,53 +84,33 @@ export function renderSmartHome(ctx) {
 }
 
 function renderTop10Card(ctx, item, rank) {
-  const { el, initials, discoveryBadgeNode, openDiscoverDetail, posterAttrs } = ctx;
-  const media = el("div", { class: "v6-card__media" });
-  const fallback = () => media.append(el("div", {
-    class: "v6-card__fallback",
-    text: initials(item.title || "?"),
-  }));
-  const poster = posterAttrs ? posterAttrs(item.poster_url || "") : { src: item.poster_url || "" };
-  if (poster.src) {
-    const img = el("img", {
-      ...poster, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
-    });
-    img.addEventListener("error", () => { img.remove(); fallback(); });
-    media.append(img);
-  } else {
-    fallback();
-  }
-  media.append(el("div", { class: "v6-card__badges" },
-    el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` }),
-    el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
-    discoveryBadgeNode({ ...item, category: item.category || "general_movie" })
-  ));
-
+  const { el, initials, discoveryBadgeNode, openDiscoverDetail } = ctx;
+  const category = item.category || "general_movie";
+  const decorated = { ...item, category };
   const open = () => openDiscoverDetail(item);
-  return el("article", {
-    class: "v6-card v6-card--top10",
-    tabindex: "0",
-    role: "button",
-    "aria-label": `Top ${rank}: ${item.title || "judul"}`,
-    onclick: open,
-    onkeydown: (event) => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      open();
-    },
-  },
-    media,
-    el("div", { class: "v6-card__body" },
-      el("h3", { class: "v6-card__title", text: item.title || "Tanpa judul" }),
-      el("div", { class: "v6-card__sub" },
-        el("span", { text: item.year ? String(item.year) : "" }),
+  return videoCard(decorated, {
+    title: item.title || "Tanpa judul",
+    fallbackText: item.title || "?",
+    initials,
+    cover: coverAttrs(coverUrlFrom(item, ["poster_url"])),
+    badges: [
+      el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` }),
+      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
+      discoveryBadgeNode(decorated),
+    ],
+    cardClass: "v6-card v6-card--top10",
+    ariaLabel: `Top ${rank}: ${item.title || "judul"}`,
+    onOpen: open,
+    guardTarget: true,
+    bodyNodes: [
+      subRow([
+        item.year ? String(item.year) : "",
         Number(item.rating) > 0
-          ? el("span", { text: `★ ${Number(item.rating).toFixed(1)}` })
-          : el("span", { text: item.provider_name || "TMDb" })
-      )
-    )
-  );
+          ? `★ ${Number(item.rating).toFixed(1)}`
+          : (item.provider_name || "TMDb"),
+      ]),
+    ],
+  });
 }
 
 function renderTop10Rail(ctx, section) {

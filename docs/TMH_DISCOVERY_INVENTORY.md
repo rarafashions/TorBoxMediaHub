@@ -564,19 +564,24 @@ openDiscoveryDetail(item, {
 
 ### 6.7 Kartu video adalah standar wajib aplikasi
 
-Cakupan builder bersama bukan hanya Discovery, melainkan **sembilan**
+**Status: diterapkan (D1, 2026-12-13).** `core/video-card.js` sekarang
+merender sepuluh permukaan: lima kartu Discovery, kartu tempel Indo,
+`renderLibraryCard`, kartu Trakt, rail Top 10, dan kartu Serial. Kontraknya
+dijaga `tests/test_discovery_core_contract.py`.
+
+Cakupan builder bersama bukan hanya Discovery, melainkan **sepuluh**
 permukaan: lima kartu Discovery, `renderLibraryCard`, kartu Trakt, rail Top 10
-Home, dan kartu hasil tempel Indo.
+Home, kartu Serial, dan kartu hasil tempel Indo.
 
 Slot kartu bersifat tetap dan tidak bisa diubah per layar:
-`media` (cover + fallback + progress) → `badge row` → `judul` → satu baris
-metadata → satu aksi utama. Spec hanya menentukan **isi** badge/aksi:
+`media` (fallback → cover → `mediaPre` → badge row → progress) → `judul` → body
+dari spec. Spec hanya menentukan **isi** badge/aksi:
 
 | Permukaan | Badge Library | Badge wajib lain |
 |---|---|---|
 | Film & Serial, Kurasi, Feeds, Finder, Indo, Trakt, Top 10 | `IN`/`WAS`/`NOT IN` | kategori/sumber, rating, status sumber |
 | Katalog, Your Videos | tidak | kategori, `SUB`, audit subtitle, progress |
-| Rail lokal/Home | tidak | kategori, episode/season |
+| Rail lokal/Home, Serial | tidak | kategori, episode/season, status kelengkapan |
 
 Aksesibilitas (`role`, `tabindex`, `aria-label`, Enter/Space),
 `referrerpolicy`, `onerror` sekali, dan `posterAttributes()` adalah bagian
@@ -601,6 +606,9 @@ didukung TorBox hosted. Karena itu capability-nya:
   agar tidak ada kegagalan senyap di monitor.
 
 ### 6.9 Proxy cover wajib di seluruh permukaan dewasa
+
+**Status: sebagian (D1).** Semua kartu sudah lewat `coverAttrs()` → proxy;
+`<img>` di detail/banner/registry/Roxxy menyusul di D8.
 
 ISP pengguna memblokir host situs dewasa (DNS sinkhole/halaman blokir). Karena
 itu browser tidak boleh memuat cover langsung dari host mana pun selain TMDb.
@@ -628,7 +636,7 @@ pekerjaan terpisah.
 
 | Tahap | Isi | Risiko | Bukti selesai |
 |---|---|---|---|
-| **D1** | `cover.js` + `video-card.js`; migrasikan sembilan permukaan kartu | Rendah, visual identik | Snapshot DOM kartu per layar; tidak ada perubahan payload |
+| **D1** | `cover.js` + `video-card.js`; migrasikan sepuluh permukaan kartu | Rendah, visual identik | **Done 2026-12-13**: `tests/test_discovery_core_contract.py` |
 | **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (paling mirip) | Sedang | Tes paging/drain + guard `loadedKey`; jumlah item sama |
 | **D3** | `detail.js`; migrasikan tujuh detail, termasuk tombol "Cari cover" | Sedang | Tes cover fallback 6 langkah; detail tanpa cover tetap bisa unduh |
 | **D4** | `download.js` + `/api/download/submit` + registry sumber/kategori | Sedang-tinggi | Matriks kategori: 7 tab × 4 kind = hasil sama seperti sekarang |

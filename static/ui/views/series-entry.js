@@ -10,6 +10,7 @@
           seasonBar,
  */
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "../components/source-display.js";
+import { videoCard } from "../core/video-card.js";
 export const SERIES_VIEW = Object.freeze({
   name: "series",
   fallback: "gui-v6.js",
@@ -585,41 +586,18 @@ function seriesCard(ctx, group) {
   const progress = pct(group.watched, Math.max(1, group.total));
   const resumeItem = seriesProgressItem(ctx, group);
 
-  const media = el("div", { class: "v6-serie__media" });
-  if (pUrl) {
-    const img = el("img", { src: pUrl, alt: "", loading: "lazy", decoding: "async" });
-    img.addEventListener("error", () => {
-      img.remove();
-      media.prepend(el("div", { class: "v6-card__fallback", text: initials(group.title) }));
-    });
-    media.append(img);
-  } else {
-    media.append(el("div", { class: "v6-card__fallback", text: initials(group.title) }));
-  }
-
-  media.append(el("div", { class: "v6-serie__scrim", "aria-hidden": "true" }));
-
-  media.append(el("div", { class: "v6-serie__badges" },
-    el("span", { class: "v6-badge", text: CAT_LABELS[group.category] || "Serial" }),
-    el("span", {
-      class: "v6-badge " + (status === "missing" ? "v6-badge--warn" : status === "complete" ? "v6-badge--ok" : ""),
-      text: status === "missing" ? `${numberLabel(group.missing)} HILANG` : status === "complete" ? "LENGKAP" : "TANPA EPISODE",
-    })
-  ));
-
-  media.append(el("div", { class: "v6-serie__hover" },
-    el("span", { class: "v6-serie__play", "aria-hidden": "true", text: "\u25B6" }),
-    el("span", {
-      class: "v6-serie__hover-label",
-      text: resumeItem ? `Lanjut ${episodeTag(resumeItem)}` : "Lihat episode",
-    })
-  ));
-
-  if (group.total > 0) {
-    media.append(el("div", { class: "v6-serie__progress" },
-      el("span", { style: `width:${progress}%` })
-    ));
-  }
+  const mediaNodes = [
+    el("div", { class: "v6-serie__hover" },
+      el("span", { class: "v6-serie__play", "aria-hidden": "true", text: "\u25B6" }),
+      el("span", {
+        class: "v6-serie__hover-label",
+        text: resumeItem ? `Lanjut ${episodeTag(resumeItem)}` : "Lihat episode",
+      })
+    ),
+    group.total > 0
+      ? el("div", { class: "v6-serie__progress" }, el("span", { style: `width:${progress}%` }))
+      : null,
+  ].filter(Boolean);
 
   const metaLine = [
     group.year ? String(group.year) : "",
@@ -627,22 +605,29 @@ function seriesCard(ctx, group) {
     `${numberLabel(group.episodeCount)} episode`,
   ].filter(Boolean).join(" \u00B7 ");
 
-  return el("article", {
-    class: "v6-card v6-serie",
-    tabindex: "0",
-    role: "button",
-    "aria-label": `${group.title} — ${metaLine}, ${seriesStatusLabel(ctx, status, group.missing)}`,
-    onclick: () => openSeriesDetailView(ctx, group),
-    onkeydown: (event) => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      openSeriesDetailView(ctx, group);
-    },
-  },
-    media,
-    el("div", { class: "v6-serie__body" },
-      el("h3", { class: "v6-serie__title", title: group.title, text: group.title }),
+  return videoCard(group, {
+    title: group.title,
+    fallbackText: group.title,
+    initials,
+    cover: pUrl ? { src: pUrl } : null,
+    mediaClass: "v6-serie__media",
+    mediaPre: [el("div", { class: "v6-serie__scrim", "aria-hidden": "true" })],
+    badges: [
+      el("span", { class: "v6-badge", text: CAT_LABELS[group.category] || "Serial" }),
+      el("span", {
+        class: "v6-badge " + (status === "missing" ? "v6-badge--warn" : status === "complete" ? "v6-badge--ok" : ""),
+        text: status === "missing" ? `${numberLabel(group.missing)} HILANG` : status === "complete" ? "LENGKAP" : "TANPA EPISODE",
+      }),
+    ],
+    badgesClass: "v6-serie__badges",
+    mediaNodes,
+    cardClass: "v6-card v6-serie",
+    ariaLabel: `${group.title} — ${metaLine}, ${seriesStatusLabel(ctx, status, group.missing)}`,
+    titleNode: el("h3", { class: "v6-serie__title", title: group.title, text: group.title }),
+    bodyClass: "v6-serie__body",
+    onOpen: () => openSeriesDetailView(ctx, group),
+    guardTarget: true,
+    bodyNodes: [
       el("p", { class: "v6-serie__meta", text: metaLine }),
       el("div", { class: "v6-serie__foot" },
         el("span", {
@@ -656,9 +641,9 @@ function seriesCard(ctx, group) {
           text: `${numberLabel(group.watched)}/${numberLabel(group.total)}`,
           title: `${numberLabel(group.watched)} dari ${numberLabel(group.total)} episode ditandai ditonton`,
         })
-      )
-    )
-  );
+      ),
+    ],
+  });
 }
 
 export function renderSeriesView(host, ctx) {

@@ -71,9 +71,10 @@ added. Therefore:
 
 **Satu builder wajib.** Setiap kartu video di aplikasi — Home, Katalog, Your
 Videos, Discovery (Film & Serial, Film Kurasi, English Adult, Feeds 18+,
-Finder, Indo), Trakt, playlist, dan Roxxy — harus dirender oleh satu builder
-kartu bersama. Yang boleh berbeda hanya spec-nya: badge yang ditampilkan,
-kebijakan hover, aksi, dan perilaku klik. Konsekuensi yang mengikat:
+Finder, Indo), Trakt, playlist, Serial, dan Roxxy — harus dirender oleh satu
+builder kartu bersama (`static/ui/core/video-card.js`, `videoCard(item, spec)`).
+Yang boleh berbeda hanya spec-nya: badge yang ditampilkan, kebijakan hover,
+aksi, dan perilaku klik. Konsekuensi yang mengikat:
 
 - Urutan fallback cover (poster → sumber → thumb/background → og:image →
   tpdb → inisial) dan atribut `srcset`/proxy tidak boleh ditulis ulang per

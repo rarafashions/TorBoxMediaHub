@@ -1,5 +1,6 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
-import { posterAttributes, CARD_SIZES } from "./core/posters.js";
+import { coverAttrs, coverUrlFrom } from "./core/cover.js";
+import { subLine, subRow, videoCard } from "./core/video-card.js";
 import { renderSeriesView } from "./views/series-entry.js";
 import { renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
@@ -3155,29 +3156,24 @@ import {
     } else {
       const grid = el("div", { class: "v6-grid" });
       visible.forEach((it) => {
-        const media = el("div", { class: "v6-card__media" },
-          it.poster_url
-            ? el("img", { ...posterAttrs(it.poster_url), alt: "", loading: "lazy", decoding: "async" })
-            : el("div", { class: "v6-card__fallback", text: initials(it.title) })
-        );
-        media.append(el("div", { class: "v6-card__badges" },
-          el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
-          it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
-          discoveryBadgeNode(it)
-        ));
-        grid.append(el("article", {
-          class: "v6-card",
-          onclick: () => openDiscoverDetail(it),
-        },
-          media,
-          el("div", { class: "v6-card__body" },
-            el("h3", { class: "v6-card__title", text: it.title }),
-            el("div", { class: "v6-card__sub" },
-              el("span", { text: it.year ? String(it.year) : "" }),
-              el("span", { text: it.episodes ? `${it.episodes} eps` : "" })
-            )
-          )
-        ));
+        grid.append(videoCard(it, {
+          title: it.title,
+          fallbackText: it.title,
+          initials,
+          cover: posterAttrs(coverUrlFrom(it, ["poster_url"])),
+          badges: [
+            el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
+            it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
+            discoveryBadgeNode(it),
+          ],
+          onOpen: () => openDiscoverDetail(it),
+          bodyNodes: [
+            subRow([
+              it.year ? String(it.year) : "",
+              it.episodes ? `${it.episodes} eps` : "",
+            ]),
+          ],
+        }));
       });
       host.append(grid);
     }
@@ -3778,33 +3774,19 @@ import {
 
   function adultCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = posterAttrs(item.thumb || item.poster_url || "");
-    const media = el("div", { class: "v6-card__media" },
-      el("div", { class: "v6-card__fallback", text: initials(title) })
-    );
-    if (thumb.src) {
-      const img = el("img", {
-        ...thumb, alt: "", loading: "lazy", decoding: "async",
-        referrerpolicy: "no-referrer",
-      });
-      img.addEventListener("error", () => img.remove());
-      media.append(img);
-    }
-
-    const badges = el("div", { class: "v6-card__badges v6-card__badges--adult" });
-    badges.append(el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }));
-    const webdlBadge = adultWebdlBadge(item);
-    if (webdlBadge) badges.append(webdlBadge);
+    const mediaBadges = [
+      el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }),
+      adultWebdlBadge(item),
+    ];
     if (item.kind === "torrent") {
       const sources = (Array.isArray(item.sources) ? item.sources : [item.source]).filter(Boolean).join(" + ");
-      badges.append(el("span", { class: "v6-badge", text: sources || "Torrent" }));
+      mediaBadges.push(el("span", { class: "v6-badge", text: sources || "Torrent" }));
     }
     const size = adultFileSize(item);
-    if (size) badges.append(el("span", { class: "v6-badge", text: size }));
+    if (size) mediaBadges.push(el("span", { class: "v6-badge", text: size }));
     const duration = durationLabel(item.duration_sec);
-    if (duration) badges.append(el("span", { class: "v6-badge", text: duration }));
-    media.append(badges);
-    badges.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
+    if (duration) mediaBadges.push(el("span", { class: "v6-badge", text: duration }));
+    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
 
     const sub = [];
     if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
@@ -3851,31 +3833,27 @@ import {
         toast(err.message || "Gagal mengirim ke TorBox.");
       }
     };
-    return el("article", {
-      class: "v6-card v6-card--adult v6-card--hover-cover",
-      tabindex: "0",
-      role: "button",
-      "aria-label": `Buka ${title}`,
-      title: `Buka ${title}`,
-      onclick: open,
-      onkeydown: (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        open();
-      },
-    },
-      media,
-      el("div", { class: "v6-card__body" },
-        el("h3", { class: "v6-card__title", text: title }),
-        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" · ") })) : null,
+    return videoCard(item, {
+      title,
+      fallbackText: title,
+      initials,
+      cover: posterAttrs(coverUrlFrom(item, ["thumb", "poster_url"])),
+      badges: mediaBadges,
+      badgesClass: "v6-card__badges v6-card__badges--adult",
+      cardClass: "v6-card v6-card--adult v6-card--hover-cover",
+      ariaLabel: `Buka ${title}`,
+      titleAttr: `Buka ${title}`,
+      onOpen: open,
+      bodyNodes: [
+        subLine(sub),
         releaseLink,
         canSend ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
           onclick: send,
           onkeydown: (event) => event.stopPropagation(),
-        }) : null
-      )
-    );
+        }) : null,
+      ],
+    });
   }
 
   /* ------------------------- Adults Media Finder -------------------------- */
@@ -4153,26 +4131,6 @@ import {
 
   function finderCard(item) {
     const title = item.title || "Tanpa judul";
-    const posterValue = posterAttrs(item.poster_url || item.background_url || "");
-    const media = el("div", { class: "v6-card__media" },
-      el("div", { class: "v6-card__fallback", text: initials(title) })
-    );
-    if (posterValue.src) {
-      const img = el("img", {
-        ...posterValue, alt: "", loading: "lazy", decoding: "async",
-        referrerpolicy: "no-referrer",
-      });
-      img.addEventListener("error", () => img.remove());
-      media.append(img);
-    }
-    const badges = el("div", { class: "v6-card__badges v6-card__badges--adult" },
-      el("span", { class: "v6-badge", text: item.site || "Adult" }),
-      item.external_id ? el("span", { class: "v6-badge", text: item.external_id }) : null,
-      item.date ? el("span", { class: "v6-badge", text: item.date }) : null,
-      adultWebdlBadge(item)
-    );
-    media.append(badges);
-
     const sub = [];
     if (Array.isArray(item.performers) && item.performers.length) {
       sub.push(item.performers.slice(0, 3).join(", "));
@@ -4203,22 +4161,23 @@ import {
         toast(err.message || "Gagal mengirim ke TorBox.");
       }
     };
-    return el("article", {
-      class: "v6-card v6-card--adult v6-card--hover-cover",
-      tabindex: "0",
-      role: "button",
-      "aria-label": `Buka metadata ${title}`,
-      title: `Buka metadata ${title}`,
-      onclick: open,
-      onkeydown: (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        open();
-      },
-    },
-      media,
-      el("div", { class: "v6-card__body" },
-        el("h3", { class: "v6-card__title", text: title }),
+    return videoCard(item, {
+      title,
+      fallbackText: title,
+      initials,
+      cover: posterAttrs(coverUrlFrom(item, ["poster_url", "background_url"])),
+      badges: [
+        el("span", { class: "v6-badge", text: item.site || "Adult" }),
+        item.external_id ? el("span", { class: "v6-badge", text: item.external_id }) : null,
+        item.date ? el("span", { class: "v6-badge", text: item.date }) : null,
+        adultWebdlBadge(item),
+      ],
+      badgesClass: "v6-card__badges v6-card__badges--adult",
+      cardClass: "v6-card v6-card--adult v6-card--hover-cover",
+      ariaLabel: `Buka metadata ${title}`,
+      titleAttr: `Buka metadata ${title}`,
+      onOpen: open,
+      bodyNodes: [
         el("div", { class: "v6-tagrow" }, finderLibraryBadge(item)),
         releaseLink,
         canSend ? el("button", {
@@ -4226,9 +4185,9 @@ import {
           onclick: send,
           onkeydown: (event) => event.stopPropagation(),
         }) : null,
-        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" · ") })) : null
-      )
-    );
+        subLine(sub),
+      ],
+    });
   }
 
   function finderManualContext() {
@@ -5208,30 +5167,23 @@ import {
           text: supported ? "Hoster TorBox didukung" : "Hoster belum terverifikasi",
         })
       );
-      const media = el("div", { class: "v6-card__media" },
-        el("div", { class: "v6-card__fallback", text: initials(item.title || hosterLabel) })
-      );
-      if (item.poster_url) {
-        const img = el("img", {
-          ...posterAttrs(item.poster_url), alt: "", loading: "lazy", decoding: "async",
-          referrerpolicy: "no-referrer",
-        });
-        img.addEventListener("error", () => img.remove());
-        media.append(img);
-      }
       const noteText = String(item.note || "").trim();
-      resultBox.append(el("article", { class: "v6-card v6-card--adult" },
-        media,
-        el("div", { class: "v6-card__body" },
-          el("h3", { class: "v6-card__title", text: item.title || hosterLabel }),
+      resultBox.append(videoCard(item, {
+        title: item.title || hosterLabel,
+        fallbackText: item.title || hosterLabel,
+        initials,
+        cover: posterAttrs(coverUrlFrom(item, ["poster_url"])),
+        cardClass: "v6-card v6-card--adult",
+        ariaLabel: item.title || hosterLabel,
+        bodyNodes: [
           badges,
           item.page_url ? el("a", {
             class: "v6-btn v6-btn--sm", href: item.page_url, target: "_blank",
             rel: "noopener noreferrer", text: "Buka halaman",
           }) : null,
-          noteText ? el("p", { class: "v6-panel__note", text: noteText }) : null
-        )
-      ));
+          noteText ? el("p", { class: "v6-panel__note", text: noteText }) : null,
+        ],
+      }));
       sendBtn.disabled = !item.page_url;
       const isMedia = item.link_kind === "media";
       localBtn.disabled = !isMedia || !item.page_url;
@@ -5618,50 +5570,34 @@ import {
 
   function indoCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = posterAttrs(item.thumb || item.poster_url || "");
-    const media = el("div", { class: "v6-card__media" },
-      el("div", { class: "v6-card__fallback", text: initials(title) })
-    );
-    if (thumb.src) {
-      const img = el("img", {
-        ...thumb, alt: "", loading: "lazy", decoding: "async",
-        referrerpolicy: "no-referrer",
-      });
-      img.addEventListener("error", () => img.remove());
-      media.append(img);
-    }
-
-    const badges = el("div", { class: "v6-card__badges v6-card__badges--adult" });
-    badges.append(el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }));
-    badges.append(el("span", { class: "v6-badge v6-badge--ok", text: "Indo" }));
-    if (item.source_kind === "indo_site") {
-      badges.append(el("span", { class: "v6-badge", text: "Situs Indo" }));
-    }
-    const indoWebdlBadge = adultWebdlBadge(item);
-    if (indoWebdlBadge) badges.append(indoWebdlBadge);
-    if (item.quality) badges.append(el("span", { class: "v6-badge", text: String(item.quality) }));
+    const mediaBadges = [
+      el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }),
+      el("span", { class: "v6-badge v6-badge--ok", text: "Indo" }),
+      item.source_kind === "indo_site" ? el("span", { class: "v6-badge", text: "Situs Indo" }) : null,
+      adultWebdlBadge(item),
+      item.quality ? el("span", { class: "v6-badge", text: String(item.quality) }) : null,
+    ];
     if (Number(item.finder_score) > 0) {
       const score = Number(item.finder_score).toFixed(2);
       const detail = Array.isArray(item.finder_reasons) ? item.finder_reasons.join(" · ") : "";
-      badges.append(el("span", {
+      mediaBadges.push(el("span", {
         class: "v6-badge v6-badge--rank",
         text: `Skor ${score}`,
         title: detail || `Skor hybrid ${score}`,
       }));
     }
     if (item.dead_link) {
-      badges.append(el("span", {
+      mediaBadges.push(el("span", {
         class: "v6-badge v6-badge--danger",
         text: "Link mati",
         title: "Pemeriksaan HEAD menandai halaman rilis ini tidak tersedia (404/410).",
       }));
     }
-    badges.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
+    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
     const duration = durationLabel(item.duration_sec);
-    if (duration) badges.append(el("span", { class: "v6-badge", text: duration }));
+    if (duration) mediaBadges.push(el("span", { class: "v6-badge", text: duration }));
     const size = adultFileSize(item);
-    if (size) badges.append(el("span", { class: "v6-badge", text: size }));
-    media.append(badges);
+    if (size) mediaBadges.push(el("span", { class: "v6-badge", text: size }));
 
     const sub = [];
     const libraryBadge = finderLibraryBadge(item, false);
@@ -5736,24 +5672,20 @@ import {
         extra > 0 ? el("span", { class: "v6-card__also-label", text: `+${extra}` }) : null
       );
     }
-    return el("article", {
-      class: "v6-card v6-card--adult v6-card--hover-cover",
-      tabindex: "0",
-      role: "button",
-      "aria-label": `Buka ${title}`,
-      title: `Buka ${title}`,
-      onclick: open,
-      onkeydown: (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        open();
-      },
-    },
-      media,
-      el("div", { class: "v6-card__body" },
-        el("h3", { class: "v6-card__title", text: title }),
+    return videoCard(item, {
+      title,
+      fallbackText: title,
+      initials,
+      cover: posterAttrs(coverUrlFrom(item, ["thumb", "poster_url"])),
+      badges: mediaBadges,
+      badgesClass: "v6-card__badges v6-card__badges--adult",
+      cardClass: "v6-card v6-card--adult v6-card--hover-cover",
+      ariaLabel: `Buka ${title}`,
+      titleAttr: `Buka ${title}`,
+      onOpen: open,
+      bodyNodes: [
         libraryBadge ? el("div", { class: "v6-tagrow" }, libraryBadge) : null,
-        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" · ") })) : null,
+        subLine(sub),
         reasonLine,
         alsoRow,
         releaseLink,
@@ -5761,9 +5693,9 @@ import {
           class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
           onclick: send,
           onkeydown: (event) => event.stopPropagation(),
-        }) : null
-      )
-    );
+        }) : null,
+      ],
+    });
   }
 
   function openAdultManualLink(provider) {
@@ -7442,48 +7374,24 @@ function selectCuratedSub(subId) {
     return `/api/discover/poster-proxy?url=${encodeURIComponent(raw)}`;
   }
 
-  /* Poster `<img>` attributes with TMDb width variants (Fase 11.8). Grids and
-     rails advertise w185/w342/w500 so a phone downloads the small render while
-     a detail poster stays high resolution. Sources without width variants keep
-     the previous behaviour: hotlink when public, proxy when the CDN blocks. */
+  // Cover attributes for one URL. Delegates to the shared resolver so the
+  // proxy policy and TMDb width variants have exactly one implementation.
   function posterAttrs(url) {
-    const raw = String(url || "").trim();
-    if (!raw) return {};
-    const attrs = posterAttributes(raw, { sizes: CARD_SIZES });
-    if (attrs.srcset) return attrs;
-    const proxied = raw.startsWith("/api/discover/poster-proxy") ? raw : proxiedImage(raw);
-    return { src: proxied };
+    return coverAttrs(url);
   }
 
   function feedCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = posterAttrs(displayImageUrl(
-      /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
-        ? String(item.thumb || item.poster_url)
-        : ""
-    ));
-    const media = el("div", { class: "v6-card__media" },
-      el("div", { class: "v6-card__fallback", text: initials(title) })
-    );
-    if (thumb.src) {
-      const img = el("img", {
-        ...thumb, alt: "", loading: "lazy", decoding: "async",
-        referrerpolicy: "no-referrer",
-      });
-      img.addEventListener("error", () => img.remove());
-      media.append(img);
-    }
     const isMovie = item.media_type === "movie";
-    const badges = el("div", { class: "v6-card__badges v6-card__badges--adult" },
-      el("span", { class: "v6-badge", text: item.site_label || item.provider || (isMovie ? "Film" : "Adult") })
-    );
+    const mediaBadges = [
+      el("span", { class: "v6-badge", text: item.site_label || item.provider || (isMovie ? "Film" : "Adult") }),
+    ];
     const duration = durationLabel(item.duration_sec);
-    if (duration) badges.append(el("span", { class: "v6-badge", text: duration }));
+    if (duration) mediaBadges.push(el("span", { class: "v6-badge", text: duration }));
     if (isMovie && Number(item.tomato_score) > 0) {
-      badges.append(el("span", { class: "v6-badge", text: `Tomat ${Number(item.tomato_score)}%` }));
+      mediaBadges.push(el("span", { class: "v6-badge", text: `Tomat ${Number(item.tomato_score)}%` }));
     }
-    badges.append(libraryStatusNode(item, { baseClass: "v6-badge" }));
-    media.append(badges);
+    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
 
     const sub = [];
     if (isMovie && item.year) sub.push(String(item.year));
@@ -7491,25 +7399,19 @@ function selectCuratedSub(subId) {
     if (item.views) sub.push(`${numberLabel(item.views)} tayangan`);
     if (item.published) sub.push(String(item.published));
 
-    return el("article", {
-      class: "v6-card v6-card--adult v6-card--hover-cover",
-      tabindex: "0",
-      role: "button",
-      "aria-label": `Cek sumber untuk ${title}`,
-      title: `Cek sumber untuk ${title}`,
-      onclick: () => openFeedItem(item),
-      onkeydown: (event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        openFeedItem(item);
-      },
-    },
-      media,
-      el("div", { class: "v6-card__body" },
-        el("h3", { class: "v6-card__title", text: title }),
-        sub.length ? el("div", { class: "v6-card__sub" }, el("span", { text: sub.join(" | ") })) : null
-      )
-    );
+    return videoCard(item, {
+      title,
+      fallbackText: title,
+      initials,
+      cover: posterAttrs(coverUrlFrom(item, ["thumb", "poster_url"])),
+      badges: mediaBadges,
+      badgesClass: "v6-card__badges v6-card__badges--adult",
+      cardClass: "v6-card v6-card--adult v6-card--hover-cover",
+      ariaLabel: `Cek sumber untuk ${title}`,
+      titleAttr: `Cek sumber untuk ${title}`,
+      onOpen: () => openFeedItem(item),
+      bodyNodes: [subLine(sub, " | ")],
+    });
   }
 
   function feedDownloadMeta(item) {

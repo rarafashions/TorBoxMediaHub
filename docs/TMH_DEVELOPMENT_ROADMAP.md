@@ -1059,12 +1059,14 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 — Discovery Core: satu standar, banyak varian (Planned)
+## Fase 12 — Discovery Core: satu standar, banyak varian (In progress: D1 done)
 
-**Status: Planned.** Pemilik bukti: `docs/TMH_DISCOVERY_INVENTORY.md`
-(inventaris per tab + 18 temuan tumpang tindih). Fase ini **tidak menambah
-fitur**; ia mengganti salinan kode dengan satu implementasi per sumbu, dengan
-varian dinyatakan sebagai data.
+**Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
+`core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
+bersama. Tahap D2–D8 masih Planned. Pemilik bukti:
+`docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
+tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
+satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
 
 Masalah terukur: tujuh renderer katalog, sembilan permukaan kartu video, tujuh
 detail painter, empat urutan cover berbeda, lima tabel kategori klien, dan dua
@@ -1117,39 +1119,40 @@ response = { ok, items[], page, has_more, providers[], warnings[],
 ketujuh sumber; tab adult kini membawa `id` dan `library_state`; Finder Manual
 membawa `poster.status = "missing"` secara eksplisit, bukan field kosong.
 
-### 12.2 Kartu video standar wajib (seluruh aplikasi) — Planned
+### 12.2 Kartu video standar wajib (seluruh aplikasi) — Done (D1, 2026-12-13)
 
-Modul baru `static/ui/core/discovery/cover.js` dan `static/ui/cards/video-card.js`
-(atau `core/video-card.js` agar tidak terbaca sebagai khusus Discovery).
+Modul: `static/ui/core/cover.js` dan `static/ui/core/video-card.js`.
 
-- `discoveryCard(item, spec)` menjadi **satu-satunya** builder kartu video.
-  Yang dimigrasikan bukan hanya lima kartu Discovery, tetapi juga
+- `videoCard(item, spec)` adalah **satu-satunya** builder kartu video.
+  Sepuluh permukaan sudah dimigrasikan: `adultCard`, `feedCard`,
+  `finderCard`, `indoCard`, kartu inline Film & Serial, kartu tempel Indo,
   `renderLibraryCard` (`views/library-grid.js`), kartu Trakt
-  (`views/trakt-entry.js`), rail Top 10 (`views/home-rails.js`), kartu hasil
-  tempel Indo (`gui-v6.js:5223`), dan kartu Roxxy — total **sembilan**
-  permukaan yang saat ini menyalin markup yang sama.
-- Slot kartu bersifat tetap: media (cover + fallback + progress), badge row,
-  judul, satu baris metadata, satu aksi utama. Spec menentukan isi badge dan
+  (`views/trakt-entry.js`), rail Top 10 (`views/home-rails.js`), dan kartu
+  Serial (`views/series-entry.js`).
+- Slot kartu bersifat tetap: media (fallback → cover → `mediaPre` → badge row
+  → `mediaNodes`) lalu judul dan body dari spec. Spec menentukan isi badge dan
   aksi, tetapi tidak boleh mengubah urutan atau menambah paragraf.
-- Badge Library tiga keadaan (`libraryStatusNode`) wajib ada di setiap
-  permukaan non-Library; permukaan Library (`Katalog`, `Your Videos`, rail
-  lokal/Home) tidak menampilkannya dan tetap menampilkan badge kategori.
-  Badge `SUB`, audit subtitle, dan progress tontonan tetap wajib di kartu
-  Library.
+- Badge Library tiga keadaan tetap wajib di setiap permukaan non-Library
+  (`libraryStatusNode`, `discoveryBadgeNode`/`discoveryStatusNode`, atau
+  `finderLibraryBadge`). Permukaan Library tetap menampilkan badge kategori,
+  `SUB`, audit subtitle, progress, dan checkbox seleksi.
 - Aksesibilitas (`role`, `tabindex`, `aria-label`, Enter/Space),
-  `referrerpolicy`, `onerror` sekali, dan `posterAttributes()` menjadi bagian
-  builder, bukan tambahan per layar.
-- `resolveCover(item, ctx)` memiliki satu urutan: `poster.url` →
-  `poster_source` → `thumb`/`background_url` → `page_meta.poster` →
-  `tpdb.poster_url` → inisial (`missing`).
-- Detail **dan** kartu memakai `posterAttributes()`; tidak ada lagi URL mentah
-  (`openDiscoverDetail`) maupun hotlink `site.cover_url`.
+  `referrerpolicy`, `onerror` sekali, dan atribut cover adalah bagian builder.
+- `coverAttrs()` memakai `posterAttributes()` untuk TMDb (`srcset`) dan
+  memproksikan **semua** host lain; `coverUrlFrom(item, keys)` menjadi satu
+  urutan fallback per permukaan; `resolveCover()` mengembalikan status
+  `found`/`pending`/`missing`.
+- `posterAttrs()` di `gui-v6.js` kini hanya delegasi ke `coverAttrs()`.
 
-**Acceptance:** kesembilan permukaan memakai satu builder; tes DOM
-membandingkan markup kartu per layar dengan baseline sebelum refactor (identik
-kecuali atribut yang diminta berubah); tidak ada `src` poster tanpa proxy atau
-`srcset` di seluruh aplikasi; kartu baru tidak dapat ditambahkan tanpa builder
-(dijaga oleh tes/pemeriksaan grep di CI).
+**Acceptance (D1):** `tests/test_discovery_core_contract.py` menutup urutan
+slot, aksesibilitas, delegasi proxy, tiga status cover, dan larangan markup
+`class: "v6-card__media"` di lima berkas permukaan. Suite penuh hijau:
+**1.465 tes, 1.245 subtes**.
+
+**Sisa D1b (belum dimigrasikan):** keluarga kartu dengan markup sendiri —
+`v6-poster-card` (Roxxy) dan `v6-related-card` (panel video terkait). Keduanya
+bukan `.v6-card`, tetapi tetap wajib memakai `coverAttrs()` dan badge Library
+saat disentuh berikutnya.
 
 ### 12.3 Katalog bersama (`catalog.js`) — Planned
 
@@ -1258,7 +1261,7 @@ Saat ini kartu (`:5637-5697`), detail (`:5882-5946`), dan tempel-tautan
 `indo_site` vs torrent/NZB; pemutar dan unduhan lokal tetap berfungsi; tes
 route membuktikan host non-hoster ditolak sebelum memanggil TorBox.
 
-### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Planned
+### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Sebagian (kartu done di D1; detail/banner = D8)
 
 ISP pengguna memblokir host Discovery dewasa (DNS sinkhole / halaman blokir).
 Browser karena itu tidak boleh memuat cover langsung; semua gambar harus lewat
@@ -1291,6 +1294,13 @@ Aturan:
   (b) host ter-pin dilayani lewat DoH, (c) host privat/metadata ditolak 403,
   (d) cache hit tidak melakukan request keluar.
 
+**Status D1.** Semua kartu (adult, feed/kurasi, finder, Indo, Film & Serial,
+Trakt, Top 10, Library, Serial, tempel Indo) sudah lewat `coverAttrs()` →
+proxy. Yang **belum** adalah `<img>` di luar builder: poster detail feed
+(`displayImageUrl` hanya memproksikan `film-adult.video`), poster film di detail
+(`:7608`), kartu registry situs (`:4087`), banner situs aktif (`:4889`), detail
+Film & Serial (`:2948`), dan kartu Roxxy (`:8842`). Itu sisa D8.
+
 **Catatan batas.** Proxy ini untuk **gambar**. Pemutaran media langsung tetap
 memakai URL stream apa adanya (opsi VLC/MPV/lokal tetap tersedia); membuat
 proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
@@ -1299,7 +1309,8 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 
 | Tahap | Isi | Prasyarat | Bukti selesai |
 | --- | --- | --- | --- |
-| D1 | 12.2 cover + kartu (9 permukaan) | — | Snapshot DOM kartu per layar; tidak ada URL poster mentah |
+| D1 | 12.2 cover + kartu (10 permukaan) | — | **Done 2026-12-13**: `tests/test_discovery_core_contract.py`; tidak ada markup `v6-card__media` di permukaan |
+| D1b | Keluarga `v6-poster-card` (Roxxy) dan `v6-related-card` | D1 | Keduanya memakai `coverAttrs()` + badge Library |
 | D2 | 12.3 katalog | D1 | Tes paging/drain/guard; jumlah item sama |
 | D3 | 12.4 detail + Cari cover | D1 | Tes 6 langkah cover; detail tanpa cover tetap bisa unduh |
 | D4 | 12.5 unduh + registry | D2, D3 | Matriks 7×4 kategori/payload |

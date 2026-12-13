@@ -1220,11 +1220,12 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(needle, discovery_js)
 
     def test_curated_covers_route_hijacked_hosts_through_poster_proxy(self):
-        """Porn DB covers live on film-adult.video.
+        """Cover resolution is shared and proxied.
 
-        An ISP DNS sinkhole otherwise serves a block page for every cover. Only
-        that host is routed through the local poster proxy (server-side DoH +
-        pinned address); the import hint keeps the original URL because the
+        Porn DB covers live on film-adult.video, so the shared resolver
+        (`core/cover.js`) routes every non-TMDb host through the local poster
+        proxy (server-side DoH + pinned address); the feed card uses the
+        resolver while the import hint keeps the original URL because the
         server downloads it itself.
         """
         for needle in (
@@ -1235,7 +1236,9 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
         feed_card = self.js.split("function feedCard(item)", 1)[1]
-        self.assertIn("displayImageUrl(", feed_card.split("function feedDownloadMeta", 1)[0])
+        feed_card = feed_card.split("function feedDownloadMeta", 1)[0]
+        self.assertIn('coverUrlFrom(item, ["thumb", "poster_url"])', feed_card)
+        self.assertIn("posterAttrs(", feed_card)
         open_item = self.js.split("function openFeedItem(item)", 1)[1].split(
             "function paintFeedItem", 1
         )[0]
@@ -1437,16 +1440,16 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             'const HOVER_REVEAL_CATEGORIES = new Set(["jav", "english_adult", "indo"]);',
             'const HOVER_REVEAL_ROXXY_SOURCES = new Set(["jav", "english_adult", "onlyfans"]);',
-            'class: "v6-card v6-card--adult v6-card--hover-cover"',
+            'cardClass: "v6-card v6-card--adult v6-card--hover-cover"',
             'revealCover ? " v6-card--hover-cover" : ""',
             "v6-poster-card--cover-static",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, combined_js)
         self.assertGreaterEqual(
-            self.js.count('class: "v6-card v6-card--adult v6-card--hover-cover"'),
-            3,
-            "adult provider, catalog finder and Indo cards must all reveal on hover",
+            self.js.count('cardClass: "v6-card v6-card--adult v6-card--hover-cover"'),
+            4,
+            "adult provider, feed, catalog finder and Indo cards must all reveal on hover",
         )
         rule = re.search(
             r"\.v6-poster-card--cover-static \.v6-poster-card__media img,[^{]*\{([^}]*)\}",
@@ -1593,7 +1596,7 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(needle, home_entry)
         home_rails = (ROOT / "static" / "ui" / "views" / "home-rails.js").read_text(encoding="utf-8")
         for needle in (
-            'class: "v6-card v6-card--top10"',
+            'cardClass: "v6-card v6-card--top10"',
             'el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` })',
             "openDiscoverDetail(item)",
             "v6-rail-section--top10",
@@ -1601,10 +1604,20 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, home_rails)
         self.assertIn(".v6-badge--rank", self.css)
+        # The card builder owns keyboard handling and the article attributes.
+        video_card = (ROOT / "static" / "ui" / "core" / "video-card.js").read_text(encoding="utf-8")
+        for needle in (
+            "export function videoCard(",
+            'tabindex: s.tabindex === undefined ? "0" : s.tabindex',
+            'role: s.role === undefined ? "button" : s.role',
+            'event.key !== "Enter" && event.key !== " "',
+            "if (s.guardTarget && event.target !== event.currentTarget) return;",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, video_card)
         card = home_rails.split("function renderTop10Card(", 1)[1].split("function renderTop10Rail(", 1)[0]
-        self.assertIn('tabindex: "0"', card)
-        self.assertIn('role: "button"', card)
-        self.assertIn('event.key !== "Enter" && event.key !== " "', card)
+        self.assertIn("videoCard(decorated, {", card)
+        self.assertIn("guardTarget: true", card)
         # Home rail reads are cancellable on navigation so a stale smart/Top 10
         # response cannot overwrite the shell after the view changes.
         smart_block = self.js.split("async function loadSmartHome(", 1)[1].split("function ensureSmartProfile(", 1)[0]
