@@ -123,6 +123,17 @@ movie/serial title search and an explicit **Sync watched** action. Sync is
 one-way from local watched Library items to Trakt History, skips rows without
 TMDB IDs, and never runs automatically.
 
+`POST /api/trakt/sync` (`scope: "watched" | "two_way"`) returns
+`submitted`, `movies`, `shows`, `skipped`, `skipped_no_id`,
+`skipped_no_episode`, `added`, `existing`, and `not_found`. Counters are
+flattened from Trakt's per-type objects (`added.movies`, `added.episodes`, …)
+so a successful call never fails with a cast error. Shows are pushed as exact
+episodes (`seasons[].episodes[]`); a show row without an episode number is
+skipped rather than marking the whole series watched. `media_items` has no
+`media_type` column, so the client/server derive movie vs show from
+`content_category` and season/episode fields. The UI toast reports the skipped
+breakdown and says so explicitly when nothing was submitted.
+
 ## Accessibility and responsive requirements
 
 - Keyboard focus must be visible.

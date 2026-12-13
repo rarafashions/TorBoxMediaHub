@@ -47,6 +47,7 @@ Status checkpoint 2026-12-13 (v1.9 + v1.10 development):
 | 8. Async operations | Done |
 | 9. Penghapusan legacy | Done |
 | 10. Release quality gate | Done |
+| 11. Post-UI hardening dan audit temuan | Active |
 
 ## Current execution checkpoint
 
@@ -515,6 +516,338 @@ git diff --check
 - PornDB catalogue;
 - Trakt disconnected and connected.
 
+## Fase 11 — Post-UI hardening dan audit temuan
+
+Status fase: **Active**. Dibuka setelah pass UI streaming
+([`UI_STREAMING_STYLE.md`](UI_STREAMING_STYLE.md)) selesai. Fase ini adalah
+satu-satunya tempat rencana pasca-UI disimpan; `DEVELOPMENT_STATUS.md` dan
+`HANDOFF.md` hanya menautkan ke sini dan tidak menyalin isinya.
+
+Prinsip fase:
+
+- Utamakan memperbaiki penyebab, bukan menambah penutup gejala.
+- Tidak ada fitur baru yang mengubah semantik state, endpoint, atau data.
+- Setiap work package (WP) punya satu pemilik dokumen (lihat matriks 11.11)
+  sehingga tidak ada paragraf yang ditulis dua kali.
+- Satu WP = satu slice commit yang bisa diuji sendiri; jangan gabungkan dua
+  bug berbeda dalam satu commit.
+
+### 11.1 Scroll integrity dan tombol kembali ke atas
+
+Status: **Done** (2026-12-13) · Prioritas: **P0** · Dependency: —
+
+**Masalah.** Beberapa permukaan mengunci tinggi (`100dvh` + `overflow: hidden`)
+lalu hanya mengandalkan panel dalam untuk menggulir, sehingga pada sebagian
+viewport isi terpotong dan halaman tidak punya scroller. Selain itu
+`openModal()` menyimpan `document.body.style.overflow` sebelum menetapkan
+`hidden`; pada modal bertumpuk nilai yang tersimpan bisa sudah `hidden` sehingga
+menutup sheet terdalam memulihkan `hidden`, bukan `visible` — halaman terkunci.
+
+**Scope.**
+
+1. Audit `.v6-dash` (dashboard Settings/Intelligence/Stats) di 390/768/1024/
+   1200/1280/1440. Ganti penguncian tinggi tetap menjadi `max-height` +
+   `overflow: auto` pada pembungkus, atau lepas kunci saat isi melebihi.
+2. Perbaiki tumpukan modal: simpan penghitung buka/tutup, pulihkan
+   `body.overflow` hanya saat tumpukan kosong.
+3. Tambah satu komponen "kembali ke atas" bersama: tombol mengambang pojok
+   kanan bawah, muncul setelah ~600px gulir, `aria-label`, `prefers-reduced-
+   motion` dihormati, tidak menutupi kontrol bawah (safe-area ponsel).
+
+**File utama.** `static/ui/gui-v6.css` (blok `.v6-dash` dan `.v6-modal`),
+`static/ui/gui-v6.js` (`openModal`/`close`, ~787–870), komponen tombol di
+`static/ui/core/dom.js` atau view shell.
+
+**Acceptance.** Untuk 12 view di 390/1280/1440: `documentElement.scrollHeight`
+boleh lebih besar dari `clientHeight` dan tetap bisa digulir; buka–tutup modal
+(termasuk dua bertumpuk) selalu mengembalikan `body` ke `visible`; tombol
+kembali ke atas tampil setelah ambang, menyembunyikan diri di atas, dan tidak
+menambah scroll horizontal.
+
+**Dokumen.** Aturan detail di `UI_STREAMING_STYLE.md` §5; status di sini.
+
+**Hasil (2026-12-13).** `.v6-dash` memakai `max-height` + `overflow-y: auto`
+(tanpa kunci `height`/`overflow: hidden`), jadi dashboard yang isinya melebihi
+layar tetap punya scroller. `openModal()` kini melepas `body.overflow` hanya
+saat tumpukan sheet kosong, dan pemulihan dibungkus `finally`. Tombol
+`.v6-to-top` bersama muncul setelah gulir jendela >600px atau gulir dalam
+`.v6-dash` >200px, mendengarkan scroll fase capture, dan mengembalikan kedua
+area ke atas. Diukur di Chromium: dash 1024/1062/2121 px menggulir pada 779px;
+modal `overflow_open=hidden` → `overflow_closed=visible`; tombol tampil dan
+`scrollY`/`dashTop` kembali 0 pada view jendela maupun dashboard.
+
+### 11.2 Kebenaran paging katalog dan filter
+
+Status: **Done** (2026-12-13) · Prioritas: **P0** · Dependency: —
+
+**Masalah.** Library memuat katalog bertahap: `refreshBootstrap` mengambil
+maksimal 250 baris pertama, lalu `filteredItems()` memfilter di klien dan
+`pageItems` memotong `PAGE_SIZE` (36). Bila chip kategori/filter menyempit ke
+kategori yang sedikit di 250 baris pertama (contoh JAV), halaman menampilkan
+mis. **4 kartu** padahal server punya ratusan; setelah "Muat lebih banyak"
+baru penuh. Penyebabnya filter diterapkan sebelum seluruh halaman server
+tersedia, bukan setelahnya.
+
+**Scope.**
+
+1. Reproduksi dengan kategori nyata yang punya >36 item di server tetapi <36
+   di 250 baris pertama; catat `state.items.length` vs `catalogTotal`.
+2. Pilih satu arah yang konsisten:
+   - **A (klien):** saat filter/kategori aktif dan `catalogHasMore`, muat semua
+     halaman (`ensureFullCatalog`) sebelum memfilter, tampilkan indikator
+     memuat, lalu paginasi 36.
+   - **B (server):** kirim kategori/filter ke `/api/bootstrap` sehingga total
+     dan `has_more` sudah benar; klien hanya memotong.
+   A lebih murah dan tidak menyentuh kontrak server; pilih A kecuali hasil
+   ukur membuktikan payload terlalu besar.
+3. Pastikan pager discovery (`/api/discover`, offset) memakai batas 50 yang
+   sama agar "satu halaman penuh" konsisten.
+4. "Muat lebih banyak" disembunyikan saat hasil filter sudah lengkap.
+
+**File utama.** `static/ui/gui-v6.js` (`refreshBootstrap`, `loadMoreCatalog`,
+`ensureFullCatalog`), `static/ui/views/library-grid.js` (slice + pagination +
+load-more), `routes_discovery.py` (bila memilih arah B).
+
+**Acceptance.** Kategori dengan N≥36 menampilkan 36 kartu pada halaman 1 tanpa
+"load more"; total halaman = `ceil(N/36)`; tanpa filter, perilaku lama tetap;
+tidak ada render ganda atau loop fetch saat filter berubah.
+
+**Dokumen.** Sini; catatan kontrak paging bila perlu di `TMH_UI_CONTRACT.md`.
+
+**Hasil (2026-12-13).** Saat filter/kategori aktif dan `catalogHasMore` benar,
+Library memuat sisa halaman (`ensureFullCatalog`) sekali lalu repaint; catatan
+"Memuat seluruh katalog untuk filter…" tampil selama proses. Tanpa filter,
+"Muat lebih banyak" tetap manual. Diukur pada data nyata: Film 5→36 (total 53),
+Serial TV 0→36 (130), JAV 10→36 (169), Indo 4→36 (42), Anime 30 (total 30,
+memang kurang dari satu halaman), English Adult 36 (649). Tidak ada error
+konsol.
+
+### 11.3 Satu kosakata status
+
+Status: **Planned** · Prioritas: **P1** · Dependency: —
+
+**Masalah.** Ada empat bahasa status yang hidup sendiri: `LIBRARY_STATES` di
+`components/library-status.js`, `pill()`, badge audit (`gui-v6.js:656`), dan
+badge kategori/SUB (`gui-v6.js:8739`). Akibatnya label, warna, dan alasan bisa
+berbeda untuk keadaan yang sama.
+
+**Scope.** Satu modul `components/status.js` (atau perluasan `library-status.js`)
+yang mengekspor `label`, `tone`, `icon`, `hint`, dan `aria` untuk setiap keadaan
+(Library, subtitle, operasi, audit). Semua titik render memanggil modul ini;
+tidak ada string status literal baru di view.
+
+**File utama.** `static/ui/components/library-status.js`,
+`static/ui/core/dom.js` (ikon), seluruh situs badge di `gui-v6.js`.
+
+**Acceptance.** Pencarian string `WAS IN LIBRARY`/`NOT IN LIBRARY`/`IN LIBRARY`
+dan padanan subtitle hanya muncul di modul status; contract test menegaskan
+setiap keadaan punya label+tone; tes label adult tetap lulus.
+
+**Dokumen.** Aturan visual di `UI_STREAMING_STYLE.md` §2; pemetaan di sini.
+
+### 11.4 Konsistensi In / Was / Not In Library di Discovery
+
+Status: **Done** (2026-12-13) · Prioritas: **P0** · Dependency: **11.3**
+(sebagian; lihat catatan hasil)
+
+**Masalah.** Matcher klien (`core/discovery-index.js`) mencari baris hidup
+**per kategori** lebih dulu, lalu jatuh ke indeks tombstone. Dua celah membuat
+"WAS IN LIBRARY" muncul padahal item masih tersedia:
+
+1. Baris hidup dengan judul sama tetapi kategori berbeda tidak terlihat oleh
+   `discoveryLibraryIndex().get(category)`, sehingga pencocokan jatuh ke
+   tombstone dan tampil "WAS" walau item ada.
+2. Pencocokan tombstone memakai *containment* judul (lebih pendek ≥4 karakter,
+   ≥2 kata atau ≥8 karakter) tanpa wajib ID kanonik atau tahun, sehingga judul
+   yang mirip memicu riwayat palsu.
+
+**Scope.**
+
+1. Bangun indeks "live global" lintas kategori untuk menekan tombstone: jika
+   identitas (TMDB/AniList/kode/norm+tahun) ada di baris hidup mana pun, status
+   minimal "IN", bukan "WAS".
+2. Ketatkan pencocokan tombstone: utamakan ID kanonik/kode; containment hanya
+   bila tahun cocok (mainstream) dan tidak ada kandidat live.
+3. Samakan semantik klien dan server (`roxxy_module._library_state_for_meta`)
+   agar detail dan kartu discovery sepakat.
+4. Tambah regression fixture kasus nyata (mis. Spider-Man yang masih ada):
+   ekspektasi **bukan** "WAS".
+
+**File utama.** `static/ui/core/discovery-index.js` (74–195),
+`static/ui/components/library-status.js`, `roxxy_module.py` (505–512),
+fixture di `tests/`.
+
+**Acceptance.** Untuk item yang punya baris hidup (kategori apa pun) tidak
+pernah tampil "WAS"; item yang benar-benar dihapus tampil "WAS" dengan tanggal;
+fixture Spider-Man lulus; tidak ada regresi pada tes adult/PornDB.
+
+**Dokumen.** Sini; perilaku matcher di `TMH_UI_CONTRACT.md` bila kontraknya
+berubah.
+
+**Hasil (2026-12-13).** Akar masalah bertambah satu: indeks live/tombstone
+di-cache berdasarkan identitas array, padahal `state.items` tumbuh di tempat
+saat paging, sehingga indeks tetap memuat 250 baris pertama. Sekarang:
+
+- pencocokan tombstone tidak lagi memakai containment judul; hanya ID kanonik/
+  kode atau norm+tahun persis (dua salinan, controller dan modul bersama).
+- baris hidup dicari lintas kategori sebelum tombstone (`discoveryGlobalLibraryMatch`);
+  live selalu menang atas riwayat.
+- cache indeks memakai jumlah baris, jadi indeks ikut tumbuh.
+- view berbadge (Home, Discover, Trakt) memuat seluruh katalog sekali sebelum
+  memutuskan status, sehingga item di luar 250 baris pertama tetap "IN".
+- Trakt tidak lagi memakai matcher modul bersama yang membaca `core/state.js`
+  (state yang tidak pernah diisi controller v6); controller menyuplai
+  `discoveryStatusNode`-nya sendiri.
+
+Diukur: `Resident Evil (2026)` — baris hidup di indeks 411/416 dari 1121 —
+sebelumnya "WAS IN LIBRARY", sekarang "IN LIBRARY (2)"; `Dune: Part Three`
+tetap "WAS" karena yang ada hanya `Dune Part Two (2024)` (riwayat sah).
+Unifikasi kosakata penuh tetap WP 11.3.
+
+### 11.5 Keandalan sinkronisasi Trakt
+
+Status: **Done** (2026-12-13) · Prioritas: **P0** · Dependency: —
+
+**Masalah.** `sync_watched_library()` hanya mengirim baris
+`watched_status="watched"` yang punya `tmdb_id > 0`; baris lain dilewati tanpa
+alasan. `pull_watched_library()` butuh TMDB + season/episode persis. Bila data
+lokal minim `tmdb_id` atau flag watched tidak set, hasilnya `submitted: 0`
+tanpa penjelasan, dan toast UI hanya menampilkan `e.message` yang bisa kosong.
+
+**Scope.**
+
+1. Instrumentasi: kembalikan `skipped_no_tmdb` / `skipped_unwatched` dan
+   alasan per tahap, bukan satu angka `skipped`.
+2. Verifikasi alur token: refresh on 401, `connection_status`, dan scope
+   (`watched` vs `two_way`).
+3. Cek cakupan `tmdb_id` pada baris watched di DB nyata; bila penyebabnya data,
+   tampilkan peringatan yang dapat ditindaklanjuti di UI.
+4. UI: tampilkan ringkasan `submitted/added/existing/skipped` + alasan; error
+   Trakt yang kosong diisi `code`/status.
+
+**File utama.** `trakt_client.py` (645–805), `routes_trakt.py` (125–142),
+`static/ui/views/trakt-entry.js` (123–137), `tests/test_trakt_client.py`.
+
+**Acceptance.** Sinkronisasi watched dengan minimal satu item ber-`tmdb_id`
+melaporkan `submitted ≥ 1`; bila 0, UI menjelaskan sebabnya (tanpa TMDB / belum
+ditandai watched); `two_way` melaporkan `matched`/`already_watched`; tes klien
+dengan Trakt tiruan lulus.
+
+**Dokumen.** Sini; detail kontrak endpoint di `TMH_UI_CONTRACT.md`.
+
+**Hasil (2026-12-13).** Penghalang utamanya bukan cakupan data: `/sync/history`
+membalas `{"added": {"movies": n, "episodes": n}, ...}`, dan
+`int(result.get("added"))` melempar `TypeError` sehingga setiap sync yang
+benar-benar mengirim item berakhir **HTTP 500**. Diperbaiki bersama dua bug
+tiped:
+
+1. `_trakt_sync_count()` menjumlahkan balasan bertingkat; `not_found` ikut
+   dilaporkan.
+2. `media_items` tidak punya kolom `media_type`; `_trakt_media_kind()` menurunkan
+   film/serial dari `content_category` + season/episode. Sebelumnya semua baris
+   dianggap film, dan `pull` tidak pernah cocok karena `media_type` selalu None.
+3. Serial dikirim sebagai episode persis (`seasons[].episodes[]`); baris serial
+   tanpa nomor episode dilewati, bukan menandai satu seri penuh.
+4. Respons memuat `skipped_no_id`/`skipped_no_episode`; toast UI menampilkan
+   rincian dan berkata terus terang bila `submitted` 0.
+
+Diukur di server nyata (Trakt terhubung): `POST /api/trakt/sync
+{scope:"watched"}` → **200** `submitted:1, movies:1, skipped:7,
+skipped_no_id:7, added:0, existing:0, not_found:0` (7 baris adult watched belum
+punya TMDB). Tes klien menambah kasus balasan bertingkat dan baris tanpa
+`media_type`.
+
+### 11.6 Pass aksesibilitas
+
+Status: **Planned** · Prioritas: **P2** · Dependency: **11.3**
+
+**Scope.** `aria-label` untuk tombol berikon, `aria-live` untuk hasil aksi
+asinkron, `aria-current` pada navigasi, skip-link ke konten, dan fokus terlihat
+yang konsisten. Tambahan murni, tanpa perubahan perilaku.
+
+**File utama.** `templates/home_v6.html`, `static/ui/gui-v6.js`,
+`static/ui/gui-v6.css`.
+
+**Acceptance.** Tidak ada tombol berikon tanpa nama aksesibel; aksi async
+mengumumkan selesai/gagal; skip-link berfungsi di keyboard; contract test
+menambah asersi `aria-*`.
+
+### 11.7 Primitif halaman dan pengelompokan Settings
+
+Status: **Planned** · Prioritas: **P2** · Dependency: **11.3**
+
+**Scope.** `.page-header` (garis + aksen bagian) dan `fieldset`/`legend` bergaya
+pil untuk Settings agar bobot visual tidak rata. Murni CSS + markup, tanpa
+fungsi baru.
+
+**File utama.** `static/ui/gui-v6.css`, `static/ui/views/settings-entry.js`.
+
+**Acceptance.** Setiap halaman punya kepala beridentitas; Settings terbagi
+kelompok yang terbaca; tidak ada perubahan id/name setting.
+
+### 11.8 Poster bertingkat ukuran (`srcset`)
+
+Status: **Planned** · Prioritas: **P2** · Dependency: — (menyentuh server)
+
+**Scope.** Tambah parameter ukuran pada `/api/discover/poster-proxy`, hasilkan
+varian `w342`/`w500`, pakai `srcset`/`sizes` di grid dan rail. Ini satu-satunya
+WP Fase 11 yang mengubah endpoint + cache; bahas terpisah.
+
+**Acceptance.** Grid 100+ kartu mengunduh varian kecil pada layar kecil; poster
+detail tetap resolusi tinggi; cache tidak tumbuh tanpa batas.
+
+### 11.9 Tokenisasi warna sisa
+
+Status: **Planned** · Prioritas: **P3** · Dependency: —
+
+**Scope.** Ganti ~265 `rgba()` hard-coded menjadi token yang sudah ada/dibuat.
+Mekanis; verifikasi visual identik.
+
+### 11.10 Ketahanan operasional provider dan job
+
+Status: **Planned** · Prioritas: **P3** · Dependency: **11.3**
+
+**Scope.** Status provider jujur (`gagal` vs `dilewati karena limit` vs
+`dipause sampai jam X`), parser `(n/m)` dan `retry in N`, serta registry job
+dengan shutdown yang menunggu tugas selesai. Rujukan:
+[`MEDIARIUM_STUDY.md`](MEDIARIUM_STUDY.md) §3.1 dan §4.
+
+### 11.11 Kejujuran subtitle dan timing offline
+
+Status: **Planned** · Prioritas: **P3** · Dependency: **11.3**
+
+**Scope.** Simpan jenis trek (`full`/`sdh`/`forced`) per bahasa, status per
+bahasa + asal trek, bedakan "tidak ditemukan" vs "error 503", catat 429
+OpenSubtitles, dan alat geser timing offline. Rujukan:
+[`MEDIARIUM_STUDY.md`](MEDIARIUM_STUDY.md) §6.4.
+
+### 11.12 Matriks kepemilikan dokumen (anti tumpang tindih)
+
+| Dokumen | Isi yang menjadi miliknya | Tidak boleh memuat |
+| --- | --- | --- |
+| `TMH_DEVELOPMENT_ROADMAP.md` (ini) | Fase, WP, status, acceptance, dependency | Detail visual, potongan kode |
+| `UI_STREAMING_STYLE.md` | Tipografi, kontrol, poster, detail sheet, resep CSS | Daftar fase/prioritas |
+| `TMH_UI_CONTRACT.md` | Kontrak endpoint/payload yang diuji | Rencana pekerjaan |
+| `TMH_UI_INVENTORY.md` | Peta view, modul, boundary | Opini desain |
+| `DEVELOPMENT_STATUS.md` | Snapshot versi + hasil verifikasi terkini | Rencana bertahap |
+| `HANDOFF.md` | Ringkasan checkpoint + tautan | Salinan tabel fase |
+| `CHANGELOG.md` | Catatan rilis per versi | Status internal |
+
+Aturan: setiap WP yang mengubah kontrak wajib memperbarui `TMH_UI_CONTRACT.md`;
+yang mengubah tampilan memperbarui `UI_STREAMING_STYLE.md`; tabel fase **hanya**
+di file ini.
+
+### 11.13 Urutan eksekusi yang disarankan
+
+1. 11.1 Scroll integrity + tombol kembali ke atas — P0, terasa di semua halaman.
+2. 11.2 Paging katalog — P0, bug data yang menyesatkan.
+3. 11.3 Kosakata status — prasyarat 11.4, 11.6, 11.10, 11.11.
+4. 11.4 In/Was/Not In Library — P0, bergantung pada 11.3.
+5. 11.5 Trakt sync — P0, berdiri sendiri.
+6. 11.6 Aksesibilitas → 11.7 Primitif halaman → 11.8 Poster srcset →
+   11.9 Token warna.
+7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
+
 ## Dependency and sequencing rules
 
 - Fase 1 harus mendahului refactor besar pada Fase 3–7.
@@ -522,6 +855,10 @@ git diff --check
   terpenuhi (2026-12-12): Fase 5 Done, aset dihapus di Fase 9 Slice F.
 - Fase 8 harus selesai sebelum menyatakan seluruh UI operation contract selesai.
 - Fase 9 tidak boleh dimulai hanya karena route lama sudah redirect.
+- Fase 11.3 (kosakata status) harus mendahului 11.4, 11.6, 11.10, dan 11.11;
+  jangan mulai UI subtitle atau job sebelum label/tone/hint seragam.
+- Fase 11.1 dan 11.2 boleh berjalan paralel karena tidak menyentuh modul yang
+  sama; 11.4 dan 11.5 juga paralel setelah 11.3 selesai.
 - Setiap perubahan route, table, migration, atau module boundary harus
   memperbarui dokumentasi arsitektur terkait.
 
