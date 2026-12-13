@@ -1,4 +1,5 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
+import { posterAttributes, CARD_SIZES } from "./core/posters.js";
 import { renderSeriesView } from "./views/series-entry.js";
 import { renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
@@ -3080,7 +3081,7 @@ import {
       visible.forEach((it) => {
         const media = el("div", { class: "v6-card__media" },
           it.poster_url
-            ? el("img", { src: it.poster_url, alt: "", loading: "lazy", decoding: "async" })
+            ? el("img", { ...posterAttrs(it.poster_url), alt: "", loading: "lazy", decoding: "async" })
             : el("div", { class: "v6-card__fallback", text: initials(it.title) })
         );
         media.append(el("div", { class: "v6-card__badges" },
@@ -3701,13 +3702,13 @@ import {
 
   function adultCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = proxiedImage(item.thumb || item.poster_url || "");
+    const thumb = posterAttrs(item.thumb || item.poster_url || "");
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
-    if (thumb) {
+    if (thumb.src) {
       const img = el("img", {
-        src: thumb, alt: "", loading: "lazy", decoding: "async",
+        ...thumb, alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
       img.addEventListener("error", () => img.remove());
@@ -4076,13 +4077,13 @@ import {
 
   function finderCard(item) {
     const title = item.title || "Tanpa judul";
-    const posterValue = proxiedImage(item.poster_url || item.background_url || "");
+    const posterValue = posterAttrs(item.poster_url || item.background_url || "");
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
-    if (posterValue) {
+    if (posterValue.src) {
       const img = el("img", {
-        src: posterValue, alt: "", loading: "lazy", decoding: "async",
+        ...posterValue, alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
       img.addEventListener("error", () => img.remove());
@@ -5136,7 +5137,7 @@ import {
       );
       if (item.poster_url) {
         const img = el("img", {
-          src: item.poster_url, alt: "", loading: "lazy", decoding: "async",
+          ...posterAttrs(item.poster_url), alt: "", loading: "lazy", decoding: "async",
           referrerpolicy: "no-referrer",
         });
         img.addEventListener("error", () => img.remove());
@@ -5541,13 +5542,13 @@ import {
 
   function indoCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = proxiedImage(item.thumb || item.poster_url || "");
+    const thumb = posterAttrs(item.thumb || item.poster_url || "");
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
-    if (thumb) {
+    if (thumb.src) {
       const img = el("img", {
-        src: thumb, alt: "", loading: "lazy", decoding: "async",
+        ...thumb, alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
       img.addEventListener("error", () => img.remove());
@@ -7365,19 +7366,32 @@ function selectCuratedSub(subId) {
     return `/api/discover/poster-proxy?url=${encodeURIComponent(raw)}`;
   }
 
+  /* Poster `<img>` attributes with TMDb width variants (Fase 11.8). Grids and
+     rails advertise w185/w342/w500 so a phone downloads the small render while
+     a detail poster stays high resolution. Sources without width variants keep
+     the previous behaviour: hotlink when public, proxy when the CDN blocks. */
+  function posterAttrs(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return {};
+    const attrs = posterAttributes(raw, { sizes: CARD_SIZES });
+    if (attrs.srcset) return attrs;
+    const proxied = raw.startsWith("/api/discover/poster-proxy") ? raw : proxiedImage(raw);
+    return { src: proxied };
+  }
+
   function feedCard(item) {
     const title = item.title || "Tanpa judul";
-    const thumb = displayImageUrl(
+    const thumb = posterAttrs(displayImageUrl(
       /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
         ? String(item.thumb || item.poster_url)
         : ""
-    );
+    ));
     const media = el("div", { class: "v6-card__media" },
       el("div", { class: "v6-card__fallback", text: initials(title) })
     );
-    if (thumb) {
+    if (thumb.src) {
       const img = el("img", {
-        src: thumb, alt: "", loading: "lazy", decoding: "async",
+        ...thumb, alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
       img.addEventListener("error", () => img.remove());
@@ -9843,7 +9857,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, jsonBody, render, toast, emptyState, numberLabel,
       confirmDialog, openDiscoverDetail, showView, initials, runAsyncAction,
-      discoveryStatusNode,
+      discoveryStatusNode, posterAttrs,
     };
   }
 
@@ -9853,7 +9867,7 @@ function selectCuratedSub(subId) {
       refreshBootstrap, loadHomeTop10, loadSmartHome, runAsyncAction,
       catalogTotals, catalogCategoryCounts, CAT_LABELS, numberLabel, pct, posterUrl,
       entryUpdated, entryStar, truthyFlag, goLibrary, showView, runTask,
-      mediaCard, initials, discoveryBadgeNode, openDiscoverDetail,
+      mediaCard, initials, discoveryBadgeNode, openDiscoverDetail, posterAttrs,
       getSlideIndex: () => heroSlideIndex,
       setSlideIndex: (index) => { heroSlideIndex = index; },
     };

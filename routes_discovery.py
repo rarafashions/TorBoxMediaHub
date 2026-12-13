@@ -577,6 +577,57 @@ def api_discover_top10():
     return jsonify(payload)
 
 
+# Fase 11.8 — width variants. TMDb is the only provider whose artwork paths
+# carry a predictable size token, so the proxy rewrites those and passes every
+# other host through unchanged. Variants are separate URLs, hence separate
+# cache entries, which is why the cache is pruned by count below.
+_TMDB_POSTER_WIDTHS = ("w92", "w154", "w185", "w342", "w500", "w780", "original")
+_POSTER_CACHE_MAX_FILES = 1500
+_POSTER_CACHE_TARGET_FILES = 1200
+_POSTER_CACHE_PRUNE_INTERVAL = 1800
+_POSTER_CACHE_LOCK = threading.Lock()
+_POSTER_CACHE_LAST_PRUNE = 0.0
+
+
+def _poster_width_variant(url, width):
+    """Return `url` at the requested TMDb width, or unchanged if it has none."""
+    if not width:
+        return url
+    parsed = urlparse(url)
+    if (parsed.hostname or "").lower() != "image.tmdb.org":
+        return url
+    parts = parsed.path.split("/")
+    # /t/p/w500/abc.jpg -> ["", "t", "p", "w500", "abc.jpg"]
+    if len(parts) < 5 or parts[1] != "t" or parts[2] != "p":
+        return url
+    if parts[3] not in _TMDB_POSTER_WIDTHS:
+        return url
+    parts[3] = width
+    return parsed._replace(path="/".join(parts)).geturl()
+
+
+def _prune_poster_cache(cache_dir):
+    """Keep the poster cache bounded; newest files win. Runs at most hourly."""
+    global _POSTER_CACHE_LAST_PRUNE
+    now = time.time()
+    with _POSTER_CACHE_LOCK:
+        if now - _POSTER_CACHE_LAST_PRUNE < _POSTER_CACHE_PRUNE_INTERVAL:
+            return
+        _POSTER_CACHE_LAST_PRUNE = now
+    try:
+        entries = [(entry.stat().st_mtime, entry.path) for entry in os.scandir(cache_dir) if entry.is_file()]
+    except OSError:
+        return
+    if len(entries) <= _POSTER_CACHE_MAX_FILES:
+        return
+    entries.sort()
+    for _mtime, path in entries[: len(entries) - _POSTER_CACHE_TARGET_FILES]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def _serve_poster_bytes(data, content_type, cache_dir, url_hash):
     """Validate, cache, and serve a poster body shared by both proxy paths."""
     if "image" not in content_type and "octet-stream" not in content_type:
@@ -587,6 +638,7 @@ def _serve_poster_bytes(data, content_type, cache_dir, url_hash):
     out_file = os.path.join(cache_dir, f"{url_hash}{ext}")
     with open(out_file, "wb") as handle:
         handle.write(data)
+    _prune_poster_cache(cache_dir)
     return send_file(out_file, mimetype=content_type.split(";")[0], max_age=86400)
 
 
@@ -629,6 +681,14 @@ def api_discover_poster_proxy():
     raw_url = (request.args.get("url") or "").strip()
     if not raw_url or not raw_url.startswith(("http://", "https://")):
         return abort(400)
+
+    # Optional width hint (Fase 11.8). Only a whitelisted token is accepted and
+    # only TMDb paths are rewritten, so a bad hint cannot become an arbitrary
+    # size or a different origin.
+    width = (request.args.get("w") or "").strip()
+    if width and width not in _TMDB_POSTER_WIDTHS:
+        return abort(400)
+    raw_url = _poster_width_variant(raw_url, width)
 
     allowed, _reason = meta_eng._poster_url_is_public(raw_url)
     if not allowed:

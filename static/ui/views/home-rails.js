@@ -81,15 +81,16 @@ export function renderSmartHome(ctx) {
 }
 
 function renderTop10Card(ctx, item, rank) {
-  const { el, initials, discoveryBadgeNode, openDiscoverDetail } = ctx;
+  const { el, initials, discoveryBadgeNode, openDiscoverDetail, posterAttrs } = ctx;
   const media = el("div", { class: "v6-card__media" });
   const fallback = () => media.append(el("div", {
     class: "v6-card__fallback",
     text: initials(item.title || "?"),
   }));
-  if (item.poster_url) {
+  const poster = posterAttrs ? posterAttrs(item.poster_url || "") : { src: item.poster_url || "" };
+  if (poster.src) {
     const img = el("img", {
-      src: item.poster_url, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
+      ...poster, alt: "", loading: "lazy", decoding: "async", referrerpolicy: "no-referrer",
     });
     img.addEventListener("error", () => { img.remove(); fallback(); });
     media.append(img);

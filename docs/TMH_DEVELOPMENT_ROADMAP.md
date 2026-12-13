@@ -861,7 +861,7 @@ tetap ada dan tombol Simpan tetap aktif; tidak ada error konsol.
 
 ### 11.8 Poster bertingkat ukuran (`srcset`)
 
-Status: **Planned** · Prioritas: **P2** · Dependency: — (menyentuh server)
+Status: **Done** (2026-12-13) · Prioritas: **P2** · Dependency: — (menyentuh server)
 
 **Scope.** Tambah parameter ukuran pada `/api/discover/poster-proxy`, hasilkan
 varian `w342`/`w500`, pakai `srcset`/`sizes` di grid dan rail. Ini satu-satunya
@@ -869,6 +869,27 @@ WP Fase 11 yang mengubah endpoint + cache; bahas terpisah.
 
 **Acceptance.** Grid 100+ kartu mengunduh varian kecil pada layar kecil; poster
 detail tetap resolusi tinggi; cache tidak tumbuh tanpa batas.
+
+**Hasil (2026-12-13).** Endpoint menerima `&w=` dengan whitelist token TMDb
+(`w92`–`w780`, `original`); hanya path `image.tmdb.org/t/p/<size>/` yang
+ditulis ulang, host lain dilewatkan apa adanya, dan token asing dijawab **400**
+sebelum ada permintaan keluar. Cache memakai hash URL hasil rewrite, jadi tiap
+varian punya entri sendiri.
+
+Klien: modul baru `static/ui/core/posters.js` (`posterVariant`,
+`posterAttributes`, `POSTER_WIDTHS`, `CARD_SIZES`) yang memahami URL TMDb
+mentah maupun URL proxy (membedah parameter `url=`). `posterAttrs()` di
+`gui-v6.js` dipakai kartu Discovery, Adult, Finder, Indo, Feed, kandidat
+download, rail Top 10, dan kartu Trakt. Poster detail tidak memakai `srcset`
+kecil — tetap satu sumber resolusi penuh.
+
+Cache poster kini dibatasi: `_prune_poster_cache()` memangkas ke **1200** file
+bila melewati **1500**, maksimal sekali per 30 menit, menyisakan file terbaru.
+
+Diukur di server nyata: Discover 1440px hanya meminta `w342`; viewport 390px
+hanya meminta `w185`. Artwork yang sama lewat proxy: `w185` = **18.950 byte**,
+`w500` = **101.587 byte** (−81%). `w=huge` → **400**. Tidak ada error konsol.
+Tes: `tests/test_poster_variants.py` (rewrite, param, prune, kontrak `srcset`).
 
 ### 11.9 Tokenisasi warna sisa
 

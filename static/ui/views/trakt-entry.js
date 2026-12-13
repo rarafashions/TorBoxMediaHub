@@ -83,7 +83,8 @@ function searchTrakt(ctx) {
 function card(ctx, item) {
   const { el, openDiscoverDetail, initials } = ctx;
   const media = el("div", { class: "v6-card__media" }, el("div", { class: "v6-card__fallback", text: initials(item.title) }));
-  if (item.poster_url) { const img = el("img", { src: item.poster_url, alt: "", referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" }); img.addEventListener("error", () => img.remove()); media.append(img); }
+  const poster = ctx.posterAttrs ? ctx.posterAttrs(item.poster_url || "") : { src: item.poster_url || "" };
+  if (poster.src) { const img = el("img", { ...poster, alt: "", referrerpolicy: "no-referrer", loading: "lazy", decoding: "async" }); img.addEventListener("error", () => img.remove()); media.append(img); }
   media.append(el("div", { class: "v6-card__badges" }, el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }), Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null));
   media.append((ctx.discoveryStatusNode || discoveryStatusNode)({ ...item, category: item.category || "general_movie" }, { baseClass: "v6-badge" }));
   const open = () => openDiscoverDetail({ ...item, category: item.category || "general_movie" });
