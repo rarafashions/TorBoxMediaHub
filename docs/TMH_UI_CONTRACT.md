@@ -189,6 +189,13 @@ full-resolution source.
   is optional so the server can pick yt-dlp/aria2c from its own inspection.
 - `webdl_link` carries the library `category` (Indo pages use `indo`); provider
   pages use `webdl` with the import metadata.
+- Every submission carries a cover promise: `download_service.poster_promise`
+  derives `poster: {url, source, status}` from `poster_url`/`metadata.poster`
+  (HTTPS only) and marks it `pending` when empty. The import worker resolves a
+  pending promise once through `metadata_engine.resolve_cover_url` and records
+  `poster_status` `found` + `poster_source`, or `missing` + the attempted
+  source. Indo/IndonesiaMovies imports are exempt (their covers belong to
+  Roxxy). Do not add a second poster-resolution path in a view.
 
 ### Status vocabulary
 

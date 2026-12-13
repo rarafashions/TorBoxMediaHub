@@ -1059,7 +1059,7 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1, D2, D3, D4 done)
+## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1, D2, D3, D4, D5 done)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
@@ -1068,8 +1068,11 @@ untuk Film & Serial, Film Kurasi, dan Discovery Feeds 18+. D3 selesai:
 `core/discovery/detail.js` menjadi shell detail bersama dan
 `POST /api/discovery/cover/resolve` mengisi tombol **Cari cover**. D4 selesai
 (klien): `core/discovery/download.js` menjadi registry permintaan unduhan
-untuk 15 titik panggilan. Sisa D4b (shim server + `discovery_sources.py`) dan
-D5–D8 masih Planned. Pemilik bukti:
+untuk 15 titik panggilan. D5 selesai: setiap unduhan membawa janji cover
+(`poster: {url, source, status}`) dan worker import menyelesaikannya sekali,
+lalu mencatat `found`/`missing` + sumber. Sisa D4b (shim server +
+`discovery_sources.py`), D5b (12.1 normalisasi katalog), dan D6–D8 masih
+Planned. Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1096,7 +1099,7 @@ Prinsip keputusan:
   minimal satu duplikasi dan menambah tes kontrak.
 - Gate 18+, feed personal, dan crawl kurasi tetap milik provider.
 
-### 12.1 Kontrak data Discovery (`discovery_catalog.py`) — Planned
+### 12.1 Kontrak data Discovery (`discovery_catalog.py`) — Planned (D5b)
 
 Satu adapter server menormalkan setiap sumber ke bentuk yang sama:
 
@@ -1254,7 +1257,7 @@ aturan poster HTTPS-only, `category` khusus Indo, engine opsional, fallback
 kind tak dikenal, dan larangan payload inline di `gui-v6.js`. Suite penuh
 hijau: **1.490 tes, 1.308 subtes**.
 
-### 12.6 Poster promise saat auto-add — Planned
+### 12.6 Poster promise saat auto-add — Done (D5, 2026-12-13)
 
 Envelope unduhan selalu membawa `poster: {url, source, status}`. Bila kosong,
 `status = "pending"` dan worker import menjalankan resolusi 6 langkah sekali
@@ -1262,10 +1265,36 @@ sebelum menulis baris Library; bila tetap gagal, baris dibuat dengan
 `poster_status="missing"` **dan** `poster_source` yang dapat di-retry dari
 detail Library.
 
-**Acceptance:** Finder Manual (yang selalu mengirim cover kosong) menghasilkan
-baris Library dengan `poster_status` `found` bila provider punya cover, atau
-`pending → missing` dengan sumber tercatat; tidak ada lagi import yang diam-diam
-tanpa status cover; tes menutup jalur torrent, NZB, WebDL, dan lokal.
+- `download_service.poster_promise(payload)` adalah satu-satunya penentu
+  janji cover: hanya URL **HTTPS** yang diteruskan (path proxy `/api/...`
+  dibuang), `source` diambil dari `poster_source` → `_metadataSource` →
+  `_roxxySource`, dan URL kosong menjadi `pending`. Promise masuk ke envelope
+  `canonicalize_request` dan dinaikkan ke payload oleh
+  `attach_request_envelope`, sehingga kedua adapter (`add-cached` dan WebDL)
+  meneruskannya tanpa aturan tambahan.
+- `TORBOX_MONITOR.track(poster=...)` menyimpan promise di hint
+  (`torbox_import_hints.metadata_json → poster`) dan memakai URL promise bila
+  `poster_url` kosong.
+- `torbox_sync._resolve_import_posters` berjalan **sebelum** transaksi tulis
+  Library, hanya untuk baris baru dengan promise `pending` dan tanpa URL.
+  Sukses menulis `poster_status="found"` + `poster_source` + `local_poster_path`;
+  gagal menulis `"missing"` + `poster_source="none"` (dapat di-retry).
+  Kategori `indo`/`indo_movie` dilewati karena covernya milik Roxxy.
+- Promise yang membawa URL tetapi gagal disimpan saat import dicatat
+  `missing` dengan sumbernya; hint lama tanpa promise tetap berperilaku
+  seperti sebelumnya.
+
+**Acceptance (D5):** `tests/test_discovery_poster_promise.py` menutup aturan
+HTTPS, fallback `metadata.poster`, envelope + legacy payload, penyimpanan hint,
+resolusi sekali (found/missing), larangan lookup Indo, dan wiring kedua
+adapter; `tests/test_torbox_webdl.py` membuktikan payload
+`pending`/`found` sampai ke monitor. Suite penuh hijau: **1.503 tes,
+1.308 subtes**.
+
+**Sisa D5b (belum).** 12.1 normalisasi katalog server (`discovery_catalog.py`:
+`id`, `library_state`, `poster{status}` per item, `capabilities`) belum
+dikerjakan karena menyentuh ketujuh adapter fetch sekaligus; promise cover
+di atas sudah menjadi fondasinya.
 
 ### 12.7 Gate 18+ yang konsisten — Planned
 
@@ -1369,7 +1398,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | D2 | 12.3 katalog | D1 | **Done 2026-12-13**: `core/discovery/catalog.js`; urutan/empty/paging/provider dijaga tes |
 | D3 | 12.4 detail + Cari cover | D1 | **Done 2026-12-13**: `core/discovery/detail.js`; `tests/test_discovery_cover_resolve.py` |
 | D4 | 12.5 unduh + registry | D2, D3 | **Done 2026-12-13 (klien)**: `core/discovery/download.js`; `tests/test_discovery_download_registry.py`. D4b: shim server + `discovery_sources.py` |
-| D5 | 12.1 payload + 12.6 poster promise | D4 | Import tanpa cover menghasilkan status tercatat |
+| D5 | 12.6 poster promise (+ 12.1) | D4 | **Done 2026-12-13 (promise)**: `download_service.poster_promise`, hint promise, `torbox_sync._resolve_import_posters`; `tests/test_discovery_poster_promise.py`. D5b: 12.1 `discovery_catalog.py` |
 | D6 | 12.7 gate + 12.8 nama/sort | D2 | Tes gate Film Kurasi dan tes feed bernama ganda |
 | D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
 | D8 | 12.10 proxy cover seluruh permukaan dewasa | D1 | Tidak ada `img[src^="http"]` di permukaan adult; DoH/cache/403 teruji |

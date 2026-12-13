@@ -196,6 +196,12 @@ python -m unittest discover -s tests
   yang tidak dapat diunduh TorBox hosted. Jangan menampilkan tombol kirim ke TorBox/WebDL
   atau badge WebDL untuk sumber itu; hanya tautan halaman, pemutar, dan unduhan lokal
   yt-dlp/aria2c. Magnet/NZB hasil pencarian Indo tetap boleh dikirim ke TorBox.
+- **Satu registry unduhan dan janji cover** — payload unduhan Discovery dibangun
+  `core/discovery/download.js` (`downloadRequest`), bukan inline di view. Server menambahkan
+  `poster: {url, source, status}` (`download_service.poster_promise`, HTTPS saja) dan worker
+  import menyelesaikan `pending` sekali lewat `metadata_engine.resolve_cover_url`, lalu mencatat
+  `poster_status`/`poster_source`. Jangan menambah jalur resolusi cover kedua; impor
+  Indo/IndonesiaMovies dikecualikan karena covernya milik Roxxy.
 - **Kartu video satu builder** — setiap permukaan yang menampilkan kartu video wajib
   memakai builder bersama dengan spec (badge, hover, aksi) dan wajib menyertakan badge
   Library tiga keadaan di permukaan non-Library. Jangan menyalin markup

@@ -1367,6 +1367,7 @@ def api_torbox_add_cached():
                     replace_media_id=int(replace_media_id) if replace_media_id else None,
                     delete_remote_on_replace=delete_remote_on_replace,
                     poster_url=poster_url,
+                    poster=payload.get("poster"),
                     metadata=hint_metadata or None,
                     subtitles=hint_subtitles or None,
                     expected_filename=expected_filename,

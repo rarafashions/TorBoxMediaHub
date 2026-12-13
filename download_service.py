@@ -20,8 +20,10 @@ DOWNLOAD_CATEGORIES = {
     "indo", "jav", "english_adult", "tv_show", "anime", "donghua",
     "general_movie", "indo_movie", "uncategorized", "",
 }
+POSTER_PROMISE_STATUSES = {"found", "pending", "missing"}
 
 _HTTP_URL_RE = re.compile(r"^https?://", re.I)
+_HTTPS_URL_RE = re.compile(r"^https://", re.I)
 _QUALITY_RE = re.compile(r"(?<!\d)(2160p|1440p|1080p|720p|576p|480p|4k|8k|uhd|fhd|hd|sd)(?![a-z0-9])", re.I)
 
 
@@ -82,6 +84,7 @@ def canonicalize_request(
         "season": _bounded_int(payload.get("season"), 1, 200, default=1),
         "episode": _bounded_int(payload.get("episode"), 1, 10000, default=None),
         "expected_filename": expected[:240],
+        "poster": poster_promise(payload),
     }
     identity = {
         "source_type": source,
@@ -121,6 +124,47 @@ def _source_reference(payload: Dict[str, Any], source: str) -> str:
     return ""
 
 
+def poster_promise(payload: Any) -> Dict[str, Any]:
+    """Describe the cover a download promises to the Library.
+
+    Mirrors the client rule: only an absolute HTTPS URL is forwarded, because
+    the server downloads the image itself (a proxied ``/api/...`` path is not a
+    source). An empty URL becomes ``pending`` so the import worker resolves it
+    once instead of silently importing a coverless row.
+    """
+    data = payload if isinstance(payload, dict) else {}
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    url = ""
+    for candidate in (data.get("poster_url"), metadata.get("poster")):
+        value = str(candidate or "").strip()
+        if value and _HTTPS_URL_RE.match(value):
+            url = value[:2048]
+            break
+    source = str(
+        data.get("poster_source")
+        or metadata.get("_metadataSource")
+        or metadata.get("_roxxySource")
+        or ""
+    ).strip()[:40]
+    return {"url": url, "source": source, "status": "found" if url else "pending"}
+
+
+def normalize_poster_promise(value: Any) -> Dict[str, Any]:
+    """Coerce an incoming promise (client or older hint) into the shared shape."""
+    promise = value if isinstance(value, dict) else {}
+    url = str(promise.get("url") or "").strip()
+    if not _HTTPS_URL_RE.match(url):
+        url = ""
+    status = str(promise.get("status") or "").strip().lower()
+    if status not in POSTER_PROMISE_STATUSES:
+        status = "found" if url else "pending"
+    return {
+        "url": url[:2048],
+        "source": str(promise.get("source") or "").strip()[:40],
+        "status": status,
+    }
+
+
 def attach_request_envelope(
     payload: Any,
     *,
@@ -131,6 +175,9 @@ def attach_request_envelope(
     result = dict(payload) if isinstance(payload, dict) else {}
     envelope = canonicalize_request(result, source_type=source_type, surface=surface)
     result["_download_request"] = envelope
+    # Adapters read the promise from the legacy payload: the import hint keeps
+    # it so a missing cover is recorded instead of silently dropped.
+    result["poster"] = envelope["poster"]
     if not result.get("title") and envelope["title"]:
         result["title"] = envelope["title"]
     if not result.get("category") or result.get("category") == "uncategorized":

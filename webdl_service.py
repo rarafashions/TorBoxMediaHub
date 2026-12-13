@@ -248,6 +248,7 @@ def _webdl_submit(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
                     category=category,
                     season=season,
                     poster_url=poster_url,
+                    poster=payload.get("poster"),
                     metadata=hint_metadata or None,
                     subtitles=hint_subtitles or None,
                     expected_filename=expected_filename,

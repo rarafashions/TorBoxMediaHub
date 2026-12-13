@@ -206,6 +206,7 @@ def _collect_parent_entries(
             "file_id": fid,
             "content_category": import_hint.get("content_category", "uncategorized"),
             "poster_url": import_hint.get("poster_url", ""),
+            "poster_promise": hint_meta.get("poster") if isinstance(hint_meta.get("poster"), dict) else {},
             "hint_metadata": hint_meta.get("meta") or {},
             "hint_subtitles": hint_meta.get("subtitles") or [],
             "metadata_source": str((hint_meta.get("meta") or {}).get("_metadataSource") or ""),
@@ -217,6 +218,73 @@ def _collect_parent_entries(
         })
         source_counts[kind] += 1
     return True
+
+
+def _import_poster_item(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Shape a Discovery import as the shared cover resolver's item input."""
+    meta = entry.get("hint_metadata") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    item: Dict[str, Any] = {
+        "title": entry.get("parent_name") or entry.get("file_name") or "",
+        "name": entry.get("file_name") or entry.get("parent_name") or "",
+        "content_category": entry.get("content_category") or "",
+        "category": entry.get("content_category") or "",
+        "poster_url": entry.get("poster_url") or "",
+        "unique_key": f"torbox:{entry.get('kind')}:{entry.get('item_id')}:{entry.get('file_id')}",
+    }
+    for key in ("poster_url", "thumb", "background_url", "cover_url", "image", "page_meta", "tpdb"):
+        value = meta.get(key)
+        if value and not item.get(key):
+            item[key] = value
+    for key in ("studio", "year", "jav_code", "code", "is_adult", "is_series"):
+        if meta.get(key):
+            item[key] = meta[key]
+    return item
+
+
+def _resolve_import_posters(discovered: List[Dict[str, Any]]) -> None:
+    """Honour the download poster promise before the Library row is written.
+
+    Only new imports with a pending promise (no HTTPS cover at add time) are
+    resolved, and only once. The resolver stores the image through the shared
+    poster cache. A failure is recorded as ``missing`` with the attempted
+    source, so the Library card can retry instead of showing a blank cover with
+    no explanation.
+    """
+    pending = [
+        entry for entry in discovered
+        if entry.get("is_new_import")
+        and not entry.get("poster_url")
+        and isinstance(entry.get("poster_promise"), dict)
+        and entry["poster_promise"]
+        # IndonesiaMovies covers come from Roxxy; an automatic provider lookup
+        # must not run for them (same rule as the enrich worker).
+        and (entry.get("content_category") or "").lower() not in ("indo", "indo_movie")
+    ]
+    if not pending:
+        return
+    settings = db.get_settings()
+    for entry in pending:
+        promise = entry.get("poster_promise") or {}
+        try:
+            result = meta_eng.resolve_cover_url(_import_poster_item(entry), settings)
+        except Exception as exc:
+            result = {
+                "url": "",
+                "source": promise.get("source") or "none",
+                "status": "missing",
+                "error": type(exc).__name__,
+            }
+        found = str(result.get("status") or "") == "found"
+        entry["poster_state"] = {
+            "status": "found" if found else "missing",
+            "source": str(result.get("source") or promise.get("source") or "none")[:40],
+            "error": None if found else str(result.get("error") or "No cover found.")[:240],
+            "local_poster_path": result.get("local_poster_path") if found else None,
+        }
+        if found:
+            entry["poster_url"] = result.get("url") or ""
 
 
 def _sync_torbox_cloud_worker(
@@ -381,14 +449,21 @@ def _sync_torbox_cloud_worker(
             tracked_keys, "importing", "Mengimpor ke Library TorBox Media Hub…"
         )
     new_or_updated_ids: List[int] = []
+    poster_updates: List[Any] = []
+    if discovered:
+        with db.get_connection() as conn:
+            for entry in discovered:
+                ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
+                existing = conn.execute(
+                    "SELECT id FROM media_items WHERE unique_key = ?",
+                    (ukey,),
+                ).fetchone()
+                entry["is_new_import"] = existing is None
+        # Network work happens before the write transaction is opened.
+        _resolve_import_posters(discovered)
     with db.get_connection() as conn:
         for idx, entry in enumerate(discovered, start=1):
             ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
-            existing = conn.execute(
-                "SELECT id FROM media_items WHERE unique_key = ?",
-                (ukey,),
-            ).fetchone()
-            entry["is_new_import"] = existing is None
             media_payload: Dict[str, Any] = {
                 "unique_key": ukey,
                 "source_type": "cloud",
@@ -407,10 +482,31 @@ def _sync_torbox_cloud_worker(
                 media_payload.update(hint_fields)
             _apply_series_hint(media_payload, entry.get("series_hint"))
             mid = db.upsert_media_item(media_payload, conn=conn)
+            if entry.get("poster_state"):
+                poster_updates.append((mid, dict(entry["poster_state"]), entry.get("poster_url") or ""))
             new_or_updated_ids.append(mid)
             if idx % 25 == 0 or idx == len(discovered):
                 TASK_MGR.update(current=idx, message=f"Syncing Cloud ({idx}/{len(discovered)})...")
         conn.commit()
+
+    # Poster state lives in its own transaction: the row above must be committed
+    # before the poster writer can see it.
+    for mid, poster_state, poster_url in poster_updates:
+        try:
+            db.update_media_poster_state(
+                mid,
+                poster_url=poster_url or None,
+                local_poster_path=poster_state.get("local_poster_path"),
+                status=poster_state.get("status") or "missing",
+                error=poster_state.get("error"),
+                source=poster_state.get("source") or None,
+                replace_url=bool(poster_state.get("local_poster_path")),
+            )
+        except Exception as poster_exc:
+            logger.warning(
+                "Import poster promise failed: media_id=%s error=%s",
+                mid, type(poster_exc).__name__,
+            )
 
     # Reconcile only provider kinds whose complete paginated inventory was
     # fetched successfully. A parent download still in progress is preserved;
@@ -539,6 +635,22 @@ def _sync_torbox_cloud_worker(
                 except Exception as poster_exc:
                     logger.warning("Auto-import poster failed: media_id=%s error=%s", mid, type(poster_exc).__name__)
             cover_ok = bool((db.get_media_item(mid) or {}).get("local_poster_path"))
+            promise = entry.get("poster_promise") if isinstance(entry.get("poster_promise"), dict) else {}
+            if not cover_ok and promise.get("url"):
+                # The promise named a cover that could not be stored: keep the
+                # failure explicit so the Library card can retry it.
+                try:
+                    db.update_media_poster_state(
+                        mid,
+                        status="missing",
+                        error="Cover promise failed at import.",
+                        source=str(promise.get("source") or "") or None,
+                    )
+                except Exception as poster_exc:
+                    logger.warning(
+                        "Import poster state failed: media_id=%s error=%s",
+                        mid, type(poster_exc).__name__,
+                    )
             _report_library_stage(
                 mid, key, "cover",
                 "Cover tersimpan." if cover_ok else "Cover belum tersedia.",

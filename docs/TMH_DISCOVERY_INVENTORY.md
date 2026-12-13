@@ -351,6 +351,10 @@ Diurutkan dari yang paling mahal untuk dirawat.
    (bergantung pada `metadata.poster` yang hanya terisi bila `thumb` https).
    Tidak ada satu pun jalur yang menandai `poster_status="pending"` agar
    worker import mencoba lagi.
+   **Status: selesai di D5.** Envelope kini selalu membawa
+   `poster: {url, source, status}`; `pending` diselesaikan sekali oleh
+   `torbox_sync._resolve_import_posters` dan hasilnya dicatat (`found` +
+   `poster_source`, atau `missing` + sumber retry).
 5. **Kategori ditentukan di klien** pada hampir semua jalur, dengan tabel
    berbeda: `feedDownloadMeta` (`general_movie`/`english_adult`),
    `finderDownloadMeta` (`jav`/`english_adult`), `adultWebdlPayload`
@@ -488,7 +492,7 @@ Aturan tambahan:
   (TMDb/AniList/TPDB/og:image). Endpoint ini tipis di atas
   `metadata_engine.download_poster_image_result` yang sudah ada.
 - **Poster promise saat auto-add**: envelope selalu membawa
-  `poster: {url, source, status}`. Bila kosong, kirim
+  `poster: {url, source, status}` (D5, done). Bila kosong, kirim
   `status: "pending"`, dan worker import menjalankan langkah 1–5 sekali lagi
   sebelum menulis baris Library. Bila tetap gagal, baris tetap dibuat dengan
   `poster_status="missing"` (perilaku sekarang) **plus** `poster_source`
@@ -651,14 +655,15 @@ pekerjaan terpisah.
 | **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (ekor katalog bersama) | Rendah, tanpa perubahan fetch | **Done 2026-12-13**: urutan tetap, delegasi tiga tab, paging/provider dijaga tes |
 | **D3** | `detail.js`; shell detail bersama + tombol "Cari cover" | Sedang | **Done 2026-12-13**: `tests/test_discovery_cover_resolve.py` (urutan 8 kunci, fallback provider, SSRF, route) |
 | **D4** | `download.js`; registry permintaan unduhan | Sedang | **Done 2026-12-13 (klien)**: `tests/test_discovery_download_registry.py`. D4b: `/api/download/submit` + `discovery_sources.py` |
-| **D5** | Normalisasi payload server (`id`, `library_state`, `poster{status}`) + poster promise | Rendah bila D4 stabil | Import tanpa cover menghasilkan `poster_status="pending"→"found"` |
+| **D5** | Poster promise (`poster{url,source,status}`) + resolusi import | Rendah bila D4 stabil | **Done 2026-12-13 (promise)**: `tests/test_discovery_poster_promise.py`. D5b: `discovery_catalog.py` (`id`, `library_state`, capability) |
 | **D6** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
 | **D7** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
 
 Setiap tahap harus menjaga perilaku (bukan menambah fitur), dan setiap tahap
-menghapus minimal satu duplikasi dari §5. Suite saat ini **1.490 tes** menjadi
+menghapus minimal satu duplikasi dari §5. Suite saat ini **1.503 tes** menjadi
 jaring pengaman; tambahkan tes kontrak per tahap. (D4b menambah shim server dan
-registry kategori; D5–D7 mengikuti urutan roadmap.)
+registry kategori; D5b menormalkan payload katalog; D6–D7 mengikuti urutan
+roadmap.)
 
 ### 6.11 Hasil yang diharapkan
 

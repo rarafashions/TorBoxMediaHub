@@ -142,7 +142,35 @@ class WebdlEndpointTests(unittest.TestCase):
         self.assertEqual(posted["headers"]["Authorization"], "Bearer test-key")
         self.assertEqual(track.call_args.kwargs["kind"], "webdl")
         self.assertEqual(track.call_args.kwargs["item_id"], "2465447")
+        self.assertEqual(
+            track.call_args.kwargs["poster"],
+            {"url": "", "source": "", "status": "pending"},
+        )
         self.assertEqual(len(app_module._WEB_DL_SUBMIT_TIMES), 1)
+
+    def test_add_keeps_a_promised_cover(self):
+        fake = FakeResponse(200, {"success": True, "data": {"webdownload_id": 7}})
+        with self._settings(), patch.object(
+            app_module.meta_eng.HTTP_SESSION, "post", return_value=fake
+        ), patch.object(app_module.TORBOX_MONITOR, "track") as track:
+            response = self.client.post(
+                "/api/torbox/webdl/add",
+                json={
+                    "url": "https://www.terabox.com/s/abc123",
+                    "title": "TeraBox item",
+                    "metadata": {
+                        "name": "TeraBox item",
+                        "poster": "https://cdn.example/p.jpg",
+                        "_metadataSource": "tmdb",
+                    },
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            track.call_args.kwargs["poster"],
+            {"url": "https://cdn.example/p.jpg", "source": "tmdb", "status": "found"},
+        )
 
     def test_add_pasted_hoster_url(self):
         fake = FakeResponse(200, {"success": True, "data": {"webdownload_id": 99}})

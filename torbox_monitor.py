@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import database_manager as db
 import metadata_engine as meta_eng
+from download_service import normalize_poster_promise
 from roxxy_module import invalidate_library_index
 from task_state import TASK_MGR
 from torbox_api import TORBOX_API_BASE
@@ -161,6 +162,7 @@ class TorboxDownloadMonitor:
         replace_media_id: Optional[int] = None,
         delete_remote_on_replace: bool = True,
         poster_url: str = "",
+        poster: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         subtitles: Optional[List[Dict[str, Any]]] = None,
         expected_filename: str = "",
@@ -170,7 +172,13 @@ class TorboxDownloadMonitor:
         if not item_id:
             return
         key = f"{kind}:{item_id}"
+        promise = normalize_poster_promise(poster)
+        if not poster_url:
+            poster_url = promise["url"]
         hint_payload: Dict[str, Any] = {}
+        # The promise travels with the hint so the import worker can resolve a
+        # pending cover once, or record why the cover is missing.
+        hint_payload["poster"] = dict(promise)
         if isinstance(metadata, dict) and metadata:
             hint_payload["meta"] = metadata
         if isinstance(subtitles, list) and subtitles:
