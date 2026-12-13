@@ -117,7 +117,7 @@
   torrent sources. **NZBGeek** is wired as an adult NZB indexer using an opaque
   item id and a server-side download path, so its API key never reaches the
   browser and redirects are only followed inside `nzbgeek.info`. Latest full
-  suite: **1,333 tests**.
+  suite: **1,334 tests**.
 - **v1.10 Manual Finder query broadening:** `adult_availability.query_variants`
   normalizes a query and retries once when the exact search finds nothing
   (separator-less JAV code, leading embedded code, tag-stripped core, or
@@ -127,6 +127,10 @@
   percentage per result, lists the keyword attempts when a search was
   broadened, and adds a collapsible keyword/indexer guide. Locked by
   `test_gui_v6_contract` assertions.
+- **v1.10 Manual Finder reference:** `docs/TMH_MANUAL_FINDER.md` documents the
+  endpoint surface, provider matrix, query variants, match scoring, security
+  boundaries, response fields, and the P4 follow-up plan.
+  `test_manual_finder_reference_stays_in_sync` keeps the key facts present.
 - `static/ui/core/v6-domains.js` is migration source of truth; `native` and `bridges` lists must match entry-module behavior
 - Content-derived asset cache buster: `?v={{ asset_version }}` hashes all JS/CSS under `static/ui` and `static/your-videos` at startup, so browser caches refresh after any front-end edit without bumping `APP_VERSION`
 - Stable playback redirects: `/stream/id/<media_id>` (opaque, used in generated M3U files) and legacy `/stream/<unique_key>`; both resolve fresh TorBox `requestdl` links at playback time, never cache the 302, and reject non-http(s) targets

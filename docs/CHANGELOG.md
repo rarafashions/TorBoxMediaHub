@@ -32,6 +32,13 @@ Future development after `v1.9` will be recorded here.
   explains JAV code formats, English scene titles, and which indexers are
   active.
 
+### Changed
+
+- **Manual Finder reference doc.** `docs/TMH_MANUAL_FINDER.md` now records the
+  endpoint surface, provider matrix, query-variant rules, match scoring,
+  credential boundaries, response fields, and the remaining P4 plan.
+  `test_manual_finder_reference_stays_in_sync` keeps the key facts in place.
+
 ## [v1.9] - 2026-12-12
 
 The v1.9 release adds the source-linked application blueprint and completes the

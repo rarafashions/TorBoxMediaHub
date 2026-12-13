@@ -5,8 +5,9 @@
 ## Version
 
 Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
-contains unreleased v1.10 Trakt watched two-way sync work.
-No scheduled deferred work remains.
+contains unreleased v1.10 work: Trakt watched two-way sync and the Manual
+Finder provider/broadening/UI slice. That slice is complete; the next candidate
+is the Prowlarr/Jackett settings guidance (P4).
 
 ## Current UI
 
@@ -69,6 +70,36 @@ Roxxy is rendered natively by the v6 controller; the standalone page and
 - Released as `v1.9`; tag and GitHub Release are published. No release blocker
   or scheduled deferred work remains.
 
+## v1.10 checkpoint — Manual Finder providers & query broadening
+
+Reference: [`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md). Commits
+`deb5e32`, `97c0ae4`, `4fe00f6`, `a1fbaf6`; CI green on `ubuntu-latest` and
+`windows-latest`.
+
+- **Torrent coverage:** the adult path now queries 1337x, BTDigg, and
+  TorrentsCSV in addition to SolidTorrents/APIBay/Sukebei/Knaben, and treats
+  configured Prowlarr and Newznab/Jackett endpoints as torrent sources
+  (`want="torrent"`, categories `6000–6040`).
+- **NZBGeek:** registered as a first-class configured indexer. Search returns
+  only an opaque `nzb_item_id`; downloads are server-side and redirects are
+  followed only inside `nzbgeek.info`.
+- **Query normalization:** `adult_availability.query_variants()` retries once
+  when the exact query finds nothing — separator-less JAV code, leading
+  embedded code, quality-tag-stripped core, or a compact keyword set. Feed
+  scope keeps the single exact query (`broaden=False`).
+- **Response contract:** payloads expose `matched_query` and `query_attempts`;
+  every torrent/NZB row carries `match_score`. `search.errors[]` includes the
+  attempted `query`.
+- **UI:** `finder-manual.js` shows `Kecocokan N%` per result, lists the keyword
+  attempts when broadened, and adds the collapsible “Panduan kata kunci &
+  indexer” block.
+- **Tests:** `test_adult_availability` 51, `test_discovery_indexers` 41,
+  contract assertions in `test_gui_v6_contract`. Full suite **1,334 OK**.
+
+Known limitation: with `nzb` enabled, Prowlarr is queried twice per manual
+search (torrent and NZB wants). A shared response cache is the next optional
+optimization.
+
 The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
 documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
@@ -82,7 +113,12 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 - `APP_VERSION` is `v1.9`, the `v1.9` tag is published, and release notes are
   finalized.
 
-No scheduled pending task remains. Completed follow-ups:
+No scheduled pending task remains. Next candidate (P4, not started): Settings
+guidance for Prowlarr/Jackett XXX categories plus a server-side indexer
+connection test. Details in [`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)
+section 12.
+
+Completed follow-ups:
 
 - **Web player progress throttle:** completed in the v1.9 preparation slice.
   `openBrowserPlayer` saves normal progress at most once per 20 seconds and

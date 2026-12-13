@@ -42,7 +42,7 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.314 passed / 975 subtests** |
+| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.334 OK** |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -115,7 +115,7 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline terverifikasi pada checkpoint ini: **1.316 OK**. Jika jumlah turun atau ada
+- Baseline terverifikasi pada checkpoint ini: **1.334 OK**. Jika jumlah turun atau ada
   failure yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan
   "perbaiki" tes agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan
@@ -221,6 +221,7 @@ python -m unittest discover -s tests
 
 - Status & serah-terima: `docs/DEVELOPMENT_STATUS.md`, `docs/HANDOFF.md`
 - Riwayat perubahan: `docs/CHANGELOG.md` (wajib diisi per perubahan)
+- Manual Finder (provider torrent/NZB, broadening, skor): `docs/TMH_MANUAL_FINDER.md`
 - Nilai konstanta kunci Film Kurasi: lihat `curated_films.py`
   (`FILMADULT_PAGE_ITEMS`, `CRAWL_BATCH_PAGES`, `CURATED_TTL_SECONDS`)
 - Sampel HTML sumber untuk parser offline: `%TEMP%\opencode\curated_samples\`

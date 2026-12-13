@@ -1018,6 +1018,27 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("[v1.5]", changelog)
         self.assertIn("/stream/id/<media_id>", changelog)
 
+    def test_manual_finder_reference_stays_in_sync(self):
+        # The Manual Finder provider/query reference is the source of truth for
+        # the adult availability path; keep the key facts present so a provider
+        # or broadening change cannot land without updating it.
+        doc_path = ROOT / "docs" / "TMH_MANUAL_FINDER.md"
+        self.assertTrue(doc_path.exists(), "missing docs/TMH_MANUAL_FINDER.md")
+        doc = doc_path.read_text(encoding="utf-8")
+        for needle in (
+            "NZBGeek",
+            "1337x",
+            "BTDigg",
+            "TorrentsCSV",
+            "query_variants",
+            "MAX_QUERY_ATTEMPTS",
+            "match_score",
+            "nzbgeek.info",
+            "P4",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, doc)
+
     def test_discovery_feeds_offer_three_curated_feeds_and_players(self):
         for needle in (
             'api("/api/adult/feeds")',
