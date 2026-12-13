@@ -15,6 +15,7 @@ from flask import Blueprint, jsonify, request
 
 import curated_films
 import database_manager as db
+import discovery_catalog as catalog
 from adult_service import annotate_title_library
 
 bp = Blueprint("curated_films", __name__)
@@ -146,8 +147,27 @@ def api_curated_feed_items(sub_id):
         return jsonify({"ok": False, "error": str(exc)}), exc.status
     sub = curated_films.sub_definition(sub_id)
     category = str((sub or {}).get("category") or "general_movie")
-    payload["items"] = annotate_title_library(payload.get("items") or [], category)
-    return jsonify(payload)
+    items = annotate_title_library(payload.get("items") or [], category)
+    items = catalog.normalize_items(
+        items,
+        source_key=f"curated:{sub_id}",
+        source_kind="curated",
+        category=category,
+        media_type="movie",
+    )
+    payload["items"] = items
+    result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+    return jsonify(catalog.response(
+        items,
+        page=int(result.get("page") or 1),
+        has_more=bool(result.get("has_more", payload.get("has_more"))),
+        providers=list(payload.get("providers") or []),
+        warnings=list(payload.get("warnings") or []),
+        cache=catalog.cache_state(built_at=str(payload.get("built_at") or "")),
+        **{key: value for key, value in payload.items() if key not in {
+            "ok", "items", "page", "has_more", "providers", "warnings",
+        }},
+    ))
 
 
 @bp.route("/api/curated/feeds/<sub_id>/<film_key>/sources", methods=["GET"])

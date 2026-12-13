@@ -396,6 +396,9 @@ Diurutkan dari yang paling mahal untuk dirawat.
     `posterAttrs`. **Status: selesai di D8.**
 15. **Tidak ada `id` stabil di tab adult**, sehingga detail memakai
     `provider+provider_id`, sementara tab lain memakai `id`.
+    **Status: selesai di D5b.** `discovery_catalog.normalize_item` menambah
+    `id` = `"<provider>:<provider_id>"` bila baris belum punya `id`, plus
+    `stable_id` untuk semua baris; id feed/kurasi yang sudah ada tidak diubah.
 16. **Metadata yang sudah tersedia dibuang**: `tpdb.poster_url` (adult detail),
     `page_meta` (Feeds 18+ non-film), `rank/quality/rating_source` (kartu
     kurasi).
@@ -453,9 +456,8 @@ di dalam renderer.
 
 ### 6.1 Kontrak data server (satu bentuk item + satu bentuk respons)
 
-Tambahkan modul `discovery_catalog.py` yang menormalkan semua sumber ke satu
-bentuk. Endpoint lama tetap ada (kompatibel), tetapi mengambil bentuk ini dari
-adapter.
+**Status: selesai (D5b).** `discovery_catalog.py` menormalkan tujuh adapter;
+endpoint lama tetap ada (kompatibel) dan kini mengembalikan bentuk ini.
 
 ```
 item = {

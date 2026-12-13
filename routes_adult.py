@@ -18,6 +18,7 @@ import adult_streams
 import adult_torrent_discovery as adult_torrent
 from download_service import standardize_source
 import database_manager as db
+import discovery_catalog as catalog
 import indo_media
 import indo_play
 import indo_sites
@@ -105,6 +106,37 @@ def _local_source_rate_allowed(client_id: str) -> bool:
 @bp.route("/api/adult/providers", methods=["GET"])
 def api_adult_providers():
     return jsonify(adult_disc.providers_payload())
+
+
+# Every adult Discovery endpoint builds its rows through `discovery_catalog`, so
+# the card gets the same `id`, `poster`, `library_state`, and `capabilities` on
+# all four adult tabs. Legacy keys are preserved for older clients.
+_CATALOG_KEYS = frozenset({
+    "ok", "items", "page", "has_more", "providers", "warnings",
+    "notices", "auto_add", "cache",
+})
+
+
+def _provider_key(item: Dict[str, Any]) -> str:
+    return str(item.get("provider") or item.get("site") or "adult").strip() or "adult"
+
+
+def _catalog_response(payload: Dict[str, Any], *, source_key: Any) -> Any:
+    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    items = catalog.normalize_items(items, source_key=source_key)
+    legacy = {key: value for key, value in payload.items() if key not in _CATALOG_KEYS}
+    return jsonify(catalog.response(
+        items,
+        ok=bool(payload.get("ok", True)),
+        page=payload.get("page") or 1,
+        has_more=bool(payload.get("has_more")),
+        providers=list(payload.get("providers") or []),
+        warnings=list(payload.get("warnings") or []),
+        notices=list(payload.get("notices") or []),
+        auto_add=payload.get("auto_add"),
+        cache=payload.get("cache"),
+        **legacy,
+    ))
 
 
 @bp.route("/api/adult/providers/<provider>/toggle", methods=["POST"])
@@ -313,6 +345,16 @@ def api_adult_availability_search():
             ),
             exc.status,
         )
+    # Finder Manual has one release card instead of a catalogue page. It gets
+    # the same canonical item shape (poster/status/capabilities) so the card
+    # and the download hint read it exactly like the other tabs. `cache` stays
+    # the TorBox cache report the manual view already renders.
+    release = payload.get("release") if isinstance(payload.get("release"), dict) else {}
+    normalized = catalog.normalize_item(
+        release, source_key="manual", source_kind="manual"
+    )
+    payload["release"] = normalized
+    payload["items"] = [normalized] if normalized else []
     return jsonify(payload)
 
 
@@ -382,8 +424,11 @@ def api_adult_feed():
             page=request.args.get("page") or 1,
         )
     except adult_disc.AdultDiscoveryError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), exc.status
-    return jsonify(payload)
+        return jsonify(catalog.failure(str(exc))), exc.status
+    # The browse tab never annotated the Library, so every card claimed
+    # "not in library"; annotate before the canonical shape is built.
+    payload["items"] = annotate_adult_library(payload.get("items") or [])
+    return _catalog_response(payload, source_key=_provider_key)
 
 
 @bp.route("/api/adult/feeds", methods=["GET"])
@@ -405,8 +450,8 @@ def api_adult_feed_items(feed_id):
             feed_id, force=request.args.get("force") == "1", page=page
         )
     except adult_feeds.FeedError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), exc.status
-    return jsonify(payload)
+        return jsonify(catalog.failure(str(exc))), exc.status
+    return _catalog_response(payload, source_key=_provider_key)
 
 
 @bp.route("/api/adult/feeds/<feed_id>/<item_id>/sources", methods=["GET"])
@@ -474,8 +519,9 @@ def api_adult_search():
             page=request.args.get("page") or 1,
         )
     except adult_disc.AdultDiscoveryError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), exc.status
-    return jsonify(payload)
+        return jsonify(catalog.failure(str(exc))), exc.status
+    payload["items"] = annotate_adult_library(payload.get("items") or [])
+    return _catalog_response(payload, source_key=_provider_key)
 
 
 @bp.route("/api/adult/indo-finder", methods=["GET"])
@@ -497,9 +543,9 @@ def api_adult_indo_finder():
             site_filter=sites_raw,
         )
     except adult_indo.IndoFinderError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify(catalog.failure(str(exc))), 400
     payload["items"] = annotate_indo_library(payload.get("items") or [])
-    return jsonify(payload)
+    return _catalog_response(payload, source_key=_provider_key)
 
 
 @bp.route("/api/adult/nzb/search", methods=["GET"])
@@ -703,7 +749,7 @@ def api_adult_finder_search():
     # Badge state is attached after ranking so the order is untouched and the
     # UI can label every card IN / WAS / NOT IN LIBRARY without extra calls.
     payload["items"] = annotate_adult_library(payload.get("items") or [])
-    return jsonify(payload)
+    return _catalog_response(payload, source_key=_provider_key)
 
 
 @bp.route("/api/adult/finder/release", methods=["GET"])

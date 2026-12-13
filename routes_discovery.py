@@ -16,6 +16,7 @@ from urllib.parse import quote_plus, urljoin, urlparse
 from werkzeug.exceptions import HTTPException
 import adult_nzb_discovery as adult_nzb
 import database_manager as db
+import discovery_catalog as catalog
 import discovery_indexers as disc_idx
 import dns_pin
 import hashlib
@@ -126,17 +127,19 @@ def api_discover():
         cached_entry = _DISCOVER_CACHE.get(cache_key)
         if cached_entry and (now_ts - cached_entry[0]) <= DISCOVER_CACHE_TTL:
             cached_results = cached_entry[1]
-            return jsonify({
-                "ok": True,
-                "category": category,
-                "feed": feed,
-                "count": len(cached_results),
-                "results": cached_results,
-                "offset": offset,
-                "limit": limit,
-                "has_more": cached_entry[2],
-                "cached": True,
-            })
+            return jsonify(catalog.response(
+                cached_results,
+                page=offset // limit + 1,
+                has_more=cached_entry[2],
+                cache=catalog.cache_state(hit=True, ttl=DISCOVER_CACHE_TTL),
+                category=category,
+                feed=feed,
+                count=len(cached_results),
+                results=cached_results,
+                offset=offset,
+                limit=limit,
+                cached=True,
+            ))
 
     settings = db.get_settings()
     tmdb_key = (settings.get("tmdb_api_key") or "").strip()
@@ -304,13 +307,19 @@ def api_discover():
                 page_no += 1
 
         final_results = results[:limit]
+        # One canonical row shape for every Discovery surface (Fase 12.1).
+        # The provider keys stay untouched; the cache stores the normalized
+        # rows so a cache hit returns the same shape as a fresh crawl.
+        normalized = catalog.normalize_items(
+            final_results, source_key="mainstream", source_kind="catalog"
+        )
         if discover_errors and final_results:
             # Keep a continuation button after a transient failure mid-page;
             # the next request retries from the number of results already shown.
             has_more = True
         if not discover_errors:
             with _DISCOVER_CACHE_LOCK:
-                _DISCOVER_CACHE[cache_key] = (time.time(), final_results, has_more)
+                _DISCOVER_CACHE[cache_key] = (time.time(), normalized, has_more)
                 if len(_DISCOVER_CACHE) > 80:
                     oldest_key = next(iter(_DISCOVER_CACHE))
                     del _DISCOVER_CACHE[oldest_key]
@@ -318,32 +327,34 @@ def api_discover():
         if not final_results and discover_errors:
             # A rejected key or an unreachable provider is not an empty catalog.
             failure = discover_errors[0]
-            return jsonify({
-                "ok": False,
-                "error": _discover_failure_message(failure),
-                "provider": failure.get("provider"),
-                "http_status": failure.get("http_status"),
-                "category": category,
-                "feed": feed,
-                "count": 0,
-                "results": [],
-                "offset": offset,
-                "limit": limit,
-                "has_more": False,
-            })
+            return jsonify(catalog.failure(
+                _discover_failure_message(failure),
+                page=offset // limit + 1,
+                provider=failure.get("provider"),
+                http_status=failure.get("http_status"),
+                category=category,
+                feed=feed,
+                count=0,
+                results=[],
+                offset=offset,
+                limit=limit,
+                has_more=False,
+            ))
 
-        return jsonify({
-            "ok": True,
-            "category": category,
-            "feed": feed,
-            "count": len(final_results),
-            "results": final_results,
-            "offset": offset,
-            "limit": limit,
-            "has_more": has_more,
-        })
+        return jsonify(catalog.response(
+            normalized,
+            page=offset // limit + 1,
+            has_more=has_more,
+            cache=catalog.cache_state(ttl=DISCOVER_CACHE_TTL),
+            category=category,
+            feed=feed,
+            count=len(normalized),
+            results=normalized,
+            offset=offset,
+            limit=limit,
+        ))
     except Exception as exc:
-        return jsonify({"ok": False, "error": f"Tidak dapat menghubungi sumber Discovery: {exc}"}), 500
+        return jsonify(catalog.failure(f"Tidak dapat menghubungi sumber Discovery: {exc}")), 500
 
 
 # --------------------------- TMDb Top 10 home rails ------------------------

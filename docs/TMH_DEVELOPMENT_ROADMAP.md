@@ -1059,7 +1059,7 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (D1-D8 done; D4b/D5b/D1b deferred)
+## Fase 12 - Discovery Core: satu standar, banyak varian (D1-D8 + D5b done; D4b/D1b deferred)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
@@ -1077,9 +1077,10 @@ sort ukuran hanya berlaku pada mode `size`. D7 selesai: situs Indo tidak lagi
 menawarkan TorBox/WebDL (`webdl: "unsupported"` dari payload, kartu/detail
 tanpa tombol, tempel-tautan hanya untuk hoster terdaftar, route menolak host
 lain). D8 selesai: registry, banner, kartu Roxxy, dan `relatedCard` memakai
-proxy yang sama. Sisa D4b (shim server + `discovery_sources.py`), D5b (12.1
-normalisasi katalog), dan D1b (keluarga `v6-poster-card`/`v6-related-card`).
-Pemilik bukti:
+proxy yang sama. D5b selesai: `discovery_catalog.py` memberi ketujuh adapter
+satu bentuk item/respons (`id`, `poster`, `library_state`, `capabilities`).
+Sisa D4b (shim server + `discovery_sources.py`) dan D1b (keluarga
+`v6-poster-card`/`v6-related-card`). Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1106,34 +1107,52 @@ Prinsip keputusan:
   minimal satu duplikasi dan menambah tes kontrak.
 - Gate 18+, feed personal, dan crawl kurasi tetap milik provider.
 
-### 12.1 Kontrak data Discovery (`discovery_catalog.py`) — Planned (D5b)
+### 12.1 Kontrak data Discovery (`discovery_catalog.py`) — Done (D5b, 2026-12-13)
 
 Satu adapter server menormalkan setiap sumber ke bentuk yang sama:
 
 ```
-item = { id, source_key, source_kind, title, year, overview, rating,
+item = { id, stable_id, source_key, source_kind, title, year, overview, rating,
          genres, duration_sec, episodes, page_url, category, media_type,
          poster: {url, source, status}, library_state,
-         capabilities: {torbox, webdl, stream, nzb, local}, raw }
+         capabilities: {torbox, webdl, stream, nzb, local} }
 response = { ok, items[], page, has_more, providers[], warnings[],
-             notices[], auto_add: {enabled, category, note}, cache }
+             notices[], auto_add, cache }
 ```
 
-- `id` wajib stabil (`"<source>:<native id>"`); tab adult dan Finder Manual
-  memperolehnya tanpa mengubah endpoint lama.
-- `library_state` diisi dari anotasi Library yang sudah dipakai Film Kurasi.
-- `poster.source` bernilai `tmdb|anilist|page|site|none` dan
-  `poster.status` bernilai `found|missing|pending`.
-- `capabilities` bernilai boolean per kanal: `torbox` (kirim torrent/NZB),
-  `webdl` (kirim halaman ke TorBox WebDL), `stream` (pemutar), `nzb`, dan
-  `local` (yt-dlp/aria2c). Nilainya ditentukan `discovery_sources.py`, bukan
-  klien; `source_kind = "indo_site"` selalu `{torbox: false, webdl: false,
-  stream: true, local: true}`.
+- `normalize_item()` menyalin baris apa adanya lalu **menambahkan** kunci
+  kanonik: tidak ada field provider yang dibuang, jadi endpoint lama tetap
+  kompatibel (`results` dan `items` menunjuk list yang sama). Tidak ada
+  duplikat `raw`; field asli sudah ada di top level.
+- `id` lama dipertahankan; bila baris belum punya `id`, dipakai
+  `stable_id` = `"<source>:<native id>"`. Tab adult (feed/search) dan Finder
+  Manual kini punya `id` stabil tanpa mengubah endpoint atau id feed.
+- `poster` memakai urutan kunci yang sama dengan browser
+  (`DEFAULT_COVER_KEYS`): `poster.url → poster_source → thumb → poster_url →
+  background_url → page_meta.poster → tpdb.poster_url`; label source dari
+  `poster.source` atau host (`image.tmdb.org` → `tmdb`, AniList → `anilist`).
+  `status` = `found|pending|missing`; Finder Manual selalu eksplisit
+  `missing` bila tidak ada cover, bukan field kosong.
+- `library_state` berasal dari anotasi Library yang sudah dipakai Film Kurasi
+  (`in_library|was_in_library|not_in_library`). Tab English Adult sebelumnya
+  **tidak pernah** menganotasi, sehingga semua kartunya menampilkan "Belum di
+  Library"; `/api/adult/feed` dan `/api/adult/search` kini menganotasi lebih
+  dulu. Permukaan yang belum menganotasi (Film & Serial) mengirim `unknown`,
+  bukan `not_in_library` palsu, karena badge-nya dihitung klien.
+- `capabilities` ditentukan server dari field yang sudah ada
+  (`webdl`, `kind`, `page_url`); `source_kind = "indo_site"` selalu
+  `{torbox:false, webdl:false, stream:true, local:true}`.
+- Adapter yang memakai modul ini: `/api/discover`, `/api/curated/feeds/<sub>`,
+  `/api/adult/feed`, `/api/adult/search`, `/api/adult/feeds/<id>`,
+  `/api/adult/finder/search`, `/api/adult/indo-finder`, dan
+  `/api/adult/availability/search` (satu kartu, tetap memakai key `cache`
+  laporan cache TorBox yang dibaca Finder Manual).
 - Endpoint lama tetap menjadi adapter; tidak ada perubahan URL.
 
-**Acceptance:** tes kontrak membuktikan bentuk `item`/`response` identik untuk
-ketujuh sumber; tab adult kini membawa `id` dan `library_state`; Finder Manual
-membawa `poster.status = "missing"` secara eksplisit, bukan field kosong.
+**Acceptance:** `tests/test_discovery_catalog.py` menutup urutan kunci cover,
+tiga status, label source, `library_state`, capabilities Indo, envelope,
+`id` yang tidak direkomposisi, dan bentuk baris di kelima endpoint. Suite
+penuh hijau: **1.536 tes, 1.326 subtes**.
 
 ### 12.2 Kartu video standar wajib (seluruh aplikasi) — Done (D1, 2026-12-13)
 
@@ -1304,10 +1323,8 @@ adapter; `tests/test_torbox_webdl.py` membuktikan payload
 `pending`/`found` sampai ke monitor. Suite penuh hijau: **1.503 tes,
 1.308 subtes**.
 
-**Sisa D5b (belum).** 12.1 normalisasi katalog server (`discovery_catalog.py`:
-`id`, `library_state`, `poster{status}` per item, `capabilities`) belum
-dikerjakan karena menyentuh ketujuh adapter fetch sekaligus; promise cover
-di atas sudah menjadi fondasinya.
+**Sisa D5b (selesai 2026-12-13).** Lihat 12.1: `discovery_catalog.py` kini
+dipakai ketujuh adapter, dan promise cover menjadi salah satu kolomnya.
 
 ### 12.7 Gate 18+ yang konsisten — Done (D6, 2026-12-13)
 
@@ -1425,7 +1442,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | D2 | 12.3 katalog | D1 | **Done 2026-12-13**: `core/discovery/catalog.js`; urutan/empty/paging/provider dijaga tes |
 | D3 | 12.4 detail + Cari cover | D1 | **Done 2026-12-13**: `core/discovery/detail.js`; `tests/test_discovery_cover_resolve.py` |
 | D4 | 12.5 unduh + registry | D2, D3 | **Done 2026-12-13 (klien)**: `core/discovery/download.js`; `tests/test_discovery_download_registry.py`. D4b: shim server + `discovery_sources.py` |
-| D5 | 12.6 poster promise (+ 12.1) | D4 | **Done 2026-12-13 (promise)**: `download_service.poster_promise`, hint promise, `torbox_sync._resolve_import_posters`; `tests/test_discovery_poster_promise.py`. D5b: 12.1 `discovery_catalog.py` |
+| D5 | 12.6 poster promise (+ 12.1) | D4 | **Done 2026-12-13 (D5b)**: `discovery_catalog.py` menormalkan tujuh adapter (`id`, `poster`, `library_state`, `capabilities`); `tests/test_discovery_catalog.py`. Promise cover: `download_service.poster_promise`, `torbox_sync._resolve_import_posters` |
 | D6 | 12.7 gate + 12.8 nama/sort | D2 | **Done 2026-12-13**: gate per sub (`gate: true`), `rt_sexiest_all_time` + alias, sort hanya mode `size` |
 | D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | **Done 2026-12-13**: payload `webdl: "unsupported"` untuk `indo_site`, kartu/detail/paste tanpa jalur TorBox, route menolak host non-hoster |
 | D8 | 12.10 proxy cover seluruh permukaan dewasa | D1 | **Done 2026-12-13**: registry, banner, Roxxy, `relatedCard` via `posterAttrs`/`coverSrc`; `proxiedImage` dihapus; WebDL Roxxy kirim URL mentah |

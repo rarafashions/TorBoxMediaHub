@@ -214,6 +214,14 @@ python -m unittest discover -s tests
   import menyelesaikan `pending` sekali lewat `metadata_engine.resolve_cover_url`, lalu mencatat
   `poster_status`/`poster_source`. Jangan menambah jalur resolusi cover kedua; impor
   Indo/IndonesiaMovies dikecualikan karena covernya milik Roxxy.
+- **Satu bentuk item Discovery di server** — setiap endpoint katalog/dewasa
+  membangun barisnya lewat `discovery_catalog.normalize_item/normalize_items`
+  dan membalas lewat `discovery_catalog.response/failure`. Jangan menambah
+  endpoint katalog baru yang mengembalikan dict buatan sendiri: kartu mengandalkan
+  `id`/`stable_id`, `poster{url,source,status}`, `library_state`, dan
+  `capabilities`. Field provider lama wajib dipertahankan (aditif), dan tab baru
+  yang menampilkan badge Library harus menganotasi `library_state` di server
+  (`adult_service.annotate_*`), bukan membiarkan klien menebak "belum ada".
 - **Kartu video satu builder** — setiap permukaan yang menampilkan kartu video wajib
   memakai builder bersama dengan spec (badge, hover, aksi) dan wajib menyertakan badge
   Library tiga keadaan di permukaan non-Library. Jangan menyalin markup

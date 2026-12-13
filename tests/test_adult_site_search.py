@@ -311,7 +311,14 @@ class FinderEndpointTests(SiteSearchTestBase):
                 query_string={"q": "massage", "sites": "teamskeet,private"},
             )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json()["items"], rows["items"])
+        items = response.get_json()["items"]
+        # The endpoint keeps the provider rows and adds the canonical Discovery
+        # keys (Fase 12.1), so compare the original fields, not the whole dict.
+        self.assertEqual([row["provider"] for row in items], ["teamskeet", "private"])
+        for row in items:
+            self.assertIn("poster", row)
+            self.assertIn("library_state", row)
+            self.assertIn("capabilities", row)
         self.assertEqual(search.call_args.kwargs["site_ids"], "teamskeet,private")
 
     def test_release_endpoint_returns_cached_card_and_page_metadata(self):
