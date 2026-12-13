@@ -14,6 +14,58 @@ TARGET_LANGUAGES = ("en", "id")
 SUBTITLE_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 LOGGER = logging.getLogger(__name__)
 
+# Fase 11.11 — a track is not just "a subtitle for this language": a forced
+# track only covers foreign dialogue, and SDH/CC carries sound descriptions.
+# `has_subtitle` may only speak for a full (or SDH) track, while player tracks
+# keep every kind.
+SUBTITLE_TRACK_KINDS = ("full", "sdh", "forced")
+SUBTITLE_PRIMARY_KINDS = ("full", "sdh")
+SUBTITLE_SOURCE_LABELS = {
+    "embedded": "Tertanam di video",
+    "local_sidecar": "File di samping video",
+    "local": "File lokal",
+    "torbox_cloud": "Subtitle TorBox",
+    "roxxy": "Dari sumber Roxxy",
+    "opensubtitles": "OpenSubtitles",
+    "subtitledb": "SubtitleDB",
+    "subtitlecat": "SubtitleCat",
+    "auto": "Hasil pencarian",
+    "legacy": "Data lama",
+    "unknown": "Tidak diketahui",
+}
+
+
+def track_kind_from_names(*names: Any) -> str:
+    """Infer full/sdh/forced from file names, stream titles, or tags.
+
+    Only unambiguous tag tokens are used: a release title containing the word
+    "Foreign" or "Hi" must not silently demote a track to forced.
+    """
+    joined = " ".join(str(name or "") for name in names).lower()
+    tokens = set(re.split(r"[^a-z0-9]+", joined))
+    if tokens & {"forced", "forcedonly", "foreignparts"}:
+        return "forced"
+    if tokens & {"sdh", "cc", "hearing", "hearingimpaired"}:
+        return "sdh"
+    return "full"
+
+
+def track_kind(row: Dict[str, Any]) -> str:
+    """Stored kind when present, otherwise inferred from the track's own names."""
+    stored = str((row or {}).get("track_kind") or "").lower()
+    if stored in SUBTITLE_TRACK_KINDS:
+        return stored
+    return track_kind_from_names(
+        (row or {}).get("subtitle_path"),
+        (row or {}).get("subtitle_source"),
+    )
+
+
+def subtitle_source_label(source: Any) -> str:
+    key = str(source or "unknown").strip().lower()
+    return SUBTITLE_SOURCE_LABELS.get(key, key.replace("_", " ").title() or "Tidak diketahui")
+
+
 
 def normalize_language(value: str) -> Optional[str]:
     value = (value or "").strip().lower().replace("_", "-")
@@ -57,7 +109,8 @@ def scan_local_sidecars(video_path: str) -> List[Dict[str, Any]]:
             score, _reasons = release_name_match_score(video_stem, side_stem)
             if score < 0.30:
                 continue
-            results.append({"language": lang, "subtitle_path": path, "subtitle_source": "local_sidecar", "is_embedded": False, "verified": True})
+            results.append({"language": lang, "subtitle_path": path, "subtitle_source": "local_sidecar", "is_embedded": False, "verified": True,
+                            "track_kind": track_kind_from_names(name)})
     except OSError:
         return []
     # Stable deterministic choice, one candidate per language.
@@ -92,9 +145,14 @@ def scan_embedded_tracks(target: str, timeout: int = 20) -> List[Dict[str, Any]]
         tags = stream.get("tags") or {}
         lang = normalize_language(tags.get("language") or tags.get("LANGUAGE") or "")
         if lang and lang not in found:
+            disposition = stream.get("disposition") or {}
+            kind = "forced" if disposition.get("forced") else track_kind_from_names(
+                tags.get("title") or tags.get("TITLE") or ""
+            )
             found[lang] = {"language": lang, "subtitle_path": f"embedded://stream/{stream.get('index')}",
                            "subtitle_source": "embedded", "is_embedded": True,
-                           "stream_index": stream.get("index"), "verified": True}
+                           "stream_index": stream.get("index"), "verified": True,
+                           "track_kind": kind}
     return [found[k] for k in TARGET_LANGUAGES if k in found]
 
 
@@ -141,15 +199,22 @@ def filter_usable_subtitle_tracks(tracks: List[Dict[str, Any]], cache_dir: str) 
         if not path:
             continue
         if path.startswith("embedded://") or row.get("is_embedded"):
+            row["track_kind"] = track_kind(row)
             usable.append(row)
             continue
         resolved = resolve_external_path(path, cache_dir)
         try:
             if os.path.isfile(resolved) and os.path.getsize(resolved) >= 20:
+                row["track_kind"] = track_kind(row)
                 usable.append(row)
         except OSError:
             continue
     return usable
+
+
+def primary_subtitle_tracks(tracks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Tracks that satisfy "this language has a subtitle": full or SDH, not forced-only."""
+    return [row for row in tracks or [] if track_kind(row) in SUBTITLE_PRIMARY_KINDS]
 
 
 def plan_missing_languages(found: List[Dict[str, Any]], indonesian_enabled: bool = True) -> List[str]:
@@ -158,13 +223,19 @@ def plan_missing_languages(found: List[Dict[str, Any]], indonesian_enabled: bool
 
 
 def missing_languages(found: List[Dict[str, Any]], indonesian_enabled: bool = True) -> List[str]:
-    available = {r.get("language") for r in found if r.get("verified", True)}
+    available = {
+        r.get("language")
+        for r in primary_subtitle_tracks([r for r in found if r.get("verified", True)])
+    }
     required = ["en"] + (["id"] if indonesian_enabled else [])
     return [lang for lang in required if lang not in available]
 
 
 def subtitle_status(found: List[Dict[str, Any]], indonesian_enabled: bool = True) -> str:
-    available = {r.get("language") for r in found if r.get("verified", True)}
+    available = {
+        r.get("language")
+        for r in primary_subtitle_tracks([r for r in found if r.get("verified", True)])
+    }
     if "en" not in available:
         return "Partial" if "id" in available else "Not Ready"
     if indonesian_enabled and "id" not in available:

@@ -14,6 +14,7 @@ import metadata_engine as meta_eng
 import os
 import re
 import subtitle_engine as sub_eng
+import subtitle_timing
 from media_payloads import _public_item
 
 bp = Blueprint("media", __name__)
@@ -422,7 +423,8 @@ def api_media_http_subtitle_vtt(media_id: int, language: str):
             break
         except UnicodeDecodeError:
             content = ""
-    return Response(_srt_text_to_webvtt(content), mimetype="text/vtt; charset=utf-8")
+    return Response(_srt_text_to_webvtt(content), mimetype="text/vtt; charset=utf-8",
+                    headers={"Cache-Control": "no-cache"})
 
 
 @bp.route("/api/media/<int:media_id>/web-stream-url", methods=["GET"])
@@ -456,10 +458,12 @@ def api_media_web_stream_url(media_id: int):
         lang = row.get("language")
         sp = dual_subs.resolve_external_path(row.get("subtitle_path") or "", db.CACHE_DIR)
         if lang in ("en", "id") and row.get("verified") and sp and not sp.startswith("embedded://") and os.path.isfile(sp):
+            version = int(os.path.getmtime(sp))
             subtitles.append({
                 "language": lang,
                 "label": "Indonesia" if lang == "id" else "English",
-                "vtt_url": f"/api/media/{media_id}/subtitle-vtt/{lang}",
+                "kind": dual_subs.track_kind(row),
+                "vtt_url": f"/api/media/{media_id}/subtitle-vtt/{lang}?v={version}",
             })
     return jsonify({
         "ok": True,
@@ -692,7 +696,10 @@ def api_media_subtitle_language(media_id: int, language: str):
     item = _restore_roxxy_manifest_provenance(item)
 
     usable_existing = dual_subs.filter_usable_subtitle_tracks(db.get_media_subtitles(media_id), db.CACHE_DIR)
-    existing = next((x for x in usable_existing if x.get("language") == language), None)
+    # A forced-only track does not satisfy "this language is available"; keep
+    # searching for a full track in that case.
+    existing = next((x for x in dual_subs.primary_subtitle_tracks(usable_existing)
+                     if x.get("language") == language), None)
     if existing:
         return jsonify({"ok": True, "already_available": True, "subtitle": existing,
                         "item": _public_item(db.get_media_item(media_id))})
@@ -708,9 +715,10 @@ def api_media_subtitle_language(media_id: int, language: str):
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
                                       f"Provider subtitle tidak tersedia ({type(exc).__name__}).", language=language)
-        app.logger.warning("Subtitle provider lookup unavailable: media_id=%s language=%s (%s)",
-                           media_id, language, str(exc))
-        return jsonify({"ok": False, "error": str(exc)}), 503
+        logger.warning("Subtitle provider lookup unavailable: media_id=%s language=%s (%s)",
+                       media_id, language, str(exc))
+        return jsonify({"ok": False, "error": str(exc),
+                        "providers": sub_eng.subtitle_provider_states()}), 503
     except ValueError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
                                       "Parameter pencarian subtitle tidak valid.", language=language)
@@ -718,7 +726,7 @@ def api_media_subtitle_language(media_id: int, language: str):
     except Exception as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
                                       f"Pencarian subtitle gagal ({type(exc).__name__}).", language=language)
-        app.logger.exception("Language-specific subtitle lookup failed: media_id=%s language=%s", media_id, language)
+        logger.exception("Language-specific subtitle lookup failed: media_id=%s language=%s", media_id, language)
         return jsonify({
             "ok": False,
             "error": f"Pencarian subtitle gagal. {_subtitle_sources_hint(item)}",
@@ -738,6 +746,7 @@ def api_media_subtitle_language(media_id: int, language: str):
             "language": language,
             "error": f"Subtitle {label} tidak ditemukan. Alasan: {reason_text}. {hint}",
             "reasons": reasons,
+            "providers": sub_eng.subtitle_provider_states(),
             "hint": hint,
             "retryable": True,
         }), 404
@@ -746,9 +755,63 @@ def api_media_subtitle_language(media_id: int, language: str):
         media_id, language, result["subtitle_path"], result.get("subtitle_source") or "auto",
         is_embedded=bool(result.get("is_embedded", False)),
         stream_index=result.get("stream_index"), verified=True,
+        track_kind=result.get("track_kind") or dual_subs.track_kind(result),
     )
     return jsonify({"ok": True, "already_available": False, "subtitle": result,
                     "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
+
+
+@bp.route("/api/media/<int:media_id>/subtitle/<language>/shift", methods=["POST"])
+def api_media_subtitle_shift(media_id: int, language: str):
+    """Shift a local subtitle file's timing by +/- up to 60 s, keeping one .bak."""
+    language = (language or "").strip().lower()
+    if language not in ("en", "id"):
+        return jsonify({"ok": False, "error": "Language must be en or id."}), 400
+    item = db.get_media_item(media_id)
+    if not item:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    payload = request.get_json(silent=True) or {}
+    try:
+        offset_ms = int(payload.get("offset_ms"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "offset_ms harus bilangan bulat."}), 400
+    if offset_ms == 0 or abs(offset_ms) > subtitle_timing.MAX_SHIFT_MS:
+        return jsonify({
+            "ok": False,
+            "error": f"offset_ms harus antara -{subtitle_timing.MAX_SHIFT_MS} dan {subtitle_timing.MAX_SHIFT_MS}, bukan 0.",
+        }), 400
+
+    track = next((row for row in db.get_media_subtitles(media_id)
+                  if row.get("language") == language and row.get("verified")), None)
+    if not track:
+        return jsonify({"ok": False, "error": "Subtitle bahasa ini belum tersedia."}), 404
+    path = dual_subs.resolve_external_path(track.get("subtitle_path") or "", db.CACHE_DIR)
+    if not path or path.startswith("embedded://") or not os.path.isfile(path):
+        return jsonify({
+            "ok": False,
+            "error": "Timing hanya bisa digeser untuk file subtitle lokal, bukan trek tertanam.",
+        }), 409
+    try:
+        result = subtitle_timing.shift_subtitle_file(path, offset_ms)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except OSError as exc:
+        logger.warning("Subtitle shift failed: media_id=%s language=%s (%s)", media_id, language, type(exc).__name__)
+        return jsonify({"ok": False, "error": "Gagal menulis file subtitle."}), 500
+
+    db.record_media_process_event(
+        media_id, "subtitle", "completed",
+        f"Timing subtitle {language.upper()} digeser {offset_ms:+d} ms.",
+        language=language,
+    )
+    return jsonify({
+        "ok": True,
+        "language": language,
+        "offset_ms": result["offset_ms"],
+        "backup": bool(result.get("backup")),
+        "item": _public_item(db.get_media_item(media_id)),
+        "providers": sub_eng.subtitle_provider_states(),
+    })
 
 
 @bp.route("/api/media/<int:media_id>/subtitle", methods=["POST"])
@@ -769,14 +832,20 @@ def api_media_subtitle_single(media_id: int):
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
                                       f"Provider subtitle tidak tersedia ({type(exc).__name__}).")
-        app.logger.warning("Subtitle provider lookup unavailable: media_id=%s (%s)", media_id, str(exc))
-        return jsonify({"ok": False, "error": str(exc)}), 503
+        logger.warning("Subtitle provider lookup unavailable: media_id=%s (%s)", media_id, str(exc))
+        return jsonify({"ok": False, "error": str(exc),
+                        "providers": sub_eng.subtitle_provider_states()}), 503
     if res and res.get("subtitle_path"):
-        db.update_media_subtitle(
+        language = res.get("subtitle_lang") or "en"
+        db.upsert_media_subtitle(
             media_id,
+            language,
             res["subtitle_path"],
-            res.get("subtitle_lang") or "en",
             res.get("subtitle_source") or "auto",
+            is_embedded=bool(res.get("is_embedded", False)),
+            stream_index=res.get("stream_index"),
+            verified=True,
+            track_kind=res.get("track_kind") or dual_subs.track_kind(res),
         )
         return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
 
@@ -791,6 +860,7 @@ def api_media_subtitle_single(media_id: int):
         "ok": False,
         "error": f"Subtitle tidak ditemukan. Alasan: {', '.join(reasons)}. {hint}",
         "reasons": reasons,
+        "providers": sub_eng.subtitle_provider_states(),
         "hint": hint,
         "retryable": True,
     }), 404

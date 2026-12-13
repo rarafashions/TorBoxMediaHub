@@ -144,6 +144,46 @@ export function auditStatusMeta(status) {
   return AUDIT_STATUS[normalizeOperationStatus(status)] || AUDIT_STATUS.missing;
 }
 
+/* ------------------------------- subtitles ------------------------------- */
+
+// Fase 11.11 — subtitle honesty. A language may have a forced-only track; that
+// is not the same as "subtitle tersedia". Provider states separate "kosong"
+// from "provider sedang error" or "jeda setelah limit".
+export const SUBTITLE_KIND = Object.freeze({
+  full: { label: "Lengkap", short: "FULL", hint: "Mencakup seluruh dialog" },
+  sdh: { label: "SDH/CC", short: "SDH", hint: "Termasuk keterangan suara dan musik" },
+  forced: { label: "Forced", short: "FORCED", hint: "Hanya dialog asing di adegan berbahasa lain" },
+});
+
+export function subtitleKindMeta(kind) {
+  return SUBTITLE_KIND[String(kind || "full").toLowerCase()] || SUBTITLE_KIND.full;
+}
+
+export const SUBTITLE_PROVIDER_STATE = Object.freeze({
+  ok: { tone: "ok", label: "Siap" },
+  error: { tone: "warn", label: "Error" },
+  cooling_down: { tone: "warn", label: "Jeda" },
+  unknown: { tone: "", label: "Belum dipakai" },
+});
+
+export function subtitleProviderStateMeta(state) {
+  return SUBTITLE_PROVIDER_STATE[String(state || "unknown").toLowerCase()] || SUBTITLE_PROVIDER_STATE.unknown;
+}
+
+export function subtitleProviderStateText(provider) {
+  const meta = subtitleProviderStateMeta(provider?.status);
+  const name = provider?.label || provider?.provider || "Provider";
+  if (meta.tone === "warn" && provider?.status === "cooling_down") {
+    const seconds = Number(provider?.retry_after_seconds) || 0;
+    return `${name}: jeda ${seconds >= 60 ? `${Math.ceil(seconds / 60)} mnt` : `${seconds} dtk`}`;
+  }
+  if (provider?.status === "error") {
+    const http = provider?.http_status ? ` (HTTP ${provider.http_status})` : "";
+    return `${name}: error${http}`;
+  }
+  return `${name}: ${meta.label.toLowerCase()}`;
+}
+
 /* ------------------------------ tone classes ----------------------------- */
 
 // Tone names are shared, but each CSS family spells its modifier differently

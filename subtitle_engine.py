@@ -7,7 +7,10 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import zipfile
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus, urljoin, urlparse
 
@@ -45,6 +48,104 @@ class SubtitleProviderError(RuntimeError):
 
 
 LOGGER = logging.getLogger(__name__)
+
+# Fase 11.11 — provider honesty. "Not found" and "provider is down / out of
+# quota" used to look identical to the user. A 429 now stores a cooldown, the
+# provider is skipped until it expires, and the remaining sources keep working.
+_PROVIDER_STATE_LOCK = threading.Lock()
+_PROVIDER_STATE: Dict[str, Dict[str, Any]] = {}
+_PROVIDER_DEFAULT_COOLDOWN = 900
+SUBTITLE_PROVIDER_LABELS = {"SubtitleDB": "SubtitleDB", "OpenSubtitles": "OpenSubtitles"}
+
+
+def _provider_state(name: str) -> Dict[str, Any]:
+    with _PROVIDER_STATE_LOCK:
+        return dict(_PROVIDER_STATE.get(name) or {})
+
+
+def _provider_cooldown_remaining(name: str) -> int:
+    state = _provider_state(name)
+    return int(max(0, (state.get("cooldown_until") or 0) - time.time()))
+
+
+def record_subtitle_provider_failure(name: str, *, status: Optional[int] = None,
+                                     message: str = "", retry_after: Optional[int] = None) -> None:
+    now = time.time()
+    cooldown = 0
+    if status == 429:
+        cooldown = now + (retry_after if retry_after and retry_after > 0 else _PROVIDER_DEFAULT_COOLDOWN)
+    with _PROVIDER_STATE_LOCK:
+        state = _PROVIDER_STATE.setdefault(name, {})
+        state.update({
+            "last_error_at": now,
+            "last_status": status,
+            "last_message": message,
+            "cooldown_until": max(state.get("cooldown_until") or 0, cooldown),
+        })
+
+
+def record_subtitle_provider_ok(name: str) -> None:
+    with _PROVIDER_STATE_LOCK:
+        state = _PROVIDER_STATE.setdefault(name, {})
+        state.update({"last_ok_at": time.time(), "last_status": 200,
+                      "last_message": "", "cooldown_until": 0})
+
+
+def subtitle_provider_states() -> List[Dict[str, Any]]:
+    """Snapshot for API payloads: label, honest state, and remaining cooldown."""
+    now = time.time()
+    rows: List[Dict[str, Any]] = []
+    with _PROVIDER_STATE_LOCK:
+        snapshot = {name: dict(state) for name, state in _PROVIDER_STATE.items()}
+    for name, state in snapshot.items():
+        remaining = int(max(0, (state.get("cooldown_until") or 0) - now))
+        if remaining:
+            status = "cooling_down"
+        elif state.get("last_status") == 200:
+            status = "ok"
+        else:
+            status = "error"
+        rows.append({
+            "provider": name,
+            "label": SUBTITLE_PROVIDER_LABELS.get(name, name),
+            "status": status,
+            "retry_after_seconds": remaining,
+            "http_status": state.get("last_status"),
+            "message": state.get("last_message") or "",
+            "last_ok_at": state.get("last_ok_at"),
+            "last_error_at": state.get("last_error_at"),
+        })
+    return sorted(rows, key=lambda row: row["provider"])
+
+
+def reset_subtitle_provider_state() -> None:
+    """Test helper: forget every provider cooldown/error."""
+    with _PROVIDER_STATE_LOCK:
+        _PROVIDER_STATE.clear()
+
+
+def _retry_after_seconds(response: Any) -> int:
+    """Parse Retry-After (seconds or HTTP date); clamp to a sane cooldown."""
+    raw = ""
+    try:
+        raw = str(response.headers.get("Retry-After") or "").strip()
+    except AttributeError:
+        raw = ""
+    seconds = 0
+    if raw.isdigit():
+        seconds = int(raw)
+    elif raw:
+        try:
+            from email.utils import parsedate_to_datetime
+
+            target = parsedate_to_datetime(raw)
+            seconds = int((target - datetime.now(target.tzinfo)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            seconds = 0
+    if seconds <= 0:
+        return _PROVIDER_DEFAULT_COOLDOWN
+    return max(30, min(seconds, 86400))
+
 
 
 def _detect_lang_from_name(name: str) -> Optional[str]:
@@ -555,6 +656,11 @@ def _search_opensubtitles_api(
     api_key = str(opensubtitles_api_key or "").strip()
     if not api_key:
         return None
+    remaining = _provider_cooldown_remaining("OpenSubtitles")
+    if remaining:
+        raise SubtitleProviderError(
+            f"OpenSubtitles sedang dijeda setelah limit tercapai; coba lagi dalam {remaining} detik."
+        )
 
     media = item or {}
     is_episode = season is not None or episode is not None
@@ -594,19 +700,31 @@ def _search_opensubtitles_api(
             timeout=(6, 15),
         )
     except requests.RequestException as exc:
+        record_subtitle_provider_failure("OpenSubtitles", message=type(exc).__name__)
         raise SubtitleProviderError("Tidak dapat menghubungi OpenSubtitles.") from exc
     if response.status_code in (401, 403):
+        record_subtitle_provider_failure("OpenSubtitles", status=response.status_code,
+                                         message="API key atau request ditolak.")
         raise SubtitleProviderError(
             f"OpenSubtitles menolak API key atau request (HTTP {response.status_code})."
         )
     if response.status_code == 429:
-        raise SubtitleProviderError("Batas request OpenSubtitles tercapai (HTTP 429). Coba lagi nanti.")
+        retry_after = _retry_after_seconds(response)
+        record_subtitle_provider_failure("OpenSubtitles", status=429,
+                                         message="Batas request tercapai.", retry_after=retry_after)
+        raise SubtitleProviderError(
+            f"Batas request OpenSubtitles tercapai (HTTP 429). Dicoba lagi setelah {retry_after} detik."
+        )
     if response.status_code != 200:
+        record_subtitle_provider_failure("OpenSubtitles", status=response.status_code,
+                                         message=f"HTTP {response.status_code} saat mencari subtitle.")
         raise SubtitleProviderError(f"OpenSubtitles membalas HTTP {response.status_code} saat mencari subtitle.")
     try:
         rows = response.json().get("data") or []
     except (ValueError, AttributeError) as exc:
+        record_subtitle_provider_failure("OpenSubtitles", status=200, message="Respons pencarian tidak valid.")
         raise SubtitleProviderError("Respons pencarian OpenSubtitles tidak valid.") from exc
+    record_subtitle_provider_ok("OpenSubtitles")
     if not isinstance(rows, list) or not rows:
         return None
 
@@ -711,10 +829,16 @@ def _search_subtitledb(
     episode: Optional[int] = None,
     target_language: Optional[str] = None,
     item: Optional[Dict[str, Any]] = None,
+    diagnostics: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str]]:
     """Look up and download one EN/ID track through SubtitleDB's keyless lookup API."""
     language = normalize_subtitle_language(target_language)
     if language not in ("en", "id"):
+        return None
+    remaining = _provider_cooldown_remaining("SubtitleDB")
+    if remaining:
+        if diagnostics is not None:
+            diagnostics.append("subtitledb_cooling_down")
         return None
 
     media = item or {}
@@ -755,11 +879,25 @@ def _search_subtitledb(
             )
         except requests.RequestException as exc:
             LOGGER.warning("SubtitleDB lookup unavailable (%s)", type(exc).__name__)
+            record_subtitle_provider_failure("SubtitleDB", message=type(exc).__name__)
+            if diagnostics is not None:
+                diagnostics.append("subtitledb_error")
             continue
         if response.status_code in (404, 422):
             continue
+        if response.status_code == 429:
+            retry_after = _retry_after_seconds(response)
+            record_subtitle_provider_failure("SubtitleDB", status=429,
+                                             message="Batas request tercapai.", retry_after=retry_after)
+            if diagnostics is not None:
+                diagnostics.append("subtitledb_rate_limited")
+            continue
         if response.status_code != 200:
             LOGGER.warning("SubtitleDB lookup returned HTTP %s", response.status_code)
+            record_subtitle_provider_failure("SubtitleDB", status=response.status_code,
+                                             message=f"HTTP {response.status_code} saat lookup.")
+            if diagnostics is not None:
+                diagnostics.append("subtitledb_error")
             continue
         try:
             payload = response.json()
@@ -767,7 +905,11 @@ def _search_subtitledb(
             candidate_rows = ((payload.get("subtitles") or {}).get("items") or [])
         except (ValueError, AttributeError):
             LOGGER.warning("SubtitleDB returned an invalid lookup response")
+            record_subtitle_provider_failure("SubtitleDB", status=200, message="Respons lookup tidak valid.")
+            if diagnostics is not None:
+                diagnostics.append("subtitledb_error")
             continue
+        record_subtitle_provider_ok("SubtitleDB")
         if candidate_rows:
             title = candidate_title
             rows = candidate_rows
@@ -848,15 +990,18 @@ def _search_external_subtitle(
     target_language: str,
     item: Optional[Dict[str, Any]] = None,
     opensubtitles_api_key: str = "",
+    diagnostics: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str, str]]:
     """Try SubtitleDB first, then OpenSubtitles only when a key is configured."""
     try:
         result = _search_subtitledb(
             query_title, dest_base_name, season=season, episode=episode,
-            target_language=target_language, item=item,
+            target_language=target_language, item=item, diagnostics=diagnostics,
         )
     except Exception as exc:
         LOGGER.warning("SubtitleDB provider failed (%s)", type(exc).__name__)
+        if diagnostics is not None:
+            diagnostics.append("subtitledb_error")
         result = None
     if result:
         return result[0], result[1], "subtitledb"
@@ -873,6 +1018,16 @@ def _search_external_subtitle(
     return None
 
 
+def _forced_fallback_result(row: Optional[Dict[str, Any]], language: str) -> Optional[Dict[str, Any]]:
+    """A forced-only track is better than nothing, but it is labelled as such."""
+    if not row:
+        return None
+    return {"subtitle_path": row.get("subtitle_path"), "subtitle_lang": language,
+            "subtitle_source": row.get("subtitle_source", "local"),
+            "is_embedded": row.get("is_embedded", False),
+            "track_kind": "forced", "stream_index": row.get("stream_index")}
+
+
 def fetch_subtitle_for_language(
     item: Dict[str, Any],
     language: str,
@@ -887,16 +1042,29 @@ def fetch_subtitle_for_language(
     if language not in ("en", "id"):
         raise ValueError("Language must be 'en' or 'id'.")
 
-    from dual_subtitle_engine import scan_item_subtitles
+    from dual_subtitle_engine import scan_item_subtitles, track_kind_from_names
     tracks = available_tracks if available_tracks is not None else scan_item_subtitles(
         item, torbox_api_key=torbox_api_key
     )
+    forced_fallback: Optional[Dict[str, Any]] = None
     for row in tracks:
-        if row.get("language") == language:
-            return {"subtitle_path": row["subtitle_path"], "subtitle_lang": language,
-                    "subtitle_source": row.get("subtitle_source", "local"),
-                    "is_embedded": row.get("is_embedded", False),
-                    "stream_index": row.get("stream_index")}
+        if row.get("language") != language:
+            continue
+        kind = str(row.get("track_kind") or "").lower()
+        if kind not in ("full", "sdh", "forced"):
+            kind = track_kind_from_names(row.get("subtitle_path"), row.get("subtitle_source"))
+        if kind == "forced":
+            # A forced track only covers foreign dialogue: keep it as a last
+            # resort, but still search for a full track.
+            forced_fallback = forced_fallback or row
+            continue
+        return {"subtitle_path": row["subtitle_path"], "subtitle_lang": language,
+                "subtitle_source": row.get("subtitle_source", "local"),
+                "is_embedded": row.get("is_embedded", False),
+                "track_kind": kind,
+                "stream_index": row.get("stream_index")}
+    if forced_fallback and diagnostics is not None:
+        diagnostics.append("only_forced_track_available")
     if diagnostics is not None:
         diagnostics.append("local_or_embedded_not_found")
 
@@ -914,7 +1082,8 @@ def fetch_subtitle_for_language(
         )
         if cloud_result and cloud_result[1] == language:
             return {"subtitle_path": cloud_result[0], "subtitle_lang": language,
-                    "subtitle_source": "torbox_cloud", "is_embedded": False}
+                    "subtitle_source": "torbox_cloud", "is_embedded": False,
+                    "track_kind": track_kind_from_names(cloud_result[0])}
         if diagnostics is not None:
             diagnostics.append("torbox_cloud_subtitle_not_found")
 
@@ -923,7 +1092,7 @@ def fetch_subtitle_for_language(
     if category == "english_adult":
         if diagnostics is not None:
             diagnostics.append("policy_english_adult_public_search_disabled")
-        return None
+        return _forced_fallback_result(forced_fallback, language)
 
     season = item.get("season_num")
     episode = item.get("episode_num")
@@ -933,7 +1102,8 @@ def fetch_subtitle_for_language(
             sc_result = _search_subtitlecat_jav(code_id, dest_base, target_language=language)
             if sc_result and sc_result[1] == language:
                 return {"subtitle_path": sc_result[0], "subtitle_lang": language,
-                        "subtitle_source": "subtitlecat", "is_embedded": False}
+                        "subtitle_source": "subtitlecat", "is_embedded": False,
+                        "track_kind": track_kind_from_names(sc_result[0])}
             if diagnostics is not None:
                 diagnostics.append("subtitlecat_no_match")
             # Prefer the stable catalog code to a potentially noisy JAV display title.
@@ -953,21 +1123,25 @@ def fetch_subtitle_for_language(
             title_q, dest_base, season=season, episode=episode,
             target_language=language, item=item,
             opensubtitles_api_key=opensubtitles_api_key,
+            diagnostics=diagnostics,
         )
     except SubtitleProviderError:
         if diagnostics is not None:
             diagnostics.append("provider_error")
-        return None
+            if _provider_cooldown_remaining("OpenSubtitles"):
+                diagnostics.append("opensubtitles_cooling_down")
+        return _forced_fallback_result(forced_fallback, language)
     if external_result and external_result[1] == language:
         return {"subtitle_path": external_result[0], "subtitle_lang": language,
-                "subtitle_source": external_result[2], "is_embedded": False}
+                "subtitle_source": external_result[2], "is_embedded": False,
+                "track_kind": track_kind_from_names(external_result[0])}
     if diagnostics is not None:
         diagnostics.append(
             "opensubtitles_api_key_missing"
             if not str(opensubtitles_api_key or "").strip()
             else "provider_no_match"
         )
-    return None
+    return _forced_fallback_result(forced_fallback, language)
 
 
 _SUBTITLE_LANG_ALIASES = {
@@ -1079,6 +1253,7 @@ def fetch_provided_subtitles(
     """
     if not isinstance(entries, list):
         return []
+    from dual_subtitle_engine import track_kind_from_names
     digest = hashlib.sha256(
         str(item.get("unique_key") or item.get("id") or item.get("file_name") or "").encode()
     ).hexdigest()[:20]
@@ -1105,6 +1280,7 @@ def fetch_provided_subtitles(
                 "subtitle_lang": language,
                 "subtitle_source": "roxxy",
                 "is_embedded": False,
+                "track_kind": track_kind_from_names(path, url),
             }
         )
     return results
@@ -1117,6 +1293,7 @@ def fetch_subtitle_for_item(
     opensubtitles_api_key: str = "",
     diagnostics: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
+    from dual_subtitle_engine import track_kind_from_names
     digest = hashlib.sha256((item.get("unique_key") or str(item.get("id"))).encode()).hexdigest()[:20]
     dest_base = f"sub_{digest}"
     category = item.get("content_category") or "uncategorized"
@@ -1125,7 +1302,8 @@ def fetch_subtitle_for_item(
     if item.get("source_type") == "local":
         sidecar = find_local_sidecar_subtitle(item.get("file_path"))
         if sidecar and sidecar[1] in ("en", "id"):
-            return {"subtitle_path": sidecar[0], "subtitle_lang": sidecar[1], "subtitle_source": "local_sidecar"}
+            return {"subtitle_path": sidecar[0], "subtitle_lang": sidecar[1], "subtitle_source": "local_sidecar",
+                    "track_kind": track_kind_from_names(sidecar[0])}
         if diagnostics is not None:
             diagnostics.append("local_or_embedded_not_found")
 
@@ -1136,14 +1314,16 @@ def fetch_subtitle_for_item(
         else:
             tb_sub = find_torbox_cloud_subtitle_for_item(item, torbox_api_key)
         if tb_sub and tb_sub[1] in ("en", "id"):
-            return {"subtitle_path": tb_sub[0], "subtitle_lang": tb_sub[1], "subtitle_source": "torbox_cloud"}
+            return {"subtitle_path": tb_sub[0], "subtitle_lang": tb_sub[1], "subtitle_source": "torbox_cloud",
+                    "track_kind": track_kind_from_names(tb_sub[0])}
         if diagnostics is not None:
             diagnostics.append("torbox_cloud_subtitle_not_found")
 
     # 3. Check embedded subtitle stream (local file or TorBox Cloud)
     emb = check_embedded_subtitle(item, torbox_api_key=torbox_api_key)
     if emb:
-        return {"subtitle_path": emb[0], "subtitle_lang": emb[1], "subtitle_source": "embedded"}
+        return {"subtitle_path": emb[0], "subtitle_lang": emb[1], "subtitle_source": "embedded",
+                "track_kind": track_kind_from_names(emb[0])}
 
     # 4. Stop public search for English Adult
     if category == "english_adult":
@@ -1162,7 +1342,8 @@ def fetch_subtitle_for_item(
             if not sc_res:
                 sc_res = _search_subtitlecat_jav(code_id, dest_base, target_language="id")
             if sc_res:
-                return {"subtitle_path": sc_res[0], "subtitle_lang": sc_res[1], "subtitle_source": "subtitlecat"}
+                return {"subtitle_path": sc_res[0], "subtitle_lang": sc_res[1], "subtitle_source": "subtitlecat",
+                        "track_kind": track_kind_from_names(sc_res[0])}
             if diagnostics is not None:
                 diagnostics.append("subtitlecat_no_match")
             title_q = code_id
@@ -1184,6 +1365,7 @@ def fetch_subtitle_for_item(
                 title_q, dest_base, season=season, episode=episode,
                 target_language=target_language, item=item,
                 opensubtitles_api_key=opensubtitles_api_key,
+                diagnostics=diagnostics,
             )
         except SubtitleProviderError:
             if diagnostics is not None:
@@ -1192,7 +1374,8 @@ def fetch_subtitle_for_item(
         if external:
             break
     if external:
-        return {"subtitle_path": external[0], "subtitle_lang": external[1], "subtitle_source": external[2]}
+        return {"subtitle_path": external[0], "subtitle_lang": external[1], "subtitle_source": external[2],
+                "track_kind": track_kind_from_names(external[0])}
 
     if diagnostics is not None:
         diagnostics.append(

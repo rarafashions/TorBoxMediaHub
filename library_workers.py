@@ -495,7 +495,8 @@ def _batch_subtitle_worker() -> None:
                     db.upsert_media_subtitle(media_id, local_track["language"], local_track["subtitle_path"],
                         local_track.get("subtitle_source", "local"),
                         is_embedded=bool(local_track.get("is_embedded")),
-                        stream_index=local_track.get("stream_index"), verified=True)
+                        stream_index=local_track.get("stream_index"), verified=True,
+                        track_kind=local_track.get("track_kind") or dual_subs.track_kind(local_track))
                     known[local_track["language"]] = local_track
 
             known = {r["language"]: r for r in dual_subs.filter_usable_subtitle_tracks(list(known.values()), db.CACHE_DIR)}
@@ -513,7 +514,8 @@ def _batch_subtitle_worker() -> None:
                     db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
                         result.get("subtitle_source") or "auto",
                         is_embedded=bool(result.get("is_embedded", False)),
-                        stream_index=result.get("stream_index"), verified=True)
+                        stream_index=result.get("stream_index"), verified=True,
+                        track_kind=result.get("track_kind") or dual_subs.track_kind(result))
                     known[language] = result
                     downloaded_count += 1
                 else:

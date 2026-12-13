@@ -289,6 +289,7 @@ def _process_import_subtitles(
                     is_embedded=bool(track.get("is_embedded")),
                     stream_index=track.get("stream_index"),
                     verified=True,
+                    track_kind=track.get("track_kind") or dual_subs.track_kind(track),
                 )
                 known = db.get_media_subtitles(media_id)
         usable = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)
@@ -315,6 +316,7 @@ def _process_import_subtitles(
                 is_embedded=bool(result.get("is_embedded", False)),
                 stream_index=result.get("stream_index"),
                 verified=True,
+                track_kind=result.get("track_kind") or dual_subs.track_kind(result),
             )
             known = db.get_media_subtitles(media_id)
             usable = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)

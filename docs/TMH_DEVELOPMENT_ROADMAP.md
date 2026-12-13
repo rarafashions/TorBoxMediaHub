@@ -925,12 +925,56 @@ dengan shutdown yang menunggu tugas selesai. Rujukan:
 
 ### 11.11 Kejujuran subtitle dan timing offline
 
-Status: **Planned** · Prioritas: **P3** · Dependency: **11.3**
+Status: **Done** (2026-12-13) · Prioritas: **P3** · Dependency: **11.3**
 
 **Scope.** Simpan jenis trek (`full`/`sdh`/`forced`) per bahasa, status per
 bahasa + asal trek, bedakan "tidak ditemukan" vs "error 503", catat 429
 OpenSubtitles, dan alat geser timing offline. Rujukan:
 [`MEDIARIUM_STUDY.md`](MEDIARIUM_STUDY.md) §6.4.
+
+**Hasil (2026-12-13).**
+
+1. **Jenis trek.** `media_subtitles` mendapat kolom
+   `track_kind TEXT NOT NULL DEFAULT 'full'` lewat migration aditif yang
+   menjaga `PRAGMA table_info`; baris lama ber-`.forced.` ditandai `forced`.
+   Jenis dideteksi dari nama sidecar (`.forced`, `.foreign`, `.sdh`, `.cc`,
+   `.hi`) dan dari `disposition.forced`/judul stream ffprobe. `upsert_media_subtitle`
+   menerima `track_kind`, dan `has_subtitle`/`subtitle_lang` hanya boleh diisi
+   trek `full`/`sdh`; trek `forced` tetap tersimpan untuk pemutar tetapi tidak
+   lagi mengiklankan "subtitle bahasa ini tersedia". Semua pemanggil
+   (`import_policy`, `library_workers`, `roxxy_download_engine`, `routes_media`)
+   meneruskan jenis. Payload `/api/media/<id>` kini memuat
+   `subtitle_tracks[].kind` dan `source_label` (mis. "OpenSubtitles",
+   "Tertanam di video"), dan `subtitle_languages` hanya berisi bahasa bertrek
+   utama. Permintaan satu bahasa tidak berhenti pada trek forced: pencarian
+   tetap lanjut, dan forced hanya dipakai sebagai fallback berlabel.
+2. **Kejujuran provider.** `subtitle_engine` menyimpan status per provider
+   (`ok`/`error`/`cooling_down`, `retry_after_seconds`, `http_status`, `message`).
+   `Retry-After` (detik atau tanggal HTTP) dihormati dan dijepit 30–86.400 dtk;
+   SubtitleDB yang sedang jeda tidak dihubungi lagi (`subtitledb_cooling_down`),
+   OpenSubtitles 429 menaikkan `SubtitleProviderError` berisi sisa waktu, dan
+   balasan 404 subtitle menyertakan `providers` sehingga UI bisa membedakan
+   "kosong" dari "provider bermasalah". Diagnostik `subtitledb_error` tidak lagi
+   tertelan. Bug laten `app.logger` (NameError di jalur provider gagal) pada
+   `routes_media.py`/`routes_discovery.py` diperbaiki menjadi `logger`.
+3. **Geser timing offline.** Modul baru `subtitle_timing.py` menggeser SRT/VTT
+   dan ASS/SSA di tempat (timestamp dijepit di nol, offset maks ±60 dtk,
+   encoding dan BOM asli dipertahankan, satu cadangan `.bak`). Endpoint
+   `POST /api/media/<id>/subtitle/<language>/shift` menolak input salah (400),
+   trek yang belum ada (404), dan trek tertanam (409); URL VTT pemutar memakai
+   `?v=<mtime>` agar cache browser tidak menyajikan versi lama. Detail sheet
+   menampilkan jenis trek di ringkasan subtitle dan baris geser
+   (pilih bahasa + `−0,5 dtk`/`+0,5 dtk`) hanya untuk trek eksternal.
+
+**Verifikasi.** Tes baru `tests/test_subtitle_honesty.py`: **37** tes + **17**
+subtest (deteksi jenis, migration, payload, provider cooldown/`Retry-After`,
+geser SRT/VTT/ASS, roundtrip byte-identik, rute). Live: DB produksi sudah
+punya kolom `track_kind`; `/api/media/171` mengembalikan
+`EN (FULL), ID (FULL)` dengan `source_label: "OpenSubtitles"`; geser `+100` lalu
+`−100` ms mengembalikan file **byte-identik** (sha256 sama); offset `0` → **400**,
+bahasa `xx` → **400**, trek tertanam → **409**; detail sheet menampilkan 1 select
+(EN/ID) + dua tombol tanpa error konsol. Suite penuh: **1435 passed, 1203
+subtest**.
 
 ### 11.12 Matriks kepemilikan dokumen (anti tumpang tindih)
 

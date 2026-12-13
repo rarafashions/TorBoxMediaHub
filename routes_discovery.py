@@ -19,6 +19,7 @@ import database_manager as db
 import discovery_indexers as disc_idx
 import dns_pin
 import hashlib
+import logging
 import metadata_engine as meta_eng
 import os
 import re
@@ -27,6 +28,7 @@ import threading
 import time
 
 bp = Blueprint("discovery", __name__)
+logger = logging.getLogger("app")
 
 
 @bp.route("/api/discover/providers", methods=["GET"])
@@ -1233,7 +1235,7 @@ def api_torbox_add_cached():
                         payload.get("nzb_indexer"), payload.get("nzb_item_id")
                     )
                 except disc_idx.NzbDownloadError as exc:
-                    app.logger.warning(
+                    logger.warning(
                         "NZB fetch failed for %s: %s", payload.get("nzb_indexer"), type(exc).__name__
                     )
                     failure: Dict[str, Any] = {
@@ -1249,7 +1251,7 @@ def api_torbox_add_cached():
                 except ValueError as exc:
                     return jsonify({"ok": False, "error": str(exc)}), 400
                 except Exception as exc:
-                    app.logger.warning("NZB fetch failed for %s: %s", payload.get("nzb_indexer"), type(exc).__name__)
+                    logger.warning("NZB fetch failed for %s: %s", payload.get("nzb_indexer"), type(exc).__name__)
                     return jsonify({
                         "ok": False,
                         "error": "File NZB tidak dapat diambil dari indexer. Coba indexer lain atau ulangi beberapa saat lagi.",
@@ -1286,7 +1288,7 @@ def api_torbox_add_cached():
                     api_key, "torrent", [hash_match.group(1).lower()], diagnostics=cache_status
                 )
                 if not cache_status.get("ok"):
-                    app.logger.warning("Cached torrent submission blocked: cache_check=%s", cache_status.get("reason") or cache_status.get("http_status"))
+                    logger.warning("Cached torrent submission blocked: cache_check=%s", cache_status.get("reason") or cache_status.get("http_status"))
                     return jsonify({"ok": False, "error": "Status cache TorBox tidak dapat diverifikasi. Coba lagi atau pilih Torrent uncached."}), 503
                 if hash_match.group(1).lower() not in known_cached:
                     return jsonify({"ok": False, "error": "Torrent belum tercache di TorBox. Pilih opsi Torrent uncached."}), 409
@@ -1352,7 +1354,7 @@ def api_torbox_add_cached():
             )
 
         err_detail = body.get("detail") or body.get("error") or f"TorBox API HTTP {resp.status_code}"
-        app.logger.warning(
+        logger.warning(
             "TorBox add rejected: kind=%s cache_mode=%s http_status=%s error_code=%s reason=%s",
             kind, cache_mode, int(resp.status_code), _sanitize_error_text(body.get("error") or "", 64),
             _sanitize_error_text(err_detail, 180),

@@ -39,7 +39,8 @@ def _attach_subtitle_track_summaries(items: List[Dict[str, Any]]) -> None:
         placeholders = ",".join("?" for _ in ids)
         with db.get_connection() as conn:
             rows = conn.execute(
-                f"SELECT media_id, language, is_embedded, subtitle_path, verified FROM media_subtitles "
+                f"SELECT media_id, language, is_embedded, subtitle_path, subtitle_source, track_kind, verified "
+                f"FROM media_subtitles "
                 f"WHERE media_id IN ({placeholders}) AND verified=1 ORDER BY CASE language WHEN 'en' THEN 0 ELSE 1 END",
                 ids,
             ).fetchall()
@@ -58,12 +59,17 @@ def _attach_subtitle_track_summaries(items: List[Dict[str, Any]]) -> None:
                 tracks = [{"language": lang, "is_embedded": path.startswith("embedded://"),
                            "subtitle_path": path, "verified": True}]
         tracks = dual_subs.filter_usable_subtitle_tracks(tracks, db.CACHE_DIR)
-        languages = sorted({row.get("language") for row in tracks if row.get("language") in ("en", "id")},
+        for row in tracks:
+            row["track_kind"] = dual_subs.track_kind(row)
+        primary = dual_subs.primary_subtitle_tracks(tracks)
+        languages = sorted({row.get("language") for row in primary if row.get("language") in ("en", "id")},
                            key=lambda value: ("en", "id").index(value))
         item["subtitle_languages"] = languages
         item["subtitle_tracks"] = [
             {"language": row.get("language"),
-             "source": "embedded" if row.get("is_embedded") or str(row.get("subtitle_path") or "").startswith("embedded://") else "external"}
+             "source": "embedded" if row.get("is_embedded") or str(row.get("subtitle_path") or "").startswith("embedded://") else "external",
+             "kind": row.get("track_kind") or "full",
+             "source_label": dual_subs.subtitle_source_label(row.get("subtitle_source"))}
             for row in tracks if row.get("language") in ("en", "id")
         ]
 

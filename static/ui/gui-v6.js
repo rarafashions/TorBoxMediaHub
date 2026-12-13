@@ -33,7 +33,7 @@ import {
 } from "./views/library-actions.js";
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "./components/source-display.js";
 import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./components/library-status.js";
-import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass } from "./core/status.js";
+import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass, subtitleKindMeta, subtitleProviderStateText } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
 import {
@@ -1223,11 +1223,69 @@ import {
   }
 
   function subtitleSummary(item) {
+    const tracks = Array.isArray(item.subtitle_tracks) ? item.subtitle_tracks.filter(Boolean) : [];
+    if (tracks.length) {
+      const byLanguage = new Map();
+      tracks.forEach((track) => {
+        const lang = String(track.language || "").toUpperCase();
+        if (!lang) return;
+        const kinds = byLanguage.get(lang) || [];
+        const short = subtitleKindMeta(track.kind).short;
+        if (!kinds.includes(short)) kinds.push(short);
+        byLanguage.set(lang, kinds);
+      });
+      if (byLanguage.size) {
+        const label = [...byLanguage.entries()].map(([lang, kinds]) => `${lang} (${kinds.join("/")})`);
+        return `Subtitle tersedia: ${label.join(", ")}`;
+      }
+    }
     const languages = subtitleLanguagesFor(item);
     if (languages.length) {
       return `Subtitle tersedia: ${languages.map((lang) => String(lang).toUpperCase()).join(", ")}`;
     }
     return item.has_subtitle ? "Subtitle tersedia (bahasa belum tercatat)." : "Belum ada subtitle terdeteksi.";
+  }
+
+  // Only external files can be rewritten in place; embedded tracks belong to the video.
+  function subtitleShiftRow(item, onDone) {
+    const shiftable = (Array.isArray(item.subtitle_tracks) ? item.subtitle_tracks : [])
+      .filter((track) => track && track.source === "external" && (track.language === "en" || track.language === "id"));
+    if (!shiftable.length) return null;
+    const seen = new Set();
+    const select = el("select", { class: "v6-input", "aria-label": "Bahasa subtitle yang digeser" });
+    shiftable.forEach((track) => {
+      if (seen.has(track.language)) return;
+      seen.add(track.language);
+      select.append(el("option", {
+        value: track.language,
+        text: `${String(track.language).toUpperCase()} · ${subtitleKindMeta(track.kind).label}`,
+      }));
+    });
+    const note = el("p", { class: "v6-panel__note", text: "Geser timing bila subtitle terlalu cepat atau lambat. Satu cadangan .bak disimpan." });
+    const shift = (offset, button) => runAsyncAction(button, async () => {
+      const res = await api(`/api/media/${item.id}/subtitle/${select.value}/shift`, jsonBody({ offset_ms: offset }));
+      const signed = `${res.offset_ms > 0 ? "+" : ""}${res.offset_ms}`;
+      note.textContent = `Timing ${String(res.language).toUpperCase()} digeser ${signed} ms. Cadangan .bak: ${res.backup ? "ya" : "tidak"}. Muat ulang pemutar agar berlaku.`;
+      toast(`Timing ${String(res.language).toUpperCase()} digeser ${signed} ms`);
+      if (typeof onDone === "function") onDone(res);
+    }, { busyText: "Menggeser..." }).catch((err) => {
+      note.textContent = err.message;
+    });
+    return el("div", null, note,
+      el("div", { class: "v6-inline" },
+        select,
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "−0,5 dtk",
+          title: "Majukan subtitle 500 ms",
+          onclick: (e) => shift(-500, e.currentTarget),
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "+0,5 dtk",
+          title: "Mundurkan subtitle 500 ms",
+          onclick: (e) => shift(500, e.currentTarget),
+        })
+      )
+    );
   }
 
   async function findSubtitle(item, language, button) {
@@ -1239,6 +1297,7 @@ import {
         item.has_subtitle = 1;
         item.subtitle_languages = languages;
         if (!item.subtitle_lang) item.subtitle_lang = language;
+        if (r.item) Object.assign(item, r.item);
         const trackCount = Array.isArray(r.tracks) ? r.tracks.length : 0;
         toast(r.already_available
           ? `Subtitle ${language.toUpperCase()} sudah tersedia${trackCount ? ` (${trackCount} track)` : ""}`
@@ -1246,7 +1305,14 @@ import {
         return true;
       }, { busyText: "Mencari..." });
     } catch (err) {
-      toast(err.message);
+      // Fase 11.11: a failed lookup names the provider problem when there is one
+      // (jeda setelah limit / error), so "tidak ditemukan" is not the only story.
+      const providers = Array.isArray(err && err.data && err.data.providers) ? err.data.providers : [];
+      const degraded = providers
+        .filter((provider) => provider && provider.status && provider.status !== "ok")
+        .map(subtitleProviderStateText)
+        .join(" · ");
+      toast(degraded ? `${err.message} Status provider: ${degraded}.` : err.message);
       return false;
     }
   }
@@ -1535,7 +1601,14 @@ import {
     };
 
     const subtitleLine = el("p", { class: "v6-panel__note", text: subtitleSummary(item) });
-    const paintSubtitleLine = () => { subtitleLine.textContent = subtitleSummary(item); };
+    const subtitleExtras = el("div");
+    const paintSubtitleExtras = () => {
+      const row = subtitleShiftRow(item, paintSubtitleLineSafe);
+      subtitleExtras.replaceChildren(...(row ? [row] : []));
+    };
+    const paintSubtitleLineSafe = () => { subtitleLine.textContent = subtitleSummary(item); };
+    const paintSubtitleLine = () => { paintSubtitleLineSafe(); paintSubtitleExtras(); };
+    paintSubtitleExtras();
 
     const torboxStatusLine = el("p", { class: "v6-panel__note", hidden: true });
     let torboxButton = null;
@@ -2036,6 +2109,7 @@ import {
         )
         : null,
       subtitleLine,
+      subtitleExtras,
       torboxButton ? torboxStatusLine : null,
       actions,
       tools

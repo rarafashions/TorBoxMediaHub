@@ -1140,6 +1140,7 @@ def _roxxy_registration_worker() -> None:
                                     is_embedded=bool(subtitle_result.get("is_embedded", False)),
                                     stream_index=subtitle_result.get("stream_index"),
                                     verified=True,
+                                    track_kind=subtitle_result.get("track_kind") or "full",
                                 )
                                 subtitle_note = "found"
                         except Exception as sub_exc:
@@ -1180,6 +1181,7 @@ def attach_provided_subtitles(
             track.get("subtitle_source") or "roxxy",
             is_embedded=False,
             verified=True,
+            track_kind=track.get("track_kind") or "full",
         )
         langs.append(track["subtitle_lang"])
     return langs

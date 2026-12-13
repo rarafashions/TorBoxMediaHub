@@ -110,6 +110,26 @@ Discovery cards use the shared Library state, source card, capability, and
 operation contracts. Direct Link, playback, torrents, NZB, and local engines
 retain their provider-specific rules but share presentation.
 
+#### Poster proxy and width variants
+
+`GET /api/discover/poster-proxy?url=<absolute image URL>[&w=<token>]` streams a
+remote cover through the server (public-URL guard, host allowlist, redirect
+re-validation, size cap) and caches the body. Contracts:
+
+- `url` must be `http(s)` and pass the public-URL guard; otherwise `403`.
+- `w` is optional and only accepts `w92`, `w154`, `w185`, `w342`, `w500`,
+  `w780`, or `original`. Anything else is `400` before any outbound request.
+- Only `image.tmdb.org/t/p/<size>/…` paths are rewritten to `w`; every other
+  host is served unchanged. The cache key is the rewritten URL, so each width
+  is cached separately.
+- The cache directory is pruned to 1200 files once it exceeds 1500 (at most
+  once per 30 minutes), newest files retained.
+
+Cards advertise `srcset` through `static/ui/core/posters.js`
+(`posterAttributes`, `POSTER_WIDTHS = [185, 342, 500]`, `CARD_SIZES`). Sources
+without width variants keep a single `src`. Detail sheets always use one
+full-resolution source.
+
 ### Status vocabulary
 
 Every status on every surface comes from `static/ui/core/status.js`. The module
@@ -127,6 +147,34 @@ different colour in another view. Removal reasons come from
 `removalReasonLabel()`, and every date rendered inside a status uses
 `formatStatusDate()` (id-ID, e.g. `13 Des 2026, 01.01`) instead of a raw ISO
 string.
+
+### Subtitle honesty and timing
+
+Subtitles are described per track, not just per language.
+
+- `media_subtitles.track_kind` is `full`, `sdh`, or `forced`. A forced track is
+  stored and playable but never satisfies `has_subtitle` or
+  `subtitle_languages`; SDH does. `POST /api/media/<id>/subtitle/<language>`
+  keeps searching when only a forced track exists and returns that track — with
+  `track_kind: "forced"` — only as a labelled fallback.
+- `/api/media/<id>` exposes `subtitle_tracks[]` as
+  `{language, source: "embedded"|"external", kind, source_label}`. The UI shows
+  the kind (`FULL`/`SDH`/`FORCED`) through `subtitleKindMeta()` in
+  `static/ui/core/status.js`; views must not hard-code those labels.
+- A missing subtitle is reported separately from a provider failure. Provider
+  rows come from `subtitle_engine.subtitle_provider_states()` and carry
+  `status` (`ok`/`error`/`cooling_down`), `retry_after_seconds`, `http_status`,
+  and `message`. 404/503 responses include `providers`; a 429 starts a cooldown
+  derived from `Retry-After` (clamped 30–86400 s) instead of pretending the
+  provider found nothing.
+- `POST /api/media/<id>/subtitle/<language>/shift` with
+  `{"offset_ms": ±N}` rewrites a local SRT/VTT/ASS/SSA track in place
+  (`|N| ≤ 60000`, `≠ 0`). Responses: `400` bad input, `404` unknown media/track,
+  `409` embedded track, `200` `{offset_ms, backup}`. Exactly one `<file>.bak` is
+  kept; encoding, BOM, and line endings are preserved, so a shift followed by
+  its inverse is byte-identical. `/api/media/<id>/play` returns
+  `subtitles[].kind` and a `vtt_url` with `?v=<mtime>` so a rewritten file is
+  not served from browser cache.
 
 ### Trakt
 

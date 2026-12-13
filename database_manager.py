@@ -2861,18 +2861,21 @@ def update_media_rating(media_id: int, rating_star: int) -> None:
 
 def update_media_subtitle(media_id: int, sub_path: str, sub_lang: str, sub_source: str) -> None:
     now = datetime.now().isoformat(timespec="seconds")
+    # Fase 11.11: a forced-only path still counts as a player track, but it is
+    # not "this language has subtitles", so `has_subtitle` stays honest.
+    forced_only = ".forced." in str(sub_path or "").lower()
     with get_connection() as conn:
         conn.execute(
             """
             UPDATE media_items SET
-                has_subtitle = 1,
+                has_subtitle = ?,
                 subtitle_path = ?,
                 subtitle_lang = ?,
                 subtitle_source = ?,
                 updated_at = ?
             WHERE id = ?
             """,
-            (sub_path, sub_lang, sub_source, now, media_id),
+            (0 if forced_only else 1, sub_path, sub_lang, sub_source, now, media_id),
         )
         normalized_lang = str(sub_lang or "en").lower()
         record_media_process_event(
@@ -3567,12 +3570,17 @@ def migrate_dual_subtitle_schema(conn: Optional[sqlite3.Connection] = None) -> N
                 is_embedded INTEGER NOT NULL DEFAULT 0,
                 stream_index INTEGER,
                 verified INTEGER NOT NULL DEFAULT 1,
+                track_kind TEXT NOT NULL DEFAULT 'full',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 UNIQUE(media_id, language),
                 FOREIGN KEY(media_id) REFERENCES media_items(id) ON DELETE CASCADE
             )"""
         )
+        subtitle_columns = {r["name"] for r in conn.execute("PRAGMA table_info(media_subtitles)").fetchall()}
+        if "track_kind" not in subtitle_columns:
+            # Fase 11.11: existing rows were all treated as full; keep that default.
+            conn.execute("ALTER TABLE media_subtitles ADD COLUMN track_kind TEXT NOT NULL DEFAULT 'full'")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_subtitles_media ON media_subtitles(media_id)")
         conn.execute("""CREATE TABLE IF NOT EXISTS subtitle_preferences (
             key TEXT PRIMARY KEY, value TEXT NOT NULL
@@ -3581,10 +3589,11 @@ def migrate_dual_subtitle_schema(conn: Optional[sqlite3.Connection] = None) -> N
         conn.execute("INSERT OR IGNORE INTO subtitle_preferences(key,value) VALUES('indonesian_enabled','1')")
         conn.execute(
             """INSERT OR IGNORE INTO media_subtitles
-               (media_id,language,subtitle_path,subtitle_source,is_embedded,verified,created_at,updated_at)
+               (media_id,language,subtitle_path,subtitle_source,is_embedded,verified,track_kind,created_at,updated_at)
                SELECT id, CASE WHEN lower(COALESCE(subtitle_lang,'')) IN ('id','ind','indonesian') THEN 'id' ELSE 'en' END,
                       subtitle_path, COALESCE(NULLIF(subtitle_source,''),'legacy'),
                       CASE WHEN subtitle_path LIKE 'embedded://%' THEN 1 ELSE 0 END, 1,
+                      CASE WHEN lower(subtitle_path) LIKE '%.forced.%' THEN 'forced' ELSE 'full' END,
                       COALESCE(created_at,?), COALESCE(updated_at,?)
                FROM media_items WHERE has_subtitle=1 AND subtitle_path IS NOT NULL AND TRIM(subtitle_path)<>''""",
             (datetime.now().isoformat(timespec="seconds"), datetime.now().isoformat(timespec="seconds")),
@@ -3607,30 +3616,51 @@ def migrate_dual_subtitle_schema(conn: Optional[sqlite3.Connection] = None) -> N
 
 def upsert_media_subtitle(media_id: int, language: str, subtitle_path: str, source: str,
                           is_embedded: bool = False, stream_index: Optional[int] = None,
-                          verified: bool = True) -> None:
+                          verified: bool = True, track_kind: str = "full") -> None:
     lang = (language or '').lower()
     if lang not in ('en','id'):
         raise ValueError("Only English ('en') and Indonesian ('id') subtitles are supported.")
+    kind = (track_kind or "full").lower()
+    if kind not in ("full", "sdh", "forced"):
+        kind = "full"
     now = datetime.now().isoformat(timespec="seconds")
     with get_connection() as conn:
         conn.execute(
-            """INSERT INTO media_subtitles(media_id,language,subtitle_path,subtitle_source,is_embedded,stream_index,verified,created_at,updated_at)
-               VALUES(?,?,?,?,?,?,?,?,?)
+            """INSERT INTO media_subtitles(media_id,language,subtitle_path,subtitle_source,is_embedded,stream_index,verified,track_kind,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(media_id,language) DO UPDATE SET subtitle_path=excluded.subtitle_path,
                subtitle_source=excluded.subtitle_source,is_embedded=excluded.is_embedded,
-               stream_index=excluded.stream_index,verified=excluded.verified,updated_at=excluded.updated_at""",
-            (media_id,lang,subtitle_path,source,int(is_embedded),stream_index,int(verified),now,now),
+               stream_index=excluded.stream_index,verified=excluded.verified,
+               track_kind=excluded.track_kind,updated_at=excluded.updated_at""",
+            (media_id,lang,subtitle_path,source,int(is_embedded),stream_index,int(verified),kind,now,now),
         )
-        rows = conn.execute("SELECT language FROM media_subtitles WHERE media_id=? AND verified=1", (media_id,)).fetchall()
+        # A forced-only track is not "this language has subtitles"; SDH is.
+        rows = conn.execute(
+            "SELECT language FROM media_subtitles WHERE media_id=? AND verified=1 AND COALESCE(track_kind,'full')<>'forced'",
+            (media_id,),
+        ).fetchall()
         langs = {r['language'] for r in rows}
-        legacy = conn.execute("SELECT language,subtitle_path,subtitle_source FROM media_subtitles WHERE media_id=? AND verified=1 ORDER BY CASE language WHEN 'en' THEN 0 ELSE 1 END LIMIT 1", (media_id,)).fetchone()
+        # Only a primary track may advertise a legacy single subtitle; a
+        # forced-only library must keep subtitle_path empty so the player does
+        # not auto-load a track that covers a few foreign lines.
+        legacy = (
+            conn.execute(
+                "SELECT language,subtitle_path,subtitle_source FROM media_subtitles WHERE media_id=? AND verified=1 "
+                "AND COALESCE(track_kind,'full')<>'forced' "
+                "ORDER BY CASE language WHEN 'en' THEN 0 ELSE 1 END LIMIT 1",
+                (media_id,),
+            ).fetchone()
+            if langs
+            else None
+        )
         conn.execute(
             "UPDATE media_items SET has_subtitle=?,subtitle_path=?,subtitle_lang=?,subtitle_source=?,updated_at=? WHERE id=?",
             (int(bool(langs)), legacy['subtitle_path'] if legacy else None, legacy['language'] if legacy else None, legacy['subtitle_source'] if legacy else 'none', now, media_id),
         )
+        kind_note = " (forced)" if kind == "forced" else (" (SDH)" if kind == "sdh" else "")
         record_media_process_event(
             media_id, "subtitle", "completed" if verified else "pending",
-            f"Subtitle {lang.upper()} tersedia" + (" (embedded)." if is_embedded else "."),
+            f"Subtitle {lang.upper()} tersedia{kind_note}" + (" (embedded)." if is_embedded else "."),
             source=source, language=lang, conn=conn,
         )
         conn.commit()
