@@ -62,11 +62,8 @@ complete at the implementation, contract, QA, and release level:
 
 ### Post-v1.9 development
 
-No mandatory post-v1.9 candidate remains; the optional next candidate is the
-P4 Settings guidance for Prowlarr/Jackett XXX categories plus a server-side
-indexer connection test (see
-[`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md) section 12). The completed
-follow-up slices are tracked below as unreleased v1.10 development history:
+No mandatory post-v1.9 candidate remains. The completed follow-up slices are
+tracked below as unreleased v1.10 development history:
 
 1. ~~Optimize Web Player watch-progress writes (longer throttle, final
    `sendBeacon`, or minimum-delta suppression).~~ Done in the current v1.9
@@ -92,14 +89,26 @@ follow-up slices are tracked below as unreleased v1.10 development history:
    a first-class adult NZB indexer, and normalized/broadened the query with
    `match_score`, `matched_query`, and `query_attempts` surfaced to the UI.
    Reference: [`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md).
+5. ~~Add Prowlarr/Jackett XXX setup guidance and an indexer connection test.~~
+   Done: Settings has a per-URL **Tes koneksi** button that reports
+   `xxx_categories` (6000–6099), `indexer_count` (Prowlarr) and
+   `categories_count` (Newznab caps), plus a collapsible Prowlarr/Jackett XXX
+   guide. NZBGeek gained a caps probe.
+6. ~~Split the Manual Finder search into a fast public stage and a slow
+   Prowlarr/Jackett stage.~~ Done: `/api/adult/availability/search` accepts
+   `stage=local|configured|all`; the UI renders public/direct indexer results
+   first with a "Tahap 2 berjalan" note, then merges Prowlarr/Jackett rows into
+   collapsible **Aplikasi Indexer** and **Prowlarr / Jackett** groups. Stage is
+   part of both discovery caches and the availability result cache, and stage 2
+   is skipped without a request when nothing is configured.
 
-Items 1–4 are complete. Home and Library now have explicit native entry
+Items 1–6 are complete. Home and Library now have explicit native entry
 boundaries, their shared helpers and rails are extracted, and the Library
 selection/audit actions are covered by the native boundary. The UI audit removes
 redundant Library-state badges from Katalog and Your Videos while retaining
 discovery-backed states. Downloads polling stops when no work remains and skips
 redundant renders for unchanged snapshots. The latest full verification passed
-with **1,334 tests**.
+with **1,355 tests**.
 
 Fase 4 is complete at the implementation/contract level: filter requests
 cancel stale fetches, navigation cancels pending work, watched plus bulk
@@ -132,7 +141,7 @@ never retries an explicitly cancelled request. The shared async-action helper
 exposes `queued/running/completed/failed/cancelled` on `data-operation-state`,
 and provider GET requests use the endpoint-specific timeout table instead of an
 unbounded default; callers may still explicitly request `timeout: 0`.
-The latest v1.10 development verification passed with **1,334 full-suite tests**.
+The latest v1.10 development verification passed with **1,355 full-suite tests**.
 Playwright smoke also confirmed the active native surfaces
 render without page errors.
 

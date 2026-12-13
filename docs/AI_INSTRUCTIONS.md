@@ -42,7 +42,7 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.334 OK** |
+| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.355 OK** |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -70,6 +70,12 @@ Prinsip arsitektur yang tidak boleh dilanggar:
 - **Status provider bukan status Library**: cache/WebDL/provider health, Library state,
   dan operation state harus ditampilkan melalui vocabulary masing-masing. Jangan
   menggabungkan `cached`, `webdl_supported`, `in_library`, dan `operation_state`.
+- **Umpan balik proses lambat (wajib)**: setiap proses API yang bisa memakan waktu
+  lebih dari ~1 detik harus memberi tahu user apa yang sedang berjalan, bukan hanya
+  spinner. Sebutkan tahapnya (mis. "Tahap 1: indexer publik", "Tahap 2:
+  Prowlarr/Jackett"), tampilkan hasil yang sudah siap agar bisa langsung dipakai,
+  dan pertahankan catatan status sampai proses selesai atau gagal. Bila satu proses
+  lambat bisa dipisah, render bagian cepat lebih dulu lalu tambahkan bagian lambat.
 
 ---
 
@@ -115,7 +121,7 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline terverifikasi pada checkpoint ini: **1.334 OK**. Jika jumlah turun atau ada
+- Baseline terverifikasi pada checkpoint ini: **1.355 OK**. Jika jumlah turun atau ada
   failure yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan
   "perbaiki" tes agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan

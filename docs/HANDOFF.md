@@ -5,9 +5,9 @@
 ## Version
 
 Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
-contains unreleased v1.10 work: Trakt watched two-way sync and the Manual
-Finder provider/broadening/UI slice. That slice is complete; the next candidate
-is the Prowlarr/Jackett settings guidance (P4).
+contains unreleased v1.10 work: Trakt watched two-way sync, the Manual Finder
+provider/broadening/UI slice, and the Settings indexer connection test with
+Prowlarr/Jackett XXX guidance. That slice is complete.
 
 ## Current UI
 
@@ -93,12 +93,52 @@ Reference: [`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md). Commits
 - **UI:** `finder-manual.js` shows `Kecocokan N%` per result, lists the keyword
   attempts when broadened, and adds the collapsible “Panduan kata kunci &
   indexer” block.
-- **Tests:** `test_adult_availability` 51, `test_discovery_indexers` 41,
-  contract assertions in `test_gui_v6_contract`. Full suite **1,334 OK**.
+- **Settings:** a **Tes koneksi** button per indexer URL probes URL + key
+  together and reports `xxx_categories` (6000–6099), `indexer_count`
+  (Prowlarr) and `categories_count` (Newznab caps). NZBGeek gained a caps
+  probe, and the Indexer panel carries a Prowlarr/Jackett XXX setup guide.
+- **Prowlarr scan fix:** the adapter now scans the whole Prowlarr/Torznab
+  response and stops once it has enough usable rows, instead of slicing the
+  first 40 entries before filtering. Previously, download-only torrent rows
+  (no infohash, e.g. Free JAV Torrent) filled the slice and hid every usable
+  Knaben/TPB/xxxtor row; a `Dorm Party` search returned 176 releases and 0
+  adapter rows. Configured Prowlarr/Newznab searches also use
+  `_CONFIGURED_TIMEOUT = (5, 30)`: a cold Prowlarr fan-out takes 8–40 s and the
+  shared 10 s read timeout aborted it during the parallel availability search
+  (`Max retries exceeded`). Provider `error` strings are now returned in the
+  availability payload.
+- **Tests:** `test_adult_availability` 57, `test_discovery_indexers` 55,
+  contract assertions in `test_gui_v6_contract`. Full suite **1,355 OK**.
 
 Known limitation: with `nzb` enabled, Prowlarr is queried twice per manual
 search (torrent and NZB wants). A shared response cache is the next optional
 optimization.
+
+## v1.10 checkpoint — Manual Finder two-stage availability
+
+- **API stage split:** `/api/adult/availability/search` accepts
+  `stage=local|configured|all` (default `all` for backward compatibility), and
+  `adult_torrent.search()` / `adult_nzb.search()` take the same switch.
+  `local` runs public/direct indexers (including NZBGeek/NZBFinder) and skips
+  Prowlarr/Jackett; `configured` runs only Prowlarr/Jackett. Each stage has its
+  own discovery cache entry, and `adult_availability` includes the stage in its
+  own result cache key.
+- **Response contract:** the payload now carries `stage` and
+  `stage2 = {configured, indexers, torrent, nzb}`.
+  `configured_stage_indexers()` in both discovery modules reports the stage-2
+  ids without exposing URLs or keys.
+- **UI:** `finder-manual.js` fetches stage 1, renders it immediately with a
+  "Tahap 2 berjalan" note, then fetches stage 2 and merges via
+  `mergeAvailability()` (infohash-keyed, strongest cache bucket wins, sources
+  union). Uncached rows are split into collapsible "Aplikasi Indexer" and
+  "Prowlarr / Jackett" groups. Ordering stays Cached → NZB → Uncached indexer
+  → Uncached Prowlarr. When nothing is configured, stage 2 is skipped without a
+  request and the panel says so.
+- **Guidance rule:** slow API steps must explain the stage and keep partial
+  results usable; recorded in `docs/AI_INSTRUCTIONS.md` and
+  `docs/TMH_UI_CONTRACT.md`.
+- **Tests:** stage/cache-key/summary/route coverage added; full suite
+  **1,355 OK**.
 
 The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
@@ -113,10 +153,9 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 - `APP_VERSION` is `v1.9`, the `v1.9` tag is published, and release notes are
   finalized.
 
-No scheduled pending task remains. Next candidate (P4, not started): Settings
-guidance for Prowlarr/Jackett XXX categories plus a server-side indexer
-connection test. Details in [`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)
-section 12.
+No scheduled pending task remains. The Manual Finder slice, including the P4
+Settings connection test and Prowlarr/Jackett XXX guidance, is complete
+([`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)).
 
 Completed follow-ups:
 

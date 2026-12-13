@@ -117,7 +117,7 @@
   torrent sources. **NZBGeek** is wired as an adult NZB indexer using an opaque
   item id and a server-side download path, so its API key never reaches the
   browser and redirects are only followed inside `nzbgeek.info`. Latest full
-  suite: **1,334 tests**.
+  suite: **1,345 tests**.
 - **v1.10 Manual Finder query broadening:** `adult_availability.query_variants`
   normalizes a query and retries once when the exact search finds nothing
   (separator-less JAV code, leading embedded code, tag-stripped core, or
@@ -131,6 +131,33 @@
   endpoint surface, provider matrix, query variants, match scoring, security
   boundaries, response fields, and the P4 follow-up plan.
   `test_manual_finder_reference_stays_in_sync` keeps the key facts present.
+- **v1.10 Prowlarr/Jackett connection test:** the Settings indexer panel now
+  offers a **Tes koneksi** button per URL that probes the draft URL and API key
+  together. The probe reports `xxx_categories` (6000-6099), `indexer_count`
+  (Prowlarr) and `categories_count` (Newznab caps), so a working connection
+  with no adult tracker is distinguishable from a broken key. NZBGeek gained a
+  caps-based probe, and the panel includes a collapsible Prowlarr/Jackett XXX
+  setup guide.
+- **v1.10 Prowlarr scan fix:** `search_prowlarr` and `search_newznab` now scan
+  the whole response and stop once enough usable rows are collected, instead of
+  slicing the first 40 entries before filtering. Download-only torrent rows
+  without an infohash used to fill that slice; a live `Dorm Party` search
+  returned 176 Prowlarr releases and 0 adapter rows before the fix, 40 after.
+  Configured indexers also use `_CONFIGURED_TIMEOUT = (5, 30)` because a cold
+  Prowlarr fan-out (8–40 s) exceeded the shared 10 s read timeout under the
+  parallel availability search, and provider `error` strings now appear in the
+  availability payload.
+- **v1.10 Manual Finder two-stage availability:** `/api/adult/availability/search`
+  accepts `stage=local|configured|all` (default `all`), and both discovery
+  modules gained the same `stage` switch, so public/direct indexers no longer
+  wait for a slow Prowlarr/Jackett fan-out. The browser renders stage 1 first
+  with a "Tahap 2 berjalan" note, then merges stage 2 into collapsible
+  "Aplikasi Indexer" and "Prowlarr / Jackett" groups under Uncached; the
+  quality order is unchanged (Cached → NZB → Uncached indexer → Uncached
+  Prowlarr). The payload exposes `stage` and `stage2`
+  (`configured`/`indexers`/`torrent`/`nzb`), stage 2 is skipped without a
+  request when nothing is configured, and the stage is part of the result
+  cache key. Full suite: **1,355 tests**.
 - `static/ui/core/v6-domains.js` is migration source of truth; `native` and `bridges` lists must match entry-module behavior
 - Content-derived asset cache buster: `?v={{ asset_version }}` hashes all JS/CSS under `static/ui` and `static/your-videos` at startup, so browser caches refresh after any front-end edit without bumping `APP_VERSION`
 - Stable playback redirects: `/stream/id/<media_id>` (opaque, used in generated M3U files) and legacy `/stream/<unique_key>`; both resolve fresh TorBox `requestdl` links at playback time, never cache the 302, and reject non-http(s) targets

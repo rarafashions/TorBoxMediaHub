@@ -81,6 +81,14 @@ Long operations use the shared operation contract: loading state, partial
 results, provider-level diagnostics, progress where available, and a visible
 red **Batal** control. User cancellation is not shown as a network failure.
 
+Every API step that can take more than about a second must explain what is
+happening instead of leaving a bare spinner: name the stage ("tahap 1",
+"tahap 2", "indexer publik", "Prowlarr/Jackett"), say that already-rendered
+results are usable, and keep the note visible until the step finishes or
+fails. When a slow step is split into stages, render the fast stage first and
+append the slow stage afterwards; never block the whole panel on the slowest
+provider.
+
 ## Surface rules
 
 ### Home

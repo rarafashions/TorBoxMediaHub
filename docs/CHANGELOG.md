@@ -31,6 +31,18 @@ Future development after `v1.9` will be recorded here.
   a search was broadened, and a collapsible "Panduan kata kunci & indexer"
   explains JAV code formats, English scene titles, and which indexers are
   active.
+- **Manual Finder two-stage search.** `/api/adult/availability/search` now
+  accepts `stage=local|configured|all` (default `all`, so existing callers keep
+  working). The browser requests public/direct indexers first, renders them
+  immediately with a note that stage 2 is running, then loads Prowlarr/Jackett
+  and merges the rows. Uncached torrents are grouped into collapsible
+  "Aplikasi Indexer" and "Prowlarr / Jackett" sections while the quality order
+  stays Cached → NZB → Uncached indexer → Uncached Prowlarr. When Prowlarr or
+  Jackett is not configured the second stage is skipped without an extra
+  request, and the response exposes `stage` plus `stage2`
+  (`configured`, `indexers`, `torrent`, `nzb`) so the UI can explain the
+  status. Stage is part of the availability cache key, and the API keys still
+  never reach the browser.
 
 ### Changed
 
@@ -38,6 +50,29 @@ Future development after `v1.9` will be recorded here.
   endpoint surface, provider matrix, query-variant rules, match scoring,
   credential boundaries, response fields, and the remaining P4 plan.
   `test_manual_finder_reference_stays_in_sync` keeps the key facts in place.
+- **Indexer connection test and XXX guidance.** Settings now has a "Tes
+  koneksi" button beside each indexer URL that probes the URL and API key
+  together, and `/api/settings/test-key` reports whether the caps exposed XXX
+  categories (6000-6099), how many indexers Prowlarr has, and how many
+  categories Newznab returned. NZBGeek gained a caps-based key probe, and the
+  Indexer panel carries a collapsible Prowlarr/Jackett XXX setup guide.
+
+### Fixed
+
+- **Prowlarr/Newznab results hidden behind download-only rows.** Prowlarr
+  merges every enabled indexer, and torrent trackers such as Free JAV Torrent
+  return rows with a download URL but no infohash. Those unusable rows used to
+  consume the 40-row slice before filtering, so a query like `Dorm Party`
+  returned 176 Prowlarr releases but zero usable rows. The adapter now scans
+  past unusable entries until it has enough real candidates, and the same fix
+  applies to mixed Torznab feeds.
+- **Prowlarr read timeout during availability search.** A cold Prowlarr search
+  fans out to every enabled indexer and takes 8–40 s. The shared `(5, 10)`
+  indexer timeout aborted it under the parallel availability load with
+  `Max retries exceeded`, so Prowlarr silently reported zero rows. Configured
+  Prowlarr/Newznab searches now use `_CONFIGURED_TIMEOUT = (5, 30)`, and the
+  availability payload exposes each provider's `error` string instead of only
+  `status: "error"`.
 
 ## [v1.9] - 2026-12-12
 
