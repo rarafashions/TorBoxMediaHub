@@ -1083,6 +1083,13 @@ h1, h2, h3, h4 {
   text-overflow: ellipsis;
 }
 
+.v6-related-card__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
 /* ----------------------------- Pagination ------------------------------- */
 
 .v6-pagination {

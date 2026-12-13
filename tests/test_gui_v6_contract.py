@@ -1704,7 +1704,7 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, home_entry)
-        for needle in (".v6-smart-prefs", ".v6-related-card", ".v6-card__reason"):
+        for needle in (".v6-smart-prefs", ".v6-related-card", ".v6-related-card__badges", ".v6-card__reason"):
             with self.subTest(css=needle):
                 self.assertIn(needle, self.css)
         card = self.js.split("function relatedCard(", 1)[1].split("function relatedGrid(", 1)[0]

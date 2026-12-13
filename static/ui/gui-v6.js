@@ -1,6 +1,6 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
 import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";
-import { subLine, subRow, videoCard } from "./core/video-card.js";
+import { badgeRow, coverImage, fallbackNode, subLine, subRow, videoCard } from "./core/video-card.js";
 import { renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, setDetailCover } from "./core/discovery/detail.js";
 import { downloadRequest } from "./core/discovery/download.js";
@@ -1468,20 +1468,21 @@ import {
 
   function relatedCard(item, opener) {
     const title = item.title || item.file_name || "Tanpa judul";
-    const image = /^https:\/\//i.test(String(item.poster_url || ""))
-      ? String(item.poster_url)
-      : posterUrl(item);
-    const media = el("div", { class: "v6-related-card__media" },
-      el("div", { class: "v6-card__fallback", text: initials(title) })
+    const image = coverUrlFrom(item);
+    const media = el("div", { class: "v6-related-card__media" }, fallbackNode(title, initials));
+    const img = coverImage(coverAttrs(image), { onError: (node) => node.remove() });
+    if (img) media.append(img);
+    // Same three-state badge as every other video card, but only when the row
+    // actually carries a Library signal: a related row that never had one must
+    // not claim "Belum di Library" over its own thumbnail.
+    const state = String(item.library_state || "").toLowerCase();
+    const hasLibraryState = Boolean(
+      item.in_library || item.was_in_library
+      || state === "in_library" || state === "was_in_library"
     );
-    if (image) {
-      const img = el("img", {
-        src: coverSrc(image), alt: "", loading: "lazy", decoding: "async",
-        referrerpolicy: "no-referrer",
-      });
-      img.addEventListener("error", () => img.remove());
-      media.append(img);
-    }
+    const badges = hasLibraryState
+      ? badgeRow([libraryStatusNode(item, { baseClass: "v6-badge" })], "v6-related-card__badges")
+      : null;
     const card = el("article", {
       class: "v6-related-card",
       tabindex: "0",
@@ -1501,7 +1502,8 @@ import {
         el("span", {
           class: "v6-related-card__reason",
           text: item.related_reason || item.smart_reason || item.site || "",
-        })
+        }),
+        badges
       )
     );
     return card;
@@ -8646,26 +8648,15 @@ function selectCuratedSub(subId) {
     const historyDate = roxxyHistoryDate(history.deleted_at);
     const historyTitle = `${roxxyHistoryReason(history.delete_reason)}${historyDate ? ` · ${historyDate}` : ""}`;
 
-    const media = el("div", { class: "v6-poster-card__media" });
-    if (poster) {
-      const img = el("img", {
-        ...posterAttrs(poster), alt: "", loading: "lazy", decoding: "async",
-        referrerpolicy: "no-referrer",
-      });
-      img.addEventListener("error", () => {
-        img.remove();
-        media.prepend(el("div", { class: "v6-poster-card__fallback", text: initials(title) }));
-      });
-      media.append(img);
-    } else {
-      media.append(el("div", { class: "v6-poster-card__fallback", text: initials(title) }));
-    }
+    const media = el("div", { class: "v6-poster-card__media" }, fallbackNode(title, initials));
+    const img = coverImage(coverAttrs(poster));
+    if (img) media.append(img);
 
     const badges = el("div", { class: "v6-poster-card__badges" },
       el("span", { class: "v6-badge", text: item.jav_code || item.id || "Video" }),
       el("span", { class: "v6-badge v6-poster-card__source", text: sourceLabel })
     );
-    badges.append(libraryStatusNode(item, { className: "v6-poster-card__library" }));
+    badges.append(libraryStatusNode(item, { baseClass: "v6-badge", className: "v6-poster-card__library" }));
     media.append(
       badges,
       el("div", { class: "v6-poster-card__play", "aria-hidden": "true" }),

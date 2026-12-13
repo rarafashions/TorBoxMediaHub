@@ -427,8 +427,9 @@ Diurutkan dari yang paling mahal untuk dirawat.
     **Status sebagian (D7 lanjutan):** keempat kartu Discovery kini memakai
     satu `libraryStatusNode` di baris badge media (tiga keadaan) dan tidak lagi
     merender tombol "Halaman rilis"/daftar "Juga di" di body. `finderCard` dan
-    `indoCard` tidak lagi memakai `finderLibraryBadge` di kartu. Sisa: keluarga
-    `v6-poster-card`/`v6-related-card` (D1b).
+    `indoCard` tidak lagi memakai `finderLibraryBadge` di kartu. **Status: selesai.**
+    D1b memindahkan `v6-poster-card`/`v6-related-card` ke
+    `coverImage(coverAttrs(...))` + `libraryStatusNode` yang sama.
 21. **Proxy cover belum wajib di semua permukaan dewasa**: endpoint
     `/api/discover/poster-proxy` sudah punya DoH pin + cache, tetapi detail
     feed memakai `displayImageUrl` yang hanya memproksikan `film-adult.video`
@@ -694,7 +695,7 @@ pekerjaan terpisah.
 
 | Tahap | Isi | Risiko | Bukti selesai |
 |---|---|---|---|
-| **D1** | `cover.js` + `video-card.js`; migrasikan sepuluh permukaan kartu | Rendah, visual identik | **Done 2026-12-13**: `tests/test_discovery_core_contract.py` |
+| **D1** | `cover.js` + `video-card.js`; migrasikan sepuluh permukaan kartu (+ D1b: `v6-poster-card`/`v6-related-card`) | Rendah, visual identik | **Done 2026-12-13 (D1+D1b)**: `tests/test_discovery_core_contract.py`, `tests/test_gui_v6_contract.py` |
 | **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (ekor katalog bersama) | Rendah, tanpa perubahan fetch | **Done 2026-12-13**: urutan tetap, delegasi tiga tab, paging/provider dijaga tes |
 | **D3** | `detail.js`; shell detail bersama + tombol "Cari cover" | Sedang | **Done 2026-12-13**: `tests/test_discovery_cover_resolve.py` (urutan 8 kunci, fallback provider, SSRF, route) |
 | **D4** | `download.js`; registry permintaan unduhan + `discovery_sources.py` | Selesai | **Done 2026-12-13 (D4+D4b)**: `tests/test_discovery_download_registry.py`, `tests/test_discovery_sources.py`; `POST /api/download/submit`; endpoint lama = shim |

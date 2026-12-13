@@ -240,10 +240,13 @@ class CoverProxySweepTests(unittest.TestCase):
 
     def test_roxxy_poster_and_related_cards_use_the_proxy(self):
         roxxy = self.block("function roxxyPosterCard(", "\n  function roxxyLibraryBadge(")
-        self.assertIn("...posterAttrs(poster)", roxxy)
+        self.assertIn("coverImage(coverAttrs(poster))", roxxy)
         self.assertNotIn("src: poster,", roxxy)
+        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge"', roxxy)
         related = self.block("function relatedCard(", "\n  function relatedGrid(")
-        self.assertIn("src: coverSrc(image)", related)
+        self.assertIn("coverUrlFrom(item)", related)
+        self.assertIn("coverImage(coverAttrs(image)", related)
+        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge" })', related)
 
     def test_roxxy_webdl_sends_the_raw_cover_not_the_proxy_path(self):
         block = self.block('submit.addEventListener("click", async () => {', "note.textContent = data.message")

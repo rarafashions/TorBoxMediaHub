@@ -1059,7 +1059,7 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (D1-D8 + D4b/D5b done; D1b deferred)
+## Fase 12 - Discovery Core: satu standar, banyak varian (D1-D8 + D1b/D4b/D5b done)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
@@ -1081,8 +1081,8 @@ proxy yang sama. D5b selesai: `discovery_catalog.py` memberi ketujuh adapter
 satu bentuk item/respons (`id`, `poster`, `library_state`, `capabilities`).
 D4b selesai: `discovery_sources.py` menjadi satu tabel sumber dan
 `POST /api/download/submit` menjadi dispatcher bersama; endpoint lama tetap
-sebagai shim. Sisa D1b (keluarga `v6-poster-card`/`v6-related-card`).
-Pemilik bukti:
+sebagai shim. D1b selesai: `v6-poster-card` (Roxxy) dan `v6-related-card`
+memakai `coverImage(coverAttrs(...))` + badge Library bersama. Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1192,10 +1192,21 @@ slot, aksesibilitas, delegasi proxy, tiga status cover, dan larangan markup
 `class: "v6-card__media"` di lima berkas permukaan. Suite penuh hijau:
 **1.465 tes, 1.245 subtes**.
 
-**Sisa D1b (belum dimigrasikan):** keluarga kartu dengan markup sendiri —
-`v6-poster-card` (Roxxy) dan `v6-related-card` (panel video terkait). Keduanya
-bukan `.v6-card`, tetapi tetap wajib memakai `coverAttrs()` dan badge Library
-saat disentuh berikutnya.
+**D1b (2026-12-13).** Dua keluarga kartu dengan markup sendiri kini memakai
+helper cover dan badge yang sama:
+
+- `v6-poster-card` (Roxxy) mengganti `...posterAttrs(poster)` dengan
+  `coverImage(coverAttrs(poster))` dan fallback `fallbackNode`, jadi TMDb tetap
+  `srcset` dan host lain tetap lewat proxy.
+- `v6-related-card` membaca cover lewat `coverUrlFrom(item)`, memasang
+  `coverImage(coverAttrs(image))`, dan menampilkan satu badge Library
+  (`libraryStatusNode(item, { baseClass: "v6-badge" })`) hanya bila baris
+  membawa sinyal Library. Baris terkait yang tidak punya sinyal tidak
+  menampilkan "Belum di Library" di atas thumbnail-nya.
+- Keduanya tetap memakai kelas markup dan CSS lamanya, jadi tampilan tidak
+  berubah; yang dihapus hanya salinan aturan cover dan badge.
+
+**Sisa D1b (selesai 2026-12-13).** Lihat D1b di atas.
 
 ### 12.3 Katalog bersama (`catalog.js`) — Done (D2, 2026-12-13)
 
@@ -1473,7 +1484,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | Tahap | Isi | Prasyarat | Bukti selesai |
 | --- | --- | --- | --- |
 | D1 | 12.2 cover + kartu (10 permukaan) | — | **Done 2026-12-13**: `tests/test_discovery_core_contract.py`; tidak ada markup `v6-card__media` di permukaan |
-| D1b | Keluarga `v6-poster-card` (Roxxy) dan `v6-related-card` | D1 | Keduanya memakai `coverAttrs()` + badge Library |
+| D1b | Keluarga `v6-poster-card` (Roxxy) dan `v6-related-card` | D1 | **Done 2026-12-13**: keduanya `coverImage(coverAttrs(...))` + badge Library; `tests/test_discovery_core_contract.py`, `tests/test_gui_v6_contract.py` |
 | D2 | 12.3 katalog | D1 | **Done 2026-12-13**: `core/discovery/catalog.js`; urutan/empty/paging/provider dijaga tes |
 | D3 | 12.4 detail + Cari cover | D1 | **Done 2026-12-13**: `core/discovery/detail.js`; `tests/test_discovery_cover_resolve.py` |
 | D4 | 12.5 unduh + registry | D2, D3 | **Done 2026-12-13**: `core/discovery/download.js` + `discovery_sources.py`; `POST /api/download/submit`; endpoint lama jadi shim; `tests/test_discovery_download_registry.py`, `tests/test_discovery_sources.py` |
