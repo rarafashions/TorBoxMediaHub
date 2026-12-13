@@ -135,6 +135,7 @@ class GuiV6ContractTests(unittest.TestCase):
         cls.manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
         cls.css = CSS_PATH.read_text(encoding="utf-8")
         cls.discovery_js = (ROOT / "static" / "ui" / "core" / "discovery-index.js").read_text(encoding="utf-8")
+        cls.download_js = (ROOT / "static" / "ui" / "core" / "discovery" / "download.js").read_text(encoding="utf-8")
         cls.html = HTML_PATH.read_text(encoding="utf-8")
         cls.calls = _api_calls(cls.js + "\n" + cls.manual_module)
         cls.rules = [(_rule_regex(rule), rule) for rule in tbh.app.url_map.iter_rules()]
@@ -210,7 +211,7 @@ class GuiV6ContractTests(unittest.TestCase):
         # v6 must reproduce the curation and maintenance actions that exist in v2.
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
         series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
-        combined_js = self.js + "\n" + settings_entry + "\n" + series_entry
+        combined_js = self.js + "\n" + settings_entry + "\n" + series_entry + "\n" + self.download_js
         for needle in (
             'api(`/api/media/${item.id}/poster/manual`',
             'api(`/api/media/${item.id}/poster/automatic`',
@@ -226,7 +227,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'api("/api/settings/test-key"',
             'api("/api/playlists", jsonBody(',
             'api(`/api/playlists/${target}/items`',
-            'replace_media_id: replaceMediaId',
+            'if (spec.replaceMediaId) body.replace_media_id = spec.replaceMediaId;',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, combined_js)
@@ -257,7 +258,7 @@ class GuiV6ContractTests(unittest.TestCase):
         # Adult Discovery is a separate surface: it must never be routed through
         # /api/discover, which keeps rejecting the adult categories.
         manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
-        adult_js = self.js + "\n" + manual_module
+        adult_js = self.js + "\n" + manual_module + "\n" + self.download_js
         for needle in (
             'const ADULT_GATE_KEY = "tbh_adult_v2_gate";',
             'api("/api/adult/providers")',
@@ -267,7 +268,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'api(`/api/adult/nzb/torrents?q=${encodeURIComponent(q)}`)',
             'api("/api/adult/link", jsonBody(',
             'api("/api/adult/streams", jsonBody(',
-            'api("/api/adult/webdl", jsonBody(',
+            'webdl: "/api/adult/webdl"',
             'api(`/api/adult/download-status?${params.toString()}`)',
             'api("/api/adult/local-status")',
             'api("/api/adult/registry")',
@@ -285,7 +286,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'await loadStage("configured")',
             'api("/api/roxxy/analyze", jsonBody(',
             'api("/api/roxxy/torbox-cache-check", jsonBody(',
-            'api("/api/roxxy/local/start", jsonBody(',
+            'local: "/api/roxxy/local/start"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, adult_js)
@@ -1003,12 +1004,12 @@ class GuiV6ContractTests(unittest.TestCase):
             'await runAsyncAction(event.currentTarget, async () => {',
             'busyText: "Mengirim..."',
             'busyText: "Menyimpan..."',
-            'api("/api/adult/link/webdl", jsonBody(',
-            'api("/api/adult/webdl", jsonBody(adultWebdlPayload(',
-            'api("/api/torbox/add-cached", jsonBody(payload)',
-            'api("/api/torbox/webdl/add", jsonBody({',
+            'webdl_link: "/api/adult/link/webdl"',
+            'webdl: "/api/adult/webdl"',
+            'torrent: "/api/torbox/add-cached"',
+            'webdl_hoster: "/api/torbox/webdl/add"',
             'api("/api/adult/link/resolve", jsonBody({ url })',
-            'api("/api/roxxy/local/start", jsonBody({',
+            'local: "/api/roxxy/local/start"',
             'await runAsyncAction(event.currentTarget, async () => {',
             'api(`/api/adult/nzb/torrents?q=${encodeURIComponent(item.title || "")}`',
             'api("/api/adult/link", jsonBody({ url })',
@@ -1025,7 +1026,7 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js + "\n" + downloads_entry)
+                self.assertIn(needle, self.js + "\n" + downloads_entry + "\n" + self.download_js)
         playback_module = (ROOT / "static" / "ui" / "views" / "roxxy-playback.js").read_text(encoding="utf-8")
         for needle in ("hls_unknown", "stream && stream.is_hls === false"):
             self.assertIn(needle, playback_module)
@@ -1491,10 +1492,10 @@ class GuiV6ContractTests(unittest.TestCase):
             "item.also_on",
             "Link mati",
             "Unduh lokal → MP4",
-            "convert_mp4: true",
+            "if (spec.convertMp4) body.convert_mp4 = true;",
         ):
             with self.subTest(needle=needle):
-                self.assertIn(needle, self.js)
+                self.assertIn(needle, self.js + "\n" + self.download_js)
         finder_block = self.js.split("function renderFinder(host)", 1)[1].split(
             "function renderFinderManualTab(", 1
         )[0]
@@ -1535,7 +1536,7 @@ class GuiV6ContractTests(unittest.TestCase):
             r"/api/adult/indo-finder\?[^\"`]*providers=",
             "the isolated finder must not forward a provider filter",
         )
-        self.assertIn('jsonBody({ url: item.page_url, title, category: "indo" })', self.js)
+        self.assertIn('const request = downloadRequest(indo ? "webdl_link" : "webdl", {', self.js)
 
     def test_indo_site_detail_enables_per_source_player_bar(self):
         # The resolvable sites' CDNs send no CORS headers, so each source card

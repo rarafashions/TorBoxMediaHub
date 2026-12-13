@@ -175,6 +175,21 @@ full-resolution source.
 - Streaming URLs are not proxied by this endpoint; playback keeps its
   VLC/MPV/local fallbacks.
 
+#### Download submissions (wajib)
+
+- One module builds every Discovery download envelope:
+  `static/ui/core/discovery/download.js`. `downloadRequest(kind, spec)` returns
+  `{endpoint, body}` for `torrent`, `usenet`, `webdl`, `webdl_link`,
+  `webdl_hoster`, or `local`; callers send it through the shared `api()` client.
+- Do not build an `add-cached` / `adult/webdl` / `link/webdl` / `local/start`
+  body inline in a view. New fields belong in the module, not in a call site.
+- The module enforces the shared rules: Usenet is always `uncached`; `poster_url`
+  is forwarded only when it is an absolute **HTTPS** URL (the server downloads
+  the cover itself, so proxied `/api/...` paths are dropped); the local `engine`
+  is optional so the server can pick yt-dlp/aria2c from its own inspection.
+- `webdl_link` carries the library `category` (Indo pages use `indo`); provider
+  pages use `webdl` with the import metadata.
+
 ### Status vocabulary
 
 Every status on every surface comes from `static/ui/core/status.js`. The module

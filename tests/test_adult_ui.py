@@ -13,14 +13,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 JS = ROOT / "static" / "ui" / "gui-v6.js"
+DOWNLOAD_JS = ROOT / "static" / "ui" / "core" / "discovery" / "download.js"
 
 
 class AdultDiscoveryUiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.js = JS.read_text(encoding="utf-8")
+        cls.download_js = DOWNLOAD_JS.read_text(encoding="utf-8")
 
     def test_adult_views_call_only_the_adult_surface(self):
+        surface = self.js + "\n" + self.download_js
         for endpoint in (
             "/api/adult/providers",
             "/api/adult/feed",
@@ -33,11 +36,12 @@ class AdultDiscoveryUiTests(unittest.TestCase):
             "/api/adult/local-status",
         ):
             with self.subTest(endpoint=endpoint):
-                self.assertIn(endpoint, self.js)
+                self.assertIn(endpoint, surface)
 
     def test_local_engines_reuse_the_roxxy_pipeline(self):
+        surface = self.js + "\n" + self.download_js
         self.assertIn("/api/roxxy/analyze", self.js)
-        self.assertIn("/api/roxxy/local/start", self.js)
+        self.assertIn("/api/roxxy/local/start", surface)
         self.assertIn('_roxxySource: "english_adult"', self.js)
 
     def test_mainstream_discovery_route_is_unchanged(self):

@@ -456,16 +456,14 @@ boleh berada di `static/ui/core/`)
 | `video-card.js` | `videoCard(item, spec)` — fallback inisial, cover, badge slot, sub-line, aksi, hover policy, aksesibilitas | `spec.badges[]`, `spec.actions[]`, `spec.hoverReveal`, `spec.libraryBadge` |
 | `detail.js` | `openDiscoveryDetail(item, spec)` — poster, metadata rows, actions, panel rilis | `spec.metadataRows(item, data)`, `spec.sources(data)`, `spec.coverOrder` |
 | `cover.js` | `resolveCover(item, ctx)` + `coverAttrs(url)` — urutan fallback, `posterAttributes`, proxy wajib non-TMDb | `ctx.prefer` (tmdb/page/site), `ctx.proxy` |
-| `download.js` | `submitDownload(item, option, spec)` — satu envelope, satu endpoint | `spec.category`, `spec.capabilities` |
+| `download.js` | `downloadRequest(kind, spec)` - satu envelope per jenis unduhan | `spec.kind` (`torrent`, `usenet`, `webdl`, `webdl_link`, `webdl_hoster`, `local`), `spec.category` |
 
-`download.js` mengirim ke satu endpoint kanonik
-`POST /api/download/submit` yang menerima `_download_request` yang sudah ada
-(`download_service.canonicalize_request`) dan mendispatch ke adapter
-`torrent|usenet|webdl|direct`. Endpoint lama (`/api/torbox/add-cached`,
-`/api/adult/webdl`, `/api/adult/link/webdl`, `/api/torbox/webdl/add`,
-`/api/roxxy/local/start`) menjadi *shim* yang memanggil dispatcher yang sama,
-sehingga perilaku tidak berubah tetapi aturan kategori/poster hanya ada di
-satu tempat.
+`download.js` (D4, done) mengembalikan `{endpoint, body}` dan pemanggil tetap
+mengirim lewat `api()` bersama; aturan kategori/poster/field hanya ada di satu
+tempat. Endpoint yang dituju masih yang lama; penggantian ke satu endpoint
+kanonik `POST /api/download/submit` (di atas
+`download_service.canonicalize_request`, dispatch `torrent|usenet|webdl|direct`)
+dan konversi endpoint lama menjadi *shim* adalah D4b.
 
 ### 6.3 Resolusi cover berlapis (menjawab "detail tanpa cover")
 
@@ -497,6 +495,10 @@ Aturan tambahan:
   yang bisa di-retry dari detail Library — bukan diam-diam kosong.
 
 ### 6.4 Satu registry sumber & kategori (server)
+
+**Status: sebagian (D4 klien).** Registry permintaan unduhan sudah tunggal di
+`static/ui/core/discovery/download.js`; tabel sumber/kategori di server
+(`discovery_sources.py`) masih D4b.
 
 Satu tabel di `discovery_sources.py`:
 
@@ -648,14 +650,15 @@ pekerjaan terpisah.
 | **D1** | `cover.js` + `video-card.js`; migrasikan sepuluh permukaan kartu | Rendah, visual identik | **Done 2026-12-13**: `tests/test_discovery_core_contract.py` |
 | **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (ekor katalog bersama) | Rendah, tanpa perubahan fetch | **Done 2026-12-13**: urutan tetap, delegasi tiga tab, paging/provider dijaga tes |
 | **D3** | `detail.js`; shell detail bersama + tombol "Cari cover" | Sedang | **Done 2026-12-13**: `tests/test_discovery_cover_resolve.py` (urutan 8 kunci, fallback provider, SSRF, route) |
-| **D4** | `download.js` + `/api/download/submit` + registry sumber/kategori | Sedang-tinggi | Matriks kategori: 7 tab × 4 kind = hasil sama seperti sekarang |
+| **D4** | `download.js`; registry permintaan unduhan | Sedang | **Done 2026-12-13 (klien)**: `tests/test_discovery_download_registry.py`. D4b: `/api/download/submit` + `discovery_sources.py` |
 | **D5** | Normalisasi payload server (`id`, `library_state`, `poster{status}`) + poster promise | Rendah bila D4 stabil | Import tanpa cover menghasilkan `poster_status="pending"→"found"` |
 | **D6** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
 | **D7** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
 
 Setiap tahap harus menjaga perilaku (bukan menambah fitur), dan setiap tahap
-menghapus minimal satu duplikasi dari §5. Suite saat ini **1.482 tes** menjadi
-jaring pengaman; tambahkan tes kontrak per tahap.
+menghapus minimal satu duplikasi dari §5. Suite saat ini **1.490 tes** menjadi
+jaring pengaman; tambahkan tes kontrak per tahap. (D4b menambah shim server dan
+registry kategori; D5–D7 mengikuti urutan roadmap.)
 
 ### 6.11 Hasil yang diharapkan
 

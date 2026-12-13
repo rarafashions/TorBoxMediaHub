@@ -3,6 +3,7 @@ import { coverAttrs, coverUrlFrom } from "./core/cover.js";
 import { subLine, subRow, videoCard } from "./core/video-card.js";
 import { renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, setDetailCover } from "./core/discovery/detail.js";
+import { downloadRequest } from "./core/discovery/download.js";
 import { renderSeriesView } from "./views/series-entry.js";
 import { renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
@@ -2821,18 +2822,24 @@ import {
         type: "button",
         text: release.kind === "usenet" ? "Kirim NZB" : (release.cached ? "Tambah Cached" : "Unduh TorBox"),
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          await api("/api/torbox/add-cached", jsonBody({
-            ...release,
-            series_title: SERIES_CATEGORIES.has(category) ? (item.series_title || item.title) : "",
+          const releaseKind = release.kind === "usenet" ? "usenet" : "torrent";
+          const request = downloadRequest(releaseKind, {
+            magnet: release.magnet,
+            nzbUrl: release.nzb_url,
+            nzbIndexer: release.nzb_indexer,
+            nzbItemId: release.nzb_item_id,
+            cacheMode: release.cached ? "cached" : "uncached",
+            title: release.title || "Rilis",
             category,
+            metadata,
+            posterUrl: item.poster_source || item.poster_url || "",
+            seriesTitle: SERIES_CATEGORIES.has(category) ? (item.series_title || item.title) : "",
             season,
             episode: Number(release.episode) || episode || null,
-            poster_url: item.poster_source || item.poster_url || "",
-            metadata,
-            cache_mode: release.cached ? "cached" : "uncached",
-            delete_remote_on_replace: true,
-            replace_media_id: replaceMediaId,
-          }));
+            replaceMediaId,
+            deleteRemoteOnReplace: true,
+          });
+          await api(request.endpoint, jsonBody(request.body));
           toast(replaceMediaId
             ? "Upgrade kualitas dikirim ke TorBox. Versi lama dihapus setelah import selesai."
             : "Dikirim ke TorBox Cloud. Auto-import ke Library berjalan.");
@@ -3804,13 +3811,13 @@ import {
       if (!canSend) return;
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const endpoint = item.source_kind === "indo_site"
-            ? "/api/adult/link/webdl"
-            : "/api/adult/webdl";
-          const body = item.source_kind === "indo_site"
-            ? jsonBody({ url: item.page_url, title, category: "indo" })
-            : jsonBody({ url: item.page_url, title });
-          const data = await api(endpoint, body);
+          const indo = item.source_kind === "indo_site";
+          const request = downloadRequest(indo ? "webdl_link" : "webdl", {
+            url: item.page_url,
+            title,
+            category: indo ? "indo" : "",
+          });
+          const data = await api(request.endpoint, jsonBody(request.body));
           if (data && data.message) toast(data.message);
         }, { busyText: "Mengirim..." });
       } catch (err) {
@@ -4139,7 +4146,8 @@ import {
       event.stopPropagation();
       if (!canSend) return;
       try {
-        const data = await api("/api/adult/webdl", jsonBody({ url: item.page_url, title }));
+        const request = downloadRequest("webdl", { url: item.page_url, title });
+        const data = await api(request.endpoint, jsonBody(request.body));
         if (data && data.message) toast(data.message);
       } catch (err) {
         toast(err.message || "Gagal mengirim ke TorBox.");
@@ -5203,9 +5211,12 @@ import {
       if (!p.item || !p.item.page_url) return;
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const data = await api("/api/adult/link/webdl", jsonBody({
-            url: p.item.page_url, title: p.item.title, poster_url: p.item.poster_url,
-          }));
+          const request = downloadRequest("webdl_link", {
+            url: p.item.page_url,
+            title: p.item.title,
+            posterUrl: p.item.poster_url,
+          });
+          const data = await api(request.endpoint, jsonBody(request.body));
           setNote(data.message || "Tautan dikirim ke TorBox WebDL; pemantauan aktif.");
           toast(data.message || "Tautan dikirim ke TorBox WebDL.");
         }, { busyText: "Mengirim..." });
@@ -5220,7 +5231,7 @@ import {
       const mediaUrl = p.item.page_url;
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const data = await api("/api/roxxy/local/start", jsonBody({
+          const request = downloadRequest("local", {
             stream: { url: mediaUrl, name: p.item.title || "Situs Indo" },
             meta: {
               name: p.item.title || "Situs Indo",
@@ -5228,8 +5239,9 @@ import {
               poster: p.item.poster_url || "",
               _metadataSource: "roxxy",
             },
-            convert_mp4: true,
-          }));
+            convertMp4: true,
+          });
+          const data = await api(request.endpoint, jsonBody(request.body));
           const jobTitle = (data.job && data.job.title) || p.item.title || "Situs Indo";
           const engine = (data.inspection && data.inspection.engine) || "otomatis";
           setNote(`Unduhan lokal dimulai (${engine}). HLS disimpan langsung sebagai MP4; konversi hanya bila perlu.`);
@@ -5606,13 +5618,13 @@ import {
       if (!canSend) return;
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const endpoint = item.source_kind === "indo_site"
-            ? "/api/adult/link/webdl"
-            : "/api/adult/webdl";
-          const body = item.source_kind === "indo_site"
-            ? jsonBody({ url: item.page_url, title, category: "indo" })
-            : jsonBody({ url: item.page_url, title });
-          const data = await api(endpoint, body);
+          const indo = item.source_kind === "indo_site";
+          const request = downloadRequest(indo ? "webdl_link" : "webdl", {
+            url: item.page_url,
+            title,
+            category: indo ? "indo" : "",
+          });
+          const data = await api(request.endpoint, jsonBody(request.body));
           if (data && data.message) toast(data.message);
         }, { busyText: "Mengirim..." });
       } catch (err) {
@@ -5778,7 +5790,6 @@ import {
   }
 
   function paintIndoSiteDetail(host, modal, item, streamData, streamError, downloadMeta, ctx) {
-    const posterValue = proxiedImage(item.poster_url || item.thumb || "");
     const description = String(item.description || "").trim();
     const duration = durationLabel(item.duration_sec);
 
@@ -5834,9 +5845,13 @@ import {
     webdlButton.addEventListener("click", async (event) => {
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const data = await api("/api/adult/link/webdl", jsonBody({
-            url: item.page_url, title: item.title, poster_url: posterValue, category: "indo",
-          }));
+          const request = downloadRequest("webdl_link", {
+            url: item.page_url,
+            title: item.title,
+            posterUrl: item.poster_url || item.thumb,
+            category: "indo",
+          });
+          const data = await api(request.endpoint, jsonBody(request.body));
           note.textContent = data.message || "Terkirim ke TorBox WebDL.";
           toast(data.message || "Link dikirim ke TorBox WebDL.");
           modal.close();
@@ -5919,13 +5934,13 @@ import {
     })();
   }
 
-  function adultWebdlPayload(merged, tpdb, page) {
+  function adultMeta(merged, tpdb, page) {
     const tags = [...(Array.isArray(merged.tags) ? merged.tags : []), ...(Array.isArray(tpdb.tags) ? tpdb.tags : [])]
       .map((tag) => String(tag).trim())
       .filter(Boolean);
     const uniqueTags = [...new Set(tags)];
     const poster = String(page.poster || merged.poster || merged.thumb || "").trim();
-    const metadata = {
+    return {
       name: tpdb.title || page.title || merged.title || "English Adult",
       description: String(page.description || tpdb.plot || uniqueTags.join(", ")).trim(),
       studio: tpdb.studio || "",
@@ -5937,13 +5952,20 @@ import {
       imdbRating: Number(tpdb.rating || 0) || 0,
       _roxxySource: "english_adult",
     };
-    const payload = { url: merged.page_url, title: merged.title, metadata };
-    if (/^https:\/\//i.test(poster)) payload.poster_url = poster;
-    return payload;
+  }
+
+  function adultWebdlRequest(merged, tpdb, page) {
+    const metadata = adultMeta(merged, tpdb, page);
+    return downloadRequest("webdl", {
+      url: merged.page_url,
+      title: merged.title,
+      metadata,
+      posterUrl: metadata.poster,
+    });
   }
 
   function adultDownloadMeta(merged, tpdb, page) {
-    const metadata = adultWebdlPayload(merged, tpdb, page).metadata;
+    const metadata = adultMeta(merged, tpdb, page);
     return Object.assign({ id: String(merged.provider_id || "") }, metadata, { _metadataSource: "adult_provider" });
   }
 
@@ -6024,7 +6046,8 @@ import {
     webdlButton.addEventListener("click", async (event) => {
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const data = await api("/api/adult/webdl", jsonBody(adultWebdlPayload(merged, tpdb, page)));
+          const request = adultWebdlRequest(merged, tpdb, page);
+          const data = await api(request.endpoint, jsonBody(request.body));
           note.textContent = `${data.message || "Terkirim ke TorBox WebDL."}${data.tracked_id ? ` (monitor #${data.tracked_id})` : ""}`;
           toast(data.message || "Link dikirim ke TorBox WebDL.");
           modal.close();
@@ -6345,21 +6368,21 @@ import {
     const category = roxxyCategoryForSource(downloadMeta._roxxySource) || "english_adult";
     try {
       await runAsyncAction(button, async () => {
-        const data = await api("/api/torbox/add-cached", jsonBody({
-          kind,
+        const request = downloadRequest(kind, {
           magnet: kind === "torrent" ? analysis.magnet || "" : "",
-          nzb_url: kind === "usenet" ? analysis.nzb_url || stream.url || "" : "",
-          cache_mode: kind === "torrent" && option.mode === "cached" ? "cached" : "uncached",
+          nzbUrl: kind === "usenet" ? analysis.nzb_url || stream.url || "" : "",
+          cacheMode: kind === "torrent" && option.mode === "cached" ? "cached" : "uncached",
           title: downloadMeta.name || "Roxxy",
-          expected_filename: analysis.suggested_filename
+          expectedFilename: analysis.suggested_filename
             || (stream.behaviorHints && stream.behaviorHints.filename)
             || "",
-          poster_url: /^https:\/\//i.test(downloadMeta.poster || "") ? downloadMeta.poster : "",
+          posterUrl: downloadMeta.poster || "",
           metadata: downloadMeta,
           subtitles: subtitleList,
           category,
-          delete_remote_on_replace: true,
-        }));
+          deleteRemoteOnReplace: true,
+        });
+        const data = await api(request.endpoint, jsonBody(request.body));
         if (!ctx.alive) return;
         toast(data.message || `Dikirim ke TorBox (${option.label || kind}).`);
       }, { busyText: "Mengirim..." });
@@ -6381,12 +6404,13 @@ import {
     if (!ctx.alive) return;
     try {
       await runAsyncAction(button, async () => {
-        const data = await api("/api/roxxy/local/start", jsonBody({
+        const request = downloadRequest("local", {
           stream,
           meta: downloadMeta,
           subtitles: Array.isArray(subtitles) ? subtitles : [],
           engine: label,
-        }));
+        });
+        const data = await api(request.endpoint, jsonBody(request.body));
         if (!ctx.alive) return;
         toast(`Unduhan lokal dimulai: ${(data.job && data.job.title) || downloadMeta.name || "Roxxy"}.`);
       }, { busyText: "Memulai..." });
@@ -6420,15 +6444,14 @@ import {
       })) return;
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const data = await api("/api/torbox/add-cached", jsonBody({
-            kind: "usenet",
-            cache_mode: "uncached",
-            nzb_indexer: item.indexer,
-            nzb_item_id: item.nzb_item_id,
+          const request = downloadRequest("usenet", {
+            nzbIndexer: item.indexer,
+            nzbItemId: item.nzb_item_id,
             title: item.title || "English Adult NZB",
             category: "english_adult",
             metadata,
-          }));
+          });
+          const data = await api(request.endpoint, jsonBody(request.body));
           note.textContent = data.message || "NZB terkirim ke TorBox Usenet.";
           toast(data.message || "NZB terkirim ke TorBox.");
           modal.close();
@@ -6519,14 +6542,14 @@ import {
               description: `Torrent indexer: ${sources || "Indexer"}`,
               _metadataSource: "adult_nzb",
             };
-            const result = await api("/api/torbox/add-cached", jsonBody({
-              kind: "torrent",
-              cache_mode: "uncached",
+            const request = downloadRequest("torrent", {
               magnet: torrent.magnet,
+              cacheMode: "uncached",
               title: torrent.title || metadata.name || "English Adult torrent",
               category: "english_adult",
               metadata: torrentMetadata,
-            }));
+            });
+            const result = await api(request.endpoint, jsonBody(request.body));
             toast(result.message || "Torrent dikirim ke TorBox Cloud.");
             modal.close();
           }, { busyText: "Mengirim..." }).catch((err) => toast(`Pengiriman torrent gagal: ${err.message}`));
@@ -6568,14 +6591,14 @@ import {
         danger: false,
       })) return;
       runAsyncAction(send, async () => {
-        const result = await api("/api/torbox/add-cached", jsonBody({
-          kind: "torrent",
-          cache_mode: "uncached",
+        const request = downloadRequest("torrent", {
           magnet: item.magnet,
+          cacheMode: "uncached",
           title: item.title || "English Adult torrent",
           category: "english_adult",
           metadata,
-        }));
+        });
+        const result = await api(request.endpoint, jsonBody(request.body));
         toast(result.message || "Torrent dikirim ke TorBox Cloud.");
         modal.close();
       }, { busyText: "Mengirim..." }).catch((err) => toast(`Pengiriman torrent gagal: ${err.message}`));
@@ -7606,18 +7629,17 @@ function selectCuratedSub(subId) {
       };
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const payload = kind === "usenet"
-            ? {
-              kind: "usenet", cache_mode: "uncached",
-              nzb_indexer: row.indexer, nzb_item_id: row.nzb_item_id,
-              title: row.title || meta.name, category: meta.category || "english_adult", metadata,
-            }
-            : {
-              kind: "torrent", cache_mode: kind === "cached" ? "cached" : "uncached",
-              magnet: row.magnet, title: row.title || meta.name, category: meta.category || "english_adult",
-              metadata, poster_url: /^https:\/\//i.test(String(meta.poster || "")) ? meta.poster : "",
-            };
-          const result = await api("/api/torbox/add-cached", jsonBody(payload));
+          const request = downloadRequest(kind === "usenet" ? "usenet" : "torrent", {
+            magnet: row.magnet,
+            nzbIndexer: row.indexer,
+            nzbItemId: row.nzb_item_id,
+            cacheMode: kind === "cached" ? "cached" : "uncached",
+            title: row.title || meta.name,
+            category: meta.category || "english_adult",
+            metadata,
+            posterUrl: kind === "usenet" ? "" : meta.poster,
+          });
+          const result = await api(request.endpoint, jsonBody(request.body));
           status.textContent = `${result.message || "Dikirim ke TorBox."} Auto-add ke Library berjalan setelah unduhan selesai.`;
           toast(result.message || "Dikirim ke TorBox.");
         }, { busyText: "Mengirim..." });
@@ -7655,10 +7677,11 @@ function selectCuratedSub(subId) {
       sendButton.addEventListener("click", async (event) => {
         try {
           await runAsyncAction(event.currentTarget, async () => {
-            const result = await api("/api/torbox/webdl/add", jsonBody({
+            const request = downloadRequest("webdl_hoster", {
               url: card.original_url || stream.url,
               title: stream.name || meta.name || "Direct Link",
-            }));
+            });
+            const result = await api(request.endpoint, jsonBody(request.body));
             sendStatus.textContent = result.message || "Direct Link dikirim ke TorBox. Progress dipantau di status unduhan.";
             sendButton.disabled = true;
             sendButton.textContent = "Terkirim";
