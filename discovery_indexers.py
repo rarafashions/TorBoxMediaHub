@@ -36,6 +36,11 @@ HTTP.mount("http://", _ADAPTER)
 HTTP.mount("https://", _ADAPTER)
 
 TIMEOUT = (5, 10)
+# Prowlarr and Jackett aggregate many trackers behind one endpoint, and Prowlarr
+# only sends the response after every enabled indexer answers, so a cold search
+# routinely takes 8–20 s. Keep a longer read timeout for configured indexers so
+# the parallel availability search does not abort them with a read timeout.
+_CONFIGURED_TIMEOUT = (5, 30)
 MAX_BODY_BYTES = 8 * 1024 * 1024
 _HASH_RE = re.compile(r"^(?:[a-fA-F0-9]{40}|[A-Z2-7]{32})$", re.I)
 _INFOHASH_IN_MAGNET_RE = re.compile(r"urn:btih:([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})", re.I)
@@ -158,7 +163,7 @@ class NzbDownloadError(ValueError):
         self.premium = premium
 
 _NZBFINDER_BASE = (os.environ.get("TBH_NZBFINDER_BASE") or "https://nzbfinder.ws").rstrip("/")
-_NZBGEEK_BASE = "https://api.nzbgeek.info"
+_NZBGEEK_BASE = (os.environ.get("TBH_NZBGEEK_BASE") or "https://api.nzbgeek.info").rstrip("/")
 
 _NEWZNAB_CAT_MAP = {
     "general_movie": "2000",
@@ -1156,7 +1161,7 @@ def search_newznab(
     if cat:
         params["cat"] = cat
 
-    resp = HTTP.get(_newznab_endpoint(base), params=params, timeout=TIMEOUT, stream=True)
+    resp = HTTP.get(_newznab_endpoint(base), params=params, timeout=_CONFIGURED_TIMEOUT, stream=True)
     try:
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
@@ -1178,7 +1183,11 @@ def search_newznab(
         return []
 
     out: List[Dict[str, Any]] = []
-    for item in items[: _MAX_CONFIGURED_RESULTS]:
+    # Torznab feeds can mix torrent hits that carry no infohash with Usenet
+    # items, so scan past unusable entries instead of slicing the first page.
+    for item in items:
+        if len(out) >= _MAX_CONFIGURED_RESULTS:
+            break
         if not isinstance(item, dict):
             continue
         title = " ".join(str(item.get("title") or "").split())
@@ -1281,7 +1290,7 @@ def search_prowlarr(
         f"{base}/api/v1/search",
         params=params,
         headers={"X-Api-Key": key, "Accept": "application/json"},
-        timeout=TIMEOUT,
+        timeout=_CONFIGURED_TIMEOUT,
         stream=True,
     )
     try:
@@ -1298,7 +1307,14 @@ def search_prowlarr(
         return []
 
     out: List[Dict[str, Any]] = []
-    for release in releases[: _MAX_CONFIGURED_RESULTS]:
+    # Prowlarr merges every enabled indexer, and some torrent indexers return
+    # releases with only a download URL (no infohash). Those are skipped below,
+    # so do not cap the input slice: keep scanning until enough usable rows are
+    # collected, otherwise a page dominated by download-only hits hides every
+    # usable row behind it.
+    for release in releases:
+        if len(out) >= _MAX_CONFIGURED_RESULTS:
+            break
         if not isinstance(release, dict):
             continue
         title = " ".join(str(release.get("title") or "").split())

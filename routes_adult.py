@@ -289,6 +289,9 @@ def api_adult_availability_search():
             ),
             429,
         )
+    stage = str(request.args.get("stage") or "all").strip().lower()
+    if stage not in {"all", "local", "configured"}:
+        return jsonify({"ok": False, "error": "Tahap pencarian tidak dikenal."}), 400
     try:
         payload = adult_availability.resolve_cached(
             item,
@@ -296,6 +299,7 @@ def api_adult_availability_search():
             include_nzb=request.args.get("nzb") != "0",
             force=request.args.get("force") == "1",
             scope="manual",
+            stage=stage,
         )
     except adult_availability.AvailabilityError as exc:
         return (

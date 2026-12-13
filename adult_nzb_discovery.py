@@ -288,20 +288,49 @@ def _configured_searchers() -> Dict[str, Any]:
     return out
 
 
-def search(query: Any, sort: Any = "newest") -> Dict[str, Any]:
+# Stage 2 indexers query a shared Prowlarr/Jackett instance and are slow, so the
+# manual Finder resolves them after the public indexers have rendered.
+CONFIGURED_STAGE_IDS = ("newznab", "prowlarr")
+
+
+def configured_stage_indexers() -> List[str]:
+    """Configured Prowlarr/Jackett NZB endpoints, as stable lowercase ids."""
+    try:
+        return sorted(key for key in _configured_searchers() if key in CONFIGURED_STAGE_IDS)
+    except Exception:
+        return []
+
+
+def search(query: Any, sort: Any = "newest", stage: str = "all") -> Dict[str, Any]:
     cleaned = " ".join(str(query or "").split())[:160]
     if len(cleaned) < 2:
         raise ValueError("Masukkan kata kunci minimal 2 karakter untuk mencari NZB.")
     order = "size" if str(sort or "").strip().lower() == "size" else "newest"
-    key = (cleaned.casefold(), order)
+    stage = str(stage or "all").strip().lower()
+    if stage not in {"all", "local", "configured"}:
+        stage = "all"
+    key = (cleaned.casefold(), order, stage)
     now = time.monotonic()
     with _LOCK:
         cached = _CACHE.get(key)
         if cached and now - cached[0] < _CACHE_TTL:
             return dict(cached[1])
 
-    searchers = dict(_SEARCHERS)
-    searchers.update(_configured_searchers())
+    configured = _configured_searchers()
+    stage_two = {name: fn for name, fn in configured.items() if name in CONFIGURED_STAGE_IDS}
+    if stage == "configured":
+        searchers = dict(stage_two)
+    elif stage == "local":
+        searchers = dict(_SEARCHERS)
+        searchers.update({name: fn for name, fn in configured.items() if name not in CONFIGURED_STAGE_IDS})
+    else:
+        searchers = dict(_SEARCHERS)
+        searchers.update(configured)
+    if not searchers:
+        payload = {"ok": True, "items": [], "providers": [], "sort": order, "query": cleaned}
+        with _LOCK:
+            _CACHE[key] = (now, payload)
+        return payload
     states = {
         name: {"id": name, "label": _INDEXER_LABELS.get(name, name), "status": "pending", "count": 0}
         for name in searchers

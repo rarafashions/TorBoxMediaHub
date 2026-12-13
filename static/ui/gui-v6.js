@@ -154,10 +154,10 @@ import {
   const SECRET_FIELDS = [
     { draft: "torbox", setting: "torbox_api_key", flag: "has_torbox_api_key", label: "TorBox API Key", hint: "Wajib untuk Sync Cloud, cache check, dan streaming.", docs: "https://torbox.app/settings?section=account", docsLabel: "TorBox Settings" },
     { draft: "tpdb", setting: "tpdb_api_key", flag: "has_tpdb_api_key", label: "ThePornDB API Key", hint: "Opsional untuk metadata English Adult dan JAV.", docs: "https://theporndb.net/user/api-tokens", docsLabel: "ThePornDB API Tokens" },
-    { draft: "nzbgeek", setting: "nzbgeek_api_key", flag: "has_nzbgeek_api_key", label: "NZBGeek API Key", hint: "Opsional, indexer NZB premium untuk episode baru." },
-    { draft: "nzbfinder", setting: "nzbfinder_api_key", flag: "has_nzbfinder_api_key", label: "NZBFinder API Key", hint: "Opsional. Hanya berfungsi pada akun NZBFinder premium; key akun gratis akan ditolak." },
-    { draft: "newznab", setting: "newznab_api_key", flag: "has_newznab_api_key", label: "Newznab API Key", hint: "Opsional. Dipasangkan dengan URL Newznab/Jackett di panel Indexer.", urlDraft: "newznabUrl" },
-    { draft: "prowlarr", setting: "prowlarr_api_key", flag: "has_prowlarr_api_key", label: "Prowlarr API Key", hint: "Opsional. Prowlarr menjembatani torrent dan NZB.", urlDraft: "prowlarrUrl" },
+    { draft: "nzbgeek", setting: "nzbgeek_api_key", flag: "has_nzbgeek_api_key", label: "NZBGeek API Key", hint: "Opsional, indexer NZB premium untuk episode baru. Uji dengan tombol Uji untuk membaca caps dan kategori XXX.", docs: "https://nzbgeek.info", docsLabel: "NZBGeek" },
+    { draft: "nzbfinder", setting: "nzbfinder_api_key", flag: "has_nzbfinder_api_key", label: "NZBFinder API Key", hint: "Opsional. Hanya berfungsi pada akun NZBFinder premium; key akun gratis akan ditolak.", docs: "https://nzbfinder.ws", docsLabel: "NZBFinder" },
+    { draft: "newznab", setting: "newznab_api_key", flag: "has_newznab_api_key", label: "Newznab API Key", hint: "Opsional. Dipasangkan dengan URL Newznab/Jackett di panel Indexer; Tes koneksi juga melaporkan kategori XXX.", urlDraft: "newznabUrl", docs: "https://github.com/Jackett/Jackett", docsLabel: "Jackett" },
+    { draft: "prowlarr", setting: "prowlarr_api_key", flag: "has_prowlarr_api_key", label: "Prowlarr API Key", hint: "Opsional. Prowlarr menjembatani torrent dan NZB; Tes koneksi membaca daftar indexer dan kategori XXX.", urlDraft: "prowlarrUrl", docs: "https://prowlarr.com", docsLabel: "Prowlarr" },
     { draft: "opensubtitles", setting: "opensubtitles_api_key", flag: "has_opensubtitles_api_key", label: "OpenSubtitles API Key", hint: "Opsional, fallback subtitle EN/ID." },
     { draft: "trakt", setting: "trakt_client_id", flag: "has_trakt_client_id", label: "Trakt Client ID", hint: "Dibuat di app.trakt.tv/settings/apps. Daftarkan Redirect URI http://127.0.0.1:5050/api/trakt/callback. Tanpa Client Secret (PKCE).", docs: "https://app.trakt.tv/settings/apps", docsLabel: "Trakt Apps" },
   ];
@@ -217,7 +217,7 @@ import {
         loadedKey: "", pending: false,
         manual: {
           q: "", content: "all", open: false, loading: false, error: "",
-          data: null, sent: new Set(), sending: "", requestKey: "",
+          data: null, stage2: null, sent: new Set(), sending: "", requestKey: "",
         },
       },
       indo: {

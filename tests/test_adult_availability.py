@@ -262,7 +262,7 @@ class BroadeningTests(unittest.TestCase):
         item = _english_release()
         calls = []
 
-        def fake_search(query):
+        def fake_search(query, stage="all"):
             calls.append(query)
             if query == item["title"]:
                 return {"items": [_torrent("Unrelated Scene 1080p", HASH_C)], "providers": []}
@@ -311,7 +311,7 @@ class BroadeningTests(unittest.TestCase):
     def test_failed_broadening_after_an_empty_first_pass_is_not_an_outage(self):
         item = _english_release()
 
-        def torrent_search(query):
+        def torrent_search(query, stage="all"):
             if query == item["title"]:
                 return {"items": [], "providers": []}
             raise RuntimeError("down")
@@ -431,6 +431,33 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(payload["counts"]["nzb"], 1)
         self.assertEqual(payload["search"]["errors"][0]["source"], "torrent")
         self.assertIn("Sebagian indexer", payload["message"])
+
+    def test_provider_failure_reason_is_exposed(self):
+        torrent_payload = {
+            "items": [],
+            "providers": [
+                {
+                    "provider": "Prowlarr",
+                    "status": "error",
+                    "count": 0,
+                    "error": "HTTPConnectionPool(host='127.0.0.1', port=9696): Max retries exceeded",
+                }
+            ],
+        }
+        nzb_payload = {
+            "items": [_nzb("This Is How I Bring Coffee In The Morning NZB")],
+            "providers": [],
+        }
+        with patch.object(
+            adult_availability.adult_torrent, "search", return_value=torrent_payload
+        ), patch.object(adult_availability.adult_nzb, "search", return_value=nzb_payload), patch.object(
+            adult_availability, "_check_torbox_cached_hashes", side_effect=self._payload()
+        ):
+            payload = adult_availability.resolve(_english_release(), "secret-torbox-key")
+
+        row = next(r for r in payload["search"]["torrent"] if r["id"] == "Prowlarr")
+        self.assertEqual(row["status"], "error")
+        self.assertIn("Max retries exceeded", row["error"])
 
     def test_both_indexers_failing_raises_a_safe_error(self):
         with patch.object(
@@ -552,6 +579,18 @@ class CacheTests(unittest.TestCase):
 
         self.assertEqual(search.call_count, 2)
 
+    def test_stage_is_part_of_the_cache_key(self):
+        item = _english_release()
+        local = adult_availability.build_cache_key(item, "secret", True, stage="local")
+        configured = adult_availability.build_cache_key(
+            item, "secret", True, stage="configured"
+        )
+        self.assertNotEqual(local, configured)
+        self.assertEqual(
+            adult_availability.build_cache_key(item, "secret", True),
+            adult_availability.build_cache_key(item, "secret", True, stage="all"),
+        )
+
     def test_nzb_flag_is_part_of_the_cache_key(self):
         with patch.object(
             adult_availability.adult_torrent,
@@ -590,11 +629,69 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertNotIn("super-secret-key", first)
 
+    def test_resolve_passes_stage_to_searchers(self):
+        item = _english_release()
+        calls = []
+
+        def torrent_search(query, stage="all"):
+            calls.append(("torrent", stage))
+            return {"items": [_torrent(item["title"], HASH_A)], "providers": []}
+
+        def nzb_search(query, sort="newest", stage="all"):
+            calls.append(("nzb", stage))
+            return {"items": [], "providers": []}
+
+        with patch.object(
+            adult_availability.adult_torrent, "search", side_effect=torrent_search
+        ), patch.object(
+            adult_availability.adult_nzb, "search", side_effect=nzb_search
+        ), patch.object(
+            adult_availability, "_check_torbox_cached_hashes", side_effect=_cache_check_ok
+        ), patch.object(
+            adult_availability,
+            "configured_stage_summary",
+            return_value={"configured": True, "indexers": ["prowlarr"]},
+        ):
+            payload = adult_availability.resolve(item, "secret", stage="configured")
+
+        self.assertEqual(payload["stage"], "configured")
+        self.assertEqual(payload["stage2"]["indexers"], ["prowlarr"])
+        self.assertEqual({stage for _, stage in calls}, {"configured"})
+
+    def test_unknown_stage_is_rejected(self):
+        with self.assertRaises(adult_availability.AvailabilityError):
+            adult_availability.resolve(_english_release(), "secret", stage="bogus")
+
+    def test_configured_stage_summary_unions_torrent_and_nzb(self):
+        with patch.object(
+            adult_availability.adult_torrent,
+            "configured_stage_indexers",
+            return_value=["prowlarr"],
+        ), patch.object(
+            adult_availability.adult_nzb,
+            "configured_stage_indexers",
+            return_value=["newznab", "prowlarr"],
+        ):
+            summary = adult_availability.configured_stage_summary()
+        self.assertTrue(summary["configured"])
+        self.assertTrue(summary["torrent"])
+        self.assertTrue(summary["nzb"])
+        self.assertEqual(summary["indexers"], ["newznab", "prowlarr"])
+
+        with patch.object(
+            adult_availability.adult_torrent, "configured_stage_indexers", return_value=[]
+        ), patch.object(
+            adult_availability.adult_nzb, "configured_stage_indexers", return_value=[]
+        ):
+            empty = adult_availability.configured_stage_summary()
+        self.assertFalse(empty["configured"])
+        self.assertEqual(empty["indexers"], [])
+
     def test_feed_scope_skips_broadening(self):
         item = _english_release()
         calls = []
 
-        def fake_search(query):
+        def fake_search(query, stage="all"):
             calls.append(query)
             return {"items": [], "providers": []}
 
@@ -725,6 +822,26 @@ class AvailabilityRouteTests(unittest.TestCase):
         self.assertTrue(resolver.call_args.kwargs["force"])
         self.assertFalse(resolver.call_args.kwargs["include_nzb"])
         self.assertEqual(resolver.call_args.kwargs["scope"], "manual")
+
+    def test_manual_route_forwards_stage_and_rejects_unknown(self):
+        client = tbh.app.test_client()
+        with patch(
+            "routes_adult.db.get_settings", return_value={"torbox_api_key": "secret"}
+        ), patch(
+            "routes_adult.adult_availability.resolve_cached", return_value={"ok": True}
+        ) as resolver:
+            ok = client.get(
+                "/api/adult/availability/search",
+                query_string={"q": "MIDV-123", "stage": "configured"},
+            )
+            bad = client.get(
+                "/api/adult/availability/search",
+                query_string={"q": "MIDV-123", "stage": "bogus"},
+            )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(resolver.call_args.kwargs["stage"], "configured")
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("Tahap", bad.get_json()["error"])
 
     def test_manual_route_rate_limits_repeated_searches(self):
         client = tbh.app.test_client()

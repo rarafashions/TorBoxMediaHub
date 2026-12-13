@@ -12,6 +12,7 @@ import discovery_support
 import routes_admin
 import routes_discovery
 import search_providers
+import settings_service
 
 HASH_1 = "a" * 40
 HASH_2 = "b" * 40
@@ -291,6 +292,7 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
         params = get.call_args.kwargs["params"]
         self.assertEqual(params["apikey"], "server-key")
         self.assertEqual(params["cat"], "2000")
+        self.assertEqual(get.call_args.kwargs["timeout"], disc_idx._CONFIGURED_TIMEOUT)
 
     def test_prowlarr_parses_torrents_and_strips_nzb_credentials(self):
         payload = [
@@ -323,6 +325,73 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
         self.assertNotIn("SECRET", usenet["nzb_item_id"])
         self.assertEqual(usenet["nzb_url"], "")
         self.assertEqual(get.call_args.kwargs["headers"]["X-Api-Key"], "pk")
+        self.assertEqual(get.call_args.kwargs["timeout"], disc_idx._CONFIGURED_TIMEOUT)
+
+    def test_prowlarr_scans_past_download_only_torrent_releases(self):
+        # Prowlarr merges every indexer, and some trackers return torrent rows
+        # with a download URL but no infohash. Those unusable rows must not
+        # consume the result cap and hide the usable rows sorted behind them.
+        filler = [
+            {
+                "title": f"Download only filler {i}",
+                "protocol": "torrent",
+                "downloadUrl": f"http://localhost:9696/api/v1/indexer/3/download?link={i}&apikey=SECRET",
+            }
+            for i in range(45)
+        ]
+        payload = filler + [
+            {"title": "Usable 1080p", "protocol": "torrent", "infoHash": HASH_1, "seeders": 7}
+        ]
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            rows = disc_idx.search_prowlarr(
+                "Dorm Party",
+                category="english_adult",
+                limit=40,
+                base_url="http://127.0.0.1:9696",
+                api_key="pk",
+                want="torrent",
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["hash"], HASH_1)
+        self.assertNotIn("SECRET", str(rows[0]))
+
+    def test_newznab_scans_past_torrent_items_without_infohash(self):
+        filler = [
+            {
+                "title": f"Torrent filler {i}",
+                "link": f"https://indexer.example/details/{i}",
+                "enclosure": {
+                    "@attributes": {
+                        "url": f"https://indexer.example/dl/{i}.torrent",
+                        "type": "application/x-bittorrent",
+                    }
+                },
+            }
+            for i in range(45)
+        ]
+        payload = {
+            "channel": {
+                "item": filler
+                + [
+                    {
+                        "title": "Usenet late 1080p",
+                        "link": "https://indexer.example/api?t=get&id=usenet-late&apikey=secret",
+                    }
+                ]
+            }
+        }
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            rows = disc_idx.search_newznab(
+                "Dorm Party",
+                category="english_adult",
+                limit=40,
+                base_url="https://indexer.example/api",
+                api_key="server-key",
+                want="nzb",
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["nzb_item_id"], "usenet-late")
+        self.assertNotIn("secret", str(rows[0]))
 
     def test_1337x_parses_search_table_and_detail_magnet(self):
         search_html = b"""
@@ -758,6 +827,60 @@ class AdultProviderWiringTests(unittest.TestCase):
         self.assertEqual(provider["Prowlarr"]["status"], "results")
         self.assertEqual(provider["Prowlarr"]["count"], 1)
 
+    def test_adult_torrent_stage_local_skips_configured_providers(self):
+        searcher = lambda query: {"items": [], "status": "ok"}
+        with patch.object(adult_torrent, "_SEARCHERS", {"Public": searcher}), \
+                patch.object(adult_torrent, "_configured_searchers",
+                             return_value={"Prowlarr": searcher}) as configured:
+            payload = adult_torrent.search("Scene 2026", stage="local")
+        configured.assert_called_once()
+        self.assertEqual([row["provider"] for row in payload["providers"]], ["Public"])
+        self.assertIn(("scene 2026", "local"), adult_torrent._CACHE)
+
+    def test_adult_torrent_stage_configured_only_queries_prowlarr(self):
+        public = lambda query: {"items": [], "status": "ok"}
+        configured = lambda query: {"items": [], "status": "ok"}
+        with patch.object(adult_torrent, "_SEARCHERS", {"Public": public}), \
+                patch.object(adult_torrent, "_configured_searchers",
+                             return_value={"Prowlarr": configured, "Newznab": configured}):
+            payload = adult_torrent.search("Scene 2026", stage="configured")
+        self.assertEqual(
+            sorted(row["provider"] for row in payload["providers"]),
+            ["Newznab", "Prowlarr"],
+        )
+        self.assertIn(("scene 2026", "configured"), adult_torrent._CACHE)
+
+    def test_adult_torrent_configured_stage_indexers(self):
+        with patch.object(adult_torrent, "_configured_searchers",
+                          return_value={"Prowlarr": None, "Newznab": None}):
+            self.assertEqual(
+                adult_torrent.configured_stage_indexers(), ["newznab", "prowlarr"]
+            )
+        with patch.object(adult_torrent, "_configured_searchers", return_value={}):
+            self.assertEqual(adult_torrent.configured_stage_indexers(), [])
+
+    def test_adult_nzb_stage_local_keeps_direct_indexers(self):
+        searcher = lambda query, sort: {"items": [], "status": "ok"}
+        configured = {"nzbgeek": searcher, "prowlarr": searcher, "newznab": searcher}
+        with patch.object(adult_nzb, "_SEARCHERS", {}), \
+                patch.object(adult_nzb, "_configured_searchers", return_value=configured):
+            payload = adult_nzb.search("Scene 2026", stage="local")
+        self.assertEqual([row["id"] for row in payload["providers"]], ["nzbgeek"])
+
+    def test_adult_nzb_stage_configured_only_queries_prowlarr_and_newznab(self):
+        searcher = lambda query, sort: {"items": [], "status": "ok"}
+        configured = {"nzbgeek": searcher, "prowlarr": searcher, "newznab": searcher}
+        with patch.object(adult_nzb, "_SEARCHERS", {}), \
+                patch.object(adult_nzb, "_configured_searchers", return_value=configured):
+            payload = adult_nzb.search("Scene 2026", stage="configured")
+        self.assertEqual(
+            sorted(row["id"] for row in payload["providers"]), ["newznab", "prowlarr"]
+        )
+        with patch.object(adult_nzb, "_configured_searchers", return_value=configured):
+            self.assertEqual(
+                adult_nzb.configured_stage_indexers(), ["newznab", "prowlarr"]
+            )
+
     def test_adult_nzb_configured_searchers_include_nzbgeek(self):
         settings = {"nzbgeek_api_key": " gk "}
         with patch("database_manager.get_settings", return_value=settings):
@@ -815,6 +938,106 @@ class AdultProviderWiringTests(unittest.TestCase):
                 patch.object(disc_idx.HTTP, "get", return_value=redirect):
             with self.assertRaises(disc_idx.NzbDownloadError):
                 disc_idx.download_public_nzb("nzbgeek", "abc123")
+
+
+class IndexerConnectionProbeTests(unittest.TestCase):
+    """The Settings test button must separate "connected" from "has XXX"."""
+
+    class _Resp:
+        def __init__(self, status_code=200, *, text="", payload=None):
+            self.status_code = status_code
+            self.text = text
+            self._payload = payload
+
+        def json(self):
+            if self._payload is None:
+                raise ValueError("no json body")
+            return self._payload
+
+    def _probe(self, setting, responses, **kwargs):
+        with patch.object(
+            settings_service.meta_eng.HTTP_SESSION, "get", side_effect=responses
+        ):
+            return settings_service._probe_api_key(setting, "production-key", **kwargs)
+
+    def test_nzbgeek_caps_reports_xxx_categories(self):
+        payload = {"categories": {"category": [{"id": "2000"}, {"id": "6000"}]}}
+        result = self._probe("nzbgeek_api_key", [self._Resp(payload=payload)])
+        self.assertTrue(result["valid"])
+        self.assertTrue(result["xxx_categories"])
+        self.assertEqual(result["categories_count"], 2)
+        self.assertIn("Kategori XXX terdeteksi", result["message"])
+
+    def test_nzbgeek_caps_without_xxx_warns(self):
+        payload = {"categories": {"category": [{"id": "2000"}, {"id": "5000"}]}}
+        result = self._probe("nzbgeek_api_key", [self._Resp(payload=payload)])
+        self.assertTrue(result["valid"])
+        self.assertFalse(result["xxx_categories"])
+        self.assertIn("tambahkan indexer XXX", result["message"])
+
+    def test_nzbgeek_rejected_key_mentions_premium(self):
+        result = self._probe("nzbgeek_api_key", [self._Resp(status_code=401)])
+        self.assertFalse(result["valid"])
+        self.assertIn("premium", result["message"])
+
+    def test_newznab_probe_reads_xxx_from_caps_xml(self):
+        caps = (
+            "<caps><categories>"
+            '<category id="2000" name="Movies"/>'
+            '<category id="6000" name="XXX"/>'
+            "</categories></caps>"
+        )
+        result = self._probe(
+            "newznab_api_key",
+            [self._Resp(text=caps)],
+            url="http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab",
+        )
+        self.assertTrue(result["valid"])
+        self.assertTrue(result["xxx_categories"])
+        self.assertEqual(result["categories_count"], 2)
+
+    def test_newznab_probe_reports_missing_xxx(self):
+        caps = '<caps><categories><category id="2000" name="Movies"/></categories></caps>'
+        result = self._probe(
+            "newznab_api_key", [self._Resp(text=caps)], url="https://indexer.example/api"
+        )
+        self.assertTrue(result["valid"])
+        self.assertFalse(result["xxx_categories"])
+
+    def test_prowlarr_probe_counts_indexers_and_xxx(self):
+        indexers = [
+            {"id": 1, "name": "Tracker", "capabilities": {"categories": [{"id": 2000}, {"id": 6000}]}},
+            {"id": 2, "name": "Other", "capabilities": {"categories": [{"id": 5000}]}},
+        ]
+        result = self._probe(
+            "prowlarr_api_key",
+            [self._Resp(payload={"version": "1"}), self._Resp(payload=indexers)],
+            url="http://127.0.0.1:9696",
+        )
+        self.assertTrue(result["valid"])
+        self.assertEqual(result["indexer_count"], 2)
+        self.assertTrue(result["xxx_categories"])
+        self.assertIn("2 indexer terdaftar", result["message"])
+
+    def test_test_key_endpoint_forwards_category_flags(self):
+        client = app_module.app.test_client()
+        caps = "<caps><categories><category id=\"6000\" name=\"XXX\"/></categories></caps>"
+        with patch.object(
+            settings_service.meta_eng.HTTP_SESSION, "get", return_value=self._Resp(text=caps)
+        ):
+            body = client.post(
+                "/api/settings/test-key",
+                json={
+                    "setting": "newznab_api_key",
+                    "value": "k" * 32,
+                    "url": "https://indexer.example/api",
+                },
+            ).get_json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["valid"])
+        self.assertTrue(body["xxx_categories"])
+        self.assertEqual(body["categories_count"], 1)
+        self.assertNotIn("k" * 32, json.dumps(body))
 
 
 if __name__ == "__main__":

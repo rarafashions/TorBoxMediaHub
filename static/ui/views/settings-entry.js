@@ -243,6 +243,24 @@ function settingsPanel(ctx, title, note, children, actions) {
   ));
 }
 
+function probeSummary(ctx, data) {
+  const parts = [];
+  if (data.message) parts.push(data.message.replace(/\s+$/, ""));
+  else if (data.valid === true) parts.push("Key valid.");
+  else if (data.valid === false) parts.push("Key ditolak.");
+  else parts.push("Koneksi belum dapat dipastikan.");
+  if (data.xxx_categories === true) parts.push("Kategori XXX terdeteksi.");
+  else if (data.xxx_categories === false) {
+    parts.push("Kategori XXX (6000-6099) tidak terdeteksi; tambahkan indexer XXX.");
+  }
+  if (data.indexer_count != null) parts.push(`${ctx.numberLabel(data.indexer_count)} indexer terdaftar.`);
+  else if (data.categories_count != null) parts.push(`${ctx.numberLabel(data.categories_count)} kategori terbaca.`);
+  if (data.key_shape) {
+    parts.push(`Bentuk: ${data.key_shape}, ${ctx.numberLabel(data.key_length)} karakter${data.cleaned ? " (input dibersihkan dulu)" : ""}.`);
+  }
+  return parts.join(" ");
+}
+
 function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
   const { el, api, jsonBody, toast, runAsyncAction } = ctx;
   return el("button", {
@@ -260,18 +278,60 @@ function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
           const probePayload = { setting, value };
           if (urlOf) probePayload.url = String(urlOf() || "").trim();
           const data = await api("/api/settings/test-key", jsonBody(probePayload));
-          const shapeNote = data.key_shape
-            ? ` Bentuk: ${data.key_shape}, ${data.key_length} karakter${data.cleaned ? " (input dibersihkan dulu)" : ""}.`
-            : "";
-          if (data.valid === true) toast((data.message || "Key valid.") + shapeNote);
-          else if (data.valid === false) toast((data.message || "Key ditolak.") + shapeNote);
-          else toast((data.message || "Key belum dapat dipastikan.") + shapeNote);
+          toast(probeSummary(ctx, data));
         }, { busyText: "Menguji..." });
       } catch (err) {
         toast(err.message);
       }
     },
   });
+}
+
+function indexerConnectionButton(ctx, setting, urlOf, keyOf, hasSaved) {
+  const { el, api, jsonBody, toast, runAsyncAction } = ctx;
+  return el("button", {
+    class: "v6-btn v6-btn--sm", type: "button", text: "Tes koneksi",
+    title: "Uji URL indexer dan API key sekaligus",
+    onclick: async (e) => {
+      const btn = e.currentTarget;
+      const url = String(urlOf() || "").trim();
+      if (!url) {
+        toast("Isi URL indexer dulu untuk diuji.");
+        return;
+      }
+      const value = String(keyOf() || "").trim();
+      if (!value && !hasSaved) {
+        toast("Isi API key indexer dulu untuk diuji.");
+        return;
+      }
+      try {
+        await runAsyncAction(btn, async () => {
+          const data = await api("/api/settings/test-key", jsonBody({ setting, value, url }));
+          toast(probeSummary(ctx, data));
+        }, { busyText: "Menguji koneksi..." });
+      } catch (err) {
+        toast(err.message);
+      }
+    },
+  });
+}
+
+function indexerGuideNode(ctx) {
+  const { el } = ctx;
+  const tips = [
+    "Prowlarr: tambahkan indexer XXX (mis. Sukebei, 1337x, atau tracker privat) di menu Indexers, lalu isi URL Prowlarr tanpa /api dan API key dari Settings > General.",
+    "Jackett: pasang tracker XXX, pastikan feed Torznab-nya aktif, lalu pakai URL /api/v2.0/indexers/all/results/torznab sebagai URL Newznab/Jackett.",
+    "Kategori standar XXX adalah 6000-6099 (Newznab 6000, Torznab 6000-6040). Indexer tanpa kategori itu tidak akan muncul di pencarian adult.",
+    "Tombol Tes koneksi membaca caps Prowlarr/Jackett: bila kategori XXX tidak terdeteksi, hasil adult Finder Manual akan kosong meski koneksi berhasil.",
+    "TorBox membutuhkan infohash. Jackett yang hanya memberi file .torrent tanpa infohash/magnet tidak menghasilkan baris torrent; Prowlarr biasanya lebih lengkap.",
+    "NZBGeek dan NZBFinder butuh akun premium dan API key; keduanya diuji langsung ke endpoint caps/search masing-masing.",
+  ];
+  return el("details", { class: "v6-settings-guide" },
+    el("summary", { class: "v6-settings-guide__summary", text: "Panduan Prowlarr/Jackett kategori XXX" }),
+    el("ul", { class: "v6-settings-guide__tips" },
+      ...tips.map((text) => el("li", { text }))
+    )
+  );
 }
 
 function indexerHealthDot(status) {
@@ -585,17 +645,30 @@ export function renderSettingsView(host, ctx) {
         settingsPanel(ctx, "API keys", "Nilai tersimpan hanya ditampilkan tersamarkan. Kolom kosong berarti key lama dipertahankan. Tautan \u2197 membuka halaman resmi tempat key dibuat.", keyFields)
       ),
       dashCol(
-        settingsPanel(ctx, "Indexer terkonfigurasi", "URL dan API key dibaca server, jadi key tidak pernah dikirim ke browser. Isi URL dan API key berdua.", [
+        settingsPanel(ctx, "Indexer terkonfigurasi", "URL dan API key dibaca server, jadi key tidak pernah dikirim ke browser. Isi URL dan API key berdua, lalu pakai Tes koneksi untuk memastikan kategori XXX terbaca.", [
           settingsField(
             "URL Newznab / Jackett",
-            newznabUrlInput,
+            el("div", { class: "v6-inline" }, newznabUrlInput,
+              indexerConnectionButton(
+                ctx, "newznab_api_key",
+                () => s.indexerDrafts.newznabUrl,
+                () => s.keyDrafts.newznab,
+                Boolean(cfg.has_newznab_api_key)
+              )),
             "Contoh Newznab: https://indexer.example/api · Contoh Jackett: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
           ),
           settingsField(
             "URL Prowlarr",
-            prowlarrUrlInput,
+            el("div", { class: "v6-inline" }, prowlarrUrlInput,
+              indexerConnectionButton(
+                ctx, "prowlarr_api_key",
+                () => s.indexerDrafts.prowlarrUrl,
+                () => s.keyDrafts.prowlarr,
+                Boolean(cfg.has_prowlarr_api_key)
+              )),
             "Base URL Prowlarr tanpa /api, misalnya http://127.0.0.1:9696. API key diisi di panel API keys."
           ),
+          indexerGuideNode(ctx),
         ]),
         indexerHealthPanel(ctx),
         settingsPanel(ctx, "Lingkungan runtime", "Set TBH_HOST=0.0.0.0 untuk akses LAN atau TBH_DATA_DIR untuk volume Docker.", [

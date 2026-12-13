@@ -513,6 +513,11 @@ def _provider_states(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
             "status": _safe_text(entry.get("status"), 24),
             "count": _integer(entry.get("count")) or 0,
         }
+        # Keep the provider failure reason (timeout, HTTP status) so the payload
+        # explains why an indexer such as Prowlarr returned nothing.
+        error = _safe_text(entry.get("error"), 160)
+        if error:
+            row["error"] = error
         if row["id"] or row["label"]:
             rows.append(row)
     return rows
@@ -540,17 +545,42 @@ def _cache_identifier(item: Dict[str, Any], scope: str) -> str:
     return f"{release_query(item).lower()}|{release_category(item)}"
 
 
+def configured_stage_summary() -> Dict[str, Any]:
+    """Whether a second Prowlarr/Jackett stage has anything to query.
+
+    The manual Finder renders the public indexers first and asks the browser to
+    run stage 2 only when this reports ``configured``; a missing Prowlarr or
+    Jackett setting must never trigger an extra search call.
+    """
+    try:
+        torrent_ids = adult_torrent.configured_stage_indexers()
+    except Exception:
+        torrent_ids = []
+    try:
+        nzb_ids = adult_nzb.configured_stage_indexers()
+    except Exception:
+        nzb_ids = []
+    indexers = sorted(set(torrent_ids) | set(nzb_ids))
+    return {
+        "configured": bool(indexers),
+        "indexers": indexers,
+        "torrent": bool(torrent_ids),
+        "nzb": bool(nzb_ids),
+    }
+
+
 def build_cache_key(
     item: Dict[str, Any],
     api_key: str,
     include_nzb: bool,
     *,
     scope: str = "release",
+    stage: str = "all",
 ) -> str:
     """A cache key that changes with the account key without exposing it."""
     return (
         f"{scope}:{_cache_identifier(item, scope)}:"
-        f"{int(bool(include_nzb))}:{_api_fingerprint(api_key)}"
+        f"{int(bool(include_nzb))}:{stage}:{_api_fingerprint(api_key)}"
     )
 
 
@@ -584,17 +614,22 @@ def resolve(
     *,
     include_nzb: bool = True,
     broaden: bool = True,
+    stage: str = "all",
 ) -> Dict[str, Any]:
     """Resolve cached, uncached and NZB availability for one catalog release.
 
     ``broaden`` enables a second, looser keyword pass when the exact query finds
     nothing.  Feed surfaces disable it because they resolve many releases at
-    once and must not double every indexer query.
+    once and must not double every indexer query.  ``stage`` splits the slow
+    Prowlarr/Jackett query from the public indexers so the UI can render early.
     """
     if not str(api_key or "").strip():
         raise AvailabilityError("TorBox API Key belum diatur di Settings.", 400)
     if not isinstance(item, dict):
         raise AvailabilityError("Rilis tidak valid.", 400)
+    stage = str(stage or "all").strip().lower()
+    if stage not in {"all", "local", "configured"}:
+        raise AvailabilityError("Tahap pencarian tidak dikenal.", 400)
     query = release_query(item)
     if len(query) < MIN_QUERY_LEN:
         raise AvailabilityError("Judul rilis terlalu pendek untuk mencari sumber.", 400)
@@ -623,8 +658,10 @@ def resolve(
         torrent_had_result = True
         nzb_had_result = False
         with ThreadPoolExecutor(max_workers=2 if include_nzb else 1) as pool:
-            torrent_future = pool.submit(adult_torrent.search, variant)
-            nzb_future = pool.submit(adult_nzb.search, variant) if include_nzb else None
+            torrent_future = pool.submit(adult_torrent.search, variant, stage=stage)
+            nzb_future = (
+                pool.submit(adult_nzb.search, variant, stage=stage) if include_nzb else None
+            )
             try:
                 torrent_payload = torrent_future.result() or {}
             except Exception as exc:  # indexer outage must not hide the other side
@@ -722,6 +759,8 @@ def resolve(
     return {
         "ok": True,
         "configured": True,
+        "stage": stage,
+        "stage2": configured_stage_summary(),
         "release": release_public(item),
         "query": query,
         "matched_query": matched_query,
@@ -754,17 +793,23 @@ def resolve_cached(
     include_nzb: bool = True,
     force: bool = False,
     scope: str = "release",
+    stage: str = "all",
 ) -> Dict[str, Any]:
     """Resolve availability with a short in-memory cache.
 
     A cached payload is returned with ``cache_state.hit = True``.  ``force``
     skips the lookup but still stores the fresh result.  Entries are keyed by
     the API-key fingerprint so changing the TorBox account cannot reuse another
-    account's cached/uncached split.
+    account's cached/uncached split.  ``stage`` is part of the key because the
+    two-stage manual search stores ``local`` and ``configured`` payloads side by
+    side.
     """
     if scope not in {"release", "manual", "feed"}:
         raise AvailabilityError("Mode pencarian tidak dikenal.", 400)
-    key = build_cache_key(item, api_key, include_nzb, scope=scope)
+    stage = str(stage or "all").strip().lower()
+    if stage not in {"all", "local", "configured"}:
+        raise AvailabilityError("Tahap pencarian tidak dikenal.", 400)
+    key = build_cache_key(item, api_key, include_nzb, scope=scope, stage=stage)
     now = _cache_now()
     if not force:
         with _RESULT_CACHE_LOCK:
@@ -785,6 +830,7 @@ def resolve_cached(
         api_key,
         include_nzb=include_nzb,
         broaden=scope != "feed",
+        stage=stage,
     )
     ttl = CACHE_TTL_FULL
     if payload.get("search", {}).get("errors") or not payload.get("cache", {}).get(

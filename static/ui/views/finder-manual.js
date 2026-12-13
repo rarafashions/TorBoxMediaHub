@@ -62,6 +62,227 @@ export function finderAvailabilityGroup(ctx, title, note, rows, mode, av) {
   );
 }
 
+// Prowlarr and Jackett are queried in a second stage after the public
+// indexers, so their rows are grouped separately inside the uncached bucket.
+const CONFIGURED_SOURCE_NAMES = new Set(["prowlarr", "newznab"]);
+const STAGE2_SOURCE_LABELS = { prowlarr: "Prowlarr", newznab: "Newznab (Jackett)" };
+
+function rowSources(row) {
+  if (Array.isArray(row && row.sources) && row.sources.length) return row.sources;
+  const label = (row && (row.indexer_label || row.source)) || "";
+  return label ? [label] : [];
+}
+
+function isConfiguredOnlyRow(row) {
+  const sources = rowSources(row);
+  return sources.length > 0
+    && sources.every((name) => CONFIGURED_SOURCE_NAMES.has(String(name || "").trim().toLowerCase()));
+}
+
+export function stage2SourceLabel(stage2) {
+  const ids = Array.isArray(stage2 && stage2.indexers) ? stage2.indexers : [];
+  const labels = ids.map((id) => STAGE2_SOURCE_LABELS[String(id || "").toLowerCase()] || String(id || ""));
+  return labels.filter(Boolean).join(" + ") || "Prowlarr / Jackett";
+}
+
+export function finderAvailabilitySubgroup(ctx, title, note, rows, mode, av) {
+  const { el, numberLabel } = ctx;
+  if (!Array.isArray(rows) || !rows.length) return null;
+  return el("details", { class: "v6-availability__subgroup", open: true },
+    el("summary", {
+      class: "v6-availability__subgroup-summary",
+      text: `${title} (${numberLabel(rows.length)})`,
+    }),
+    note ? el("p", { class: "v6-panel__note", text: note }) : null,
+    ...rows.map((row) => finderAvailabilityRow(ctx, row, mode, av))
+  );
+}
+
+const AVAILABILITY_BUCKETS = ["cached", "uncached", "unknown"];
+const BUCKET_RANK = { cached: 0, uncached: 1, unknown: 2 };
+
+function mergeSearchStates(base, extra) {
+  const seen = { torrent: new Set(), nzb: new Set() };
+  const merge = (name) => {
+    const rows = [];
+    for (const payload of [base, extra]) {
+      for (const row of ((payload && payload.search && payload.search[name]) || [])) {
+        const key = `${row && (row.id || row.provider)}:${row && row.status}`;
+        if (seen[name].has(key)) continue;
+        seen[name].add(key);
+        rows.push(row);
+      }
+    }
+    return rows;
+  };
+  return {
+    torrent: merge("torrent"),
+    nzb: merge("nzb"),
+    errors: [
+      ...(((base.search || {}).errors) || []),
+      ...(((extra.search || {}).errors) || []),
+    ],
+  };
+}
+
+/**
+ * Combine the stage-1 (public indexers) payload with the stage-2
+ * (Prowlarr/Jackett) payload into one availability view.
+ *
+ * Buckets are keyed by infohash so an overlap keeps a single row, prefers the
+ * strongest quality bucket (cached > uncached > unknown), merges the source
+ * labels, and keeps the highest seed count.
+ */
+export function mergeAvailability(base, extra) {
+  if (!base) return extra || null;
+  if (!extra || extra.ok === false) return base;
+  const rows = new Map();
+  for (const payload of [base, extra]) {
+    const torrents = (payload && payload.torrents) || {};
+    for (const bucket of AVAILABILITY_BUCKETS) {
+      for (const row of torrents[bucket] || []) {
+        if (!row || !row.hash) continue;
+        const key = `${row.kind || "torrent"}:${row.hash}`;
+        const existing = rows.get(key);
+        if (!existing) {
+          rows.set(key, { bucket, row: { ...row, sources: [...rowSources(row)] } });
+          continue;
+        }
+        if (BUCKET_RANK[bucket] < BUCKET_RANK[existing.bucket]) existing.bucket = bucket;
+        if (Array.isArray(row.sources) && row.sources.length) {
+          existing.row.sources = [...new Set([...existing.row.sources, ...row.sources])];
+        }
+        for (const field of ["seeders", "leechers"]) {
+          if (row[field] != null && (existing.row[field] == null || row[field] > existing.row[field])) {
+            existing.row[field] = row[field];
+          }
+        }
+        if (row.match_score != null
+          && (existing.row.match_score == null || row.match_score > existing.row.match_score)) {
+          existing.row.match_score = row.match_score;
+        }
+      }
+    }
+  }
+  const torrents = { cached: [], uncached: [], unknown: [] };
+  rows.forEach(({ bucket, row }) => torrents[bucket].push(row));
+  for (const bucket of AVAILABILITY_BUCKETS) {
+    torrents[bucket] = torrents[bucket]
+      .slice()
+      .sort((a, b) => (b.seeders ?? -1) - (a.seeders ?? -1));
+  }
+
+  const nzbByKey = new Map();
+  for (const payload of [base, extra]) {
+    for (const row of (payload && payload.nzb) || []) {
+      if (!row) continue;
+      const key = row.hash || `${row.indexer}:${row.nzb_item_id}`;
+      if (!nzbByKey.has(key)) nzbByKey.set(key, row);
+    }
+  }
+  const nzb = [...nzbByKey.values()];
+
+  const counts = {
+    cached: torrents.cached.length,
+    uncached: torrents.uncached.length,
+    unknown: torrents.unknown.length,
+    nzb: nzb.length,
+    filtered: Number(((base.counts || {}).filtered) || 0)
+      + Number(((extra.counts || {}).filtered) || 0),
+  };
+
+  const cacheParts = [base.cache, extra.cache].filter(Boolean);
+  const cache = cacheParts.length
+    ? {
+      ok: cacheParts.every((part) => part.ok !== false),
+      checked: cacheParts.reduce((sum, part) => sum + Number(part.checked || 0), 0),
+      cached: cacheParts.reduce((sum, part) => sum + Number(part.cached || 0), 0),
+      ...(cacheParts.find((part) => part.http_status)
+        ? { http_status: cacheParts.find((part) => part.http_status).http_status }
+        : {}),
+    }
+    : base.cache;
+
+  const baseAttempts = Array.isArray(base.query_attempts) ? base.query_attempts : [];
+  const extraAttempts = Array.isArray(extra.query_attempts) ? extra.query_attempts : [];
+  const hasResults = counts.cached + counts.uncached + counts.unknown + counts.nzb > 0;
+
+  return {
+    ...base,
+    stage: "merged",
+    torrents,
+    nzb,
+    counts,
+    cache,
+    recommended_order: [
+      { id: "torbox_cached", rank: 1, label: "Cached TorBox", count: counts.cached },
+      { id: "nzb", rank: 2, label: "NZB lengkap", count: counts.nzb },
+      { id: "torrent_uncached", rank: 3, label: "Torrent uncached", count: counts.uncached },
+    ],
+    matched_query: hasResults
+      ? (base.matched_query || extra.matched_query || base.matched_query)
+      : (extra.matched_query || base.matched_query),
+    query_attempts: extraAttempts.length > baseAttempts.length ? extraAttempts : baseAttempts,
+    search: mergeSearchStates(base, extra),
+    elapsed_ms: Number(base.elapsed_ms || 0) + Number(extra.elapsed_ms || 0),
+    message: base.message || extra.message || "",
+    stage2: extra.stage2 || base.stage2 || null,
+  };
+}
+
+function finderAvailabilityUncachedGroup(ctx, rows, av) {
+  const { el, numberLabel } = ctx;
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const indexerRows = rows.filter((row) => !isConfiguredOnlyRow(row));
+  const configuredRows = rows.filter((row) => isConfiguredOnlyRow(row));
+  return el("section", { class: "v6-availability__group" },
+    el("div", { class: "v6-availability__group-head" },
+      el("h4", {
+        class: "v6-availability__group-title",
+        text: `3 · Torrent uncached (${numberLabel(rows.length)})`,
+      }),
+      el("span", { class: "v6-panel__note", text: "TorBox akan mengunduh dari swarm." })
+    ),
+    finderAvailabilitySubgroup(ctx, "Aplikasi Indexer", "Indexer publik dan API key langsung.", indexerRows, "uncached", av),
+    finderAvailabilitySubgroup(ctx, "Prowlarr / Jackett", "Hasil tahap 2 dari Prowlarr atau Jackett.", configuredRows, "uncached", av)
+  );
+}
+
+function finderStage2Note(ctx, av) {
+  const { el, numberLabel } = ctx;
+  const stage2 = av.stage2;
+  if (!stage2) return null;
+  if (!stage2.configured) {
+    if (stage2.state === "skipped") {
+      return el("p", {
+        class: "v6-panel__note",
+        text: "Prowlarr/Jackett tidak aktif (URL atau API key belum diisi), jadi tahap 2 dilewati tanpa panggilan pencarian.",
+      });
+    }
+    return null;
+  }
+  const label = stage2SourceLabel(stage2);
+  if (stage2.state === "running") {
+    return el("p", {
+      class: "v6-panel__note v6-availability__stage",
+      text: `Tahap 2 berjalan: ${label} sedang mencari di semua indexer aktif. Hasil tahap 1 sudah bisa dipakai; baris baru akan ditambahkan otomatis.`,
+    });
+  }
+  if (stage2.state === "error") {
+    return el("p", {
+      class: "v6-panel__note v6-availability__stage",
+      text: `Tahap 2 (${label}) gagal: ${stage2.error || "tidak diketahui"}. Hasil tahap 1 tetap ditampilkan.`,
+    });
+  }
+  if (stage2.state === "done") {
+    return el("p", {
+      class: "v6-panel__note",
+      text: `Tahap 2 selesai: ${label} diperiksa dalam ${numberLabel(stage2.elapsed_ms || 0)} ms.`,
+    });
+  }
+  return null;
+}
+
 export function finderAvailabilityPanel(ctx, av) {
   const { el, numberLabel } = ctx;
   const box = el("section", { class: "v6-availability" },
@@ -78,7 +299,7 @@ export function finderAvailabilityPanel(ctx, av) {
   if (av.loading) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: "Mencari indexer publik lalu memeriksa status cache TorBox...",
+      text: "Tahap 1: mencari indexer publik dan memeriksa status cache TorBox...",
     }));
     return box;
   }
@@ -150,6 +371,8 @@ export function finderAvailabilityPanel(ctx, av) {
       text: `Hasil dari cache lokal (${numberLabel(data.cache_state.age_seconds || 0)} detik). Tekan Periksa ulang untuk status terbaru.`,
     }));
   }
+  const stage2Note = finderStage2Note(ctx, av);
+  if (stage2Note) box.append(stage2Note);
   if (data.message) box.append(el("p", { class: "v6-panel__note", text: data.message }));
   const attempts = Array.isArray(data.query_attempts) ? data.query_attempts : [];
   if (attempts.length > 1) {
@@ -166,14 +389,17 @@ export function finderAvailabilityPanel(ctx, av) {
   const groups = [
     finderAvailabilityGroup(ctx, "1 · Cached di TorBox", "Paling cepat: langsung tersedia di akun TorBox.", data.torrents.cached, "cached", av),
     finderAvailabilityGroup(ctx, "2 · NZB lengkap", "Usenet lewat TorBox; file NZB diambil dari indexer.", data.nzb, "nzb", av),
-    finderAvailabilityGroup(ctx, "3 · Torrent uncached", "TorBox akan mengunduh dari swarm.", data.torrents.uncached, "uncached", av),
+    finderAvailabilityUncachedGroup(ctx, data.torrents.uncached, av),
     finderAvailabilityGroup(ctx, "Status cache tidak diketahui", "Kirim sebagai uncached bila ingin tetap mencoba.", data.torrents.unknown, "uncached", av),
   ].filter(Boolean);
   if (groups.length) box.append(...groups);
   else {
+    const stage2Running = Boolean(av.stage2 && av.stage2.state === "running");
     box.append(el("p", {
       class: "v6-panel__note",
-      text: "Tidak ada sumber yang cocok di indexer publik. Coba periksa ulang beberapa saat lagi.",
+      text: stage2Running
+        ? "Tahap 1 belum menemukan sumber yang cocok. Tahap 2 (Prowlarr/Jackett) masih berjalan dan hasilnya akan ditambahkan otomatis."
+        : "Tidak ada sumber yang cocok di indexer publik. Coba periksa ulang beberapa saat lagi.",
     }));
   }
   box.append(el("button", {
@@ -247,19 +473,58 @@ export async function runManualAvailability(ctx, force) {
   m.requestKey = key;
   m.loading = true;
   m.error = "";
+  m.stage2 = null;
   render();
+  // Stage 2 runs after stage 1 has cleared `loading`, so a second search can
+  // start while it is still in flight. The run id makes the older run drop its
+  // late response instead of overwriting the newer one.
+  const runId = (m.runId || 0) + 1;
+  m.runId = runId;
+  const current = () => m.requestKey === key && m.runId === runId;
+  const params = new URLSearchParams({ q, content: m.content });
+  if (force) params.set("force", "1");
+  const loadStage = async (stage) => {
+    const stageParams = new URLSearchParams(params);
+    stageParams.set("stage", stage);
+    return api(`/api/adult/availability/search?${stageParams.toString()}`);
+  };
   try {
-    const params = new URLSearchParams({ q, content: m.content });
-    if (force) params.set("force", "1");
-    const data = await api(`/api/adult/availability/search?${params.toString()}`);
-    if (m.requestKey !== key) return;
-    m.data = data;
+    // Stage 1: public indexers. Render as soon as they answer so the user can
+    // already send a source while Prowlarr/Jackett is still working.
+    const base = await loadStage("local");
+    if (!current()) return;
+    m.data = base;
+    m.loading = false;
+    const summary = base.stage2 || {};
+    m.stage2 = { ...summary, state: summary.configured ? "running" : "skipped" };
+    render();
+    if (!summary.configured) return;
+
+    // Stage 2: Prowlarr/Jackett only, and only when configured. The result is
+    // merged into the stage-1 view so the quality order stays intact.
+    try {
+      const extra = await loadStage("configured");
+      if (!current()) return;
+      m.data = mergeAvailability(base, extra);
+      m.stage2 = {
+        ...summary,
+        state: extra.ok === false ? "error" : "done",
+        error: extra.ok === false ? (extra.error || "Tahap 2 gagal.") : "",
+        elapsed_ms: extra.elapsed_ms || 0,
+      };
+    } catch (err) {
+      if (!current()) return;
+      m.stage2 = { ...summary, state: "error", error: err.message };
+    }
+    render();
   } catch (err) {
-    if (m.requestKey !== key) return;
+    if (!current()) return;
     m.error = err.message;
   } finally {
-    m.loading = false;
-    render();
+    if (current()) {
+      m.loading = false;
+      render();
+    }
   }
 }
 
@@ -272,6 +537,7 @@ function finderManualGuide(ctx) {
     "Studio atau nama situs boleh jadi kata kunci tambahan bila judul terlalu umum, mis. \"Brazzers coffee morning\".",
     "Tempel judul atau kode saja, bukan URL. Pemisah kata cukup spasi dan tanda baca sederhana.",
     "Persentase kecocokan pada tiap hasil menunjukkan kedekatan judul indexer dengan kata kunci Anda.",
+    "Pencarian berjalan dua tahap: indexer publik tampil lebih dulu, lalu Prowlarr/Jackett ditambahkan otomatis di tahap 2 bila URL dan API key-nya aktif.",
     "Indexer yang aktif: 1337x, BTDigg, TorrentsCSV, Knaben, APIBay, Sukebei, plus NZBGeek/NZBFinder/Newznab/Prowlarr jika API key diisi di Pengaturan.",
   ];
   return el("details", { class: "v6-manual__guide" },
@@ -321,6 +587,7 @@ export function finderManualNode(ctx) {
         onclick: () => {
           m.content = key;
           m.data = null;
+          m.stage2 = null;
           m.error = "";
           m.requestKey = "";
           render();
@@ -356,6 +623,7 @@ export function finderManualNode(ctx) {
   );
   const av = {
     loading: m.loading, sending: m.sending, error: m.error, data: m.data,
+    stage2: m.stage2 || null,
     sent: m.sent,
     label: m.data && m.data.query ? `Ketersediaan TorBox · ${m.data.query}` : "Ketersediaan TorBox",
     onCheck: (force) => runManualAvailability(ctx, Boolean(force)),

@@ -101,14 +101,20 @@ def api_settings_test_key():
     value = sanitize_api_key(raw_value)
     probe_url = str(payload.get("url") or "").strip()
     result = _probe_api_key(setting, value, url=probe_url)
-    return jsonify({
+    body = {
         "ok": True,
         "valid": result.get("valid"),
         "message": result.get("message") or "",
         "key_length": len(value),
         "key_shape": _key_shape(value),
         "cleaned": value != raw_value,
-    })
+    }
+    # Indexer probes also report whether the caps exposed XXX categories, so the
+    # Settings test button can distinguish a working key from a missing tracker.
+    for extra in ("xxx_categories", "indexer_count", "categories_count"):
+        if extra in result:
+            body[extra] = result[extra]
+    return jsonify(body)
 
 
 @bp.route("/api/settings", methods=["GET", "POST"])

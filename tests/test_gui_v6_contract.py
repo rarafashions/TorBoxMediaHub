@@ -230,6 +230,28 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, combined_js)
 
+    def test_settings_indexer_test_connection_and_xxx_guide(self):
+        # The Settings test button must send the draft URL with the key and the
+        # UI must explain what "connected without XXX categories" means.
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "function probeSummary(",
+            "function indexerConnectionButton(",
+            "Tes koneksi",
+            "Panduan Prowlarr/Jackett kategori XXX",
+            "probePayload.url = String(urlOf() || \"\").trim();",
+            "jsonBody({ setting, value, url })",
+            "data.xxx_categories",
+            "data.indexer_count",
+            "data.categories_count",
+            "6000-6099",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, settings_entry)
+        for css_rule in (".v6-settings-guide", ".v6-settings-guide__tips"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
     def test_adult_discovery_endpoints_and_gate(self):
         # Adult Discovery is a separate surface: it must never be routed through
         # /api/discover, which keeps rejecting the adult categories.
@@ -256,13 +278,25 @@ class GuiV6ContractTests(unittest.TestCase):
             'api(`/api/adult/finder/related?site=${encodeURIComponent(item.provider)}&url=${encodeURIComponent(item.page_url)}&limit=${limit}`)',
             'api(`/api/adult/finder/availability?${qs}&force=${force ? "1" : "0"}`)',
             'api(`/api/adult/finder/sources?${qs}&probe=${probe ? "1" : "0"}&force=${force ? "1" : "0"}`)',
-            'api(`/api/adult/availability/search?${params.toString()}`)',
+            'api(`/api/adult/availability/search?${stageParams.toString()}`)',
+            'stageParams.set("stage", stage)',
+            'await loadStage("local")',
+            'await loadStage("configured")',
             'api("/api/roxxy/analyze", jsonBody(',
             'api("/api/roxxy/torbox-cache-check", jsonBody(',
             'api("/api/roxxy/local/start", jsonBody(',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, adult_js)
+        for needle in (
+            "export function mergeAvailability(",
+            "export function finderAvailabilitySubgroup(",
+            'finderAvailabilitySubgroup(ctx, "Aplikasi Indexer"',
+            'finderAvailabilitySubgroup(ctx, "Prowlarr / Jackett"',
+            "Tahap 2 berjalan",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, manual_module)
         catalog_module = (ROOT / "static" / "ui" / "views" / "roxxy-catalog.js").read_text(encoding="utf-8")
         for export_name in (
             "normalizeRoxxyManifest",
@@ -1034,6 +1068,9 @@ class GuiV6ContractTests(unittest.TestCase):
             "MAX_QUERY_ATTEMPTS",
             "match_score",
             "nzbgeek.info",
+            "stage2",
+            "Tahap 2 berjalan",
+            "Aplikasi Indexer",
             "P4",
         ):
             with self.subTest(needle=needle):

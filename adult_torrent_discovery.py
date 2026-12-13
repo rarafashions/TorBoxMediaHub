@@ -198,11 +198,28 @@ def _configured_searchers() -> Dict[str, Any]:
     return out
 
 
-def search(query: Any) -> Dict[str, Any]:
+# Searchers that belong to the slow second stage. Prowlarr and Jackett query
+# dozens of trackers behind one endpoint, so the manual Finder shows public
+# indexer results first and adds these afterwards.
+CONFIGURED_STAGE_LABELS = ("Prowlarr", "Newznab")
+
+
+def configured_stage_indexers() -> List[str]:
+    """Configured Prowlarr/Jackett endpoints as stable lowercase ids."""
+    try:
+        return sorted(label.lower() for label in _configured_searchers())
+    except Exception:
+        return []
+
+
+def search(query: Any, stage: str = "all") -> Dict[str, Any]:
     cleaned = " ".join(str(query or "").split())[:160]
     if len(cleaned) < 2:
         raise ValueError("Judul harus berisi minimal 2 karakter untuk mencari torrent.")
-    key = cleaned.casefold()
+    stage = str(stage or "all").strip().lower()
+    if stage not in {"all", "local", "configured"}:
+        stage = "all"
+    key = (cleaned.casefold(), stage)
     now = time.monotonic()
     with _LOCK:
         cached = _CACHE.get(key)
@@ -210,8 +227,20 @@ def search(query: Any) -> Dict[str, Any]:
             return dict(cached[1])
 
     results: List[Dict[str, Any]] = []
-    searchers = dict(_SEARCHERS)
-    searchers.update(_configured_searchers())
+    configured = _configured_searchers()
+    if stage == "configured":
+        searchers = dict(configured)
+    elif stage == "local":
+        searchers = dict(_SEARCHERS)
+    else:
+        searchers = dict(_SEARCHERS)
+        searchers.update(configured)
+    if not searchers:
+        payload = {"ok": True, "query": cleaned, "items": [], "providers": [],
+                   "sort": "seeders_desc_then_seed_leech_ratio", "total": 0}
+        with _LOCK:
+            _CACHE[key] = (now, payload)
+        return payload
     states = [{"provider": name, "status": "pending", "count": 0} for name in searchers]
     with ThreadPoolExecutor(max_workers=len(searchers)) as pool:
         futures = {pool.submit(searcher, cleaned): name for name, searcher in searchers.items()}

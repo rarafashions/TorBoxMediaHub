@@ -1,12 +1,20 @@
 """Provider API-key probes used by the settings screen."""
 
 import os
-from typing import Any, Dict
+import re
+from typing import Any, Dict, Iterable, List, Optional
 
 import metadata_engine as meta_eng
 import subtitle_engine as sub_eng
 from discovery_support import normalize_indexer_base_url, sanitize_api_key
 from torbox_api import TORBOX_API_BASE
+
+# Newznab/Torznab reserve 6000-6099 for XXX. The settings probe reports
+# whether a configured indexer actually exposes any of those categories so a
+# user can tell "connection works" apart from "no adult tracker is wired".
+XXX_CATEGORY_MIN = 6000
+XXX_CATEGORY_MAX = 6099
+_CAPS_CATEGORY_RE = re.compile(r"<category\b[^>]*\bid=\"(\d{2,5})\"", re.IGNORECASE)
 
 
 def _stored_indexer_url(source: str) -> str:
@@ -16,6 +24,111 @@ def _stored_indexer_url(source: str) -> str:
         return str(db.get_settings().get(f"{source}_url") or "")
     except Exception:
         return ""
+
+
+def _payload_node(node: Any) -> Any:
+    """Best-effort JSON body from a response without assuming a test double."""
+    getter = getattr(node, "json", None)
+    if callable(getter):
+        try:
+            return getter()
+        except Exception:
+            return None
+    return None
+
+
+def _walk_category_ids(node: Any, ids: set) -> None:
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if str(key).lower() in ("id", "categoryid", "category_id"):
+                try:
+                    ids.add(int(str(value).strip()))
+                except (TypeError, ValueError):
+                    pass
+            else:
+                _walk_category_ids(value, ids)
+    elif isinstance(node, list):
+        for item in node:
+            _walk_category_ids(item, ids)
+
+
+def _caps_category_ids(resp: Any) -> List[int]:
+    """Extract category ids from a Newznab cap either as XML or JSON."""
+    ids: set = set()
+    text = getattr(resp, "text", None)
+    if isinstance(text, str) and text:
+        for match in _CAPS_CATEGORY_RE.finditer(text):
+            ids.add(int(match.group(1)))
+    if not ids:
+        payload = _payload_node(resp)
+        if isinstance(payload, (dict, list)):
+            _walk_category_ids(payload, ids)
+    return sorted(ids)
+
+
+def _prowlarr_category_ids(indexers: Any) -> List[int]:
+    ids: set = set()
+    if not isinstance(indexers, list):
+        return []
+    for indexer in indexers:
+        capabilities = (indexer or {}).get("capabilities") if isinstance(indexer, dict) else None
+        categories = (capabilities or {}).get("categories") if isinstance(capabilities, dict) else None
+        for category in categories or []:
+            raw = category.get("id") if isinstance(category, dict) else category
+            try:
+                ids.add(int(str(raw).strip()))
+            except (TypeError, ValueError):
+                continue
+    return sorted(ids)
+
+
+def _has_xxx_category(ids: Iterable[int]) -> Optional[bool]:
+    """True/False only when the caps listed at least one category."""
+    values = list(ids or [])
+    if not values:
+        return None
+    return any(XXX_CATEGORY_MIN <= cid <= XXX_CATEGORY_MAX for cid in values)
+
+
+def _category_notes(details: Dict[str, Any]) -> str:
+    flag = details.get("xxx_categories")
+    count = details.get("indexer_count")
+    categories = details.get("categories_count")
+    parts: List[str] = []
+    if flag is True:
+        parts.append("Kategori XXX terdeteksi.")
+    elif flag is False:
+        parts.append(
+            "Kategori XXX (6000-6099) tidak terdeteksi; tambahkan indexer XXX di Prowlarr/Jackett."
+        )
+    if isinstance(count, int) and count > 0:
+        parts.append(f"{count} indexer terdaftar di Prowlarr.")
+    elif isinstance(categories, int) and categories > 0:
+        parts.append(f"{categories} kategori terbaca dari caps.")
+    return " ".join(parts)
+
+
+def _prowlarr_summary(base: str, key: str) -> Dict[str, Any]:
+    """Read the indexer list to report indexer count and XXX category support."""
+    try:
+        resp = meta_eng.HTTP_SESSION.get(
+            f"{base}/api/v1/indexer",
+            headers={"X-Api-Key": key, "Accept": "application/json"},
+            timeout=12,
+        )
+    except Exception:
+        return {}
+    if getattr(resp, "status_code", None) != 200:
+        return {}
+    indexers = _payload_node(resp)
+    if not isinstance(indexers, list):
+        return {}
+    ids = _prowlarr_category_ids(indexers)
+    details: Dict[str, Any] = {"indexer_count": len(indexers)}
+    flag = _has_xxx_category(ids)
+    if flag is not None:
+        details["xxx_categories"] = flag
+    return details
 
 
 def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
@@ -157,6 +270,43 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
         if resp.status_code in (401, 403):
             return {"valid": False, "message": f"Trakt menolak Client ID (HTTP {resp.status_code})."}
         return {"valid": None, "message": f"Trakt membalas HTTP {resp.status_code}; Client ID belum dapat dipastikan."}
+    if setting == "nzbgeek_api_key":
+        base = (os.environ.get("TBH_NZBGEEK_BASE") or "https://api.nzbgeek.info").rstrip("/")
+        try:
+            resp = meta_eng.HTTP_SESSION.get(
+                f"{base}/api",
+                params={"t": "caps", "o": "json", "apikey": key},
+                timeout=12,
+            )
+        except Exception:
+            return {"valid": None, "message": "Tidak dapat menghubungi NZBGeek."}
+        if resp.status_code == 200:
+            details: Dict[str, Any] = {}
+            ids = _caps_category_ids(resp)
+            flag = _has_xxx_category(ids)
+            if flag is not None:
+                details["xxx_categories"] = flag
+            if ids:
+                details["categories_count"] = len(ids)
+            message = "Key NZBGeek valid (uji caps). " + _category_notes(details)
+            return {"valid": True, "message": message.strip(), **details}
+        if resp.status_code in (401, 403):
+            return {
+                "valid": False,
+                "message": (
+                    f"NZBGeek menolak API key (HTTP {resp.status_code}). "
+                    "Pastikan key diambil dari halaman akun NZBGeek dan akun berstatus premium."
+                ),
+            }
+        if resp.status_code == 429:
+            return {
+                "valid": None,
+                "message": "Kuota/rate limit NZBGeek tercapai; key belum dapat dipastikan.",
+            }
+        return {
+            "valid": None,
+            "message": f"NZBGeek membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+        }
     if setting in ("newznab_api_key", "prowlarr_api_key"):
         source = "newznab" if setting == "newznab_api_key" else "prowlarr"
         base, _err = normalize_indexer_base_url(url or _stored_indexer_url(source))
@@ -183,7 +333,18 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
         except Exception:
             return {"valid": None, "message": f"Tidak dapat menghubungi {label}."}
         if resp.status_code == 200:
-            return {"valid": True, "message": f"Key {label} valid."}
+            details: Dict[str, Any] = {}
+            if source == "newznab":
+                ids = _caps_category_ids(resp)
+                flag = _has_xxx_category(ids)
+                if flag is not None:
+                    details["xxx_categories"] = flag
+                if ids:
+                    details["categories_count"] = len(ids)
+            else:
+                details.update(_prowlarr_summary(base, key))
+            message = f"Key {label} valid. " + _category_notes(details)
+            return {"valid": True, "message": message.strip(), **details}
         if resp.status_code in (401, 403):
             return {"valid": False, "message": f"{label} menolak API key (HTTP {resp.status_code})."}
         return {
