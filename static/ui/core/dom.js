@@ -54,6 +54,8 @@ const ICON = {
     star: svg('<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'),
     external: svg('<path d="M14 3h7v7M21 3l-9 9M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>'),
     spark: svg('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M18 6l-2.5 2.5M8.5 15.5 6 18"/>'),
+    filter: svg('<path d="M3 4h18l-7 8.2V20l-4-2.2v-5.6z"/>'),
+    chevD: svg('<path d="m6 9 6 6 6-6"/>'),
   };
 
 function progressBar(value, extraClass) {
