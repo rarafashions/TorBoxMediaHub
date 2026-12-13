@@ -35,7 +35,7 @@ import search_providers
 from download_service import standardize_source
 import torbox_api
 
-FEED_ID = "sexiest_all_time"
+FEED_ID = "rt_sexiest_all_time"
 FEED_TITLE = "Sexiest Movies of all time"
 FEED_SUBTITLE = (
     "Film umum pilihan Rotten Tomatoes - Hollywood, Netflix, Prime Video, HBO. "

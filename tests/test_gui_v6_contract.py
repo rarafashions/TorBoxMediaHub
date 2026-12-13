@@ -1174,7 +1174,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function renderMovies(host)",
             "function movieSearchPanel(host)",
             "Mesin Pencari Film",
-            'MOVIE_FEED_ID = "sexiest_all_time"',
+            'MOVIE_FEED_ID = "rt_sexiest_all_time"',
             "api(`/api/movies/search?q=",
             '"/api/movies/search/sources"',
             "function feedDownloadMeta(item)",
@@ -1197,12 +1197,36 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
         self.assertIn('if (d.tab === "movies")', self.js)
-        # The curated mainstream tab must not sit behind the 18+ gate.
+        # The curated mainstream tab must not sit behind the 18+ gate; only the
+        # adult sub-categories are gated (inside renderCuratedFeeds).
         movie_render = self.js.split("function renderMovies(host)", 1)[1].split(
-            "function movieSearchPanel", 1
+            "function curatedMain(", 1
         )[0]
         self.assertIn("renderCuratedFeeds(host)", movie_render)
         self.assertNotIn("adultGateNode", movie_render)
+
+    def test_curated_adult_subcategory_carries_the_18_gate(self):
+        """Only the adult curation is gated; General Movies stays open."""
+        curated = self.js.split("function renderCuratedFeeds(host)", 1)[1].split(
+            "function curatedSurfaceActive()", 1
+        )[0]
+        self.assertIn("curatedSubAdult(activeSub)", curated)
+        self.assertIn('adultGateNode("Film Kurasi 18+")', curated)
+        gate_at = curated.index("curatedSubAdult(activeSub)")
+        self.assertLess(gate_at, curated.index("renderCatalog(section, {"))
+        loader = self.js.split("async function loadCuratedItems(subId, force, more)", 1)[1]
+        loader = loader.split("\n  async function ", 1)[0]
+        self.assertIn("curatedSubAdult(curatedSubDefinition(subId)) && !curatedApproved()", loader)
+        self.assertIn("function curatedSubAdult(sub)", self.js)
+        self.assertIn('sub && (sub.gate === true || sub.category === "english_adult")', self.js)
+
+    def test_adult_feed_keeps_server_order_unless_size_mode(self):
+        """Popular/new/top-rated keep the server order; only "size" sorts."""
+        body = self.js.split("async function loadAdultFeed(force, append)", 1)[1]
+        body = body.split("function adultEmptyText", 1)[0]
+        self.assertIn('const sizeSort = a.mode === "size"', body)
+        self.assertIn('adultProviderModes(a.provider).some((m) => m.id === "size")', body)
+        self.assertIn("a.items = sizeSort ? sortAdultItemsBySize(combined) : combined;", body)
 
     def test_discovery_download_metadata_keeps_cover_fallbacks(self):
         # A cover can arrive as ``thumb`` (catalog feeds) or ``poster_url``

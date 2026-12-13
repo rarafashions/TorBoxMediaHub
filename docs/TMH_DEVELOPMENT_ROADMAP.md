@@ -1059,7 +1059,7 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1, D2, D3, D4, D5 done)
+## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1-D6 done)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
@@ -1070,8 +1070,11 @@ untuk Film & Serial, Film Kurasi, dan Discovery Feeds 18+. D3 selesai:
 (klien): `core/discovery/download.js` menjadi registry permintaan unduhan
 untuk 15 titik panggilan. D5 selesai: setiap unduhan membawa janji cover
 (`poster: {url, source, status}`) dan worker import menyelesaikannya sekali,
-lalu mencatat `found`/`missing` + sumber. Sisa D4b (shim server +
-`discovery_sources.py`), D5b (12.1 normalisasi katalog), dan D6–D8 masih
+lalu mencatat `found`/`missing` + sumber. D6 selesai: sub-kurasi dewasa
+membawa `gate: true` dan Film Kurasi menampilkan gate 18+ sebelum fetch; feed
+Rotten Tomatoes dipisah menjadi `rt_sexiest_all_time` (id lama jadi alias); dan
+sort ukuran hanya berlaku pada mode `size`. Sisa D4b (shim server +
+`discovery_sources.py`), D5b (12.1 normalisasi katalog), dan D7–D8 masih
 Planned. Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
@@ -1296,26 +1299,39 @@ adapter; `tests/test_torbox_webdl.py` membuktikan payload
 dikerjakan karena menyentuh ketujuh adapter fetch sekaligus; promise cover
 di atas sudah menjadi fondasinya.
 
-### 12.7 Gate 18+ yang konsisten — Planned
+### 12.7 Gate 18+ yang konsisten — Done (D6, 2026-12-13)
 
-`switchDiscoverTab("movies")` harus melewati gate ketika sub yang dipilih
-berkategori `english_adult` (main `sexiest_all_time`, sub `sexiest_soft/hard/
-porn_db`), dan gate juga diperiksa di server untuk `source_key` bertanda
-`gate: true` tanpa mengubah perilaku tab yang sudah digate.
+Server menandai maksud gate secara data: `curated_films.feeds_payload` memberi
+`gate: true` pada setiap sub berkategori `english_adult` (main
+`sexiest_all_time`, sub `sexiest_soft/hard/porn_db`). `renderCuratedFeeds`
+menampilkan `adultGateNode("Film Kurasi 18+")` alih-alih katalog, dan
+`loadCuratedItems` menolak melakukan fetch selama gate belum dikonfirmasi;
+`approveAdultGate` memuat ulang sub aktif. `General Movies` dan Mesin Pencari
+Film tetap terbuka. Gate tetap keputusan klien (localStorage), bukan consent
+server; tab dewasa lain tidak berubah.
 
-**Acceptance:** memilih Film Kurasi tanpa konfirmasi 18+ tidak memuat sub
-dewasa; tab dewasa lain berperilaku sama seperti sebelumnya; tes menutup
-`movieSearch` (non-dewasa) yang tetap boleh dimuat.
+**Acceptance terpenuhi:** memilih Film Kurasi tanpa konfirmasi 18+ tidak
+memuat sub dewasa; `tests/test_gui_v6_contract.py`
+(`test_curated_adult_subcategory_carries_the_18_gate`) dan
+`tests/test_curated_films.py` menutup flag per kategori.
 
-### 12.8 Nama ganda dan sort yang menyesatkan — Planned
+### 12.8 Nama ganda dan sort yang menyesatkan — Done (D6, 2026-12-13)
 
-- Pisahkan `sexiest_all_time` (kurasi dewasa) dari feed Rotten Tomatoes
-  berkategori `general_movie`; beri kunci berbeda sambil menjaga alias lama.
-- Hapus pengurutan ulang berdasarkan ukuran file di tab adult atau ubah label
-  catatannya agar sesuai; rekomendasi tetap `torbox_cached > nzb > torrent_uncached`.
+- Feed Rotten Tomatoes kini `rt_sexiest_all_time` (`adult_feeds.FEEDS`,
+  `movie_feeds.FEED_ID`, `MOVIE_FEED_ID` di GUI); id lama
+  `sexiest_all_time` tetap di `FEED_ALIASES` agar klien/bookmark lama tidak
+  404, tetapi tidak lagi diiklankan. `sexiest_all_time` sekarang hanya berarti
+  kurasi dewasa di Film Kurasi.
+- Kategori publik feed diambil dari definisi feed (`category`), bukan dari
+  id yang dipanggil, sehingga alias tidak bisa berubah menjadi kategori adult.
+- Pengurutan ulang ukuran hanya terjadi bila mode `size` aktif **dan** penyedia
+  menawarkannya (`adultProviderModes`); mode popular/new/top_rated dan hasil
+  torrent memakai urutan server (seeds lalu rasio), sesuai label UI.
 
-**Acceptance:** tidak ada dua arti untuk satu id feed; label sort dan urutan
-data benar-benar sama; tes menutup kedua arti tersebut.
+**Acceptance terpenuhi:** tidak ada dua arti untuk satu id feed; label sort
+dan urutan data sama; tes menutup alias, kategori, gate, dan `sizeSort`
+(`test_adult_feed_keeps_server_order_unless_size_mode`,
+`test_legacy_sexiest_all_time_key_is_an_alias`).
 
 ### 12.9 Smart Indo Finder: situs tanpa TorBox/WebDL — Planned
 
@@ -1399,7 +1415,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | D3 | 12.4 detail + Cari cover | D1 | **Done 2026-12-13**: `core/discovery/detail.js`; `tests/test_discovery_cover_resolve.py` |
 | D4 | 12.5 unduh + registry | D2, D3 | **Done 2026-12-13 (klien)**: `core/discovery/download.js`; `tests/test_discovery_download_registry.py`. D4b: shim server + `discovery_sources.py` |
 | D5 | 12.6 poster promise (+ 12.1) | D4 | **Done 2026-12-13 (promise)**: `download_service.poster_promise`, hint promise, `torbox_sync._resolve_import_posters`; `tests/test_discovery_poster_promise.py`. D5b: 12.1 `discovery_catalog.py` |
-| D6 | 12.7 gate + 12.8 nama/sort | D2 | Tes gate Film Kurasi dan tes feed bernama ganda |
+| D6 | 12.7 gate + 12.8 nama/sort | D2 | **Done 2026-12-13**: gate per sub (`gate: true`), `rt_sexiest_all_time` + alias, sort hanya mode `size` |
 | D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
 | D8 | 12.10 proxy cover seluruh permukaan dewasa | D1 | Tidak ada `img[src^="http"]` di permukaan adult; DoH/cache/403 teruji |
 

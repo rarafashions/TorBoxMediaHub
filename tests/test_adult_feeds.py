@@ -52,7 +52,7 @@ class FeedBuildTests(unittest.TestCase):
 
     def test_three_feeds_cover_the_requested_surface(self):
         ids = [row["id"] for row in adult_feeds.FEEDS]
-        self.assertEqual(ids, ["best_all_time", "sexiest_all_time", "for_you"])
+        self.assertEqual(ids, ["best_all_time", "rt_sexiest_all_time", "for_you"])
         titles = [row["title"] for row in adult_feeds.FEEDS]
         self.assertIn("Best Porn Movies all the time", titles)
         self.assertIn("Sexiest Movies of all time", titles)
@@ -105,7 +105,7 @@ class FeedBuildTests(unittest.TestCase):
             "ok": True,
             "items": [{
                 "id": "b" * 24,
-                "feed": "sexiest_all_time",
+                "feed": "rt_sexiest_all_time",
                 "media_type": "movie",
                 "title": "Wild Things",
                 "year": 1998,
@@ -117,11 +117,38 @@ class FeedBuildTests(unittest.TestCase):
         }
         with patch.object(adult_feeds.movie_feeds, "build_payload", return_value=payload) as built, \
                 patch.object(adult_feeds.adult_disc, "feed", side_effect=AssertionError("not the adult catalog")):
-            data = adult_feeds.build_feed("sexiest_all_time")
+            data = adult_feeds.build_feed("rt_sexiest_all_time")
         built.assert_called_once_with()
         self.assertEqual(data["items"][0]["media_type"], "movie")
         self.assertEqual(data["items"][0]["tomato_score"], 88)
         self.assertEqual(data["providers"][0]["id"], "rottentomatoes")
+
+    def test_legacy_sexiest_all_time_key_is_an_alias(self):
+        """Old clients/bookmarks keep working, but the id is not advertised."""
+        self.assertEqual(adult_feeds.FEED_ALIASES.get("sexiest_all_time"), "rt_sexiest_all_time")
+        with patch.object(adult_feeds.movie_feeds, "build_payload", return_value={
+            "ok": True, "items": [], "providers": [], "warnings": [], "has_more": False,
+        }) as built:
+            data = adult_feeds.build_feed("sexiest_all_time")
+        built.assert_called_once_with()
+        self.assertEqual(adult_feeds.feed_public(adult_feeds._definition("sexiest_all_time"))["id"], "rt_sexiest_all_time")
+        self.assertEqual(data["cache_state"]["hit"], False)
+
+    def test_public_payload_uses_definition_category_for_alias(self):
+        items = [{
+            "id": "c" * 24, "feed": "rt_sexiest_all_time", "provider": "rottentomatoes",
+            "title": "Wild Things", "page_url": "https://example.test/movie",
+        }]
+        payload = {"ok": True, "items": items, "providers": [], "warnings": [], "has_more": False}
+        with patch.object(adult_feeds.movie_feeds, "build_payload", return_value=payload), \
+                patch.object(adult_feeds, "annotate_title_library", return_value=items) as annotate:
+            adult_feeds.feed_public_payload("sexiest_all_time", force=True)
+        annotate.assert_called_once_with(items, "general_movie")
+
+    def test_rt_movie_feed_is_mainstream_and_other_feeds_are_adult(self):
+        self.assertEqual(adult_feeds._definition("rt_sexiest_all_time")["category"], "general_movie")
+        self.assertNotIn("category", adult_feeds._definition("best_all_time"))
+        self.assertNotIn("category", adult_feeds._definition("for_you"))
 
     def test_for_you_requires_preferences(self):
         with patch.object(adult_feeds.smart_engine, "get_profile", return_value={}), \

@@ -30,7 +30,9 @@ Tab 3 punya enam penyedia/pseudo-penyedia: `jav`, `english_adult`, `onlyfans`,
 plus pseudo `free_nzb`, `free_torrent`, dan mode pencarian per penyedia.
 
 Gate 18+ murni klien: `localStorage["tbh_adult_v2_gate"]`
-(`gui-v6.js:117, 3197-3256`). Tidak ada pemeriksaan gate di server.
+(`gui-v6.js:117, 3197-3256`); tidak ada pemeriksaan consent di server. Server
+menandai maksud gate secara data: sub-kurasi dewasa membawa `gate: true`
+(`curated_films.feeds_payload`, D6) sehingga klien tidak menebak dari id.
 
 ---
 
@@ -158,9 +160,9 @@ Tiga jalur endpoint (`:3377-3389`): `GET /api/adult/nzb/search`,
 Penyedia dari `GET /api/adult/providers` (`adult_discovery.providers_payload`
 `adult_discovery.py:2217`). Paging maksimum 20 halaman
 (`adult_discovery.py:58, 1788`), cache 600 s per provider/mode/page.
-Query minimal 2 karakter. **Hasil diurutkan ulang di klien berdasarkan ukuran
-file menurun** (`:3275-3280, 3393`) — bertentangan dengan catatan UI yang
-menyebut "seeds lalu rasio" (`:3672`).
+Query minimal 2 karakter. **Sejak D6** urutan hasil mengikuti server kecuali
+mode `size` dipilih dan penyedia memang menawarkannya (baru diurutkan menurun
+berdasarkan ukuran); catatan "seeds lalu rasio" untuk torrent tetap benar.
 
 Item shape: `provider`, `provider_id`, `page_url`, `title`, `thumb`,
 `duration_sec`, `file_size`, `views`, `rating`, `published`, `tags`,
@@ -367,8 +369,16 @@ Diurutkan dari yang paling mahal untuk dirawat.
 7. **Gate 18+ tidak konsisten**: `switchDiscoverTab("movies")` memuat kurasi
    tanpa gate, padahal main `sexiest_all_time` berkategori `english_adult`.
    Sementara `feeds`, `finder`, `indo`, `adult` semuanya digate.
+   **Status: selesai di D6.** Sub berkategori dewasa kini membawa `gate: true`
+   dari server; `renderCuratedFeeds` menampilkan `adultGateNode` dan
+   `loadCuratedItems` menolak fetch sebelum konfirmasi. Main
+   `General Movies` dan Mesin Pencari Film tetap tanpa gate.
 8. **`sexiest_all_time` dipakai dua arti**: main kurasi dewasa di Film Kurasi,
    dan feed film Rotten Tomatoes berkategori `general_movie` di Feeds 18+.
+   **Status: selesai di D6.** Feed Rotten Tomatoes kini `rt_sexiest_all_time`
+   (`FEEDS`, `movie_feeds.FEED_ID`, `MOVIE_FEED_ID`); id lama dipertahankan
+   sebagai `FEED_ALIASES` agar bookmark/klien lama tidak 404, tetapi tidak
+   diiklankan lagi.
 9. **WebDL tidak seragam**: Film Kurasi tidak pernah menawarkan WebDL;
    Feeds 18+ menawarkan untuk rilis halaman; adult menawarkan untuk item dan
    halaman. Bila payload feed 18+ kehilangan `webdl`, tombol akan memanggil
@@ -378,6 +388,8 @@ Diurutkan dari yang paling mahal untuk dirawat.
 11. **Badge Library kosong di tab adult** karena item tidak membawa
     `library_state`, sedangkan Feeds 18+ membawanya.
 12. **Sort bertentangan dengan label** di tab adult (ukuran file vs seeds).
+    **Status: selesai di D6.** Pengurutan ulang hanya terjadi bila mode `size`
+    aktif dan penyedia menawarkannya; mode lain memakai urutan server.
 13. **Cache/TTL dan rate limit berbeda** tanpa alasan domain: 10 menit,
     12 jam, 600 s, tanpa cache. Retry/force pun tidak seragam.
 14. **Registry card dan banner situs mem-bypass proxy** (`site.cover_url`
@@ -567,8 +579,9 @@ openDiscoveryDetail(item, {
 
 ### 6.6 Yang tetap spesifik (jangan diseragamkan)
 
-- **Gate 18+** tetap klien + ditambahkan pemeriksaan server (sekarang tidak
-  ada), dan tetap memutuskan apakah `sourceKey` boleh dimuat.
+- **Gate 18+** tetap keputusan klien (`localStorage`) dan tidak menjadi
+  autentikasi server; server hanya menandai `gate: true` pada sub-kurasi dewasa
+  agar klien tidak menebak dari id.
 - **Capability per sumber**: WebDL tersedia/tidak, analisis stream, pemilihan
   engine yt-dlp vs aria2c, dan aturan "hanya Pro untuk NZB".
 - **Preferensi/feed personal** (`for_you`) dan crawl kurasi tetap milik
@@ -656,13 +669,14 @@ pekerjaan terpisah.
 | **D3** | `detail.js`; shell detail bersama + tombol "Cari cover" | Sedang | **Done 2026-12-13**: `tests/test_discovery_cover_resolve.py` (urutan 8 kunci, fallback provider, SSRF, route) |
 | **D4** | `download.js`; registry permintaan unduhan | Sedang | **Done 2026-12-13 (klien)**: `tests/test_discovery_download_registry.py`. D4b: `/api/download/submit` + `discovery_sources.py` |
 | **D5** | Poster promise (`poster{url,source,status}`) + resolusi import | Rendah bila D4 stabil | **Done 2026-12-13 (promise)**: `tests/test_discovery_poster_promise.py`. D5b: `discovery_catalog.py` (`id`, `library_state`, capability) |
-| **D6** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
-| **D7** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
+| **D6** | Gate 18+ Film Kurasi + nama feed ganda + sort | Rendah | **Done 2026-12-13**: `curated gate` per sub, `rt_sexiest_all_time` + alias, sort hanya mode `size` |
+| **D7** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
+| **D8** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
 
 Setiap tahap harus menjaga perilaku (bukan menambah fitur), dan setiap tahap
 menghapus minimal satu duplikasi dari §5. Suite saat ini **1.503 tes** menjadi
 jaring pengaman; tambahkan tes kontrak per tahap. (D4b menambah shim server dan
-registry kategori; D5b menormalkan payload katalog; D6–D7 mengikuti urutan
+registry kategori; D5b menormalkan payload katalog; D7–D8 mengikuti urutan
 roadmap.)
 
 ### 6.11 Hasil yang diharapkan

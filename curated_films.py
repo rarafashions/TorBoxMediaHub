@@ -1042,6 +1042,9 @@ def feeds_payload() -> Dict[str, Any]:
                     "title": sub["title"],
                     "label": sub["label"],
                     "category": sub["category"],
+                    # Data-driven 18+ gate: the client gates on this flag, never
+                    # on the sub id, so a new adult sub-category inherits it.
+                    "gate": sub["category"] == "english_adult",
                     "paged": bool(sub.get("paged")),
                     "item_count": int(state.get("item_count") or db.count_curated_films(sub["id"])),
                     "crawl_page": _as_int(state.get("crawl_page")),

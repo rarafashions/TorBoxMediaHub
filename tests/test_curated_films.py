@@ -230,6 +230,8 @@ class FeedPayloadTests(unittest.TestCase):
             [row["id"] for row in adult["subs"]],
             ["sexiest_soft", "sexiest_hard", "sexiest_porn_db"],
         )
+        self.assertTrue(all(row["gate"] is True for row in adult["subs"]))
+        self.assertTrue(all(row["gate"] is False for row in general["subs"]))
 
     def test_feed_payload_builds_and_caches(self):
         calls = {"n": 0}

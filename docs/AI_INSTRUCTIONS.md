@@ -196,6 +196,11 @@ python -m unittest discover -s tests
   yang tidak dapat diunduh TorBox hosted. Jangan menampilkan tombol kirim ke TorBox/WebDL
   atau badge WebDL untuk sumber itu; hanya tautan halaman, pemutar, dan unduhan lokal
   yt-dlp/aria2c. Magnet/NZB hasil pencarian Indo tetap boleh dikirim ke TorBox.
+- **Gate dan nama feed adalah data, bukan tebakan id** — sub-kurasi dewasa membawa
+  `gate: true` dari `curated_films.feeds_payload`; Film Kurasi wajib menampilkan gate
+  sebelum fetch. Feed film Rotten Tomatoes memakai id `rt_sexiest_all_time`
+  (`FEED_ALIASES` hanya untuk kompatibilitas); `sexiest_all_time` adalah kurasi dewasa.
+  Sort ukuran hasil adult hanya boleh terjadi pada mode `size` yang benar-benar ditawarkan.
 - **Satu registry unduhan dan janji cover** — payload unduhan Discovery dibangun
   `core/discovery/download.js` (`downloadRequest`), bukan inline di view. Server menambahkan
   `poster: {url, source, status}` (`download_service.poster_promise`, HTTPS saja) dan worker

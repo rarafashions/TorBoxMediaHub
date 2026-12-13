@@ -4,8 +4,11 @@ Three fixed feeds turn the existing public-provider catalogue into a small,
 opinionated surface:
 
 * ``best_all_time`` - highest rated public videos (rating first, views tiebreak).
-* ``sexiest_all_time`` - mainstream movies curated by Rotten Tomatoes, delegated
-  to ``movie_feeds``; enriched with TMDB cover, synopsis and trailer on selection.
+* ``rt_sexiest_all_time`` - mainstream movies curated by Rotten Tomatoes,
+  delegated to ``movie_feeds``; enriched with TMDB cover, synopsis and trailer
+  on selection. It deliberately does not reuse ``sexiest_all_time``: that key
+  belongs to the Film Kurasi adult curation, and the two catalogues must never
+  share an id.
 * ``for_you`` - search terms derived from the local adult affinity profile.
 
 The module never keeps credentials and never returns an indexer URL.  Every
@@ -44,13 +47,17 @@ FEEDS: Tuple[Dict[str, Any], ...] = (
         "preference": False,
     },
     {
-        "id": "sexiest_all_time",
+        # Rotten Tomatoes' mainstream list. It is not the adult catalogue, so it
+        # has its own key: the Film Kurasi tab owns "sexiest_all_time" (adult
+        # curation) and the two must never be confused.
+        "id": "rt_sexiest_all_time",
         "title": "Sexiest Movies of all time",
         "subtitle": (
             "Film umum pilihan Rotten Tomatoes - Hollywood, Netflix, Prime Video, "
             "HBO - dengan cover, sinopsis, dan trailer."
         ),
         "preference": False,
+        "category": "general_movie",
     },
     {
         "id": "for_you",
@@ -60,7 +67,14 @@ FEEDS: Tuple[Dict[str, Any], ...] = (
     },
 )
 
+# The old shared key keeps resolving so a cached client/browser bookmark does
+# not 404; it is not listed, so only the new key is advertised.
+FEED_ALIASES = {"sexiest_all_time": "rt_sexiest_all_time"}
+
 _FEED_INDEX = {row["id"]: row for row in FEEDS}
+_FEED_INDEX.update(
+    {alias: _FEED_INDEX[target] for alias, target in FEED_ALIASES.items() if target in _FEED_INDEX}
+)
 _CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -390,7 +404,7 @@ def _build(feed_id: str, definition: Dict[str, Any], page: int = 1) -> Dict[str,
         payload["page"] = 1
         payload["has_more"] = False
         return payload
-    if definition["id"] == "sexiest_all_time":
+    if definition["id"] == "rt_sexiest_all_time":
         # Mainstream movies curated by Rotten Tomatoes, not the adult catalog.
         payload = movie_feeds.build_payload()
         payload["page"] = 1
@@ -482,7 +496,10 @@ def build_feed(feed_id: Any, force: bool = False, page: Any = 1) -> Dict[str, An
 def feed_public_payload(feed_id: Any, force: bool = False, page: Any = 1) -> Dict[str, Any]:
     """Public feed page: items are display-only rows with stable ids."""
     payload = build_feed(feed_id, force=force, page=page)
-    category = "general_movie" if str(feed_id) == "sexiest_all_time" else "english_adult"
+    # Category comes from the feed definition (the RT movie list is mainstream,
+    # every other feed is adult), never from the id the caller happened to use.
+    definition = _definition(feed_id)
+    category = str(definition.get("category") or "english_adult")
     items = annotate_title_library(payload.get("items") or [], category)
     return {
         **payload,
@@ -668,7 +685,7 @@ def resolve_sources(
     """
     definition = _definition(feed_id)
     item = get_item(feed_id, item_id)
-    if definition["id"] == "sexiest_all_time":
+    if definition["id"] == "rt_sexiest_all_time":
         return movie_feeds.resolve_item_sources(
             item, api_key, tmdb_key=tmdb_key, include_nzb=include_nzb
         )

@@ -3063,6 +3063,7 @@ import {
     render();
     if (d.tab === "mainstream") return;
     if (d.tab === "movies") {
+      if (!d.adult.approved) d.adult.approved = adultGateApproved();
       loadCuratedFeeds(false);
       return;
     }
@@ -3202,6 +3203,11 @@ import {
       loadRoxxyCatalog(true);
       return;
     }
+    if (state.discover.tab === "movies") {
+      const c = state.discover.curated;
+      if (c.sub) loadCuratedItems(c.sub, false);
+      return;
+    }
     if (state.discover.tab === "feeds") {
       ensureFeeds(true);
       return;
@@ -3338,6 +3344,10 @@ import {
     const key = `${a.provider}|${a.mode}|${q}|${page}`;
     const routeKey = `${a.provider}|${a.mode}|${page}`;
     const freeSource = ["free_nzb", "free_torrent"].includes(a.provider);
+    // Sorting by size only makes sense when the active provider actually
+    // offers that mode; every other mode keeps the server's own order.
+    const sizeSort = a.mode === "size"
+      && adultProviderModes(a.provider).some((m) => m.id === "size");
     const spec = a.provider === "all" ? null : a.providers.find((p) => p.id === a.provider);
     const searchOnly = Boolean(spec && spec.search && Array.isArray(spec.modes) && spec.modes.length === 0);
     if ((freeSource || searchOnly) && !q) {
@@ -3377,7 +3387,7 @@ import {
       const rows = Array.isArray(data.items) ? data.items : [];
       if (routeKey !== `${a.provider}|${a.mode}|${page}`) return;
       const combined = append ? a.items.concat(rows) : rows;
-      a.items = freeSource && a.mode !== "size" ? combined : sortAdultItemsBySize(combined);
+      a.items = sizeSort ? sortAdultItemsBySize(combined) : combined;
       a.warnings = freeSource
         ? (Array.isArray(data.providers)
           ? data.providers
@@ -6613,7 +6623,9 @@ import {
 
   /* --------------------------- Discovery Feeds 18+ ------------------------- */
 
-  const MOVIE_FEED_ID = "sexiest_all_time";
+  // The Rotten Tomatoes movie list has its own id; "sexiest_all_time" belongs
+  // to the Film Kurasi adult curation and must not select this feed.
+  const MOVIE_FEED_ID = "rt_sexiest_all_time";
 
   const FEED_FALLBACKS = [
     {
@@ -6622,7 +6634,7 @@ import {
       subtitle: "Rating tertinggi dari katalog publik, lalu jumlah tayangan.",
     },
     {
-      id: "sexiest_all_time",
+      id: "rt_sexiest_all_time",
       title: "Sexiest Movies of all time",
       subtitle: "Film umum pilihan Rotten Tomatoes - Hollywood, Netflix, Prime Video, HBO - dengan cover, sinopsis, dan trailer.",
     },
@@ -6850,6 +6862,23 @@ import {
     return (mains || []).find((row) => row && row.id === mainId) || null;
   }
 
+  function curatedSubDefinition(subId) {
+    const c = state.discover.curated;
+    for (const main of c.mains || []) {
+      const sub = (main.subs || []).find((row) => row.id === subId);
+      if (sub) return sub;
+    }
+    return null;
+  }
+
+  function curatedSubAdult(sub) {
+    return Boolean(sub && (sub.gate === true || sub.category === "english_adult"));
+  }
+
+  function curatedApproved() {
+    return Boolean(state.discover.adult.approved) || adultGateApproved();
+  }
+
   function renderCuratedFeeds(host) {
     const c = state.discover.curated;
     if (!c.mainsLoaded && !c.mainsLoading && !c.mainsError) loadCuratedFeeds(false);
@@ -6929,6 +6958,14 @@ import {
         class: "v6-panel__note",
         text: parts.join(" - ") + (activeSub.last_error ? ` (${activeSub.last_error})` : ""),
       }));
+    }
+
+    // The adult curation (Sexiest Movies of all time) carries the same 18+ gate
+    // as the adult tabs; the mainstream main chip stays open.
+    if (activeSub && curatedSubAdult(activeSub) && !curatedApproved()) {
+      section.append(adultGateNode("Film Kurasi 18+"));
+      host.append(section);
+      return;
     }
 
     renderCatalog(section, {
@@ -7124,6 +7161,13 @@ function selectCuratedSub(subId) {
   async function loadCuratedItems(subId, force, more) {
     const c = state.discover.curated;
     if (!subId) return;
+    // Never fetch adult curation before the gate is confirmed.
+    if (curatedSubAdult(curatedSubDefinition(subId)) && !curatedApproved()) {
+      c.items = [];
+      c.loadedKey = "";
+      if (curatedSurfaceActive()) render();
+      return;
+    }
     if (more) {
       if (c.loading || c.loadingMore || !c.hasMore) return;
     } else if (c.loading && c.loadedKey === subId && !force) {
