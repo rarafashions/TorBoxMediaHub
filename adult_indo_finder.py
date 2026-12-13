@@ -334,6 +334,11 @@ def _decorate(
             continue
         quality, quality_rank = _quality(raw)
         item = dict(raw)
+        # A site page is never a TorBox source, even if a raw provider row
+        # still advertises WebDL (Fase 12.9 D7).
+        if item.get("source_kind") == "indo_site":
+            item["webdl"] = "unsupported"
+            item["webdl_supported"] = False
         item["category"] = "indo"
         item["indo_match"] = verdict
         item["indo_finder"] = {
@@ -350,7 +355,8 @@ def _decorate(
 
 def _copy_rank(item: Dict[str, Any]) -> Tuple[int, int, float]:
     """Prefer the copy that is most likely downloadable, then quality and score."""
-    webdl = str(item.get("webdl") or "").lower()
+    # Site pages are never a TorBox source, whatever the site registry says.
+    webdl = "" if item.get("source_kind") == "indo_site" else str(item.get("webdl") or "").lower()
     availability = {"ok": 3, "conditional": 2}.get(webdl, 0)
     return (
         availability,
@@ -365,7 +371,8 @@ def _source_summary(item: Dict[str, Any]) -> Dict[str, Any]:
         "provider_id": str(item.get("provider_id") or ""),
         "site_label": str(item.get("site_label") or item.get("provider_label") or item.get("provider") or ""),
         "page_url": str(item.get("page_url") or ""),
-        "webdl": str(item.get("webdl") or ""),
+        "source_kind": str(item.get("source_kind") or ""),
+        "webdl": "unsupported" if item.get("source_kind") == "indo_site" else str(item.get("webdl") or ""),
         "webdl_supported": bool(item.get("webdl_supported")),
         "quality": str(item.get("quality") or ""),
         "quality_rank": int(item.get("quality_rank") or -1),

@@ -1059,7 +1059,7 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1-D6 done)
+## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1-D7 done)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
@@ -1073,9 +1073,11 @@ untuk 15 titik panggilan. D5 selesai: setiap unduhan membawa janji cover
 lalu mencatat `found`/`missing` + sumber. D6 selesai: sub-kurasi dewasa
 membawa `gate: true` dan Film Kurasi menampilkan gate 18+ sebelum fetch; feed
 Rotten Tomatoes dipisah menjadi `rt_sexiest_all_time` (id lama jadi alias); dan
-sort ukuran hanya berlaku pada mode `size`. Sisa D4b (shim server +
-`discovery_sources.py`), D5b (12.1 normalisasi katalog), dan D7–D8 masih
-Planned. Pemilik bukti:
+sort ukuran hanya berlaku pada mode `size`. D7 selesai: situs Indo tidak lagi
+menawarkan TorBox/WebDL (`webdl: "unsupported"` dari payload, kartu/detail
+tanpa tombol, tempel-tautan hanya untuk hoster terdaftar, route menolak host
+lain). Sisa D4b (shim server + `discovery_sources.py`), D5b (12.1 normalisasi
+katalog), dan D8 masih Planned. Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1145,9 +1147,14 @@ Modul: `static/ui/core/cover.js` dan `static/ui/core/video-card.js`.
   → `mediaNodes`) lalu judul dan body dari spec. Spec menentukan isi badge dan
   aksi, tetapi tidak boleh mengubah urutan atau menambah paragraf.
 - Badge Library tiga keadaan tetap wajib di setiap permukaan non-Library
-  (`libraryStatusNode`, `discoveryBadgeNode`/`discoveryStatusNode`, atau
-  `finderLibraryBadge`). Permukaan Library tetap menampilkan badge kategori,
-  `SUB`, audit subtitle, progress, dan checkbox seleksi.
+  (`libraryStatusNode`, `discoveryBadgeNode`/`discoveryStatusNode`). Sejak
+  konsistensi D7 lanjutan, keempat kartu Discovery (`adultCard`, `feedCard`,
+  `finderCard`, `indoCard`) memakai satu `libraryStatusNode` di baris badge
+  media dengan tiga keadaan yang sama; `finderLibraryBadge` hanya untuk detail.
+  Permukaan Library tetap menampilkan badge kategori, `SUB`, audit subtitle,
+  progress, dan checkbox seleksi.
+- Tautan halaman rilis dan daftar "Juga di" hanya dirender di detail; body
+  kartu hanya fakta, catatan, lalu aksi.
 - Aksesibilitas (`role`, `tabindex`, `aria-label`, Enter/Space),
   `referrerpolicy`, `onerror` sekali, dan atribut cover adalah bagian builder.
 - `coverAttrs()` memakai `posterAttributes()` untuk TMDb (`srcset`) dan
@@ -1333,33 +1340,33 @@ dan urutan data sama; tes menutup alias, kategori, gate, dan `sizeSort`
 (`test_adult_feed_keeps_server_order_unless_size_mode`,
 `test_legacy_sexiest_all_time_key_is_an_alias`).
 
-### 12.9 Smart Indo Finder: situs tanpa TorBox/WebDL — Planned
+### 12.9 Smart Indo Finder: situs tanpa TorBox/WebDL — Done (D7, 2026-12-13)
 
 Hasil dari katalog situs Indo (`source_kind = "indo_site"`) adalah halaman
 situs, bukan magnet/NZB, dan hostnya tidak dapat diunduh oleh TorBox hosted.
-Saat ini kartu (`:5637-5697`), detail (`:5882-5946`), dan tempel-tautan
-(`:5270-5284`) masih menampilkan tombol WebDL dan badge WebDL.
 
-- `capabilities` untuk `indo_site` menjadi `{torbox: false, webdl: false,
-  stream: true, local: true}`; kartu, detail, dan tempel-tautan merender aksi
-  dari capability, bukan dari field `webdl` provider.
-- Hapus badge/tag `WebDL`, `WebDL?`, dan `Tanpa WebDL` dari sumber
-  `indo_site`; hapus tombol "Simpan ke TorBox Cloud (WebDL)" dan
-  "Kirim ke TorBox".
-- Yang tetap ada: tautan **Halaman rilis**, pemutar web/VLC/MPV untuk URL
-  media langsung, dan unduhan lokal yt-dlp/aria2c.
+- Server menyatakan capability lewat `webdl: "unsupported"` +
+  `webdl_supported: false` di `indo_sites._item` dan `indo_sites.detail`;
+  `adult_indo_finder._decorate` menormalkan ulang setiap baris situs dan
+  `_source_summary` membawa `source_kind` sehingga daftar "juga di" tidak
+  menampilkan tag WebDL untuk situs.
+- `indoCard` memakai `isSitePage` dan tidak merender badge WebDL maupun tombol
+  kirim; kartu juga tidak lagi memuat tombol "Halaman rilis" atau daftar
+  "Juga di" — keduanya pindah ke detail. `paintIndoSiteDetail` hanya menyisakan
+  tautan halaman, pemutar, dan unduhan lokal; cover detail memakai urutan yang
+  sama dengan kartu (`thumb` dulu) agar auto-add menyimpan cover yang tampil.
+  `indoPasteNode` menyembunyikan tombol kirim kecuali
+  `hoster_supported === true`.
+- `/api/adult/link/webdl` menolak host yang tidak ada di daftar hoster TorBox
+  dengan 400 dan pesan yang jelas (tidak ada kegagalan senyap di monitor).
 - Torrent dan NZB dari pencarian Indo (bukan `indo_site`) tetap boleh dikirim
-  ke TorBox; `capabilities.torbox` untuk baris itu tetap `true`.
-- Tempel-tautan hanya menawarkan WebDL bila `hoster_supported === true`;
-  selain itu tampilkan tautan halaman + lokal/player.
-- Server menolak `POST /api/adult/link/webdl` untuk host yang tidak ada di
-  daftar hoster TorBox dengan pesan yang jelas, agar tidak ada kegagalan
-  senyap di monitor.
+  ke TorBox; jalur capability-nya tidak berubah.
 
-**Acceptance:** tidak ada tombol atau badge TorBox/WebDL pada item
-`indo_site` di kartu, detail, maupun tempel-tautan; tes menutup capability
-`indo_site` vs torrent/NZB; pemutar dan unduhan lokal tetap berfungsi; tes
-route membuktikan host non-hoster ditolak sebelum memanggil TorBox.
+**Acceptance terpenuhi:** tidak ada tombol atau badge TorBox/WebDL pada item
+`indo_site` di kartu, detail, maupun tempel-tautan
+(`test_indo_site_cards_never_offer_torbox`, `test_indo_site_cards_never_advertise_webdl`,
+`test_webdl_endpoint_rejects_unknown_hoster`); pemutar dan unduhan lokal tetap
+berfungsi.
 
 ### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Sebagian (kartu + detail done di D1/D3; banner/registry/Roxxy = D8)
 
@@ -1416,7 +1423,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | D4 | 12.5 unduh + registry | D2, D3 | **Done 2026-12-13 (klien)**: `core/discovery/download.js`; `tests/test_discovery_download_registry.py`. D4b: shim server + `discovery_sources.py` |
 | D5 | 12.6 poster promise (+ 12.1) | D4 | **Done 2026-12-13 (promise)**: `download_service.poster_promise`, hint promise, `torbox_sync._resolve_import_posters`; `tests/test_discovery_poster_promise.py`. D5b: 12.1 `discovery_catalog.py` |
 | D6 | 12.7 gate + 12.8 nama/sort | D2 | **Done 2026-12-13**: gate per sub (`gate: true`), `rt_sexiest_all_time` + alias, sort hanya mode `size` |
-| D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
+| D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | **Done 2026-12-13**: payload `webdl: "unsupported"` untuk `indo_site`, kartu/detail/paste tanpa jalur TorBox, route menolak host non-hoster |
 | D8 | 12.10 proxy cover seluruh permukaan dewasa | D1 | Tidak ada `img[src^="http"]` di permukaan adult; DoH/cache/403 teruji |
 
 Aturan: setiap tahap harus lulus suite penuh dan tidak boleh menambah

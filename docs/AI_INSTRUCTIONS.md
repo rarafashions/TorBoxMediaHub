@@ -193,9 +193,12 @@ python -m unittest discover -s tests
   fallback `poster_url || thumb` (dan sebaliknya); kalau hanya satu kunci dibaca, modal
   tetap menampilkan cover tetapi item Library hasil impor kehilangan cover.
 - **Situs Indo bukan sumber TorBox** — `source_kind = "indo_site"` adalah halaman web
-  yang tidak dapat diunduh TorBox hosted. Jangan menampilkan tombol kirim ke TorBox/WebDL
-  atau badge WebDL untuk sumber itu; hanya tautan halaman, pemutar, dan unduhan lokal
-  yt-dlp/aria2c. Magnet/NZB hasil pencarian Indo tetap boleh dikirim ke TorBox.
+  yang tidak dapat diunduh TorBox hosted. Server mengirim `webdl: "unsupported"` untuk
+  baris itu; jangan menampilkan tombol kirim ke TorBox/WebDL atau badge WebDL (termasuk
+  "Tanpa WebDL"); hanya tautan halaman, pemutar, dan unduhan lokal yt-dlp/aria2c.
+  Magnet/NZB hasil pencarian Indo tetap boleh dikirim ke TorBox. Tempel-tautan hanya
+  menawarkan WebDL bila `hoster_supported === true`, dan `/api/adult/link/webdl`
+  menolak host lain.
 - **Gate dan nama feed adalah data, bukan tebakan id** — sub-kurasi dewasa membawa
   `gate: true` dari `curated_films.feeds_payload`; Film Kurasi wajib menampilkan gate
   sebelum fetch. Feed film Rotten Tomatoes memakai id `rt_sexiest_all_time`
@@ -211,6 +214,16 @@ python -m unittest discover -s tests
   memakai builder bersama dengan spec (badge, hover, aksi) dan wajib menyertakan badge
   Library tiga keadaan di permukaan non-Library. Jangan menyalin markup
   `v6-card`/`v6-card__badges` ke layar baru.
+- **Anatomi kartu Discovery** — satu badge Library (`libraryStatusNode`), di baris badge
+  media, selalu tiga keadaan (IN/WAS/NOT), bukan di body. Body kartu hanya fakta
+  (`subLine`), catatan, lalu aksi. **Tautan halaman rilis dan daftar "Juga di" hanya
+  hidup di detail**, bukan di kartu. Jangan menambah badge Library kedua atau tautan
+  keluar di body kartu.
+- **Detail harus membawa cover yang sama dengan kartu** — detail tidak boleh memilih
+  `og:image` halaman di atas cover katalog yang sudah tampil, karena host itu bisa
+  memblokir hotlink dan impor akhirnya menyimpan cover kosong. Cover detail, metadata
+  unduhan, dan hint impor memakai URL yang sama; metadata, cover, dan subtitle (bila ada)
+  wajib diteruskan ke jalur unduhan/auto-add, bukan hanya ditampilkan.
 - **Cover dewasa wajib lewat proxy** — ISP memblokir host situs dewasa, jadi hanya TMDb
   yang boleh di-hotlink. Semua cover lain (adult, Indo, feed, registry, banner, antrean
   Roxxy) wajib lewat `/api/discover/poster-proxy` melalui `coverAttrs`/`coverSrc`/`resolveCover`;

@@ -1513,7 +1513,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "v6-indo-feeders",
             "v6-indo-paste",
             "item.finder_score",
-            "item.also_on",
+            'libraryStatusNode(item, { baseClass: "v6-badge" })',
             "Link mati",
             "Unduh lokal → MP4",
             "if (spec.convertMp4) body.convert_mp4 = true;",
@@ -1524,6 +1524,14 @@ class GuiV6ContractTests(unittest.TestCase):
             "function renderFinderManualTab(", 1
         )[0]
         self.assertNotIn("finderManualNode()", finder_block)
+        indo_card = self.js.split("function indoCard(item)", 1)[1].split(
+            "\n  function openAdultManualLink", 1
+        )[0]
+        # The release link and the "also available on" list live in the detail
+        # sheet; the card stays one title, one fact line, one action.
+        self.assertNotIn("Halaman rilis", indo_card)
+        self.assertNotIn("Juga di:", indo_card)
+        self.assertNotIn("also_on", indo_card)
         rule = re.search(r"\.v6-card--hover-cover \.v6-card__media img\s*\{([^}]*)\}", self.css)
         self.assertIsNotNone(rule, "Smart Indo Finder cover rule is missing")
         self.assertIn("opacity: 0", rule.group(1))
@@ -1560,7 +1568,25 @@ class GuiV6ContractTests(unittest.TestCase):
             r"/api/adult/indo-finder\?[^\"`]*providers=",
             "the isolated finder must not forward a provider filter",
         )
-        self.assertIn('const request = downloadRequest(indo ? "webdl_link" : "webdl", {', self.js)
+        self.assertIn('const request = downloadRequest("webdl", {', self.js)
+        self.assertNotIn('downloadRequest(indo ? "webdl_link"', self.js)
+
+    def test_indo_site_cards_never_offer_torbox(self):
+        """A Smart Indo Finder site page only offers page/player/local."""
+        card = self.js.split("function indoCard(item)", 1)[1].split("\n  function openIndoSiteDetail", 1)[0]
+        self.assertIn('const isSitePage = item.source_kind === "indo_site";', card)
+        self.assertIn("const canSend = !isSitePage && item.page_url", card)
+        self.assertIn("isSitePage ? null : adultWebdlBadge(item)", card)
+        self.assertNotIn("webdl_link", card)
+        detail = self.js.split("function paintIndoSiteDetail(", 1)[1].split(
+            "\n  function openAdultProviderDetail", 1
+        )[0]
+        self.assertNotIn("WebDL", detail)
+        self.assertNotIn("webdlButton", detail)
+        self.assertIn("Halaman dan unduhan lokal", detail)
+        paste = self.js.split("function indoPasteNode(", 1)[1].split("\n  function indoCatalogBar", 1)[0]
+        self.assertIn("sendBtn.hidden = !supported;", paste)
+        self.assertIn("sendBtn.disabled = !supported || !item.page_url;", paste)
 
     def test_indo_site_detail_enables_per_source_player_bar(self):
         # The resolvable sites' CDNs send no CORS headers, so each source card

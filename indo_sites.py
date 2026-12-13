@@ -851,7 +851,8 @@ def _item(site: Dict[str, Any], raw: Dict[str, Any]) -> Optional[Dict[str, Any]]
     duration = raw.get("duration")
     duration_sec = duration if isinstance(duration, int) else _parse_duration(duration)
     tags = [base._clean(tag, 60) for tag in (raw.get("tags") or ()) if str(tag or "").strip()]
-    webdl = str(site.get("webdl") or "conditional")
+    # Indosiar-style release pages are web pages; TorBox hosted cannot download
+    # them, so the payload never advertises WebDL for source_kind "indo_site".
     return {
         "id": f"{site['id']}:{provider_id or page_url}",
         "provider": site["id"],
@@ -874,8 +875,8 @@ def _item(site: Dict[str, Any], raw: Dict[str, Any]) -> Optional[Dict[str, Any]]
         "rating": 0.0,
         "views": _parse_count(raw.get("views")),
         "source_kind": "indo_site",
-        "webdl": webdl,
-        "webdl_supported": webdl == "ok",
+        "webdl": "unsupported",
+        "webdl_supported": False,
         "direct_media": bool(site.get("direct_media")),
         "webdl_note": str(site.get("note") or ""),
         "metadata_endpoint": "",
@@ -1028,7 +1029,9 @@ def site_public(site: Dict[str, Any]) -> Dict[str, Any]:
         "label": site["label"],
         "domains": list(site.get("domains") or ()),
         "site_url": site.get("browse") or "",
-        "webdl": str(site.get("webdl") or "conditional"),
+        # The site itself is never a TorBox source; only the player and the
+        # local downloader apply. Kept for registry display compatibility.
+        "webdl": "unsupported",
         "direct_media": bool(site.get("direct_media")),
         "note": str(site.get("note") or ""),
         "categories": [
@@ -1224,7 +1227,8 @@ def detail(site_id: Any, raw_url: Any, use_cache: bool = True) -> Dict[str, Any]
         "description": str(meta.get("description") or "")[:600],
         "duration_sec": int(meta.get("duration_sec") or 0),
         "metadata_source": "website",
-        "webdl": str(site.get("webdl") or "conditional"),
+        # Site pages are not TorBox-hosted downloads; see ``_item``.
+        "webdl": "unsupported",
         "note": str(site.get("note") or ""),
         "cached": False,
     }

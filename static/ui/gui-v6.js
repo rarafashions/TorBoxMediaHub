@@ -3805,27 +3805,17 @@ import {
       else if (item.kind === "torrent") openAdultTorrentItem(item);
       else openAdultProviderDetail(item);
     };
+    const isSitePage = item.source_kind === "indo_site";
     const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
-    const canSend = item.page_url && (webdl === "ok" || webdl === "conditional");
-    const releaseLink = item.page_url ? el("a", {
-      class: "v6-btn v6-btn--sm",
-      href: item.page_url,
-      target: "_blank",
-      rel: "noopener noreferrer",
-      text: "Halaman rilis",
-      onclick: (event) => event.stopPropagation(),
-      onkeydown: (event) => event.stopPropagation(),
-    }) : null;
+    const canSend = !isSitePage && item.page_url && (webdl === "ok" || webdl === "conditional");
     const send = async (event) => {
       event.stopPropagation();
       if (!canSend) return;
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const indo = item.source_kind === "indo_site";
-          const request = downloadRequest(indo ? "webdl_link" : "webdl", {
+          const request = downloadRequest("webdl", {
             url: item.page_url,
             title,
-            category: indo ? "indo" : "",
           });
           const data = await api(request.endpoint, jsonBody(request.body));
           if (data && data.message) toast(data.message);
@@ -3847,7 +3837,6 @@ import {
       onOpen: open,
       bodyNodes: [
         subLine(sub),
-        releaseLink,
         canSend ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
           onclick: send,
@@ -4141,15 +4130,6 @@ import {
     if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
 
     const open = () => openFinderDetail(item);
-    const releaseLink = item.url ? el("a", {
-      class: "v6-btn v6-btn--sm",
-      href: item.url,
-      target: "_blank",
-      rel: "noopener noreferrer",
-      text: "Halaman rilis",
-      onclick: (event) => event.stopPropagation(),
-      onkeydown: (event) => event.stopPropagation(),
-    }) : null;
     const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
     const canSend = item.page_url && (webdl === "ok" || webdl === "conditional");
     const send = async (event) => {
@@ -4173,6 +4153,7 @@ import {
         item.external_id ? el("span", { class: "v6-badge", text: item.external_id }) : null,
         item.date ? el("span", { class: "v6-badge", text: item.date }) : null,
         adultWebdlBadge(item),
+        libraryStatusNode(item, { baseClass: "v6-badge" }),
       ],
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
@@ -4180,14 +4161,12 @@ import {
       titleAttr: `Buka metadata ${title}`,
       onOpen: open,
       bodyNodes: [
-        el("div", { class: "v6-tagrow" }, finderLibraryBadge(item)),
-        releaseLink,
+        subLine(sub),
         canSend ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
           onclick: send,
           onkeydown: (event) => event.stopPropagation(),
         }) : null,
-        subLine(sub),
       ],
     });
   }
@@ -5091,7 +5070,7 @@ import {
 
   function indoAutoAddNote(f) {
     const note = (f.autoAdd && f.autoAdd.note)
-      || "Setiap unduhan/WebDL dari Smart Indo Finder otomatis masuk Library dengan kategori Indo.";
+      || "Setiap unduhan lokal dari Smart Indo Finder otomatis masuk Library dengan kategori Indo.";
     return el("p", {
       class: "v6-panel__note",
       text: `Auto-add: ${note}`,
@@ -5137,7 +5116,7 @@ import {
     const resultBox = el("div", { class: "v6-indo-paste__result" });
 
     const setNote = (text) => { note.textContent = text; };
-    setNote("Server membaca halaman itu sekali (HTTPS publik saja) untuk judul, kover, dan dukungan hoster. Browser tidak mengambil halaman pihak ketiga.");
+    setNote("Server membaca halaman itu sekali (HTTPS publik saja) untuk judul, kover, dan dukungan hoster. WebDL hanya ditawarkan bila host terdaftar di TorBox; selain itu gunakan unduhan lokal.");
 
     const resolveBtn = el("button", {
       class: "v6-btn v6-btn--primary", type: "button", text: "Periksa tautan",
@@ -5182,7 +5161,10 @@ import {
           noteText ? el("p", { class: "v6-panel__note", text: noteText }) : null,
         ],
       }));
-      sendBtn.disabled = !item.page_url;
+      // WebDL is only offered for a host TorBox actually lists; other links
+      // stay playable/downloadable locally.
+      sendBtn.hidden = !supported;
+      sendBtn.disabled = !supported || !item.page_url;
       const isMedia = item.link_kind === "media";
       localBtn.disabled = !isMedia || !item.page_url;
       localBtn.title = isMedia
@@ -5204,9 +5186,12 @@ import {
         await runAsyncAction(event.currentTarget, async () => {
           const data = await api("/api/adult/link/resolve", jsonBody({ url }));
           p.item = data.item || null;
+          const supported = Boolean(p.item && p.item.hoster_supported);
           setNote(data.item && data.item.note
             ? data.item.note
-            : "Tautan dibaca. Kirim ke TorBox WebDL bila hoster didukung.");
+            : supported
+              ? "Tautan dibaca. Host ini didukung TorBox WebDL; Anda juga bisa mengunduh lokal."
+              : "Tautan dibaca. Host ini tidak didukung TorBox WebDL; gunakan unduhan lokal, pemutar, atau buka halaman.");
           renderItem(p.item);
         }, { busyText: "Memeriksa..." });
       } catch (err) {
@@ -5572,11 +5557,17 @@ import {
 
   function indoCard(item) {
     const title = item.title || "Tanpa judul";
+    // A "Situs Indo" card points at a release page; TorBox hosted cannot fetch
+    // that page, so it never offers WebDL. Torrent/NZB rows keep their own
+    // capability and stay sendable.
+    const isSitePage = item.source_kind === "indo_site";
+    const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
+    const canSend = !isSitePage && item.page_url && (webdl === "ok" || webdl === "conditional");
     const mediaBadges = [
       el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }),
       el("span", { class: "v6-badge v6-badge--ok", text: "Indo" }),
-      item.source_kind === "indo_site" ? el("span", { class: "v6-badge", text: "Situs Indo" }) : null,
-      adultWebdlBadge(item),
+      isSitePage ? el("span", { class: "v6-badge", text: "Situs Indo" }) : null,
+      isSitePage ? null : adultWebdlBadge(item),
       item.quality ? el("span", { class: "v6-badge", text: String(item.quality) }) : null,
     ];
     if (Number(item.finder_score) > 0) {
@@ -5595,14 +5586,16 @@ import {
         title: "Pemeriksaan HEAD menandai halaman rilis ini tidak tersedia (404/410).",
       }));
     }
-    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
     const duration = durationLabel(item.duration_sec);
     if (duration) mediaBadges.push(el("span", { class: "v6-badge", text: duration }));
     const size = adultFileSize(item);
     if (size) mediaBadges.push(el("span", { class: "v6-badge", text: size }));
+    // One library badge in one place on every Discovery card. The detail sheet
+    // holds the release link and the "also available on" list, so the card
+    // keeps only the title, facts, and the torrent/NZB action.
+    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
 
     const sub = [];
-    const libraryBadge = finderLibraryBadge(item, false);
     if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
     if (item.views) sub.push(`${numberLabel(item.views)} tayangan`);
     if (item.indo_finder && item.indo_finder.relaxed) sub.push("cocok dari judul");
@@ -5612,27 +5605,14 @@ import {
       else if (item.kind === "torrent") openAdultTorrentItem(item);
       else openAdultProviderDetail(item);
     };
-    const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
-    const canSend = item.page_url && (webdl === "ok" || webdl === "conditional");
-    const releaseLink = item.page_url ? el("a", {
-      class: "v6-btn v6-btn--sm",
-      href: item.page_url,
-      target: "_blank",
-      rel: "noopener noreferrer",
-      text: "Halaman rilis",
-      onclick: (event) => event.stopPropagation(),
-      onkeydown: (event) => event.stopPropagation(),
-    }) : null;
     const send = async (event) => {
       event.stopPropagation();
       if (!canSend) return;
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const indo = item.source_kind === "indo_site";
-          const request = downloadRequest(indo ? "webdl_link" : "webdl", {
+          const request = downloadRequest("webdl", {
             url: item.page_url,
             title,
-            category: indo ? "indo" : "",
           });
           const data = await api(request.endpoint, jsonBody(request.body));
           if (data && data.message) toast(data.message);
@@ -5649,31 +5629,6 @@ import {
         title: reasons.join(" · "),
       })
       : null;
-    const also = Array.isArray(item.also_on) ? item.also_on : [];
-    let alsoRow = null;
-    if (also.length) {
-      const shown = also.slice(0, 3);
-      const extra = Number(item.duplicate_count || 0) - shown.length;
-      alsoRow = el("div", { class: "v6-card__also" },
-        el("span", { class: "v6-card__also-label", text: "Juga di:" }),
-        ...shown.map((entry) => {
-          const label = entry.site_label || entry.provider || "sumber";
-          const meta = [entry.quality, entry.webdl === "ok" ? "WebDL" : entry.webdl]
-            .filter(Boolean).join(" · ");
-          return el("a", {
-            class: "v6-card__also-link",
-            href: entry.page_url || "#",
-            target: "_blank",
-            rel: "noopener noreferrer",
-            text: label,
-            title: `${meta || "kualitas belum diketahui"} · skor ${Number(entry.finder_score || 0).toFixed(2)}`,
-            onclick: (event) => event.stopPropagation(),
-            onkeydown: (event) => event.stopPropagation(),
-          });
-        }),
-        extra > 0 ? el("span", { class: "v6-card__also-label", text: `+${extra}` }) : null
-      );
-    }
     return videoCard(item, {
       title,
       fallbackText: title,
@@ -5686,11 +5641,8 @@ import {
       titleAttr: `Buka ${title}`,
       onOpen: open,
       bodyNodes: [
-        libraryBadge ? el("div", { class: "v6-tagrow" }, libraryBadge) : null,
         subLine(sub),
         reasonLine,
-        alsoRow,
-        releaseLink,
         canSend ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
           onclick: send,
@@ -5775,8 +5727,11 @@ import {
       if (!ctx.alive) return;
       const merged = Object.assign({}, item, detail ? {
         title: detail.title || item.title,
-        poster_url: detail.poster_url || item.poster_url,
-        thumb: detail.poster_url || item.thumb,
+        // Keep the cover the card already showed. A detail page often omits
+        // og:image or points at a hotlink-protected variant; preferring it here
+        // blanked the poster and then saved no cover at auto-add.
+        poster_url: item.poster_url || detail.poster_url || "",
+        thumb: item.thumb || detail.poster_url || "",
         description: detail.description || item.description,
         duration_sec: detail.duration_sec || item.duration_sec,
         note: detail.note || "",
@@ -5804,20 +5759,13 @@ import {
     const duration = durationLabel(item.duration_sec);
 
     const poster = detailPoster({
-      url: item.poster_url || item.thumb,
+      url: coverUrlFrom(item, ["thumb", "poster_url"]),
       title: item.title,
       initials,
     });
 
-    const webdlState = String(streamData && streamData.webdl || item.webdl || "").toLowerCase();
-    const canWebdl = webdlState !== "unsupported";
-    const webdlTag = webdlState === "ok"
-      ? el("span", { class: "v6-tag v6-tag--ok", text: "WebDL didukung" })
-      : webdlState === "conditional"
-        ? el("span", { class: "v6-tag v6-tag--warn", text: "WebDL belum pasti" })
-        : webdlState === "unsupported"
-          ? el("span", { class: "v6-tag", text: "Tanpa WebDL" })
-          : null;
+    // A "Situs Indo" page is never a TorBox source: no download tag, no send
+    // button. Only the release page, the player, and local downloads remain.
     const pageLink = item.page_url ? el("a", {
       class: "v6-btn v6-btn--sm",
       href: item.page_url,
@@ -5830,10 +5778,9 @@ import {
       detailTagRow([
         el("span", { class: "v6-tag", text: item.site_label || item.provider || "Situs Indo" }),
         el("span", { class: "v6-tag v6-tag--ok", text: "Indo" }),
-        finderLibraryBadge(item, false),
+        finderLibraryBadge(item),
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
         Number(item.views) > 0 ? el("span", { class: "v6-tag", text: `${numberLabel(item.views)} tayangan` }) : null,
-        webdlTag,
       ]),
       description
         ? el("p", { class: "v6-hero__plot", text: description })
@@ -5843,40 +5790,14 @@ import {
 
     const note = el("p", {
       class: "v6-panel__note",
-      text: canWebdl
-        ? "Halaman rilis dikirim ke TorBox WebDL; monitor mengimpor ke Library kategori Indo."
-        : "Situs ini belum terdaftar sebagai hoster TorBox WebDL. Gunakan URL media langsung di bawah.",
-    });
-    const webdlButton = el("button", {
-      class: "v6-btn v6-btn--primary", type: "button",
-      text: canWebdl ? "Simpan ke TorBox Cloud (WebDL)" : "WebDL tidak tersedia",
-      disabled: !canWebdl,
-    });
-    webdlButton.addEventListener("click", async (event) => {
-      try {
-        await runAsyncAction(event.currentTarget, async () => {
-          const request = downloadRequest("webdl_link", {
-            url: item.page_url,
-            title: item.title,
-            posterUrl: item.poster_url || item.thumb,
-            category: "indo",
-          });
-          const data = await api(request.endpoint, jsonBody(request.body));
-          note.textContent = data.message || "Terkirim ke TorBox WebDL.";
-          toast(data.message || "Link dikirim ke TorBox WebDL.");
-          modal.close();
-        }, { busyText: "Mengirim..." });
-      } catch (err) {
-        note.textContent = `Gagal mengirim: ${err.message}`;
-        toast(`Gagal mengirim: ${err.message}`);
-      }
+      text: "Situs Indo adalah halaman web; TorBox hosted tidak mengunduhnya. Unduhan lokal di bawah menyimpan berkasnya ke Library kategori Indo, atau buka halaman rilis.",
     });
 
     host.replaceChildren(
       detailHead(poster, info),
       el("section", { class: "v6-tool" },
-        el("h3", { class: "v6-tool__title", text: "Simpan ke Library" }),
-        el("div", { class: "v6-inline" }, webdlButton, pageLink),
+        el("h3", { class: "v6-tool__title", text: "Halaman dan unduhan lokal" }),
+        el("div", { class: "v6-inline" }, pageLink),
         note
       ),
       adultStreamSection(
@@ -5949,7 +5870,9 @@ import {
       .map((tag) => String(tag).trim())
       .filter(Boolean);
     const uniqueTags = [...new Set(tags)];
-    const poster = String(page.poster || merged.poster || merged.thumb || "").trim();
+    // The card and the detail sheet must agree, and the same URL is what the
+    // import hint stores, so prefer the catalogue cover before page metadata.
+    const poster = String(merged.thumb || merged.poster_url || page.poster || tpdb.poster_url || "").trim();
     return {
       name: tpdb.title || page.title || merged.title || "English Adult",
       description: String(page.description || tpdb.plot || uniqueTags.join(", ")).trim(),
@@ -5993,7 +5916,9 @@ import {
     const duration = durationLabel(merged.duration_sec || page.duration_sec);
 
     const poster = detailPoster({
-      url: page.poster || merged.poster || merged.thumb,
+      // Same order as adultCard, so the sheet never replaces a working card
+      // cover with an og:image the host may block.
+      url: coverUrlFrom(merged, ["thumb", "poster_url", "background_url"]) || page.poster,
       title: merged.title,
       initials,
     });
@@ -7408,7 +7333,7 @@ function selectCuratedSub(subId) {
       ariaLabel: `Cek sumber untuk ${title}`,
       titleAttr: `Cek sumber untuk ${title}`,
       onOpen: () => openFeedItem(item),
-      bodyNodes: [subLine(sub, " | ")],
+      bodyNodes: [subLine(sub)],
     });
   }
 

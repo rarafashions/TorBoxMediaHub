@@ -202,6 +202,19 @@ class LinkRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(response.get_json()["ok"])
 
+    def test_webdl_endpoint_rejects_unknown_hoster(self):
+        fake_page = FakeStreamResponse(
+            200, b'<html><head><meta property="og:title" content="Unknown Host"></head></html>'
+        )
+        with patch.object(link_resolver.HTTP_SESSION, "get", return_value=fake_page):
+            response = self.client.post(
+                "/api/adult/link/webdl", json={"url": "https://www.example.org/watch/1"}
+            )
+        self.assertEqual(response.status_code, 400)
+        body = response.get_json()
+        self.assertFalse(body["ok"])
+        self.assertIn("tidak didukung TorBox WebDL", body["error"])
+
     def test_webdl_endpoint_submits_page_url(self):
         fake_page = FakeStreamResponse(
             200, b'<html><head><meta property="og:title" content="WebDL Item"></head></html>'

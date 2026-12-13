@@ -311,6 +311,10 @@ class ItemTests(unittest.TestCase):
         self.assertEqual(item["duration_sec"], 413)
         self.assertEqual(item["views"], 18700)
         self.assertEqual(item["provider"], "websitebokep")
+        # Site pages are never a TorBox source (Fase 12.9 D7).
+        self.assertEqual(item["source_kind"], "indo_site")
+        self.assertEqual(item["webdl"], "unsupported")
+        self.assertFalse(item["webdl_supported"])
 
     def test_foreign_host_href_is_rejected(self):
         site = indo_sites.SITE_BY_ID["websitebokep"]
@@ -431,7 +435,8 @@ class DetailTests(unittest.TestCase):
         self.assertEqual(payload["title"], "Judul Halaman")
         self.assertEqual(payload["poster_url"], "https://cdn.example.com/p.jpg")
         self.assertEqual(payload["duration_sec"], 181)
-        self.assertEqual(payload["webdl"], "conditional")
+        # Site pages are not TorBox-hosted downloads (Fase 12.9 D7).
+        self.assertEqual(payload["webdl"], "unsupported")
 
     def test_detail_rejects_foreign_url(self):
         with self.assertRaises(indo_sites.SiteError):

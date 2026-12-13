@@ -198,24 +198,26 @@ class IndoRouteLabelTests(unittest.TestCase):
 
 
 class IndoGuiContractTests(unittest.TestCase):
-    def test_indo_card_uses_library_badge_without_noise(self):
-        # The shared badge helper is reused, but Indo cards hide the "NOT IN
-        # LIBRARY" state so a fresh catalog is not covered in grey chips.
-        self.assertIn("const libraryBadge = finderLibraryBadge(item, false);", GUI_JS)
-        self.assertIn(
-            "libraryBadge ? el(\"div\", { class: \"v6-tagrow\" }, libraryBadge) : null,",
-            GUI_JS,
-        )
+    def test_indo_card_uses_the_shared_library_badge_once(self):
+        # One badge, in the media row, with all three states - the same rule as
+        # adultCard, finderCard, and feedCard.
+        card = GUI_JS.split("function indoCard(item)", 1)[1].split("\n  function openAdultManualLink", 1)[0]
+        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge" })', card)
+        self.assertNotIn("finderLibraryBadge(", card)
+        self.assertNotIn("v6-tagrow", card)
 
     def test_indo_detail_modal_keeps_the_badge(self):
         # The modal merges the server-side state so the badge survives the
         # refresh that replaces the placeholder card body.
         self.assertIn("library_state: (detail && detail.library_state) || item.library_state,", GUI_JS)
-        self.assertIn("finderLibraryBadge(item, false),", GUI_JS)
+        self.assertIn("finderLibraryBadge(item),", GUI_JS)
 
-    def test_badge_helper_still_renders_the_full_state_for_adult_finder(self):
-        # The English Adult Finder keeps showing all three states.
-        self.assertIn("el(\"div\", { class: \"v6-tagrow\" }, finderLibraryBadge(item)),", GUI_JS)
+    def test_adult_finder_card_uses_the_shared_library_badge(self):
+        # The English Adult Finder shows all three states in the same media row
+        # as every other Discovery card.
+        card = GUI_JS.split("function finderCard(item)", 1)[1].split("\n  function finderManualContext", 1)[0]
+        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge" })', card)
+        self.assertNotIn("finderLibraryBadge(", card)
 
 
 if __name__ == "__main__":

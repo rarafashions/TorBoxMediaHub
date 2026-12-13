@@ -627,6 +627,21 @@ def api_adult_link_webdl():
         return jsonify({"ok": False, "error": str(exc)}), 400
 
     item = link_resolver.to_item(resolved)
+    # A pasted link is only a TorBox candidate when its host is in the hoster
+    # list; otherwise refuse explicitly instead of queueing a doomed download.
+    if not item.get("hoster_supported"):
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": (
+                        "Host tautan ini tidak didukung TorBox WebDL. "
+                        "Gunakan unduhan lokal (yt-dlp/aria2c) atau buka halaman rilis."
+                    ),
+                }
+            ),
+            400,
+        )
     title = str(payload.get("title") or "").strip()[:200] or item["title"]
     poster_url = str(payload.get("poster_url") or "").strip()[:2048]
     if poster_url and not poster_url.lower().startswith(("http://", "https://")):

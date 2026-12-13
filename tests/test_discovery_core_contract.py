@@ -66,14 +66,20 @@ class VideoCardContractTests(unittest.TestCase):
                 self.assertIn("videoCard(", text)
                 self.assertNotIn('class: "v6-card__media"', text)
 
-    def test_discovery_cards_carry_the_library_badge(self):
+    def test_discovery_cards_carry_one_shared_library_badge(self):
+        # One library badge, in the media row, with all three states, on every
+        # Discovery card. finderLibraryBadge stays for detail sheets only.
         for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
             block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
             with self.subTest(card=name):
-                self.assertTrue(
-                    "libraryStatusNode(" in block or "finderLibraryBadge(" in block,
-                    f"{name} must render a library-state badge",
+                self.assertIn(
+                    'libraryStatusNode(item, { baseClass: "v6-badge" })',
+                    block,
+                    f"{name} must render the shared library badge",
                 )
+                self.assertNotIn("finderLibraryBadge(", block)
+                # The release page belongs to the detail sheet, not the card.
+                self.assertNotIn('text: "Halaman rilis"', block)
 
     def test_library_card_keeps_selection_and_poster_report(self):
         library = (UI / "views" / "library-grid.js").read_text(encoding="utf-8")

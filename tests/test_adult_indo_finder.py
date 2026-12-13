@@ -74,6 +74,17 @@ class SmartIndoFinderTests(unittest.TestCase):
         self.assertNotIn("import adult_discovery", source)
         self.assertNotIn("import adult_providers", source)
 
+    def test_site_cards_never_advertise_webdl(self):
+        """A site page is not a TorBox download, even when a raw row says ok."""
+        payload = self.find_with([site_item("websitebokep", "a1", "Judul Indo Uji")])
+        item = payload["items"][0]
+        self.assertEqual(item["source_kind"], "indo_site")
+        self.assertEqual(item["webdl"], "unsupported")
+        self.assertFalse(item["webdl_supported"])
+        summary = finder._source_summary(item)
+        self.assertEqual(summary["source_kind"], "indo_site")
+        self.assertEqual(summary["webdl"], "unsupported")
+
     def test_site_cards_are_kept_by_provenance(self):
         payload = self.find_with([
             site_item("pornone", "a", "Brondong Selingkuh", duration_sec=600),

@@ -269,15 +269,14 @@ poster `proxiedImage(poster_url || thumb)`.
 `auto_add.category = "indo"` (`adult_indo_finder.py:630-637`).
 
 **Catatan penting.** Situs Indo adalah halaman web, bukan magnet/NZB, dan
-host-nya tidak dapat diunduh TorBox hosted. Namun kode saat ini tetap
-menawarkan TorBox: `indoCard` merender badge WebDL dan tombol kirim
-(`:5637-5697`), `paintIndoSiteDetail` merender tombol "Simpan ke TorBox Cloud
-(WebDL)" (`:5882-5946`), dan tempel-tautan merender tombol WebDL
-(`:5270-5284`). Tabel `INDO_SITES` bahkan menandai beberapa situs
-`webdl: "ok"/"conditional"` (`indo_sites.py:67-297`), sehingga tombol aktif
-untuk halaman yang tidak mungkin diproses. Keputusan produk: `indo_site`
-tidak menawarkan TorBox/WebDL sama sekali; hanya tautan halaman, pemutar, dan
-unduhan lokal. Torrent/NZB hasil pencarian Indo tetap boleh ke TorBox.
+host-nya tidak dapat diunduh TorBox hosted. **Sejak D7** payload tidak lagi
+mengiklankan WebDL: `indo_sites._item`/`detail` memberi `webdl: "unsupported"`
+untuk `source_kind = "indo_site"`, `adult_indo_finder._decorate` menormalkan
+ulang, `indoCard` tidak merender badge/tombol, `paintIndoSiteDetail` hanya
+menyisakan tautan halaman + pemutar + unduhan lokal, dan tempel-tautan
+menyembunyikan tombol kirim kecuali `hoster_supported === true` (route
+`/api/adult/link/webdl` menolak host lain dengan 400). Torrent/NZB hasil
+pencarian Indo tetap boleh ke TorBox.
 
 ---
 
@@ -314,7 +313,7 @@ mengisi `jav`.
 | Poster detail | URL mentah | thumb → tmdb | page → merged | thumb → tmdb | merged → background | poster → thumb | — |
 | Metadata kaya | sinopsis/rating/eps | TMDb penuh | halaman + tag | halaman (tak dirender non-film) | halaman | halaman | — |
 | Edit poster/enrich | tidak | tidak | tidak | tidak | tidak | tidak | — |
-| WebDL | tidak | **tidak** | ya | ya (rilis halaman) | ya | ya (salah, target: tidak) | tidak |
+| WebDL | tidak | **tidak** | ya | ya (rilis halaman) | ya | **tidak** (D7) | tidak |
 | Cover via proxy | ya | ya | **sebagian** | **sebagian** | ya | ya | — |
 | Stream langsung | tidak | tidak | opsi unduh saja | baris stream + player | opsi unduh | opsi unduh | tidak |
 | yt-dlp/aria2c | tidak | tidak | ya | tidak | ya | ya | tidak |
@@ -410,10 +409,19 @@ Diurutkan dari yang paling mahal untuk dirawat.
     WebDL dirender untuk `source_kind = "indo_site"` (`:5637-5697`,
     `:5882-5946`, `:5270-5284`) padahal host situs tidak didukung TorBox
     hosted; kegagalan baru terlihat setelah submit.
+    **Status: selesai di D7.** Payload situs `webdl: "unsupported"`, kartu dan
+    detail tidak merender badge/tombol TorBox, tempel-tautan hanya menawarkan
+    WebDL untuk hoster terdaftar, dan `/api/adult/link/webdl` menolak host
+    lain dengan 400.
 20. **Kartu tidak wajib satu builder**: karena tidak ada aturan tunggal, kartu
     baru (Trakt, Top 10, playlist) lahir dengan badge/aksesibilitas berbeda;
     badge Library hanya dijamin di Discovery, bukan di semua permukaan
     non-Library.
+    **Status sebagian (D7 lanjutan):** keempat kartu Discovery kini memakai
+    satu `libraryStatusNode` di baris badge media (tiga keadaan) dan tidak lagi
+    merender tombol "Halaman rilis"/daftar "Juga di" di body. `finderCard` dan
+    `indoCard` tidak lagi memakai `finderLibraryBadge` di kartu. Sisa: keluarga
+    `v6-poster-card`/`v6-related-card` (D1b).
 21. **Proxy cover belum wajib di semua permukaan dewasa**: endpoint
     `/api/discover/poster-proxy` sudah punya DoH pin + cache, tetapi detail
     feed memakai `displayImageUrl` yang hanya memproksikan `film-adult.video`
@@ -624,6 +632,11 @@ didukung TorBox hosted. Karena itu capability-nya:
 
 - Tidak ada badge WebDL, tidak ada tombol "Kirim ke TorBox"/"Simpan ke TorBox
   Cloud (WebDL)" di kartu, detail, maupun tempel-tautan.
+- Status **D7 (2026-12-13)**: capability di atas diekspresikan dengan
+  `webdl: "unsupported"` dari `indo_sites._item`/`detail` (bukan objek
+  capability penuh; normalisasi 12.1 = D5b), `indoCard` memakai
+  `isSitePage`, `paintIndoSiteDetail` tidak lagi punya jalur WebDL, dan
+  tempel-tautan memakai `hoster_supported`.
 - Tetap ada: tautan **Halaman rilis**, pemutar web/VLC/MPV, dan unduhan lokal
   yt-dlp/aria2c.
 - Torrent/NZB hasil pencarian Indo (bukan `indo_site`) tetap
@@ -670,7 +683,7 @@ pekerjaan terpisah.
 | **D4** | `download.js`; registry permintaan unduhan | Sedang | **Done 2026-12-13 (klien)**: `tests/test_discovery_download_registry.py`. D4b: `/api/download/submit` + `discovery_sources.py` |
 | **D5** | Poster promise (`poster{url,source,status}`) + resolusi import | Rendah bila D4 stabil | **Done 2026-12-13 (promise)**: `tests/test_discovery_poster_promise.py`. D5b: `discovery_catalog.py` (`id`, `library_state`, capability) |
 | **D6** | Gate 18+ Film Kurasi + nama feed ganda + sort | Rendah | **Done 2026-12-13**: `curated gate` per sub, `rt_sexiest_all_time` + alias, sort hanya mode `size` |
-| **D7** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
+| **D7** | Capability Indo `indo_site` tanpa TorBox/WebDL | Rendah | **Done 2026-12-13**: `webdl: "unsupported"` dari server, kartu/detail/paste tanpa tombol, `/link/webdl` menolak host non-hoster |
 | **D8** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
 
 Setiap tahap harus menjaga perilaku (bukan menambah fitur), dan setiap tahap

@@ -345,7 +345,7 @@ def _extract(site_id: str, page_url: str, markup: str) -> Dict[str, Any]:
                 "code": "no_direct_media",
                 "message": (
                     f"{label} tidak memublikasikan URL media langsung di halaman ini; "
-                    "gunakan TorBox WebDL atau buka halaman rilis."
+                    "buka halaman rilis atau pakai pemutar/unduhan lokal."
                 ),
             }
         )
