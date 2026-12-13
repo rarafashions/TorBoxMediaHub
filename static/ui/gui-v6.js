@@ -2951,7 +2951,7 @@ import {
       : null;
 
     const poster = detailPoster({
-      url: coverUrlFrom(item, ["poster_url", "thumb", "background_url"]),
+      url: coverUrlFrom(item),
       title: item.title,
       initials,
       style: "aspect-ratio:2/3",
@@ -3166,7 +3166,7 @@ import {
         title: it.title,
         fallbackText: it.title,
         initials,
-        cover: posterAttrs(coverUrlFrom(it, ["poster_url"])),
+        cover: posterAttrs(coverUrlFrom(it)),
         badges: [
           el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
           it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
@@ -3831,7 +3831,7 @@ import {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item, ["thumb", "poster_url"])),
+      cover: posterAttrs(coverUrlFrom(item)),
       badges: mediaBadges,
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
@@ -4128,9 +4128,10 @@ import {
     if (Array.isArray(item.performers) && item.performers.length) {
       sub.push(item.performers.slice(0, 3).join(", "));
     }
-    const duration = durationLabel(item.duration_sec);
-    if (duration) sub.push(duration);
     if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
+    // Duration is a media fact, so it sits in the badge row like the other
+    // Discovery cards instead of the text line.
+    const duration = durationLabel(item.duration_sec);
 
     const open = () => openFinderDetail(item);
     const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
@@ -4150,12 +4151,13 @@ import {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item, ["poster_url", "background_url"])),
+      cover: posterAttrs(coverUrlFrom(item)),
       badges: [
         el("span", { class: "v6-badge", text: item.site || "Adult" }),
         item.external_id ? el("span", { class: "v6-badge", text: item.external_id }) : null,
         item.date ? el("span", { class: "v6-badge", text: item.date }) : null,
         adultWebdlBadge(item),
+        duration ? el("span", { class: "v6-badge", text: duration }) : null,
         libraryStatusNode(item, { baseClass: "v6-badge" }),
       ],
       badgesClass: "v6-card__badges v6-card__badges--adult",
@@ -4374,7 +4376,8 @@ import {
     const merged = Object.assign({}, item, detail || {});
     const title = merged.title || "Tanpa judul";
     const poster = detailPoster({
-      url: merged.poster_url || merged.background_url,
+      // The card cover (thumb first) wins over the release page image.
+      url: coverUrlFrom(merged),
       title,
       initials,
     });
@@ -4541,7 +4544,9 @@ import {
         ctx.detail = {
           title: data.title || (data.item && data.item.title) || item.title || "",
           description: data.description || "",
-          poster_url: data.poster_url || "",
+          // The card cover wins; a release page can omit og:image or point at
+          // a hotlink-protected variant, which would blank the sheet.
+          poster_url: coverUrlFrom(item) || data.poster_url || "",
           duration_sec: data.duration_sec || 0,
         };
         ctx.detailError = "";
@@ -5152,7 +5157,7 @@ import {
         title: item.title || hosterLabel,
         fallbackText: item.title || hosterLabel,
         initials,
-        cover: posterAttrs(coverUrlFrom(item, ["poster_url"])),
+        cover: posterAttrs(coverUrlFrom(item)),
         cardClass: "v6-card v6-card--adult",
         ariaLabel: item.title || hosterLabel,
         bodyNodes: [
@@ -5636,7 +5641,7 @@ import {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item, ["thumb", "poster_url"])),
+      cover: posterAttrs(coverUrlFrom(item)),
       badges: mediaBadges,
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
@@ -5733,8 +5738,8 @@ import {
         // Keep the cover the card already showed. A detail page often omits
         // og:image or points at a hotlink-protected variant; preferring it here
         // blanked the poster and then saved no cover at auto-add.
-        poster_url: item.poster_url || detail.poster_url || "",
-        thumb: item.thumb || detail.poster_url || "",
+        poster_url: coverUrlFrom(item) || detail.poster_url || "",
+        thumb: coverUrlFrom(item) || detail.poster_url || "",
         description: detail.description || item.description,
         duration_sec: detail.duration_sec || item.duration_sec,
         note: detail.note || "",
@@ -5749,7 +5754,7 @@ import {
       const downloadMeta = {
         name: merged.title || "Situs Indo",
         description: String(merged.description || "").trim(),
-        poster: merged.poster_url || merged.thumb || "",
+        poster: coverUrlFrom(merged),
         runtime: Math.round(Number(merged.duration_sec || 0) / 60) || 0,
         _metadataSource: "roxxy",
       };
@@ -5762,7 +5767,7 @@ import {
     const duration = durationLabel(item.duration_sec);
 
     const poster = detailPoster({
-      url: coverUrlFrom(item, ["thumb", "poster_url"]),
+      url: coverUrlFrom(item),
       title: item.title,
       initials,
     });
@@ -5921,7 +5926,7 @@ import {
     const poster = detailPoster({
       // Same order as adultCard, so the sheet never replaces a working card
       // cover with an og:image the host may block.
-      url: coverUrlFrom(merged, ["thumb", "poster_url", "background_url"]) || page.poster,
+      url: coverUrlFrom(merged) || page.poster,
       title: merged.title,
       initials,
     });
@@ -7322,7 +7327,7 @@ function selectCuratedSub(subId) {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item, ["thumb", "poster_url"])),
+      cover: posterAttrs(coverUrlFrom(item)),
       badges: mediaBadges,
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
@@ -7361,7 +7366,7 @@ function selectCuratedSub(subId) {
     const meta = feedDownloadMeta(item);
     const isMovie = item.media_type === "movie";
     const poster = detailPoster({
-      url: item.thumb || item.poster_url,
+      url: coverUrlFrom(item),
       title: item.title,
       initials,
     });
@@ -7417,9 +7422,7 @@ function selectCuratedSub(subId) {
     const sections = [];
 
     if (data.media_type === "movie") {
-      const posterUrl = /^https:\/\//i.test(String(data.poster_url || ""))
-        ? String(data.poster_url)
-        : "";
+      const posterUrl = /^https:\/\//i.test(coverUrlFrom(data)) ? coverUrlFrom(data) : "";
       const posterBox = host.querySelector(".v6-detail__poster");
       if (posterUrl && posterBox) {
         setDetailCover(posterBox, posterUrl, { removeFallback: true });
@@ -7430,7 +7433,7 @@ function selectCuratedSub(subId) {
     // (TMDB poster, provider thumb). Carry the resolved cover into the download
     // metadata, otherwise the modal shows a cover but the import hint and the
     // Library item lose it.
-    const resolvedPoster = String(data.poster_url || data.thumb || "");
+    const resolvedPoster = coverUrlFrom(data);
     if (/^https:\/\//i.test(resolvedPoster)) meta.poster = resolvedPoster;
 
     const linkNodes = (Array.isArray(data.links) ? data.links : [])

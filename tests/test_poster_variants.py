@@ -145,10 +145,7 @@ class PosterSrcsetContractTests(unittest.TestCase):
         detail = (self.ui / "core" / "discovery" / "detail.js").read_text(encoding="utf-8")
         self.assertIn("export function detailPoster(", detail)
         self.assertIn("const src = coverSrc(spec.url);", detail)
-        self.assertIn(
-            'url: coverUrlFrom(item, ["poster_url", "thumb", "background_url"])',
-            self.app,
-        )
+        self.assertIn("url: coverUrlFrom(item),", self.app)
         self.assertIn('style: "aspect-ratio:2/3"', self.app)
 
 

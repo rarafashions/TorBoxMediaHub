@@ -1258,7 +1258,7 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("?url=${encodeURIComponent(raw)}", cover)
         feed_card = self.js.split("function feedCard(item)", 1)[1]
         feed_card = feed_card.split("function feedDownloadMeta", 1)[0]
-        self.assertIn('coverUrlFrom(item, ["thumb", "poster_url"])', feed_card)
+        self.assertIn("coverUrlFrom(item)", feed_card)
         self.assertIn("posterAttrs(", feed_card)
         open_item = self.js.split("function openFeedItem(item)", 1)[1].split(
             "function paintFeedItem", 1

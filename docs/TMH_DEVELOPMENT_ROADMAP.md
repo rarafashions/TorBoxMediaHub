@@ -1160,8 +1160,9 @@ Modul: `static/ui/core/cover.js` dan `static/ui/core/video-card.js`.
 - Aksesibilitas (`role`, `tabindex`, `aria-label`, Enter/Space),
   `referrerpolicy`, `onerror` sekali, dan atribut cover adalah bagian builder.
 - `coverAttrs()` memakai `posterAttributes()` untuk TMDb (`srcset`) dan
-  memproksikan **semua** host lain; `coverUrlFrom(item, keys)` menjadi satu
-  urutan fallback per permukaan; `resolveCover()` mengembalikan status
+  memproksikan **semua** host lain; `coverUrlFrom(item)` tanpa daftar kunci
+  menjadi satu-satunya urutan fallback (kartu, detail, dan hint impor memakai
+  urutan yang sama); `resolveCover()` mengembalikan status
   `found`/`pending`/`missing`.
 - `posterAttrs()` di `gui-v6.js` kini hanya delegasi ke `coverAttrs()`.
 

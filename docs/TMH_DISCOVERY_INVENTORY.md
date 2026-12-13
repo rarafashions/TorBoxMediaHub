@@ -399,6 +399,10 @@ Diurutkan dari yang paling mahal untuk dirawat.
 16. **Metadata yang sudah tersedia dibuang**: `tpdb.poster_url` (adult detail),
     `page_meta` (Feeds 18+ non-film), `rank/quality/rating_source` (kartu
     kurasi).
+    **Status cover: selesai di D8 lanjutan.** Kartu dan detail tidak lagi
+    menulis daftar kunci cover sendiri; semuanya memanggil `coverUrlFrom(item)`
+    sehingga `poster.url`, `thumb`, `poster_url`, dan `tpdb.poster_url` dibaca
+    dengan urutan yang sama.
 17. **Edit/enrich hanya ada di detail Library**, tidak di Discovery, padahal
     endpoint-nya (`/poster/retry`, `/poster/manual`, `/enrich`) netral
     terhadap asal item.

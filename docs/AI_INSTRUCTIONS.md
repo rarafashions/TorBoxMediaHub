@@ -188,10 +188,14 @@ python -m unittest discover -s tests
 - **Rate limit crawl Film Kurasi** — `?force=1`/`?more=1` dibatasi `CRAWL_RATE_LIMIT`
   (6/menit per klien) karena keduanya memicu crawl jaringan; buka cache tanpa flag tetap
   tanpa batas. Jangan hapus batas ini tanpa alasan yang disepakati.
-- **Cover unduhan dari Discovery Hub** — cover bisa datang sebagai `thumb` (feed katalog)
+- **Cover unduhan dari Discovery Hub** - cover bisa datang sebagai `thumb` (feed katalog)
   atau `poster_url` (site search/detail). Semua pembangun metadata unduhan wajib memakai
   fallback `poster_url || thumb` (dan sebaliknya); kalau hanya satu kunci dibaca, modal
   tetap menampilkan cover tetapi item Library hasil impor kehilangan cover.
+  Sejak D8 lanjutan, kartu dan detail tidak lagi menulis daftar kunci sendiri:
+  panggil `coverUrlFrom(item)` tanpa argumen kedua supaya semua permukaan membaca
+  satu urutan (`DEFAULT_COVER_KEYS` di `core/cover.js`). Daftar kunci per layar
+  adalah cara sebuah kartu kehilangan cover ketika provider memakai kunci lain.
 - **Situs Indo bukan sumber TorBox** — `source_kind = "indo_site"` adalah halaman web
   yang tidak dapat diunduh TorBox hosted. Server mengirim `webdl: "unsupported"` untuk
   baris itu; jangan menampilkan tombol kirim ke TorBox/WebDL atau badge WebDL (termasuk

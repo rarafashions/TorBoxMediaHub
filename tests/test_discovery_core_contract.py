@@ -80,6 +80,9 @@ class VideoCardContractTests(unittest.TestCase):
                 self.assertNotIn("finderLibraryBadge(", block)
                 # The release page belongs to the detail sheet, not the card.
                 self.assertNotIn('text: "Halaman rilis"', block)
+                # Same card and badge classes, so the four cards are one look.
+                self.assertIn('badgesClass: "v6-card__badges v6-card__badges--adult"', block)
+                self.assertIn('cardClass: "v6-card v6-card--adult v6-card--hover-cover"', block)
 
     def test_library_card_keeps_selection_and_poster_report(self):
         library = (UI / "views" / "library-grid.js").read_text(encoding="utf-8")
@@ -201,6 +204,32 @@ class CoverProxySweepTests(unittest.TestCase):
 
     def block(self, start, end):
         return self.app.split(start, 1)[1].split(end, 1)[0]
+
+    def test_discovery_surfaces_share_one_cover_order(self):
+        # Every Discovery card and detail painter asks `coverUrlFrom` for the
+        # documented default order; a hand-written key list is how a card lost
+        # its cover when the provider used the other key.
+        import re
+
+        self.assertNotRegex(
+            self.app,
+            r"coverUrlFrom\(\s*[A-Za-z_][A-Za-z0-9_.]*\s*,\s*\[",
+            "pass no key list to coverUrlFrom so all surfaces read one order",
+        )
+        for name in (
+            "function adultCard(",
+            "function feedCard(",
+            "function finderCard(",
+            "function indoCard(",
+            "function openDiscoverDetail(",
+            "function paintAdultDetail(",
+            "function paintFinderDetail(",
+            "function paintIndoSiteDetail(",
+            "function openFeedItem(",
+        ):
+            block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
+            with self.subTest(surface=name):
+                self.assertIn("coverUrlFrom(", block)
 
     def test_registry_and_banner_covers_use_the_proxy(self):
         registry = self.block("function finderRegistryCard(", "\n  function finderCard(")
