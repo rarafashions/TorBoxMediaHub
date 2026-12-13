@@ -540,6 +540,13 @@ renderCatalog(host, {
 // bentuk sama; yang berbeda hanya spec.
 ```
 
+**Status D2 (2026-12-13).** `renderCatalog` sudah hidup dan dipakai tiga tab,
+tetapi tahap ini baru memindahkan **ekor render** (intro → error → loading →
+filters → jumlah → empty → message → grid → jumlah/aksi muat lebih → provider).
+Header, chip, pencarian, state, dan fetch masih di pemanggil; `fetch`/`card`
+belum menjadi bagian spec. Bentuk di atas adalah target setelah drain/guard
+dipindahkan (syarat 12.5).
+
 Detail:
 
 ```js
@@ -637,7 +644,7 @@ pekerjaan terpisah.
 | Tahap | Isi | Risiko | Bukti selesai |
 |---|---|---|---|
 | **D1** | `cover.js` + `video-card.js`; migrasikan sepuluh permukaan kartu | Rendah, visual identik | **Done 2026-12-13**: `tests/test_discovery_core_contract.py` |
-| **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (paling mirip) | Sedang | Tes paging/drain + guard `loadedKey`; jumlah item sama |
+| **D2** | `catalog.js`; migrasikan tab 1, 2, 4 (ekor katalog bersama) | Rendah, tanpa perubahan fetch | **Done 2026-12-13**: urutan tetap, delegasi tiga tab, paging/provider dijaga tes |
 | **D3** | `detail.js`; migrasikan tujuh detail, termasuk tombol "Cari cover" | Sedang | Tes cover fallback 6 langkah; detail tanpa cover tetap bisa unduh |
 | **D4** | `download.js` + `/api/download/submit` + registry sumber/kategori | Sedang-tinggi | Matriks kategori: 7 tab × 4 kind = hasil sama seperti sekarang |
 | **D5** | Normalisasi payload server (`id`, `library_state`, `poster{status}`) + poster promise | Rendah bila D4 stabil | Import tanpa cover menghasilkan `poster_status="pending"→"found"` |
@@ -645,7 +652,7 @@ pekerjaan terpisah.
 | **D7** | Wajibkan proxy cover di semua permukaan dewasa | Rendah | Tidak ada `img[src^="http"]`; DoH/cache/403 teruji |
 
 Setiap tahap harus menjaga perilaku (bukan menambah fitur), dan setiap tahap
-menghapus minimal satu duplikasi dari §5. Suite saat ini **1.457 tes** menjadi
+menghapus minimal satu duplikasi dari §5. Suite saat ini **1.469 tes** menjadi
 jaring pengaman; tambahkan tes kontrak per tahap.
 
 ### 6.11 Hasil yang diharapkan

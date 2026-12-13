@@ -1,6 +1,7 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
 import { coverAttrs, coverUrlFrom } from "./core/cover.js";
 import { subLine, subRow, videoCard } from "./core/video-card.js";
+import { renderCatalog } from "./core/discovery/catalog.js";
 import { renderSeriesView } from "./views/series-entry.js";
 import { renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
@@ -3125,67 +3126,60 @@ import {
     );
 
     host.append(header, catBar, feedBar, searchForm);
-    if (d.error) {
-      host.append(emptyState("Discovery tidak dapat dimuat", d.error, [
-        el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadDiscover(true) }),
-      ]));
-      return;
-    }
-    if (d.loading && !d.items.length) {
-      host.append(el("p", { class: "v6-panel__empty", text: "Memuat katalog Discovery..." }));
-      return;
-    }
-    if (!d.items.length) {
-      host.append(emptyState("Belum ada hasil", "Coba kata kunci lain atau ganti kategori."));
-      return;
-    }
-
     const visible = d.hideLibrary ? d.items.filter((it) => !discoveryInLibrary(it)) : d.items;
-    host.append(el("p", {
-      class: "v6-panel__note",
-      text: d.hideLibrary
-        ? `${numberLabel(visible.length)} dari ${numberLabel(d.items.length)} judul ditampilkan (yang sudah ada di Library disembunyikan).`
-        : `${numberLabel(visible.length)} judul ditampilkan.`,
-    }));
-    if (!visible.length) {
-      host.append(emptyState(
-        "Semua judul sudah ada di Library",
-        "Matikan filter atau muat lebih banyak untuk melihat kandidat baru.",
-        [el("button", { class: "v6-btn", type: "button", text: "Muat lebih banyak", disabled: d.loading, onclick: () => loadDiscover(false) })]
-      ));
-    } else {
-      const grid = el("div", { class: "v6-grid" });
-      visible.forEach((it) => {
-        grid.append(videoCard(it, {
-          title: it.title,
-          fallbackText: it.title,
-          initials,
-          cover: posterAttrs(coverUrlFrom(it, ["poster_url"])),
-          badges: [
-            el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
-            it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
-            discoveryBadgeNode(it),
-          ],
-          onOpen: () => openDiscoverDetail(it),
-          bodyNodes: [
-            subRow([
-              it.year ? String(it.year) : "",
-              it.episodes ? `${it.episodes} eps` : "",
-            ]),
-          ],
-        }));
-      });
-      host.append(grid);
-    }
-    if (d.hasMore) {
-      host.append(el("div", { class: "v6-pagination" },
-        el("button", {
-          class: "v6-btn", type: "button", text: d.loading ? "Memuat..." : "Muat lebih banyak",
-          disabled: d.loading,
-          onclick: () => loadDiscover(false),
-        })
-      ));
-    }
+    const empty = d.items.length
+      ? {
+        title: "Semua judul sudah ada di Library",
+        body: "Matikan filter atau muat lebih banyak untuk melihat kandidat baru.",
+        actions: [
+          el("button", { class: "v6-btn", type: "button", text: "Muat lebih banyak", disabled: d.loading, onclick: () => loadDiscover(false) }),
+        ],
+      }
+      : {
+        title: "Belum ada hasil",
+        body: "Coba kata kunci lain atau ganti kategori.",
+      };
+    renderCatalog(host, {
+      emptyState,
+      error: d.error,
+      errorTitle: "Discovery tidak dapat dimuat",
+      errorActions: [
+        el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadDiscover(true) }),
+      ],
+      loading: d.loading,
+      loadingText: "Memuat katalog Discovery...",
+      items: visible,
+      countBeforeText: d.items.length
+        ? (d.hideLibrary
+          ? `${numberLabel(visible.length)} dari ${numberLabel(d.items.length)} judul ditampilkan (yang sudah ada di Library disembunyikan).`
+          : `${numberLabel(visible.length)} judul ditampilkan.`)
+        : "",
+      empty,
+      hasMore: Boolean(d.hasMore),
+      moreWhenEmpty: true,
+      moreVariant: "pagination",
+      moreLabel: "Muat lebih banyak",
+      moreLoading: d.loading,
+      onMore: () => loadDiscover(false),
+      renderItem: (it) => videoCard(it, {
+        title: it.title,
+        fallbackText: it.title,
+        initials,
+        cover: posterAttrs(coverUrlFrom(it, ["poster_url"])),
+        badges: [
+          el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
+          it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
+          discoveryBadgeNode(it),
+        ],
+        onOpen: () => openDiscoverDetail(it),
+        bodyNodes: [
+          subRow([
+            it.year ? String(it.year) : "",
+            it.episodes ? `${it.episodes} eps` : "",
+          ]),
+        ],
+      }),
+    });
   }
 
   /* --------------------------- Adult Discovery ---------------------------- */
@@ -6802,69 +6796,45 @@ import {
     host.append(chips);
 
     const active = feedDefinition(f.feedId);
-    host.append(el("p", { class: "v6-panel__note", text: active.subtitle || "" }));
-
-    if (f.defsError) {
-      host.append(emptyState("Feed tidak dapat dimuat", f.defsError, [
-        el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadFeedDefinitions(true) }),
-      ]));
-      return;
-    }
-    if (f.error) {
-      host.append(emptyState("Feed gagal dimuat", f.error, [
-        el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadFeedItems(f.feedId, true) }),
-      ]));
-      return;
-    }
-    if (f.loading && !f.items.length) {
-      host.append(el("p", { class: "v6-panel__empty", text: "Memuat feed dari katalog publik..." }));
-      return;
-    }
-    if (f.needsPreferences) {
-      host.append(emptyState(
-        "Preferensi belum tersedia",
-        f.message || "Tonton atau impor video dewasa ke Library agar feed ini dapat dipersonalisasi.",
-        [
-          el("button", {
-            class: "v6-btn v6-btn--primary", type: "button", text: "Buka Adults Media Finder",
-            onclick: () => switchDiscoverTab("finder"),
-          }),
-        ]
-      ));
-      return;
-    }
-    if (!f.items.length) {
-      host.append(emptyState(
-        "Tidak ada item",
-        f.message || "Katalog publik tidak mengembalikan hasil untuk feed ini.",
-        [el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadFeedItems(f.feedId, true) })]
-      ));
-      return;
-    }
-
-    if (f.message) host.append(el("p", { class: "v6-panel__note", text: f.message }));
-    const grid = el("div", { class: "v6-grid" });
-    f.items.forEach((item) => grid.append(feedCard(item)));
-    host.append(grid);
-
-    if (f.hasMore && f.items.length) {
-      host.append(el("div", { class: "v6-panel__empty", style: "text-align:center" },
-        el("button", {
-          class: "v6-btn", type: "button",
-          text: f.loading ? "Memuat..." : "Muat lebih banyak",
-          disabled: f.loading,
-          onclick: () => loadFeedItems(f.feedId, false, true),
-        })
-      ));
-    }
-
-    const failed = f.providers.filter((row) => row && row.status && row.status !== "ok");
-    if (failed.length) {
-      host.append(el("p", {
-        class: "v6-panel__note",
-        text: `Sebagian sumber tidak dapat dimuat: ${failed.map((row) => `${row.label || row.id || "sumber"} (${row.status})`).join(", ")}.`,
-      }));
-    }
+    renderCatalog(host, {
+      emptyState,
+      intro: el("p", { class: "v6-panel__note", text: active.subtitle || "" }),
+      error: f.defsError || f.error,
+      errorTitle: f.defsError ? "Feed tidak dapat dimuat" : "Feed gagal dimuat",
+      errorActions: [
+        f.defsError
+          ? el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadFeedDefinitions(true) })
+          : el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadFeedItems(f.feedId, true) }),
+      ],
+      loading: f.loading,
+      loadingText: "Memuat feed dari katalog publik...",
+      items: f.needsPreferences ? [] : f.items,
+      empty: f.needsPreferences
+        ? {
+          title: "Preferensi belum tersedia",
+          body: f.message || "Tonton atau impor video dewasa ke Library agar feed ini dapat dipersonalisasi.",
+          actions: [
+            el("button", {
+              class: "v6-btn v6-btn--primary", type: "button", text: "Buka Adults Media Finder",
+              onclick: () => switchDiscoverTab("finder"),
+            }),
+          ],
+        }
+        : {
+          title: "Tidak ada item",
+          body: f.message || "Katalog publik tidak mengembalikan hasil untuk feed ini.",
+          actions: [
+            el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadFeedItems(f.feedId, true) }),
+          ],
+        },
+      message: f.needsPreferences ? "" : f.message,
+      renderItem: (item) => feedCard(item),
+      hasMore: Boolean(f.hasMore && f.items.length && !f.needsPreferences),
+      moreLabel: "Muat lebih banyak",
+      moreLoading: f.loading,
+      onMore: () => loadFeedItems(f.feedId, false, true),
+      providers: f.providers,
+    });
   }
 
   function renderMovies(host) {
@@ -6957,82 +6927,49 @@ import {
       }));
     }
 
-    if (c.error) {
-      section.append(emptyState("Feed kurasi gagal dimuat", c.error, [
+    renderCatalog(section, {
+      emptyState,
+      error: c.error,
+      errorTitle: "Feed kurasi gagal dimuat",
+      errorActions: [
         el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadCuratedItems(c.sub, true) }),
-      ]));
-      host.append(section);
-      return;
-    }
-    if (c.loading && !c.items.length) {
-      section.append(el("p", { class: "v6-panel__empty", text: "Mengambil daftar film dari situs kurasi..." }));
-      host.append(section);
-      return;
-    }
-    if (c.sub === "sexiest_porn_db") {
-      section.append(curatedFilterPanel(c));
-    }
-    if (c.loading && !c.items.length) {
-      section.append(el("p", { class: "v6-panel__empty", text: "Mengambil daftar film dari situs kurasi..." }));
-      host.append(section);
-      return;
-    }
-    if (!c.items.length) {
-      const hasFilters = curatedFiltersActive(c);
-      section.append(emptyState(
-        hasFilters ? "Tidak ada film yang cocok" : "Tidak ada film",
-        c.message || (hasFilters
-          ? "Coba longgarkan filter atau reset untuk melihat katalog penuh."
-          : "Sumber kurasi tidak mengembalikan film untuk sub-kategori ini."),
-        [el("button", {
-          class: "v6-btn", type: "button",
-          text: hasFilters ? "Reset filter" : "Coba lagi",
-          onclick: () => (hasFilters ? curatedResetFilters(c) : loadCuratedItems(c.sub, true)),
-        })]
-      ));
-      host.append(section);
-      return;
-    }
-
-    if (c.message) {
-      section.append(el("p", { class: "v6-panel__note", text: c.message }));
-    }
-    const grid = el("div", { class: "v6-grid" });
-    c.items.forEach((item) => grid.append(feedCard(item)));
-    section.append(grid);
-
-    if (c.serverPaged && c.resultTotal) {
-      section.append(el("p", {
-        class: "v6-panel__note",
-        text: `${numberLabel(c.items.length)} dari ${numberLabel(c.resultTotal)} film` +
-          (c.resultPages > 1 ? ` - halaman ${c.page}/${c.resultPages}` : ""),
-      }));
-    }
-    if (c.hasMore) {
-      section.append(el("div", { class: "v6-panel__empty", style: "text-align:center" },
-        el("button", {
-          class: "v6-btn", type: "button",
-          text: c.loadingMore ? "Mengambil batch berikutnya..." : (c.serverPaged ? "Muat halaman berikutnya" : "Muat lebih banyak film"),
-          disabled: c.loadingMore,
-          onclick: () => loadCuratedItems(c.sub, false, true),
-        }),
-        el("p", {
-          class: "v6-panel__note",
-          style: "margin-top:6px",
-          text: c.serverPaged
-            ? "Halaman berikutnya dibaca dari katalog lokal, tanpa crawl baru."
-            : "Batch berikutnya diambil dari sumber asli dan disimpan permanen di katalog lokal.",
-        })
-      ));
-    }
-
-    const failed = (c.providers || []).filter((row) => row && row.status && row.status !== "ok");
-    if (failed.length) {
-      section.append(el("p", {
-        class: "v6-panel__note",
-        text: `Sebagian sumber tidak dapat dimuat: ${failed.map((row) => `${row.label || row.id || "sumber"} (${row.status})`).join(", ")}.`,
-      }));
-    }
+      ],
+      loading: c.loading,
+      loadingText: "Mengambil daftar film dari situs kurasi...",
+      filters: c.sub === "sexiest_porn_db" ? curatedFilterPanel(c) : null,
+      items: c.items,
+      empty: (() => {
+        const hasFilters = curatedFiltersActive(c);
+        return {
+          title: hasFilters ? "Tidak ada film yang cocok" : "Tidak ada film",
+          body: c.message || (hasFilters
+            ? "Coba longgarkan filter atau reset untuk melihat katalog penuh."
+            : "Sumber kurasi tidak mengembalikan film untuk sub-kategori ini."),
+          actions: [
+            el("button", {
+              class: "v6-btn", type: "button",
+              text: hasFilters ? "Reset filter" : "Coba lagi",
+              onclick: () => (hasFilters ? curatedResetFilters(c) : loadCuratedItems(c.sub, true)),
+            }),
+          ],
+        };
+      })(),
+      message: c.message,
+      countAfterText: c.serverPaged && c.resultTotal
+        ? `${numberLabel(c.items.length)} dari ${numberLabel(c.resultTotal)} film` +
+          (c.resultPages > 1 ? ` - halaman ${c.page}/${c.resultPages}` : "")
+        : "",
+      renderItem: (item) => feedCard(item),
+      hasMore: Boolean(c.hasMore),
+      moreLabel: c.serverPaged ? "Muat halaman berikutnya" : "Muat lebih banyak film",
+      moreLoadingText: "Mengambil batch berikutnya...",
+      moreLoading: c.loadingMore,
+      moreNote: c.serverPaged
+        ? "Halaman berikutnya dibaca dari katalog lokal, tanpa crawl baru."
+        : "Batch berikutnya diambil dari sumber asli dan disimpan permanen di katalog lokal.",
+      onMore: () => loadCuratedItems(c.sub, false, true),
+      providers: c.providers,
+    });
     host.append(section);
   }
 

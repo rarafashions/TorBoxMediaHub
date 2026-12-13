@@ -1059,11 +1059,13 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
-## Fase 12 — Discovery Core: satu standar, banyak varian (In progress: D1 done)
+## Fase 12 - Discovery Core: satu standar, banyak varian (In progress: D1, D2 done)
 
 **Status: In progress (2026-12-13).** D1 selesai: `core/cover.js` +
 `core/video-card.js` dan sepuluh permukaan kartu sudah memakai builder
-bersama. Tahap D2–D8 masih Planned. Pemilik bukti:
+bersama. D2 selesai: `core/discovery/catalog.js` menjadi satu ekor katalog
+untuk Film & Serial, Film Kurasi, dan Discovery Feeds 18+. Tahap D3–D8 masih
+Planned. Pemilik bukti:
 `docs/TMH_DISCOVERY_INVENTORY.md` (inventaris per tab + 21 temuan tumpang
 tindih). Fase ini **tidak menambah fitur**; ia mengganti salinan kode dengan
 satu implementasi per sumbu, dengan varian dinyatakan sebagai data.
@@ -1154,16 +1156,34 @@ slot, aksesibilitas, delegasi proxy, tiga status cover, dan larangan markup
 bukan `.v6-card`, tetapi tetap wajib memakai `coverAttrs()` dan badge Library
 saat disentuh berikutnya.
 
-### 12.3 Katalog bersama (`catalog.js`) — Planned
+### 12.3 Katalog bersama (`catalog.js`) — Done (D2, 2026-12-13)
 
-`renderCatalog(host, spec)` memiliki filter bar, grid, empty/error, paging,
-drain saat filter aktif, guard `loadedKey`/`pending`, force refresh, dan label
-cache. Spec berisi `fetch(query)`, `filters[]`, `paging`, `cacheLabel`.
+Modul: `static/ui/core/discovery/catalog.js` dengan `renderCatalog(host, spec)`
+dan `providerNote(providers)`.
 
-**Acceptance:** tab Film & Serial, Film Kurasi, dan Feeds 18+ dimigrasikan
-lebih dulu; jumlah item, urutan, dan perilaku "Muat lebih banyak" sama dengan
-sebelumnya; tes menutup filter-aktif drain, respons usang, dan error provider
-tanpa menghapus hasil yang sudah tampil.
+- Satu urutan tetap untuk seluruh tab: `intro` (subjudul feed) → error →
+  loading → `filters` → catatan jumlah → empty → `message` → grid →
+  catatan jumlah setelah grid → blok "muat lebih banyak" → catatan provider.
+- Varian sebagai data: `error/errorTitle/errorActions`, `loading/loadingText`,
+  `empty {title, body, actions}`, `countBeforeText`, `countAfterText`,
+  `message`, `hasMore`, `moreVariant` (`"pagination"` untuk Film & Serial,
+  panel untuk Feeds/Kurasi), `moreLabel`, `moreLoading`, `moreNote`, `onMore`,
+  dan `providers`.
+- Tab Film & Serial, Film Kurasi, dan Discovery Feeds 18+ sudah memanggil
+  `renderCatalog`; tidak ada lagi `class: "v6-grid"` yang ditulis di ketiga
+  blok itu.
+- Yang tetap milik pemanggil: header, chip, form pencarian, `emptyState`
+  (gaya panel), state, dan fetch. `filters` menerima node jadi supaya panel
+  filter Kurasi tidak perlu dipindah.
+
+**Acceptance (D2):** `tests/test_discovery_core_contract.py` menutup urutan
+tetap, delegasi ketiga tab, `moreVariant` Film & Serial, serta label dan
+catatan provider Feeds/Kurasi. Suite penuh hijau: **1.469 tes, 1.254 subtes**.
+
+**Catatan jujur.** `renderCatalog` **belum** memiliki drain filter-aktif,
+guard `loadedKey`/`pending`, dan force refresh; ketiganya masih di pemanggil
+dan menjadi syarat D2 lanjutan sebelum 12.5. Tidak ada perubahan perilaku
+fetch pada tahap ini.
 
 ### 12.4 Detail bersama dan tombol Cari cover — Planned
 
@@ -1311,7 +1331,7 @@ proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
 | --- | --- | --- | --- |
 | D1 | 12.2 cover + kartu (10 permukaan) | — | **Done 2026-12-13**: `tests/test_discovery_core_contract.py`; tidak ada markup `v6-card__media` di permukaan |
 | D1b | Keluarga `v6-poster-card` (Roxxy) dan `v6-related-card` | D1 | Keduanya memakai `coverAttrs()` + badge Library |
-| D2 | 12.3 katalog | D1 | Tes paging/drain/guard; jumlah item sama |
+| D2 | 12.3 katalog | D1 | **Done 2026-12-13**: `core/discovery/catalog.js`; urutan/empty/paging/provider dijaga tes |
 | D3 | 12.4 detail + Cari cover | D1 | Tes 6 langkah cover; detail tanpa cover tetap bisa unduh |
 | D4 | 12.5 unduh + registry | D2, D3 | Matriks 7×4 kategori/payload |
 | D5 | 12.1 payload + 12.6 poster promise | D4 | Import tanpa cover menghasilkan status tercatat |

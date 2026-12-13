@@ -88,6 +88,57 @@ class VideoCardContractTests(unittest.TestCase):
                 self.assertIn(needle, block)
 
 
+class CatalogContractTests(unittest.TestCase):
+    """Fase 12.3 (D2): one catalog tail for every Discovery tab."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.catalog = (UI / "core" / "discovery" / "catalog.js").read_text(encoding="utf-8")
+        cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
+
+    def test_catalog_module_is_the_single_tail(self):
+        for needle in (
+            "export function renderCatalog(",
+            "export function providerNote(",
+            'class: "v6-grid"',
+            'class: "v6-pagination"',
+            "host.append(emptyState(s.errorTitle",
+            "host.append(emptyState(s.empty.title",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.catalog)
+
+    def test_order_is_error_loading_intro_filters_grid_more_providers(self):
+        order = [
+            "if (s.error) {",
+            "if (s.loading && !items.length) {",
+            "if (s.filters) host.append(s.filters);",
+            'const grid = el("div", { class: "v6-grid" });',
+            "if (s.hasMore) host.append(moreBlock(s));",
+            "const providers = providerNote(s.providers);",
+        ]
+        positions = [self.catalog.index(needle) for needle in order]
+        self.assertEqual(positions, sorted(positions), "catalog order must stay fixed")
+
+    def test_three_discovery_catalogs_delegate(self):
+        for name in ("function renderMainstreamDiscover(host)", "function renderFeeds(host, movieMode)", "function renderCuratedFeeds(host)"):
+            block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
+            with self.subTest(catalog=name):
+                self.assertIn("renderCatalog(", block)
+                self.assertNotIn('class: "v6-grid"', block)
+
+    def test_discovery_and_feed_paging_stay_identical(self):
+        discover = self.app.split("function renderMainstreamDiscover(host)", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn('moreVariant: "pagination"', discover)
+        self.assertIn("moreWhenEmpty: true", discover)
+        self.assertIn('moreLabel: "Muat lebih banyak"', discover)
+        feeds = self.app.split("function renderFeeds(host, movieMode)", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn("providers: f.providers", feeds)
+        curated = self.app.split("function renderCuratedFeeds(host)", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn('moreLabel: c.serverPaged ? "Muat halaman berikutnya" : "Muat lebih banyak film"', curated)
+        self.assertIn("providers: c.providers", curated)
+
+
 class CoverResolverContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
