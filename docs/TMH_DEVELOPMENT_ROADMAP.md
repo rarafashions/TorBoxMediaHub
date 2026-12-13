@@ -127,9 +127,13 @@ stream/status request boundary. The former compatibility/test assets
 migration (Slice F) after all their tests moved to the live v6 contract.
 
 Fase 6's initial source/capability and operation-lifecycle slice is complete.
-Fase 6 is scoped to shared-contract parity across the Discovery channels; there
-is no plan to extract the whole inline Discover view. The `v6-manual`
-direct-availability checker has been extracted into its dedicated native module.
+The `v6-manual` direct-availability checker has been extracted into its
+dedicated native module. The earlier decision not to extract the inline
+Discover view is **superseded by Fase 12**: the audit in
+[`TMH_DISCOVERY_INVENTORY.md`](TMH_DISCOVERY_INVENTORY.md) counted seven
+catalog renderers, five card builders, and seven detail painters for the same
+six concerns, so Fase 12 now standardises them behind one shared surface with
+per-source specs.
 Fase 7 is complete, including the server-side title search and explicit watched
 history sync endpoints.
 Fase 8 is complete at the implementation/contract level: every live manual
@@ -145,6 +149,12 @@ unbounded default; callers may still explicitly request `timeout: 0`.
 The latest v1.10 development verification passed with **1,355 full-suite tests**.
 Playwright smoke also confirmed the active native surfaces
 render without page errors.
+
+Fase 11 (post-UI hardening) is complete: all eleven work packages are Done and
+pushed through `dff4518`, with **1,457 tests / 1,203 subtests**. The next
+planned phase is **Fase 12 — Discovery Core**; its evidence lives in
+[`TMH_DISCOVERY_INVENTORY.md`](TMH_DISCOVERY_INVENTORY.md) and no work package
+has started.
 
 No legacy asset is removed until its inventory entry has no production/test
 dependency and its replacement has parity coverage.
@@ -1029,6 +1039,7 @@ subtest**.
 | `UI_STREAMING_STYLE.md` | Tipografi, kontrol, poster, detail sheet, resep CSS | Daftar fase/prioritas |
 | `TMH_UI_CONTRACT.md` | Kontrak endpoint/payload yang diuji | Rencana pekerjaan |
 | `TMH_UI_INVENTORY.md` | Peta view, modul, boundary | Opini desain |
+| `TMH_DISCOVERY_INVENTORY.md` | Inventaris per tab Discovery: endpoint, katalog, kartu, detail, cover, unduh, auto-add, daftar tumpang tindih | Rencana fase (hanya merujuk Fase 12) |
 | `DEVELOPMENT_STATUS.md` | Snapshot versi + hasil verifikasi terkini | Rencana bertahap |
 | `HANDOFF.md` | Ringkasan checkpoint + tautan | Salinan tabel fase |
 | `CHANGELOG.md` | Catatan rilis per versi | Status internal |
@@ -1048,6 +1059,259 @@ di file ini.
    11.9 Token warna.
 7. 11.10 / 11.11 operasional dan subtitle setelah fondasi status selesai.
 
+## Fase 12 — Discovery Core: satu standar, banyak varian (Planned)
+
+**Status: Planned.** Pemilik bukti: `docs/TMH_DISCOVERY_INVENTORY.md`
+(inventaris per tab + 18 temuan tumpang tindih). Fase ini **tidak menambah
+fitur**; ia mengganti salinan kode dengan satu implementasi per sumbu, dengan
+varian dinyatakan sebagai data.
+
+Masalah terukur: tujuh renderer katalog, sembilan permukaan kartu video, tujuh
+detail painter, empat urutan cover berbeda, lima tabel kategori klien, dan dua
+payload stream yang tidak sama untuk item yang sama. Akibatnya kebijakan cover
+atau kategori harus diubah di banyak tempat, kartu antar-layar tidak seragam,
+dan item bisa masuk Library dengan kategori atau tanpa cover tergantung tab
+asal. Khusus Smart Indo Finder, tombol TorBox/WebDL masih muncul untuk halaman
+situs yang tidak mungkin diunduh TorBox hosted. Selain itu, sebagian permukaan
+dewasa masih hotlink cover langsung ke host yang diblokir ISP pengguna,
+sehingga grid tampak kosong walau proxy server sudah tersedia.
+
+Prinsip keputusan:
+
+- Satu implementasi per sumbu (katalog, kartu, detail, cover, unduh).
+- **Kartu video adalah standar wajib aplikasi**, bukan hanya Discovery: Home,
+  Katalog, Your Videos, Trakt, playlist, Roxxy, dan seluruh tab Discovery
+  memakai satu builder dengan spec berbeda.
+- Provider tetap punya aturan sendiri, tetapi diekspresikan sebagai
+  *capability flag* di spec, bukan cabang di dalam renderer.
+- Semua tahap adalah refactor tanpa perubahan perilaku; setiap tahap menghapus
+  minimal satu duplikasi dan menambah tes kontrak.
+- Gate 18+, feed personal, dan crawl kurasi tetap milik provider.
+
+### 12.1 Kontrak data Discovery (`discovery_catalog.py`) — Planned
+
+Satu adapter server menormalkan setiap sumber ke bentuk yang sama:
+
+```
+item = { id, source_key, source_kind, title, year, overview, rating,
+         genres, duration_sec, episodes, page_url, category, media_type,
+         poster: {url, source, status}, library_state,
+         capabilities: {torbox, webdl, stream, nzb, local}, raw }
+response = { ok, items[], page, has_more, providers[], warnings[],
+             notices[], auto_add: {enabled, category, note}, cache }
+```
+
+- `id` wajib stabil (`"<source>:<native id>"`); tab adult dan Finder Manual
+  memperolehnya tanpa mengubah endpoint lama.
+- `library_state` diisi dari anotasi Library yang sudah dipakai Film Kurasi.
+- `poster.source` bernilai `tmdb|anilist|page|site|none` dan
+  `poster.status` bernilai `found|missing|pending`.
+- `capabilities` bernilai boolean per kanal: `torbox` (kirim torrent/NZB),
+  `webdl` (kirim halaman ke TorBox WebDL), `stream` (pemutar), `nzb`, dan
+  `local` (yt-dlp/aria2c). Nilainya ditentukan `discovery_sources.py`, bukan
+  klien; `source_kind = "indo_site"` selalu `{torbox: false, webdl: false,
+  stream: true, local: true}`.
+- Endpoint lama tetap menjadi adapter; tidak ada perubahan URL.
+
+**Acceptance:** tes kontrak membuktikan bentuk `item`/`response` identik untuk
+ketujuh sumber; tab adult kini membawa `id` dan `library_state`; Finder Manual
+membawa `poster.status = "missing"` secara eksplisit, bukan field kosong.
+
+### 12.2 Kartu video standar wajib (seluruh aplikasi) — Planned
+
+Modul baru `static/ui/core/discovery/cover.js` dan `static/ui/cards/video-card.js`
+(atau `core/video-card.js` agar tidak terbaca sebagai khusus Discovery).
+
+- `discoveryCard(item, spec)` menjadi **satu-satunya** builder kartu video.
+  Yang dimigrasikan bukan hanya lima kartu Discovery, tetapi juga
+  `renderLibraryCard` (`views/library-grid.js`), kartu Trakt
+  (`views/trakt-entry.js`), rail Top 10 (`views/home-rails.js`), kartu hasil
+  tempel Indo (`gui-v6.js:5223`), dan kartu Roxxy — total **sembilan**
+  permukaan yang saat ini menyalin markup yang sama.
+- Slot kartu bersifat tetap: media (cover + fallback + progress), badge row,
+  judul, satu baris metadata, satu aksi utama. Spec menentukan isi badge dan
+  aksi, tetapi tidak boleh mengubah urutan atau menambah paragraf.
+- Badge Library tiga keadaan (`libraryStatusNode`) wajib ada di setiap
+  permukaan non-Library; permukaan Library (`Katalog`, `Your Videos`, rail
+  lokal/Home) tidak menampilkannya dan tetap menampilkan badge kategori.
+  Badge `SUB`, audit subtitle, dan progress tontonan tetap wajib di kartu
+  Library.
+- Aksesibilitas (`role`, `tabindex`, `aria-label`, Enter/Space),
+  `referrerpolicy`, `onerror` sekali, dan `posterAttributes()` menjadi bagian
+  builder, bukan tambahan per layar.
+- `resolveCover(item, ctx)` memiliki satu urutan: `poster.url` →
+  `poster_source` → `thumb`/`background_url` → `page_meta.poster` →
+  `tpdb.poster_url` → inisial (`missing`).
+- Detail **dan** kartu memakai `posterAttributes()`; tidak ada lagi URL mentah
+  (`openDiscoverDetail`) maupun hotlink `site.cover_url`.
+
+**Acceptance:** kesembilan permukaan memakai satu builder; tes DOM
+membandingkan markup kartu per layar dengan baseline sebelum refactor (identik
+kecuali atribut yang diminta berubah); tidak ada `src` poster tanpa proxy atau
+`srcset` di seluruh aplikasi; kartu baru tidak dapat ditambahkan tanpa builder
+(dijaga oleh tes/pemeriksaan grep di CI).
+
+### 12.3 Katalog bersama (`catalog.js`) — Planned
+
+`renderCatalog(host, spec)` memiliki filter bar, grid, empty/error, paging,
+drain saat filter aktif, guard `loadedKey`/`pending`, force refresh, dan label
+cache. Spec berisi `fetch(query)`, `filters[]`, `paging`, `cacheLabel`.
+
+**Acceptance:** tab Film & Serial, Film Kurasi, dan Feeds 18+ dimigrasikan
+lebih dulu; jumlah item, urutan, dan perilaku "Muat lebih banyak" sama dengan
+sebelumnya; tes menutup filter-aktif drain, respons usang, dan error provider
+tanpa menghapus hasil yang sudah tampil.
+
+### 12.4 Detail bersama dan tombol Cari cover — Planned
+
+`openDiscoveryDetail(item, spec)` memiliki poster, baris metadata, daftar
+rilis, aksi, dan panel status unduh. Spec berisi `coverOrder`,
+`metadataRows(item, data)`, `sources(data)`, `capabilities[]`.
+
+- Tombol **Cari cover** memanggil `POST /api/discovery/cover/resolve`
+  (`{item, source}`), tipis di atas
+  `metadata_engine.download_poster_image_result`, dan menyimpan hasilnya ke
+  state detail.
+- Metadata yang sudah tersedia tidak lagi dibuang: `tpdb.poster_url`,
+  `page_meta` non-film, `rank/quality/rating_source`.
+
+**Acceptance:** tujuh detail memakai satu painter; tes cover mencakup enam
+langkah fallback; detail tanpa cover tetap dapat mencari rilis dan mengirim
+unduhan; tidak ada detail yang mengabaikan `tpdb.poster_url`.
+
+### 12.5 Unduh bersama dan registry kategori — Planned
+
+- `download.js` membangun satu envelope (`canonicalize_request` yang sudah
+  ada) dan mengirim ke `POST /api/download/submit`; dispatcher memilih adapter
+  `torrent|usenet|webdl|direct`.
+- Endpoint lama (`/api/torbox/add-cached`, `/api/adult/webdl`,
+  `/api/adult/link/webdl`, `/api/torbox/webdl/add`, `/api/roxxy/local/start`)
+  menjadi shim ke dispatcher yang sama.
+- `discovery_sources.py` menjadi satu-satunya tabel `source_key → kategori,
+  gate, metadata, capabilities`. Kategori akhir ditentukan server dari
+  `source_key` + `raw`, sehingga lima tabel kategori klien dihapus.
+
+**Acceptance:** matriks 7 tab × 4 jenis sumber menghasilkan kategori dan
+payload yang sama seperti sebelum refactor (dibuktikan tes); stream langsung
+dari Feeds 18+ membawa `category`, `metadata`, dan `poster_url` seperti tab
+adult; tidak ada penentuan kategori di klien.
+
+### 12.6 Poster promise saat auto-add — Planned
+
+Envelope unduhan selalu membawa `poster: {url, source, status}`. Bila kosong,
+`status = "pending"` dan worker import menjalankan resolusi 6 langkah sekali
+sebelum menulis baris Library; bila tetap gagal, baris dibuat dengan
+`poster_status="missing"` **dan** `poster_source` yang dapat di-retry dari
+detail Library.
+
+**Acceptance:** Finder Manual (yang selalu mengirim cover kosong) menghasilkan
+baris Library dengan `poster_status` `found` bila provider punya cover, atau
+`pending → missing` dengan sumber tercatat; tidak ada lagi import yang diam-diam
+tanpa status cover; tes menutup jalur torrent, NZB, WebDL, dan lokal.
+
+### 12.7 Gate 18+ yang konsisten — Planned
+
+`switchDiscoverTab("movies")` harus melewati gate ketika sub yang dipilih
+berkategori `english_adult` (main `sexiest_all_time`, sub `sexiest_soft/hard/
+porn_db`), dan gate juga diperiksa di server untuk `source_key` bertanda
+`gate: true` tanpa mengubah perilaku tab yang sudah digate.
+
+**Acceptance:** memilih Film Kurasi tanpa konfirmasi 18+ tidak memuat sub
+dewasa; tab dewasa lain berperilaku sama seperti sebelumnya; tes menutup
+`movieSearch` (non-dewasa) yang tetap boleh dimuat.
+
+### 12.8 Nama ganda dan sort yang menyesatkan — Planned
+
+- Pisahkan `sexiest_all_time` (kurasi dewasa) dari feed Rotten Tomatoes
+  berkategori `general_movie`; beri kunci berbeda sambil menjaga alias lama.
+- Hapus pengurutan ulang berdasarkan ukuran file di tab adult atau ubah label
+  catatannya agar sesuai; rekomendasi tetap `torbox_cached > nzb > torrent_uncached`.
+
+**Acceptance:** tidak ada dua arti untuk satu id feed; label sort dan urutan
+data benar-benar sama; tes menutup kedua arti tersebut.
+
+### 12.9 Smart Indo Finder: situs tanpa TorBox/WebDL — Planned
+
+Hasil dari katalog situs Indo (`source_kind = "indo_site"`) adalah halaman
+situs, bukan magnet/NZB, dan hostnya tidak dapat diunduh oleh TorBox hosted.
+Saat ini kartu (`:5637-5697`), detail (`:5882-5946`), dan tempel-tautan
+(`:5270-5284`) masih menampilkan tombol WebDL dan badge WebDL.
+
+- `capabilities` untuk `indo_site` menjadi `{torbox: false, webdl: false,
+  stream: true, local: true}`; kartu, detail, dan tempel-tautan merender aksi
+  dari capability, bukan dari field `webdl` provider.
+- Hapus badge/tag `WebDL`, `WebDL?`, dan `Tanpa WebDL` dari sumber
+  `indo_site`; hapus tombol "Simpan ke TorBox Cloud (WebDL)" dan
+  "Kirim ke TorBox".
+- Yang tetap ada: tautan **Halaman rilis**, pemutar web/VLC/MPV untuk URL
+  media langsung, dan unduhan lokal yt-dlp/aria2c.
+- Torrent dan NZB dari pencarian Indo (bukan `indo_site`) tetap boleh dikirim
+  ke TorBox; `capabilities.torbox` untuk baris itu tetap `true`.
+- Tempel-tautan hanya menawarkan WebDL bila `hoster_supported === true`;
+  selain itu tampilkan tautan halaman + lokal/player.
+- Server menolak `POST /api/adult/link/webdl` untuk host yang tidak ada di
+  daftar hoster TorBox dengan pesan yang jelas, agar tidak ada kegagalan
+  senyap di monitor.
+
+**Acceptance:** tidak ada tombol atau badge TorBox/WebDL pada item
+`indo_site` di kartu, detail, maupun tempel-tautan; tes menutup capability
+`indo_site` vs torrent/NZB; pemutar dan unduhan lokal tetap berfungsi; tes
+route membuktikan host non-hoster ditolak sebelum memanggil TorBox.
+
+### 12.10 Proxy cover wajib di seluruh permukaan dewasa — Planned
+
+ISP pengguna memblokir host Discovery dewasa (DNS sinkhole / halaman blokir).
+Browser karena itu tidak boleh memuat cover langsung; semua gambar harus lewat
+`/api/discover/poster-proxy`, yang sudah memiliki DoH pin, cache harian, batas
+ukuran, dan validasi redirect. Masalahnya bukan endpoint, melainkan permukaan
+yang masih mem-bypass:
+
+| Permukaan | Bukti | Perilaku sekarang |
+| --- | --- | --- |
+| Detail feed/kurasi | `gui-v6.js:7542-7557` | `displayImageUrl` hanya memproksikan `film-adult.video` |
+| Poster film di detail | `:7608-7627` | URL mentah, tanpa proxy |
+| Kartu registry situs | `:4087-4098` | `site.cover_url` mentah |
+| Banner situs aktif | `:4889-4908` | `site.cover_url` mentah |
+| Detail Film & Serial | `:2948` | URL mentah (AniList) |
+| Kartu Roxxy | `:8842` | `item.poster` mentah |
+
+Aturan:
+
+- Satu helper `coverAttrs(url, {proxy})` dipakai semua `<img>`: TMDb tetap
+  `srcset` langsung (tidak diblokir), **semua host lain diproksikan**, dan
+  tidak ada lagi `src` eksternal mentah di permukaan dewasa/Indo/Finder/Roxxy.
+- `resolveCover()` dari 12.2 menjadi satu-satunya jalan mendapatkan URL cover;
+  bypass dihapus, bukan ditambal per layar.
+- Server tetap memakai DoH pin dan retry untuk host sinkhole; host yang
+  terdaftar di `TBH_PINNED_HOSTS` (default `film-adult.video`) diperluas sesuai
+  situs yang dipakai katalog, dan `TBH_POSTER_HOST_ALLOWLIST` tetap opsional.
+- Cache proxy menyimpan per URL (bukan per tab), sehingga cover yang sama
+  tidak diambil ulang di Home/Discovery/Finder.
+- Tes penjaga: (a) tidak ada `img[src^="http"]` pada render permukaan adult,
+  (b) host ter-pin dilayani lewat DoH, (c) host privat/metadata ditolak 403,
+  (d) cache hit tidak melakukan request keluar.
+
+**Catatan batas.** Proxy ini untuk **gambar**. Pemutaran media langsung tetap
+memakai URL stream apa adanya (opsi VLC/MPV/lokal tetap tersedia); membuat
+proxy video penuh adalah pekerjaan terpisah karena menyangkut bandwidth.
+
+### 12.11 Urutan eksekusi dan bukti
+
+| Tahap | Isi | Prasyarat | Bukti selesai |
+| --- | --- | --- | --- |
+| D1 | 12.2 cover + kartu (9 permukaan) | — | Snapshot DOM kartu per layar; tidak ada URL poster mentah |
+| D2 | 12.3 katalog | D1 | Tes paging/drain/guard; jumlah item sama |
+| D3 | 12.4 detail + Cari cover | D1 | Tes 6 langkah cover; detail tanpa cover tetap bisa unduh |
+| D4 | 12.5 unduh + registry | D2, D3 | Matriks 7×4 kategori/payload |
+| D5 | 12.1 payload + 12.6 poster promise | D4 | Import tanpa cover menghasilkan status tercatat |
+| D6 | 12.7 gate + 12.8 nama/sort | D2 | Tes gate Film Kurasi dan tes feed bernama ganda |
+| D7 | 12.9 Indo tanpa TorBox/WebDL | D3, D4 | Tidak ada tombol/badge TorBox di `indo_site`; host non-hoster ditolak |
+| D8 | 12.10 proxy cover seluruh permukaan dewasa | D1 | Tidak ada `img[src^="http"]` di permukaan adult; DoH/cache/403 teruji |
+
+Aturan: setiap tahap harus lulus suite penuh dan tidak boleh menambah
+duplikasi baru. `TMH_UI_INVENTORY.md` dan `TMH_UI_CONTRACT.md` diperbarui pada
+tahap yang mengubah boundary atau payload.
+
 ## Dependency and sequencing rules
 
 - Fase 1 harus mendahului refactor besar pada Fase 3–7.
@@ -1061,6 +1325,10 @@ di file ini.
   sama; 11.4 dan 11.5 juga paralel setelah 11.3 selesai.
 - Setiap perubahan route, table, migration, atau module boundary harus
   memperbarui dokumentasi arsitektur terkait.
+- Fase 12 tidak boleh dimulai sebelum Fase 11 selesai (terpenuhi 2026-12-13)
+  dan sebelum inventaris Discovery diperbarui; 12.2 mendahului 12.3–12.4
+  karena keduanya memakai `discoveryCard`/`resolveCover`. 12.1 dan 12.6
+  dikerjakan setelah 12.5 agar envelope unduh sudah seragam.
 
 ## Definition of Done
 

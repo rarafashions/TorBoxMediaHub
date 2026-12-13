@@ -69,6 +69,28 @@ added. Therefore:
 - **Home local/smart rails** are Library rows and must not show the badge;
   only discovery-backed Home rails use the three-state status.
 
+**Satu builder wajib.** Setiap kartu video di aplikasi — Home, Katalog, Your
+Videos, Discovery (Film & Serial, Film Kurasi, English Adult, Feeds 18+,
+Finder, Indo), Trakt, playlist, dan Roxxy — harus dirender oleh satu builder
+kartu bersama. Yang boleh berbeda hanya spec-nya: badge yang ditampilkan,
+kebijakan hover, aksi, dan perilaku klik. Konsekuensi yang mengikat:
+
+- Urutan fallback cover (poster → sumber → thumb/background → og:image →
+  tpdb → inisial) dan atribut `srcset`/proxy tidak boleh ditulis ulang per
+  layar.
+- Badge Library (`IN`/`WAS`/`NOT IN`) memakai `libraryStatusNode` dan wajib ada
+  di setiap permukaan non-Library yang menampilkan kandidat.
+- Aksesibilitas kartu (`role`, `tabindex`, `aria-label`, Enter/Space) adalah
+  bagian dari builder, bukan tambahan opsional.
+
+**Indo Finder tidak menawarkan TorBox.** Hasil `source_kind = "indo_site"`
+adalah halaman situs yang tidak dapat diunduh oleh TorBox (hosted). Kartu,
+detail, dan tempel-tautan untuk sumber itu tidak boleh menampilkan tombol
+kirim ke TorBox atau WebDL, dan tidak boleh menampilkan badge WebDL. Yang tetap
+tersedia: tautan halaman rilis, pemutar web, serta unduhan lokal yt-dlp/aria2c.
+Torrent dan NZB hasil pencarian Indo tetap boleh dikirim ke TorBox karena itu
+magnet/indexer, bukan halaman situs.
+
 ### Search and filters
 
 Search fields are compact by default and expand on focus. Filters use compact
@@ -129,6 +151,22 @@ Cards advertise `srcset` through `static/ui/core/posters.js`
 (`posterAttributes`, `POSTER_WIDTHS = [185, 342, 500]`, `CARD_SIZES`). Sources
 without width variants keep a single `src`. Detail sheets always use one
 full-resolution source.
+
+#### Cover loading policy (wajib)
+
+- TMDb artwork may load directly (`srcset`). **Every other host must load
+  through `/api/discover/poster-proxy`**; the browser never hotlinks an adult,
+  Indo, feed, or site cover. A surface that renders `src="https://…"` for a
+  non-TMDb cover is a defect.
+- The proxy retries DNS-hijacked hosts through DoH with a pinned address, so a
+  cover still resolves when the ISP sinkholes the site. Hosts listed in
+  `TBH_PINNED_HOSTS` are pinned eagerly; other hosts are retried after a
+  sinkhole-looking failure.
+- One `coverAttrs(url)` helper (TMDb `srcset` vs proxied `src`) is used by
+  cards, detail sheets, registry banners, and the Roxxy queue. Provider-specific
+  cover hosts are not handled per screen.
+- Streaming URLs are not proxied by this endpoint; playback keeps its
+  VLC/MPV/local fallbacks.
 
 ### Status vocabulary
 

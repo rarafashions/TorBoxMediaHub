@@ -192,6 +192,19 @@ python -m unittest discover -s tests
   atau `poster_url` (site search/detail). Semua pembangun metadata unduhan wajib memakai
   fallback `poster_url || thumb` (dan sebaliknya); kalau hanya satu kunci dibaca, modal
   tetap menampilkan cover tetapi item Library hasil impor kehilangan cover.
+- **Situs Indo bukan sumber TorBox** — `source_kind = "indo_site"` adalah halaman web
+  yang tidak dapat diunduh TorBox hosted. Jangan menampilkan tombol kirim ke TorBox/WebDL
+  atau badge WebDL untuk sumber itu; hanya tautan halaman, pemutar, dan unduhan lokal
+  yt-dlp/aria2c. Magnet/NZB hasil pencarian Indo tetap boleh dikirim ke TorBox.
+- **Kartu video satu builder** — setiap permukaan yang menampilkan kartu video wajib
+  memakai builder bersama dengan spec (badge, hover, aksi) dan wajib menyertakan badge
+  Library tiga keadaan di permukaan non-Library. Jangan menyalin markup
+  `v6-card`/`v6-card__badges` ke layar baru.
+- **Cover dewasa wajib lewat proxy** — ISP memblokir host situs dewasa, jadi hanya TMDb
+  yang boleh di-hotlink. Semua cover lain (adult, Indo, feed, registry, banner, antrean
+  Roxxy) wajib lewat `/api/discover/poster-proxy` melalui `coverAttrs`/`resolveCover`;
+  jangan menulis `src` eksternal mentah di layar baru. Endpoint ini sudah memakai DoH
+  pin untuk host yang di-sinkhole.
 - **Timestamp cache** — cache berbasis `time.monotonic()` harus menolak timestamp non-positif
   sebagai invalid/expired. Jangan menulis test expiry yang bergantung pada uptime proses
   tanpa mempertimbangkan bahwa `monotonic()` pada proses baru bisa lebih kecil dari TTL.
