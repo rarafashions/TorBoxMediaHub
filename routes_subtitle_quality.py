@@ -4,6 +4,7 @@ from flask import Blueprint, jsonify, request
 from task_state import TASK_MGR
 from typing import Any, Dict, List, Optional
 import database_manager as db
+import job_registry
 import os
 import subtitle_quality_audit as subtitle_audit
 import threading
@@ -134,7 +135,10 @@ def api_subtitle_quality_audit_visible():
     with _SUBTITLE_AUDIT_BATCH_LOCK:
         _SUBTITLE_AUDIT_BATCH_RESULTS = []
         _SUBTITLE_AUDIT_BATCH_SUMMARY = {}
-    threading.Thread(target=_subtitle_quality_audit_worker, args=(media_ids,), daemon=True).start()
+    job_registry.spawn(
+        "subtitle_quality_audit", _subtitle_quality_audit_worker, (media_ids,),
+        label="Subtitle quality audit",
+    )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 

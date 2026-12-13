@@ -148,6 +148,40 @@ different colour in another view. Removal reasons come from
 `formatStatusDate()` (id-ID, e.g. `13 Des 2026, 01.01`) instead of a raw ISO
 string.
 
+### Discovery provider status
+
+Indexer state is reported per source, not as a single "search failed" flag.
+
+- Every source row comes from `discovery_indexers.provider_diagnostic()` with
+  `provider`, `key`, `status`, `count`, `http_status`, `retry_after_seconds`,
+  `message`, `error_message`, and `elapsed_ms`. A skipped source adds
+  `skipped: true` and `reason` (for example `cooldown` or `incomplete_config`).
+- `status` is one of `results`, `no_results`, `auth_error` (401),
+  `blocked` (403: the source refused access; not proof of a bad key),
+  `rate_limited` (429), `http_error`, `request_error`, `cooldown`, `degraded`,
+  `error`, `incomplete_config`, `unconfigured`, `idle`, `ok`.
+- Quota text such as `(4990/5000)` becomes `limit_used`, `limit_total`, and
+  `limit_note`; `retry in N` messages and the `Retry-After` header become
+  `retry_after_seconds`, clamped to 30–86400 s for a 429.
+  `provider_health_payload()` also exposes `paused_until` (local clock time a
+  cooldown ends) and `limit_note` in `/api/discover/providers`.
+- `/api/discover/search-cache` and `/api/movie-feeds/resolve` return
+  `provider_notices` as human sentences produced by
+  `provider_notice_text()` — never a bare `HTTP 403` or a raw exception. The UI
+  renders them as note paragraphs and lists failing sources in
+  `provider_errors`.
+- The Settings indexer panel reads the same statuses, with
+  `INDEXER_STATUS_LABELS` including `rate_limited` and `blocked`.
+
+### Background jobs
+
+- Every long-running worker is spawned through `job_registry.spawn()` with a
+  stable name. `/api/task/status` returns
+  `jobs: {active, total, jobs: [{name, label, running, seconds, error}]}`.
+- Shutdown calls `job_registry.shutdown_budget(timeout)` which joins all tracked
+  jobs under one shared deadline (default 5 s) and logs any `lingering` job, so
+  a provider cannot hang process exit and a killed job is not silent.
+
 ### Subtitle honesty and timing
 
 Subtitles are described per track, not just per language.

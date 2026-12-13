@@ -518,7 +518,7 @@ git diff --check
 
 ## Fase 11 — Post-UI hardening dan audit temuan
 
-Status fase: **Active**. Dibuka setelah pass UI streaming
+Status fase: **Done** (2026-12-13). Dibuka setelah pass UI streaming
 ([`UI_STREAMING_STYLE.md`](UI_STREAMING_STYLE.md)) selesai. Fase ini adalah
 satu-satunya tempat rencana pasca-UI disimpan; `DEVELOPMENT_STATUS.md` dan
 `HANDOFF.md` hanya menautkan ke sini dan tidak menyalin isinya.
@@ -916,12 +916,57 @@ tidak ada `var()` tanpa definisi, dan jumlah literal mentah tetap turun.
 
 ### 11.10 Ketahanan operasional provider dan job
 
-Status: **Planned** · Prioritas: **P3** · Dependency: **11.3**
+Status: **Done** (2026-12-13) · Prioritas: **P3** · Dependency: **11.3**
 
 **Scope.** Status provider jujur (`gagal` vs `dilewati karena limit` vs
 `dipause sampai jam X`), parser `(n/m)` dan `retry in N`, serta registry job
 dengan shutdown yang menunggu tugas selesai. Rujukan:
 [`MEDIARIUM_STUDY.md`](MEDIARIUM_STUDY.md) §3.1 dan §4.
+
+**Hasil (2026-12-13).**
+
+1. **Satu bentuk diagnostik.** `discovery_indexers.provider_diagnostic()`
+   menjadi satu-satunya bentuk baris status (`provider`, `key`, `status`,
+   `count`, `http_status`, `retry_after_seconds`, `message`,
+   `error_message`, `elapsed_ms`). Runner bersama (`run_provider_jobs`) dan
+   empat pencarian lama di `search_providers.py` (Torrentio, EZTV, TPB, Nyaa)
+   kini sama-sama melewati `record_provider_success`/`record_provider_failure`,
+   jadi breaker dan panel kesehatan melihat **semua** sumber, bukan hanya
+   yang lewat runner. `EZTV` ditambahkan ke katalog (22 sumber).
+2. **Status yang jujur.** `auth_error` (401), `blocked` (403 — Cloudflare/geo,
+   bukan otomatis key salah), `rate_limited` (429), `http_error`,
+   `request_error`, `cooldown` (dilewati tanpa memanggil), `incomplete_config`
+   (URL/key setengah terisi), `unconfigured`, `idle`, `degraded`, dan `ok`.
+   Baris yang dilewati membawa `skipped: true` + `reason`, bukan `count: 0`
+   tanpa alasan.
+3. **Belajar limit dari jawaban indexer.** Parser membaca kuota `(n/m)` menjadi
+   `limit_used`/`limit_total`/`limit_note` dan pesan `retry in N detik|menit|jam`
+   (atau `Retry-After` header, termasuk tanggal HTTP) menjadi
+   `retry_after_seconds`. Jeda 429 memakai angka provider yang dijepit 30–86.400
+   dtk; 401/403 langsung menjeda 900 dtk. Panel kesehatan menampilkan
+   `cooldown_seconds`, `paused_until` (jam selesai jeda), dan `limit_note`.
+4. **Notices manusiawi.** `provider_notice_text()` menggantikan pesan mentah
+   (`HTTP 403`, stack `HTTPConnectionPool`) dengan kalimat yang menyebut sumber
+   dan alasannya; dipakai `/api/discover/search-cache`,
+   `/api/movie-feeds/resolve`, dan `provider_notices` di UI. `provider_errors`
+   kini mencakup `rate_limited`, `auth_error`, dan `blocked`.
+5. **Registry job + shutdown berbatas.** Modul baru `job_registry.py` mencatat
+   setiap pekerjaan bernama (sync TorBox, scan folder, klasifikasi, enrich,
+   subtitle batch, playlist, audit subtitle, antrean/registrasi Roxxy, download
+   Roxxy), mengeksposnya di `/api/task/status` → `jobs`
+   (`name`, `label`, `running`, `seconds`, `error`), dan `shutdown_budget()`
+   bergabung dengan **satu** tenggat bersama (default 5 dtk) saat proses keluar;
+   job yang masih sibuk dicatat sebagai `lingering`, bukan menggantung exit.
+
+**Verifikasi.** `tests/test_provider_honesty.py`: **22** tes + **6** subtest
+(parser kuota/retry, header, 401 vs 403 vs 429, health payload, skip runner,
+notices, jalur lama → breaker, registry job termasuk error worker dan tenggat
+bersama, `/api/task/status`). Live: `/api/discover/providers` melaporkan
+**22** sumber dengan `limit_note`/`paused_until`; pencarian "Dune Part Two"
+menghasilkan notice `1337x memblokir permintaan (HTTP 403)`,
+`NZBKing tidak merespons (HTTP 503)`, `Prowlarr tidak dapat dihubungi`,
+sementara 40 rilis tetap tampil; `/api/task/status` menampilkan 2 job Roxxy
+aktif dengan durasi. Suite penuh: **1457 passed, 1203 subtest**.
 
 ### 11.11 Kejujuran subtitle dan timing offline
 

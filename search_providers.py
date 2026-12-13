@@ -27,6 +27,39 @@ def _extract_infohash_from_magnet(magnet: str) -> Optional[str]:
     return None
 
 
+def _provider_outcome(
+    diagnostics: Optional[List[Dict[str, Any]]],
+    key: str,
+    label: str,
+    started: float,
+    count: int,
+    *,
+    error: Optional[BaseException] = None,
+    status_code: Optional[int] = None,
+    headers: Any = None,
+) -> None:
+    """Record one provider attempt through the shared breaker + diagnostic shape.
+
+    Every public provider must feed the same health registry; before this the
+    legacy inline searches never tripped the breaker and stayed invisible in
+    /api/discover/providers.
+    """
+    elapsed = int((time.monotonic() - started) * 1000)
+    if error is not None:
+        row = disc_idx.record_provider_failure(
+            key, label, str(error), error=type(error).__name__, elapsed_ms=elapsed
+        )
+    elif status_code is not None and status_code != 200:
+        row = disc_idx.record_provider_failure(
+            key, label, f"HTTP {status_code}",
+            http_status=status_code, elapsed_ms=elapsed, headers=headers,
+        )
+    else:
+        row = disc_idx.record_provider_success(key, label, count, elapsed)
+    if diagnostics is not None:
+        diagnostics.append(row)
+
+
 def _resolve_imdb_id_from_tmdb(tmdb_id: Optional[int], api_key: str, media_type: str = "tv") -> Optional[str]:
     """Resolves IMDb ID (tt...) from TMDb TV or Movie ID so Stremio addons (Torrentio) return full results."""
     if not tmdb_id or not api_key:
@@ -120,6 +153,7 @@ def _search_public_torrent_candidates(
     for sid in stremio_ids:
         found_for_sid = False
         for ep in target_eps:
+            started = time.monotonic()
             try:
                 t_url = f"https://torrentio.strem.fun/stream/series/{sid}:{season_num}:{ep}.json"
                 r = meta_eng.HTTP_SESSION.get(t_url, timeout=8)
@@ -135,13 +169,13 @@ def _search_public_torrent_candidates(
                             ep,
                             "Torrentio",
                         )
-                    if diagnostics is not None:
-                        diagnostics.append({"provider": "Torrentio", "status": "results" if len(candidates) > before_count else "no_results"})
-                elif diagnostics is not None:
-                    diagnostics.append({"provider": "Torrentio", "status": "http_error", "http_status": int(r.status_code)})
+                    _provider_outcome(diagnostics, "torrentio", "Torrentio", started,
+                                      len(candidates) - before_count)
+                else:
+                    _provider_outcome(diagnostics, "torrentio", "Torrentio", started, 0,
+                                      status_code=int(r.status_code), headers=r.headers)
             except Exception as exc:
-                if diagnostics is not None:
-                    diagnostics.append({"provider": "Torrentio", "status": "request_error", "error": type(exc).__name__})
+                _provider_outcome(diagnostics, "torrentio", "Torrentio", started, 0, error=exc)
                 continue
         if found_for_sid:
             break
@@ -149,6 +183,7 @@ def _search_public_torrent_candidates(
     # 2. EZTV API
     if imdb_id and imdb_id.startswith("tt"):
         numeric_imdb = imdb_id[2:]
+        started = time.monotonic()
         try:
             eztv_url = f"https://eztvx.to/api/get-torrents?imdb_id={numeric_imdb}&limit=50"
             r = meta_eng.HTTP_SESSION.get(eztv_url, timeout=8)
@@ -165,18 +200,19 @@ def _search_public_torrent_candidates(
                             t_ep if t_ep > 0 else None,
                             "EZTV",
                         )
-                if diagnostics is not None:
-                    diagnostics.append({"provider": "EZTV", "status": "results" if len(candidates) > before_count else "no_results"})
-            elif diagnostics is not None:
-                diagnostics.append({"provider": "EZTV", "status": "http_error", "http_status": int(r.status_code)})
+                _provider_outcome(diagnostics, "eztv", "EZTV", started,
+                                  len(candidates) - before_count)
+            else:
+                _provider_outcome(diagnostics, "eztv", "EZTV", started, 0,
+                                  status_code=int(r.status_code), headers=r.headers)
         except Exception as exc:
-            if diagnostics is not None:
-                diagnostics.append({"provider": "EZTV", "status": "request_error", "error": type(exc).__name__})
+            _provider_outcome(diagnostics, "eztv", "EZTV", started, 0, error=exc)
 
     # 3. APIBay (ThePirateBay JSON API)
     ep0 = target_eps[0]
     tpb_queries = [f"{series_title} S{season_num:02d}E{ep0:02d}", f"{series_title} S{season_num:02d}"]
     for q in tpb_queries:
+        started = time.monotonic()
         try:
             r = meta_eng.HTTP_SESSION.get(
                 "https://apibay.org/q.php",
@@ -194,19 +230,20 @@ def _search_public_torrent_candidates(
                         t_name = row.get("name") or ""
                         _, ep_det = meta_eng._extract_season_episode(t_name)
                         _add_candidate(ih, t_name, ep_det, "TPB")
-                    if diagnostics is not None:
-                        diagnostics.append({"provider": "TPB", "status": "results" if len(candidates) > before_count else "no_results"})
-            elif diagnostics is not None:
-                diagnostics.append({"provider": "TPB", "status": "http_error", "http_status": int(r.status_code)})
+                _provider_outcome(diagnostics, "tpb", "TPB", started,
+                                  len(candidates) - before_count)
+            else:
+                _provider_outcome(diagnostics, "tpb", "TPB", started, 0,
+                                  status_code=int(r.status_code), headers=r.headers)
         except Exception as exc:
-            if diagnostics is not None:
-                diagnostics.append({"provider": "TPB", "status": "request_error", "error": type(exc).__name__})
+            _provider_outcome(diagnostics, "tpb", "TPB", started, 0, error=exc)
             continue
 
     # 4. Nyaa.si RSS Search
     if category in ("anime", "donghua") or not candidates:
         nyaa_queries = [f"{series_title} S{season_num:02d}E{ep0:02d}", f"{series_title} {ep0:02d}"]
         for q in nyaa_queries[:2]:
+            started = time.monotonic()
             try:
                 nyaa_url = f"https://nyaa.si/?page=rss&q={quote_plus(q)}&c=1_0&f=0"
                 r = meta_eng.HTTP_SESSION.get(nyaa_url, timeout=8)
@@ -220,13 +257,15 @@ def _search_public_torrent_candidates(
                         ih = ih_tag.get_text(strip=True) if ih_tag else ""
                         _, ep_detected = meta_eng._extract_season_episode(title_txt)
                         _add_candidate(ih, title_txt, ep_detected, "Nyaa")
-                    if diagnostics is not None:
-                        diagnostics.append({"provider": "Nyaa", "status": "results" if len(candidates) > before_count else "no_results"})
-                elif diagnostics is not None:
-                    diagnostics.append({"provider": "Nyaa", "status": "http_error" if r.status_code != 200 else "no_results", "http_status": int(r.status_code)})
+                    _provider_outcome(diagnostics, "nyaa", "Nyaa", started,
+                                      len(candidates) - before_count)
+                elif r.status_code != 200:
+                    _provider_outcome(diagnostics, "nyaa", "Nyaa", started, 0,
+                                      status_code=int(r.status_code), headers=r.headers)
+                else:
+                    _provider_outcome(diagnostics, "nyaa", "Nyaa", started, 0)
             except Exception as exc:
-                if diagnostics is not None:
-                    diagnostics.append({"provider": "Nyaa", "status": "request_error", "error": type(exc).__name__})
+                _provider_outcome(diagnostics, "nyaa", "Nyaa", started, 0, error=exc)
                 continue
 
     return candidates
@@ -514,13 +553,10 @@ def _search_public_nzb_candidates(
         """Surface a half-filled indexer instead of silently skipping it."""
         if diagnostics is None or bool(url) == bool(api_key):
             return
-        diagnostics.append({
-            "provider": label,
-            "key": key,
-            "status": "incomplete_config",
-            "count": 0,
-            "message": f"{label} dilewati: isi {url_name} dan {key_name} berdua di Pengaturan.",
-        })
+        diagnostics.append(disc_idx.provider_skipped(
+            label, key, "incomplete_config",
+            message=f"{label} dilewati: isi {url_name} dan {key_name} berdua di Pengaturan.",
+        ))
 
     _note_incomplete(
         "newznab", "Newznab", newznab_url, newznab_key, "URL Newznab", "API key Newznab"

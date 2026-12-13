@@ -9,6 +9,8 @@ const INDEXER_STATUS_LABELS = {
   ok: "Sehat",
   idle: "Belum diuji",
   cooldown: "Jeda",
+  rate_limited: "Limit tercapai",
+  blocked: "Akses diblokir",
   auth_error: "Key ditolak",
   degraded: "Sebagian gagal",
   error: "Bermasalah",
@@ -354,7 +356,14 @@ function indexerHealthText(ctx, rowItem) {
   if (rowItem.configured) {
     if (rowItem.success_rate != null && rowItem.samples) parts.push(`sukses ${numberLabel(rowItem.success_rate)}%`);
     if (rowItem.last_latency_ms) parts.push(`${numberLabel(rowItem.last_latency_ms)} ms`);
+    if (rowItem.limit_note) parts.push(`kuota ${rowItem.limit_note}`);
     if (rowItem.cooldown_seconds) parts.push(`jeda ${numberLabel(rowItem.cooldown_seconds)} dtk`);
+    if (rowItem.cooldown_seconds && rowItem.paused_until) {
+      const until = new Date(rowItem.paused_until);
+      if (!Number.isNaN(until.getTime())) {
+        parts.push(`sampai ${until.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`);
+      }
+    }
   } else {
     const missing = Array.isArray(rowItem.missing_labels)
       ? rowItem.missing_labels
@@ -403,7 +412,7 @@ function indexerHealthPanel(ctx) {
   const { state, el, numberLabel } = ctx;
   const h = state.settings.indexerHealth;
   const rows = Array.isArray(h.rows) ? h.rows : [];
-  const issues = rows.filter((r) => ["auth_error", "error", "degraded", "cooldown"].includes(r.status)).length;
+  const issues = rows.filter((r) => ["auth_error", "blocked", "rate_limited", "error", "degraded", "cooldown"].includes(r.status)).length;
   const note = h.error
     ? h.error
     : rows.length

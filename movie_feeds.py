@@ -29,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 import database_manager as db
+import discovery_indexers as disc_idx
 import metadata_engine as meta_eng
 import search_providers
 from download_service import standardize_source
@@ -737,9 +738,9 @@ def _notices(diagnostics: List[Dict[str, Any]]) -> Tuple[List[str], List[Dict[st
     for diag in diagnostics:
         if not isinstance(diag, dict):
             continue
-        if diag.get("status") in ("http_error", "request_error"):
+        if diag.get("status") in ("http_error", "request_error", "rate_limited", "auth_error", "blocked"):
             errors.append(diag)
-        message = _text(diag.get("message"), 300)
+        message = _text(disc_idx.provider_notice_text(diag), 300)
         if message and message not in notices:
             notices.append(message)
         if diag.get("key") == "nzbfinder" and diag.get("http_status") in (401, 403):

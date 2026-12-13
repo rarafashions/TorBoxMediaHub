@@ -121,6 +121,8 @@ _PROVIDER_CATALOG: Tuple[Dict[str, Any], ...] = (
      "aliases": ("internet_archive_movie", "internet_archive_tv", "internet_archive")},
     {"id": "tpb", "label": "TPB", "kind": "torrent", "needs": (), "premium": False,
      "note": "The Pirate Bay via API publik.", "aliases": ("tpb_movie", "tpb")},
+    {"id": "eztv", "label": "EZTV", "kind": "torrent", "needs": (), "premium": False,
+     "note": "API publik EZTV untuk episode serial TV.", "aliases": ("eztv",)},
     {"id": "yts", "label": "YTS", "kind": "torrent", "needs": (), "premium": False,
      "note": "Katalog film YTS.", "aliases": ("yts_movie", "yts")},
     {"id": "comet", "label": "Comet", "kind": "torrent", "needs": ("torbox_api_key",), "premium": False,
@@ -317,16 +319,24 @@ def _record_provider_ok(provider_key: str, elapsed_ms: Optional[int] = None) -> 
 
 
 def _record_provider_fail(
-    provider_key: str, message: str = "", elapsed_ms: Optional[int] = None
+    provider_key: str,
+    message: str = "",
+    elapsed_ms: Optional[int] = None,
+    *,
+    http_status: Optional[int] = None,
+    retry_after: Optional[int] = None,
+    limit_note: str = "",
 ) -> None:
     with _BREAKER_LOCK:
         entry = _BREAKER_STATE.setdefault(provider_key, {})
         entry["last_error"] = str(message or "")[:240]
         entry["last_error_at"] = time.time()
         entry["total_fail"] = int(entry.get("total_fail") or 0) + 1
-        status = _http_status_from_text(message)
+        status = int(http_status) if http_status else _http_status_from_text(message)
         if status:
             entry["last_http_status"] = status
+        if limit_note:
+            entry["last_limit_note"] = str(limit_note)[:60]
         if elapsed_ms is not None:
             entry["last_latency_ms"] = max(0, int(elapsed_ms))
         samples = entry.setdefault("samples", [])
@@ -338,6 +348,17 @@ def _record_provider_fail(
             # and back off longer instead of retrying the same key every search.
             entry["failures"] = max(entry["failures"], _BREAKER_THRESHOLD)
             entry["cooldown_until"] = time.monotonic() + 900
+        elif status == 429:
+            # The provider told us to wait: honour its hint (clamped to a sane
+            # 30 s..24 h range) instead of guessing, so the next search does not
+            # immediately retry inside the window the provider just announced.
+            pause = _BREAKER_COOLDOWN_SEC
+            if retry_after:
+                pause = min(max(int(retry_after), 30), 86400)
+            entry["last_rate_limited_at"] = time.time()
+            entry["retry_after_seconds"] = int(retry_after or 0)
+            entry["failures"] = max(entry["failures"], _BREAKER_THRESHOLD)
+            entry["cooldown_until"] = time.monotonic() + pause
         elif entry["failures"] >= _BREAKER_THRESHOLD:
             entry["cooldown_until"] = time.monotonic() + _BREAKER_COOLDOWN_SEC
 
@@ -354,6 +375,7 @@ def _provider_health_row(spec: Dict[str, Any], settings: Dict[str, Any]) -> Dict
     last_ok_at = last_error_at = 0.0
     last_error = ""
     last_http_status: Optional[int] = None
+    last_limit_note = ""
     samples: List[int] = []
     cooldown = 0
     with _BREAKER_LOCK:
@@ -368,6 +390,7 @@ def _provider_health_row(spec: Dict[str, Any], settings: Dict[str, Any]) -> Dict
                 last_error_at = err_at
                 last_error = str(entry.get("last_error") or "")
                 last_http_status = entry.get("last_http_status")
+                last_limit_note = str(entry.get("last_limit_note") or "")
             latency = max(latency, int(entry.get("last_latency_ms") or 0))
             samples.extend(entry.get("samples") or ())
             rem = float(entry.get("cooldown_until") or 0.0) - time.monotonic()
@@ -382,9 +405,13 @@ def _provider_health_row(spec: Dict[str, Any], settings: Dict[str, Any]) -> Dict
     configured = not missing
     if not configured:
         status = "unconfigured"
-    elif last_http_status in (401, 403):
+    elif last_http_status == 401:
         # A rejected key stays visible as such even while the breaker rests.
         status = "auth_error"
+    elif last_http_status == 403:
+        status = "blocked"
+    elif cooldown > 0 and last_http_status == 429:
+        status = "rate_limited"
     elif cooldown > 0:
         status = "cooldown"
     elif last_error and total_fail > 0:
@@ -406,6 +433,8 @@ def _provider_health_row(spec: Dict[str, Any], settings: Dict[str, Any]) -> Dict
         "missing_labels": [_SETTING_LABELS.get(need, need) for need in missing],
         "status": status,
         "cooldown_seconds": cooldown,
+        "paused_until": _paused_until_iso(cooldown),
+        "limit_note": last_limit_note,
         "failures": failures,
         "total_ok": total_ok,
         "total_fail": total_fail,
@@ -421,12 +450,14 @@ def _provider_health_row(spec: Dict[str, Any], settings: Dict[str, Any]) -> Dict
 
 _STATUS_ORDER = {
     "auth_error": 0,
-    "error": 1,
-    "degraded": 2,
-    "cooldown": 3,
-    "unconfigured": 4,
-    "idle": 5,
-    "ok": 6,
+    "blocked": 1,
+    "rate_limited": 2,
+    "error": 3,
+    "degraded": 4,
+    "cooldown": 5,
+    "unconfigured": 6,
+    "idle": 7,
+    "ok": 8,
 }
 
 
@@ -438,7 +469,7 @@ def provider_health_payload() -> Dict[str, Any]:
     issues = sum(
         1
         for row in rows
-        if row["status"] in ("auth_error", "error", "degraded", "cooldown")
+        if row["status"] in ("auth_error", "blocked", "rate_limited", "error", "degraded", "cooldown")
     )
     return {
         "ok": True,
@@ -479,6 +510,211 @@ def _diagnostic_text(exc: BaseException, limit: int = 160) -> str:
 def _http_status_from_text(text: str) -> Optional[int]:
     match = re.search(r"\bHTTP\s+(\d{3})\b", str(text or ""))
     return int(match.group(1)) if match else None
+
+
+# Fase 11.10 — indexers say "Daily limit reached (5000/5000)" or "retry in 120
+# seconds" in their own words. Reading that is cheap and keeps TMH from hammering
+# a source that already told us when it will answer again.
+_LIMIT_QUOTA_RE = re.compile(r"\(?\b(\d{1,7})\s*/\s*(\d{1,7})\b\)?")
+_RETRY_HINT_RE = re.compile(
+    r"retry[\s-]*(?:in|after)?[\s-]*[:=]?\s*(\d{1,6})\s*(milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)?\b",
+    re.I,
+)
+_RETRY_UNIT_SECONDS = {"ms": 1 / 1000, "s": 1, "m": 60, "h": 3600}
+
+
+def retry_after_seconds(headers: Any) -> Optional[int]:
+    """Parse a Retry-After header (seconds or HTTP date); None when absent."""
+    try:
+        raw = str((headers or {}).get("Retry-After") or "").strip()
+    except AttributeError:
+        return None
+    if not raw:
+        return None
+    if raw.isdigit():
+        return max(0, int(raw))
+    try:
+        from email.utils import parsedate_to_datetime
+        from datetime import datetime as _dt
+        from datetime import timezone as _tz
+
+        target = parsedate_to_datetime(raw)
+        return max(0, int((target - _dt.now(_tz.utc)).total_seconds()))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def parse_limit_hint(text: Any) -> Dict[str, Any]:
+    """Read "(used/total)" quota strings and "retry in N <unit>" from a message."""
+    message = str(text or "")
+    hint: Dict[str, Any] = {}
+    quota = _LIMIT_QUOTA_RE.search(message)
+    if quota:
+        used, total = int(quota.group(1)), int(quota.group(2))
+        hint["limit_used"] = used
+        hint["limit_total"] = total
+        hint["limit_note"] = f"{used}/{total}"
+    retry = _RETRY_HINT_RE.search(message)
+    if retry:
+        unit = (retry.group(2) or "s").lower()
+        if unit.startswith("ms") or unit.startswith("millisecond"):
+            factor = _RETRY_UNIT_SECONDS["ms"]
+        else:
+            factor = _RETRY_UNIT_SECONDS.get(unit[0], 1)
+        raw = int(retry.group(1)) * factor
+        # A sub-second hint still means "wait", so round up to one second.
+        hint["retry_after_seconds"] = max(1, int(round(raw))) if raw > 0 else 0
+    return hint
+
+
+def _paused_until_iso(seconds: int) -> str:
+    """Local clock time when a cooldown ends, for honest "dipause sampai" copy."""
+    if seconds <= 0:
+        return ""
+    from datetime import datetime as _dt
+    from datetime import timedelta as _td
+
+    return (_dt.now() + _td(seconds=seconds)).isoformat(timespec="seconds")
+
+
+def _cooldown_fields(seconds: int) -> Dict[str, Any]:
+    if seconds <= 0:
+        return {"cooldown_seconds": 0, "paused_until": ""}
+    return {"cooldown_seconds": int(seconds), "paused_until": _paused_until_iso(int(seconds))}
+
+
+def provider_diagnostic(
+    label: str,
+    key: str,
+    status: str,
+    *,
+    count: int = 0,
+    elapsed_ms: Optional[int] = None,
+    http_status: Optional[int] = None,
+    message: str = "",
+    error: str = "",
+    retry_after: Optional[int] = None,
+    **extra: Any,
+) -> Dict[str, Any]:
+    """One diagnostic shape for every source, legacy inline or shared runner."""
+    row: Dict[str, Any] = {
+        "provider": label,
+        "key": key,
+        "status": status,
+        "count": int(count or 0),
+        "http_status": int(http_status) if http_status else None,
+    }
+    if elapsed_ms is not None:
+        row["elapsed_ms"] = int(elapsed_ms)
+    if message:
+        row["message"] = str(message)[:240]
+    if error:
+        row["error"] = str(error)
+    if retry_after:
+        row["retry_after_seconds"] = int(retry_after)
+    row.update(extra)
+    return row
+
+
+def classify_provider_failure(http_status: Optional[int]) -> str:
+    """Status word the UI can trust instead of a blanket "gagal"."""
+    if http_status == 401:
+        return "auth_error"
+    if http_status == 403:
+        # A 403 is the source refusing access (Cloudflare, geo block, stale key);
+        # only a 401 proves the credential itself was rejected.
+        return "blocked"
+    if http_status == 429:
+        return "rate_limited"
+    if http_status:
+        return "http_error"
+    return "request_error"
+
+
+def record_provider_success(
+    provider_key: str, label: str, count: int, elapsed_ms: Optional[int] = None
+) -> Dict[str, Any]:
+    _record_provider_ok(provider_key, elapsed_ms)
+    return provider_diagnostic(
+        label, provider_key, "results" if count else "no_results",
+        count=count, elapsed_ms=elapsed_ms,
+    )
+
+
+def record_provider_failure(
+    provider_key: str,
+    label: str,
+    message: str = "",
+    *,
+    error: str = "",
+    http_status: Optional[int] = None,
+    elapsed_ms: Optional[int] = None,
+    retry_after: Optional[int] = None,
+    headers: Any = None,
+) -> Dict[str, Any]:
+    """Record a real failure (breaker + honest diagnostic), never a silent skip."""
+    status_code = int(http_status) if http_status else _http_status_from_text(message)
+    hint = parse_limit_hint(message)
+    retry = retry_after if retry_after is not None else retry_after_seconds(headers)
+    if retry is None:
+        retry = hint.get("retry_after_seconds")
+    _record_provider_fail(
+        provider_key, message or error, elapsed_ms,
+        http_status=status_code, retry_after=retry, limit_note=hint.get("limit_note"),
+    )
+    limit_note = {"limit_note": hint["limit_note"]} if hint.get("limit_note") else {}
+    if hint.get("limit_used") is not None:
+        limit_note["limit_used"] = hint["limit_used"]
+        limit_note["limit_total"] = hint["limit_total"]
+    if status_code == 429 and retry:
+        limit_note.update(_cooldown_fields(int(retry)))
+    return provider_diagnostic(
+        label, provider_key, classify_provider_failure(status_code),
+        http_status=status_code, message=message, error=error,
+        elapsed_ms=elapsed_ms, retry_after=retry,
+        error_message=message, **limit_note,
+    )
+
+
+def provider_notice_text(diag: Dict[str, Any]) -> str:
+    """One user-facing line per provider problem, never a bare "gagal"."""
+    status = str(diag.get("status") or "")
+    provider = str(diag.get("provider") or "Sumber")
+    if status in ("results", "no_results"):
+        return ""
+    message = str(diag.get("message") or diag.get("error_message") or "").strip()
+    if status == "unavailable_requires_pro":
+        return message
+    if status == "cooldown":
+        seconds = int(diag.get("cooldown_seconds") or 0)
+        return f"{provider} dilewati: masih jeda {seconds} dtk setelah gangguan sebelumnya."
+    if status == "rate_limited":
+        seconds = int(diag.get("retry_after_seconds") or diag.get("cooldown_seconds") or 0)
+        quota = f" (kuota {diag.get('limit_note')})" if diag.get("limit_note") else ""
+        wait = f" Coba lagi dalam {seconds} dtk." if seconds else ""
+        return f"{provider} membatasi permintaan{quota}.{wait} Sumber lain tetap dipakai."
+    if status == "auth_error":
+        return f"{provider} menolak API key (HTTP {diag.get('http_status') or 401})."
+    if status == "blocked":
+        return f"{provider} memblokir permintaan (HTTP {diag.get('http_status') or 403}). Sumber lain tetap dipakai."
+    if status == "incomplete_config":
+        return f"{provider} dilewati: konfigurasi belum lengkap."
+    if status == "http_error":
+        http_status = diag.get("http_status")
+        suffix = f" (HTTP {http_status})" if http_status else ""
+        return f"{provider} tidak merespons{suffix}. Sumber lain tetap dipakai."
+    if status == "request_error":
+        return f"{provider} tidak dapat dihubungi. Sumber lain tetap dipakai."
+    if status in ("error", "degraded"):
+        return message or f"{provider} bermasalah. Sumber lain tetap dipakai."
+    return message
+
+def provider_skipped(label: str, key: str, reason: str, message: str = "",
+                     cooldown_seconds: int = 0) -> Dict[str, Any]:
+    """A source that was not called at all, with a reason the UI can name."""
+    extra: Dict[str, Any] = {"skipped": True, "reason": reason}
+    extra.update(_cooldown_fields(cooldown_seconds))
+    return provider_diagnostic(label, key, reason, message=message, **extra)
 
 
 def _configured_settings() -> Dict[str, str]:
@@ -2100,13 +2336,11 @@ def run_provider_jobs(
     for key, label, fn in job_list:
         cooldown = _breaker_remaining(key)
         if cooldown > 0:
-            diagnostics.append({
-                "provider": label,
-                "key": key,
-                "status": "cooldown",
-                "cooldown_seconds": cooldown,
-                "count": 0,
-            })
+            diagnostics.append(provider_skipped(
+                label, key, "cooldown",
+                message=f"Dilewati: {label} masih jeda {cooldown} dtk.",
+                cooldown_seconds=cooldown,
+            ))
         else:
             active.append((key, label, fn, time.monotonic()))
 
@@ -2123,27 +2357,16 @@ def run_provider_jobs(
             elapsed_ms = int((time.monotonic() - started) * 1000)
             try:
                 rows = future.result() or []
-                _record_provider_ok(key, elapsed_ms)
+                diagnostics.append(
+                    record_provider_success(key, label, len(rows), elapsed_ms)
+                )
                 items.extend(rows)
-                diagnostics.append({
-                    "provider": label,
-                    "key": key,
-                    "status": "results" if rows else "no_results",
-                    "count": len(rows),
-                    "elapsed_ms": elapsed_ms,
-                })
             except Exception as exc:
                 message = _diagnostic_text(exc)
-                _record_provider_fail(key, message, elapsed_ms)
-                diagnostics.append({
-                    "provider": label,
-                    "key": key,
-                    "status": "request_error",
-                    "error": type(exc).__name__,
-                    "error_message": message,
-                    "http_status": _http_status_from_text(message),
-                    "elapsed_ms": elapsed_ms,
-                })
+                diagnostics.append(record_provider_failure(
+                    key, label, message,
+                    error=type(exc).__name__, elapsed_ms=elapsed_ms,
+                ))
     return items, diagnostics
 
 

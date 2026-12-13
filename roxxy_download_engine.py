@@ -25,6 +25,7 @@ import requests
 from flask import Blueprint, jsonify, request
 import database_manager as db
 import classification_engine
+import job_registry
 import platform_support
 import subtitle_engine
 from download_service import DownloadRequestError, canonicalize_request
@@ -1226,15 +1227,16 @@ def start_library_task_worker() -> None:
             return
         db.recover_roxxy_library_tasks()
         db.promote_roxxy_validated_tasks_for_identification()
-        thread = threading.Thread(target=_library_task_worker, name="roxxy-library-queue", daemon=True)
-        thread.start()
+        thread = job_registry.spawn(
+            "roxxy-library-queue", _library_task_worker, label="Roxxy library queue",
+        )
         _library_worker_started = True
         global _registration_worker_started
         if not _registration_worker_started:
-            registration_thread = threading.Thread(
-                target=_roxxy_registration_worker, name="roxxy-library-registration", daemon=True
+            job_registry.spawn(
+                "roxxy-library-registration", _roxxy_registration_worker,
+                label="Roxxy library registration",
             )
-            registration_thread.start()
             _registration_worker_started = True
 
 
@@ -1498,8 +1500,11 @@ def api_local_start():
         with _lock:
             _jobs[job_id] = job
             _prune_job_history_locked()
-        thread = threading.Thread(target=_run_job, args=(job_id, engine_name, info["url"], outdir, filename), daemon=True)
-        thread.start()
+        job_registry.spawn(
+            f"roxxy-download-{job_id}", _run_job,
+            (job_id, engine_name, info["url"], outdir, filename),
+            label=f"Roxxy download {filename}",
+        )
         return jsonify({"ok": True, "job": {k:v for k,v in job.items() if k not in {"output_dir","pid","url","started_ts"}}, "inspection": {k:v for k,v in info.items() if k not in {"url"}}})
     except DownloadRequestError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1589,11 +1594,11 @@ def api_local_retry(job_id: str):
             updated_at=datetime.now().isoformat(timespec="seconds"),
         )
         snapshot = {k: v for k, v in job.items() if k not in {"output_dir", "pid", "url", "started_ts", "target_path"}}
-    threading.Thread(
-        target=_run_job,
-        args=(job_id, old.get("engine"), url, outdir, old.get("filename"), True, old.get("target_path")),
-        daemon=True,
-    ).start()
+    job_registry.spawn(
+        f"roxxy-download-{job_id}-r{attempts + 1}", _run_job,
+        (job_id, old.get("engine"), url, outdir, old.get("filename"), True, old.get("target_path")),
+        label=f"Roxxy retry {old.get('filename') or job_id}",
+    )
     return jsonify({"ok": True, "job": snapshot})
 
 

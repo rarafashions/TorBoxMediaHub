@@ -5,9 +5,9 @@ from player_detection import launch_android_intent as _launch_android_intent, la
 from task_state import TASK_MGR
 import database_manager as db
 import dual_subtitle_engine as dual_subs
+import job_registry
 import os
 import shlex
-import threading
 
 bp = Blueprint("playlists", __name__)
 
@@ -28,7 +28,7 @@ def api_playlists():
     if not TASK_MGR.start("create_playlist", f"Preparing playlist '{name}' ({len(media_ids)} videos)..."):
         return jsonify({"ok": False, "error": "Another task is in progress. Please wait until 100% completed."}), 409
 
-    threading.Thread(target=_create_playlist_worker, args=(name, media_ids), daemon=True).start()
+    job_registry.spawn("create_playlist", _create_playlist_worker, (name, media_ids), label="Create playlist")
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -45,7 +45,7 @@ def api_playlist_add_items(playlist_id: int):
     if not TASK_MGR.start("update_playlist", f"Adding {len(media_ids)} videos to playlist '{pl['name']}'..."):
         return jsonify({"ok": False, "error": "Another task is in progress. Please wait until 100% completed."}), 409
 
-    threading.Thread(target=_append_playlist_worker, args=(playlist_id, media_ids), daemon=True).start()
+    job_registry.spawn("append_playlist", _append_playlist_worker, (playlist_id, media_ids), label="Add to playlist")
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 

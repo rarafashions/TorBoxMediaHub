@@ -898,9 +898,9 @@ def api_discover_search_cache():
     if query and not is_pro:
         provider_notices.append("Pencarian NZB (NZBIndex, Binsearch, NZBKing, AnimeTosho) hanya tersedia untuk akun TorBox Pro.")
     for diag in provider_diagnostics:
-        message = str(diag.get("message") or "").strip()
-        if message and message not in provider_notices:
-            provider_notices.append(message)
+        notice = disc_idx.provider_notice_text(diag)
+        if notice and notice not in provider_notices:
+            provider_notices.append(notice)
         if diag.get("key") == "nzbfinder" and diag.get("http_status") in (401, 403):
             notice = (
                 "NZBFinder menolak API key. Key NZBFinder hanya berfungsi pada akun premium; "
@@ -917,7 +917,10 @@ def api_discover_search_cache():
             "total_checked": len(results),
             "cache_check_ok": bool(cache_diagnostics.get("ok")) if torrent_cands else None,
             "cache_check_http_status": cache_diagnostics.get("http_status"),
-            "provider_errors": [d for d in provider_diagnostics if d.get("status") in ("http_error", "request_error")],
+            "provider_errors": [
+                d for d in provider_diagnostics
+                if d.get("status") in ("http_error", "request_error", "rate_limited", "auth_error", "blocked")
+            ],
             "provider_status": provider_diagnostics,
             "provider_notices": provider_notices,
             "results": results[:40],

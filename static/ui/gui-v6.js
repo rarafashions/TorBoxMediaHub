@@ -2774,19 +2774,21 @@ import {
     if (!Array.isArray(states) || !states.length) return null;
     const parts = states.map((entry) => {
       const status = String(entry.status || "");
-      const label = status === "results"
-        ? `ada hasil (${numberLabel(entry.count || 0)})`
-        : status === "no_results"
-          ? "tidak ada hasil"
-          : status === "cooldown"
-            ? `jeda (${numberLabel(entry.cooldown_seconds || 0)}d)`
-            : status === "incomplete_config"
-              ? "atur URL dan API key"
-              : status === "unavailable_requires_pro"
-                ? "khusus TorBox Pro"
-                : entry.http_status === 401 || entry.http_status === 403
-                  ? `key ditolak (HTTP ${entry.http_status})`
-                  : `gangguan${entry.http_status ? ` HTTP ${entry.http_status}` : ""}`;
+      const retry = Number(entry.retry_after_seconds || entry.cooldown_seconds || 0);
+      const quota = entry.limit_note ? ` ${entry.limit_note}` : "";
+      let label;
+      if (status === "results") label = `ada hasil (${numberLabel(entry.count || 0)})`;
+      else if (status === "no_results") label = "tidak ada hasil";
+      else if (status === "cooldown") label = `dilewati, jeda ${numberLabel(retry)}d`;
+      else if (status === "rate_limited") label = `limit tercapai${quota}${retry ? `, tunggu ${numberLabel(retry)}d` : ""}`;
+      else if (status === "auth_error") label = "key ditolak";
+      else if (status === "blocked") label = `akses diblokir${entry.http_status ? ` (HTTP ${entry.http_status})` : ""}`;
+      else if (status === "incomplete_config") label = "atur URL dan API key";
+      else if (status === "unavailable_requires_pro") label = "khusus TorBox Pro";
+      else if (status === "http_error") label = `gangguan HTTP ${entry.http_status || "?"}`;
+      else if (entry.http_status === 401 || entry.http_status === 403) label = `key ditolak (HTTP ${entry.http_status})`;
+      else if (status === "request_error") label = "tidak merespons";
+      else label = `gangguan${entry.http_status ? ` HTTP ${entry.http_status}` : ""}`;
       return `${entry.provider || "sumber"}: ${label}`;
     });
     return el("p", { class: "v6-panel__note", text: `Status sumber: ${parts.join(" · ")}` });
@@ -8182,6 +8184,8 @@ function selectCuratedSub(subId) {
     ok: "Sehat",
     idle: "Belum diuji",
     cooldown: "Jeda",
+    rate_limited: "Limit tercapai",
+    blocked: "Akses diblokir",
     auth_error: "Key ditolak",
     degraded: "Sebagian gagal",
     error: "Bermasalah",
@@ -8201,7 +8205,14 @@ function selectCuratedSub(subId) {
     if (row.configured) {
       if (row.success_rate != null && row.samples) parts.push(`sukses ${numberLabel(row.success_rate)}%`);
       if (row.last_latency_ms) parts.push(`${numberLabel(row.last_latency_ms)} ms`);
+      if (row.limit_note) parts.push(`kuota ${row.limit_note}`);
       if (row.cooldown_seconds) parts.push(`jeda ${numberLabel(row.cooldown_seconds)} dtk`);
+      if (row.cooldown_seconds && row.paused_until) {
+        const until = new Date(row.paused_until);
+        if (!Number.isNaN(until.getTime())) {
+          parts.push(`sampai ${until.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`);
+        }
+      }
     } else {
       const missing = Array.isArray(row.missing_labels)
         ? row.missing_labels
@@ -8247,7 +8258,7 @@ function selectCuratedSub(subId) {
   function indexerHealthPanel() {
     const h = state.settings.indexerHealth;
     const rows = Array.isArray(h.rows) ? h.rows : [];
-    const issues = rows.filter((r) => ["auth_error", "error", "degraded", "cooldown"].includes(r.status)).length;
+    const issues = rows.filter((r) => ["auth_error", "blocked", "rate_limited", "error", "degraded", "cooldown"].includes(r.status)).length;
     const note = h.error
       ? h.error
       : rows.length
