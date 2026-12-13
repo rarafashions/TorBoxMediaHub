@@ -6,8 +6,9 @@
 
 Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
 contains unreleased v1.10 work: Trakt watched two-way sync, the Manual Finder
-provider/broadening/UI slice, and the Settings indexer connection test with
-Prowlarr/Jackett XXX guidance. That slice is complete.
+provider/broadening/UI slice, the Settings indexer connection test with
+Prowlarr/Jackett XXX guidance, and the completed Fase 11 post-UI hardening.
+That slice is complete.
 
 ## Current UI
 
@@ -40,6 +41,18 @@ are gone; unknown legacy paths return 404.
 - Curated catalogue endpoints annotate `general_movie` and `english_adult` rows through `adult_service.annotate_title_library()`. Do not merge ThePornDB records into `media_items`; PornDB is an external catalogue and its state must remain a safe, title/category-scoped hint.
 - Offline detection and clear network errors.
 - V6 domain registry and native/bridge migration contract in `static/ui/core/v6-domains.js`.
+- Status labels/tones come from `static/ui/core/status.js` only; views must not
+  hard-code a label or tone class (`statusToneClass()` maps tone → CSS family).
+- Discovery indexer state is one diagnostic shape from
+  `discovery_indexers.provider_diagnostic()`; do not add a second status schema.
+  `provider_notice_text()` turns failures into human sentences — never surface a
+  raw `HTTP 403` or stack text.
+- Long-running workers must be started through `job_registry.spawn()` so
+  `/api/task/status` can list them and shutdown can join them under one budget.
+- Subtitle tracks carry `track_kind` (`full`/`sdh`/`forced`); a forced track is
+  playable but never sets `has_subtitle`/`subtitle_languages`.
+- Poster proxies accept only documented width tokens; a shift/edit to subtitle
+  timing must keep encoding, BOM, and line endings byte-identical roundtrip.
 
 ## GUI v6 extraction status
 
@@ -144,6 +157,33 @@ The active UI contract is documented in `docs/TMH_UI_CONTRACT.md`; the phased
 implementation plan, dependencies, acceptance criteria, and release gates are
 documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 
+## v1.10 checkpoint — Fase 11 post-UI hardening (Done)
+
+Canonical plan and measured results: `docs/TMH_DEVELOPMENT_ROADMAP.md` §Fase 11.
+All eleven WPs are complete and pushed (`e419597`, `cb723f1`, `0d1d355`,
+`dff4518`).
+
+- **Status vocabulary (11.3):** `static/ui/core/status.js` owns every
+  label/tone/hint; all badge and pill sites route through it.
+- **Library-state and paging (11.1/11.2/11.4):** scroll/modal fixes, back-to-top,
+  filter-aware catalog drain, tombstone matching, live-wins reconciliation.
+- **Trakt (11.5):** episode-exact push, `not_found` reporting, skip counters.
+- **Accessibility and layout (11.6/11.7):** skip link, live task chip, modal
+  label/trap assertions, page header, Settings fieldsets.
+- **Poster variants (11.8):** `&w=` whitelist on the proxy, `core/posters.js`
+  `srcset` 185/342/500, cache pruned 1500→1200 files (−81% bytes).
+- **Colour tokens (11.9):** 41 `--v6-*-a<permil>` tokens replace 157 literals.
+- **Provider honesty and jobs (11.10):** one diagnostic shape for shared and
+  legacy sources, `auth_error`/`blocked`/`rate_limited`/`cooldown`, quota and
+  `Retry-After` parsing, `paused_until`/`limit_note`, and `job_registry` with a
+  shared shutdown budget exposed at `/api/task/status`.
+- **Subtitle honesty and timing (11.11):** `track_kind`, provider state,
+  404/503 `providers`, `POST /api/media/<id>/subtitle/<language>/shift`, and
+  byte-identical SRT/VTT/ASS roundtrip.
+- **Tests:** `tests/test_subtitle_honesty.py` (37) and
+  `tests/test_provider_honesty.py` (22) plus contract suites. Full suite
+  **1,457 passed / 1,203 subtests**.
+
 ## Pending tasks
 
 ### Release gate (completed)
@@ -153,9 +193,19 @@ documented in `docs/TMH_DEVELOPMENT_ROADMAP.md`.
 - `APP_VERSION` is `v1.9`, the `v1.9` tag is published, and release notes are
   finalized.
 
-No scheduled pending task remains. The Manual Finder slice, including the P4
-Settings connection test and Prowlarr/Jackett XXX guidance, is complete
-([`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)).
+No scheduled pending task remains. Fase 11 post-UI hardening is complete
+(`docs/TMH_DEVELOPMENT_ROADMAP.md` §Fase 11) and the Manual Finder slice,
+including the P4 Settings connection test and Prowlarr/Jackett XXX guidance, is
+complete ([`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)).
+
+Open follow-ups that are not part of a phase:
+
+- **Documentation assets:** 13 `docs/assets/TMH-*.png` screenshots are kept
+  untracked for a later docs pass; commit them together with the page that uses
+  them, not as loose files.
+- **Optional optimization:** with `nzb` enabled, Prowlarr is queried twice per
+  manual search (torrent and NZB wants); a shared response cache would remove
+  the duplicate call. No correctness impact.
 
 Completed follow-ups:
 

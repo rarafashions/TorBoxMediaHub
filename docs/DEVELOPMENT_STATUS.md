@@ -108,9 +108,9 @@
 - **Trakt watched two-way sync:** Added an explicit `scope=two_way` operation.
   It pushes local watched items, pulls Trakt watched movies/episodes, and
   additively marks exact Library matches watched without clearing local state.
-- **Latest v1.10 validation:** full suite passed with **1,314 tests / 975
-  subtests**; focused Trakt route/client tests passed, and active v6 assets
-  passed syntax checks.
+- **Latest v1.10 validation:** full suite passed with **1,457 tests / 1,203
+  subtests**; focused Trakt, subtitle, provider, Roxxy, and UI contract tests
+  passed, and active v6 assets passed syntax checks.
 - **v1.10 Manual Finder provider coverage:** The adult direct-availability
   search now queries **1337x**, **BTDigg**, and **TorrentsCSV** for torrents and
   treats the configured **Prowlarr/Jackett** (Newznab/Torznab) endpoints as
@@ -175,13 +175,43 @@
 - The standard now covers all Discovery tabs: mainstream Film/Series/Anime/Donghua, Film Kurasi, English Adult 18+, Discovery Feeds 18+, Adults Media Finder, and Smart Indo Finder. Channel-specific search, provider allowlists, metadata providers, and adult gate behavior remain unchanged.
 - Retired duplicate preview routes
 
+## Fase 11 — Post-UI hardening (Done, 2026-12-13)
+
+The canonical plan and measured results live in
+[`TMH_DEVELOPMENT_ROADMAP.md`](TMH_DEVELOPMENT_ROADMAP.md) §Fase 11; this is the
+outcome only. All eleven work packages are **Done** and pushed:
+
+- **11.1** Scroll integrity, modal-stack overflow restore, shared back-to-top.
+- **11.2** Catalog pages drain while a Library filter is active.
+- **11.3** One status vocabulary in `static/ui/core/status.js`.
+- **11.4** In / Was / Not-in-Library stays consistent across Discovery.
+- **11.5** Trakt sync is honest: exact episodes, `not_found` and skip counters.
+- **11.6** Accessibility pass: skip link, live task chip, modal label/trap.
+- **11.7** Shared page header and Settings split into eight fieldsets.
+- **11.8** Poster `srcset` (185/342/500) with bounded proxy cache (−81% bytes).
+- **11.9** 41 alpha tokens replace 157 repeated `rgba()` literals.
+- **11.10** Honest indexer status (`auth_error`/`blocked`/`rate_limited`/…),
+  quota and `Retry-After` parsing, and a named job registry with a bounded
+  shutdown budget.
+- **11.11** Subtitle track kinds (`full`/`sdh`/`forced`), provider state, and
+  offline timing shift with byte-identical roundtrip.
+
+Validation: full suite **1,457 passed / 1,203 subtests**, zero browser console
+errors on the checked surfaces, and live checks for poster variants, provider
+notices, job status, and subtitle shift. No work package remains planned or
+blocked in Fase 11.
+
+The 13 `docs/assets/TMH-*.png` screenshots are documentation assets kept for a
+later docs pass and are intentionally not committed yet.
+
 ## Git state
 
 `v1.5`, `v1.5.1`, `v1.6`, `v1.7`, `v1.8`, and `v1.9` are released.
-`main` includes the unreleased v1.10 Trakt watched two-way sync and is pushed
-to `origin` (remote:
-`https://github.com/rarafashions/TorBoxMediaHub.git`). The v1.9 GitHub Release
-is published. Verify `git status` rather than relying on this historical note.
+`main` includes the unreleased v1.10 work — Trakt two-way sync, the Manual
+Finder slices, and Fase 11 post-UI hardening (`dff4518`) — and is pushed to
+`origin` (remote: `https://github.com/rarafashions/TorBoxMediaHub.git`). The
+v1.9 GitHub Release is published. Verify `git status` rather than relying on
+this historical note.
 
 One versioning rule from now on: the git tag must equal `APP_VERSION` in `app.py`. Bump `APP_VERSION` in the same commit that finalizes a release, then tag that commit. The old `v1.xDT` / `v1.12.9` sync labels belong to commit messages only, never to `APP_VERSION` again.
 
@@ -199,6 +229,6 @@ Release commit history (staged by module, never mixed):
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
 - Latest full-suite result: `PYTHONPATH=tests python -m pytest -q` —
-  **1,314 passed / 975 subtests**.
+  **1,457 passed / 1,203 subtests**.
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.

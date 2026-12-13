@@ -44,7 +44,29 @@ Future development after `v1.9` will be recorded here.
   status. Stage is part of the availability cache key, and the API keys still
   never reach the browser.
 
+- **Poster width variants and bounded poster cache.** The poster proxy accepts
+  a whitelisted `&w=` token (`w92`–`w780`, `original`), rewrites only
+  `image.tmdb.org/t/p/<size>/…` URLs, and keys the cache per width. Cards emit a
+  `srcset` at 185/342/500 px through `static/ui/core/posters.js`; the cache is
+  pruned to 1200 files. Measured payload dropped 81% on a 390 px viewport.
+- **Subtitle track honesty and offline timing.** `media_subtitles` gained
+  `track_kind` (`full`/`sdh`/`forced`); forced tracks stay playable but never
+  satisfy `has_subtitle`. Provider state reports `ok`/`error`/`cooling_down`
+  with `Retry-After` cooldown, and `POST /api/media/<id>/subtitle/<language>/shift`
+  shifts SRT/VTT/ASS in place with a byte-identical inverse roundtrip.
+- **Honest indexer status and named jobs.** Every discovery source now reports
+  through one diagnostic shape with `auth_error`, `blocked`, `rate_limited`,
+  `http_error`, `request_error`, `cooldown`, quota `limit_note`, and
+  `paused_until`; legacy searches feed the same breaker. `job_registry.py`
+  tracks long-running workers and joins them under one shutdown budget,
+  exposed at `/api/task/status`.
+
 ### Changed
+
+- **Status vocabulary and UI foundation.** All badge/pill labels and tones come
+  from `static/ui/core/status.js`; pages gained a shared page header, Settings is
+  grouped into eight fieldsets, and 41 alpha colour tokens replace repeated
+  `rgba()` literals.
 
 - **Manual Finder reference doc.** `docs/TMH_MANUAL_FINDER.md` now records the
   endpoint surface, provider matrix, query-variant rules, match scoring,
@@ -59,6 +81,14 @@ Future development after `v1.9` will be recorded here.
 
 ### Fixed
 
+- **Scroll, modal, and paging integrity.** Locked-height dashboards now scroll,
+  closing the innermost modal no longer keeps `body` overflow hidden, a shared
+  back-to-top button appears after 600 px, and Library pages drain the catalog
+  while a filter is active.
+- **Library-state and Trakt consistency.** Discovery badges no longer flicker
+  between In/Was/Not-in-Library across buckets, and the Trakt toast reports
+  `submitted`/`skipped`/`not_found` counts instead of claiming success for rows
+  without a TMDB ID.
 - **Prowlarr/Newznab results hidden behind download-only rows.** Prowlarr
   merges every enabled indexer, and torrent trackers such as Free JAV Torrent
   return rows with a download URL but no infohash. Those unusable rows used to
