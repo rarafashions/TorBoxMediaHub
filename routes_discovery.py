@@ -608,6 +608,83 @@ _POSTER_CACHE_PRUNE_INTERVAL = 1800
 _POSTER_CACHE_LOCK = threading.Lock()
 _POSTER_CACHE_LAST_PRUNE = 0.0
 
+# Fase 13 E4 — read-only cover health. The proxy counters live in memory only;
+# the Library counts are a read-only query over `media_items.poster_status`.
+# There is no new table and no write path.
+_COVER_PROXY_METRICS: Dict[str, Any] = {
+    "hits": 0,
+    "fetches": 0,
+    "errors": 0,
+    "hosts": {},
+}
+_COVER_PROXY_METRICS_LOCK = threading.Lock()
+
+# `poster_status` -> the three buckets the panel shows.
+_COVER_STATUS_BUCKETS = {
+    "found": "found",
+    "manual": "found",
+    "not_checked": "pending",
+    "": "pending",
+    "missing": "missing",
+    "invalid_url": "missing",
+    "invalid_image": "missing",
+    "unreachable": "missing",
+    "load_error": "missing",
+}
+_COVER_MISSING_STATUSES = (
+    "missing",
+    "invalid_url",
+    "invalid_image",
+    "unreachable",
+    "load_error",
+)
+
+
+def _cover_proxy_metric(event: str, host: str = "") -> None:
+    """Count one proxy outcome in memory; never raises or touches the DB."""
+    with _COVER_PROXY_METRICS_LOCK:
+        _COVER_PROXY_METRICS[event] = int(_COVER_PROXY_METRICS.get(event) or 0) + 1
+        name = str(host or "unknown").strip().lower() or "unknown"
+        bucket = _COVER_PROXY_METRICS["hosts"].setdefault(
+            name, {"hits": 0, "fetches": 0, "errors": 0}
+        )
+        bucket[event] = int(bucket.get(event) or 0) + 1
+
+
+def _cover_library_snapshot(limit: int = 20) -> Tuple[Dict[str, int], List[Dict[str, Any]]]:
+    """Read the Library cover states. A locked DB must not break Settings."""
+    library = {"found": 0, "pending": 0, "missing": 0}
+    items: List[Dict[str, Any]] = []
+    try:
+        with db.get_connection() as conn:
+            for row in conn.execute(
+                "SELECT poster_status, COUNT(*) AS total FROM media_items "
+                "GROUP BY poster_status"
+            ).fetchall():
+                status = str(row["poster_status"] or "").strip().lower()
+                bucket = _COVER_STATUS_BUCKETS.get(status)
+                if bucket:
+                    library[bucket] += int(row["total"] or 0)
+            placeholders = ", ".join("?" for _ in _COVER_MISSING_STATUSES)
+            rows = conn.execute(
+                "SELECT id, title, poster_status FROM media_items "
+                f"WHERE poster_status IN ({placeholders}) "
+                "ORDER BY id DESC LIMIT ?",
+                (*_COVER_MISSING_STATUSES, max(0, int(limit))),
+            ).fetchall()
+        # Only identity + label: the panel needs no stored URL or error text.
+        items = [
+            {
+                "id": int(row["id"]),
+                "title": str(row["title"] or ""),
+                "poster_status": str(row["poster_status"] or ""),
+            }
+            for row in rows
+        ]
+    except Exception:
+        logger.debug("cover health snapshot unavailable", exc_info=True)
+    return library, items
+
 
 def _poster_width_variant(url, width):
     """Return `url` at the requested TMDb width, or unchanged if it has none."""
@@ -685,12 +762,26 @@ def _serve_pinned_poster(raw_url, headers, cache_dir, url_hash):
         if result.status != 200:
             return abort(404)
         content_type = (result.headers.get("Content-Type") or "image/jpeg").lower()
+        _cover_proxy_metric("fetches", urlparse(current_url).hostname or "")
         return _serve_poster_bytes(result.content, content_type, cache_dir, url_hash)
     return abort(502)
 
 
 @bp.route("/api/discover/poster-proxy", methods=["GET"])
 def api_discover_poster_proxy():
+    """Count every proxy outcome for `/api/discovery/cover/health`."""
+    host = (urlparse((request.args.get("url") or "").strip()).hostname or "").lower()
+    try:
+        return _poster_proxy_respond()
+    except HTTPException:
+        _cover_proxy_metric("errors", host)
+        raise
+    except Exception:
+        _cover_proxy_metric("errors", host)
+        raise
+
+
+def _poster_proxy_respond():
     """
     Proxies and caches external discovery cover images with valid Referer headers so
     hotlink-protected covers render cleanly in the browser.
@@ -729,6 +820,7 @@ def api_discover_poster_proxy():
         cached_file = os.path.join(cache_dir, f"{url_hash}{ext}")
         if os.path.isfile(cached_file) and os.path.getsize(cached_file) > 256:
             mime = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
+            _cover_proxy_metric("hits", host)
             return send_file(cached_file, mimetype=mime, max_age=86400)
 
     referer = f"{parsed.scheme}://{parsed.netloc}/"
@@ -806,6 +898,7 @@ def api_discover_poster_proxy():
         if len(data) < 256:
             return abort(404)
 
+        _cover_proxy_metric("fetches", host)
         return _serve_poster_bytes(data, content_type, cache_dir, url_hash)
     except HTTPException:
         raise
@@ -817,6 +910,40 @@ def api_discover_poster_proxy():
         if resp is not None:
             resp.close()
         session.close()
+
+
+@bp.route("/api/discovery/cover/health", methods=["GET"])
+def api_discovery_cover_health():
+    """Read-only cover health: Library buckets plus in-memory proxy counters.
+
+    Fase 13 E4. The panel in Settings reads this; retrying a `missing` row uses
+    the existing `POST /api/media/<id>/poster/retry`, so there is no second
+    write path. No URL, error text, or cache path leaves the server.
+    """
+    library, items = _cover_library_snapshot()
+    with _COVER_PROXY_METRICS_LOCK:
+        proxy = {
+            "hits": int(_COVER_PROXY_METRICS.get("hits") or 0),
+            "fetches": int(_COVER_PROXY_METRICS.get("fetches") or 0),
+            "errors": int(_COVER_PROXY_METRICS.get("errors") or 0),
+            "hosts": {
+                name: {
+                    "hits": int(counts.get("hits") or 0),
+                    "fetches": int(counts.get("fetches") or 0),
+                    "errors": int(counts.get("errors") or 0),
+                }
+                for name, counts in _COVER_PROXY_METRICS["hosts"].items()
+            },
+        }
+    return jsonify(
+        {
+            "ok": True,
+            "library": library,
+            "items": items,
+            "proxy": proxy,
+            "retry_endpoint": "/api/media/<id>/poster/retry",
+        }
+    )
 
 
 @bp.route("/api/discovery/cover/resolve", methods=["POST"])

@@ -408,6 +408,81 @@ async function refreshIndexerHealth(ctx) {
   }
 }
 
+function coverHealthSummary(ctx, data) {
+  const { numberLabel } = ctx;
+  const lib = data && data.library ? data.library : {};
+  const proxy = data && data.proxy ? data.proxy : {};
+  return [
+    `Library: ${numberLabel(lib.found || 0)} ada cover`,
+    `${numberLabel(lib.pending || 0)} menunggu`,
+    `${numberLabel(lib.missing || 0)} tanpa cover`,
+    `Proxy: ${numberLabel(proxy.hits || 0)} hit, ${numberLabel(proxy.fetches || 0)} fetch, ${numberLabel(proxy.errors || 0)} error`,
+  ].join(" \u00b7 ");
+}
+
+async function retryCoverRow(ctx, mediaId) {
+  const { api, toast } = ctx;
+  const data = await api(`/api/media/${encodeURIComponent(mediaId)}/poster/retry`, { method: "POST" });
+  toast(data && data.ok ? "Cover berhasil diambil ulang." : "Cover masih belum tersedia.");
+}
+
+function coverHealthPanel(ctx) {
+  const { state, el, api, toast, render, numberLabel, runAsyncAction } = ctx;
+  const h = state.settings.coverHealth;
+  const data = h.data;
+  const items = data && Array.isArray(data.items) ? data.items : [];
+  const note = h.error
+    ? h.error
+    : data
+      ? `${coverHealthSummary(ctx, data)}. Retry memakai jalur poster yang sudah ada.`
+      : "Status belum dimuat.";
+  const body = !data
+    ? el("p", { class: "v6-panel__note", text: h.busy ? "Memeriksa cover..." : "Klik Periksa untuk membaca kesehatan cover." })
+    : items.length
+      ? el("div", { class: "v6-rowlist" }, ...items.map((item) => el("div", { class: "v6-healthrow" },
+          el("div", { class: "v6-healthrow__head" },
+            el("span", { class: "v6-healthrow__dot v6-healthrow__dot--off" }),
+            el("span", { class: "v6-healthrow__label", text: item.title || `Media ${item.id}` }),
+            el("span", { class: "v6-healthrow__meta", text: item.poster_status || "missing" })
+          ),
+          el("button", {
+            class: "v6-btn v6-btn--sm", type: "button", text: "Ambil ulang cover",
+            onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+              await retryCoverRow(ctx, item.id);
+              h.data = await api("/api/discovery/cover/health");
+              h.checkedAt = Date.now();
+              if (state.view === "settings") render();
+            }, { busyText: "Mengambil..." }).catch((err) => toast(err.message)),
+          })
+        )))
+      : el("p", { class: "v6-panel__note", text: "Tidak ada baris tanpa cover pada sampel ini." });
+  return settingsPanel(
+    ctx,
+    "Kesehatan cover",
+    note,
+    [body],
+    [el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Memeriksa..." : "Periksa",
+      disabled: h.busy,
+      onclick: async () => {
+        if (h.busy) return;
+        h.busy = true;
+        h.error = "";
+        render();
+        try {
+          h.data = await api("/api/discovery/cover/health");
+          h.checkedAt = Date.now();
+        } catch (err) {
+          h.error = err.message;
+        } finally {
+          h.busy = false;
+          if (state.view === "settings") render();
+        }
+      },
+    })]
+  );
+}
+
 function indexerHealthPanel(ctx) {
   const { state, el, numberLabel } = ctx;
   const h = state.settings.indexerHealth;
@@ -686,6 +761,7 @@ export function renderSettingsView(host, ctx) {
           indexerGuideNode(ctx),
         ]),
         indexerHealthPanel(ctx),
+        coverHealthPanel(ctx),
         settingsPanel(ctx, "Lingkungan runtime", "Set TBH_HOST=0.0.0.0 untuk akses LAN atau TBH_DATA_DIR untuk volume Docker.", [
           el("div", { class: "v6-kv" },
             el("span", { text: "Platform" }), el("strong", { text: `${env.os_platform || "-"} (${env.arch || "-"})` }),

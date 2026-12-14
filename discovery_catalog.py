@@ -42,9 +42,6 @@ POSTER_KEYS = (
     "tpdb.poster_url",
 )
 
-CAPABILITY_KEYS = ("torbox", "webdl", "stream", "nzb", "local")
-
-_WEBDL_SENDABLE = frozenset({"ok", "conditional"})
 _SERIES_CATEGORIES = frozenset({"tv_show", "anime", "donghua"})
 
 

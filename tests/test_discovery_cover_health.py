@@ -1,0 +1,66 @@
+"""Fase 13 E4: read-only cover health panel.
+
+The poster proxy keeps in-memory counters (hit/fetch/error per host) and the
+Library buckets come from the existing ``media_items.poster_status`` column.
+There is no new table, no write path, and no URL or error text in the payload.
+"""
+
+import json
+import unittest
+from pathlib import Path
+
+import app as tbh
+import routes_discovery
+
+ROOT = Path(__file__).resolve().parent.parent
+UI = ROOT / "static" / "ui"
+
+
+class CoverHealthEndpointTests(unittest.TestCase):
+    def setUp(self):
+        self.client = tbh.app.test_client()
+
+    def test_health_payload_has_stable_keys(self):
+        response = self.client.get("/api/discovery/cover/health")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(set(data["library"]), {"found", "pending", "missing"})
+        self.assertEqual(set(data["proxy"]), {"hits", "fetches", "errors", "hosts"})
+        self.assertEqual(data["retry_endpoint"], "/api/media/<id>/poster/retry")
+        self.assertIsInstance(data["items"], list)
+
+    def test_proxy_counter_moves_and_is_per_host(self):
+        routes_discovery._cover_proxy_metric("hits", "cdn.example.test")
+        data = self.client.get("/api/discovery/cover/health").get_json()
+        self.assertGreaterEqual(data["proxy"]["hits"], 1)
+        self.assertGreaterEqual(data["proxy"]["hosts"]["cdn.example.test"]["hits"], 1)
+
+    def test_library_rows_leak_no_url_or_error(self):
+        data = self.client.get("/api/discovery/cover/health").get_json()
+        for item in data["items"]:
+            self.assertEqual(set(item), {"id", "title", "poster_status"})
+        self.assertNotIn("http", json.dumps(data["items"]))
+
+
+class CoverHealthWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.settings = (UI / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
+        cls.routes = (ROOT / "routes_discovery.py").read_text(encoding="utf-8")
+
+    def test_settings_panel_reads_the_read_only_endpoint(self):
+        self.assertIn('api("/api/discovery/cover/health")', self.settings)
+        self.assertIn("coverHealthPanel(ctx),", self.settings)
+        self.assertIn("/api/media/${encodeURIComponent(mediaId)}/poster/retry", self.settings)
+        self.assertIn("coverHealth: { busy: false", self.app)
+
+    def test_proxy_counts_every_outcome(self):
+        self.assertIn('_cover_proxy_metric("hits", host)', self.routes)
+        self.assertIn('_cover_proxy_metric("fetches", host)', self.routes)
+        self.assertIn('_cover_proxy_metric("errors", host)', self.routes)
+
+
+if __name__ == "__main__":
+    unittest.main()

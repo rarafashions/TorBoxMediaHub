@@ -317,6 +317,7 @@ import {
       indexerDrafts: { newznabUrl: "", prowlarrUrl: "" },
       tmdbDraft: "",
       indexerHealth: { busy: false, rows: [], error: "", checkedAt: 0 },
+      coverHealth: { busy: false, data: null, error: "", checkedAt: 0 },
     },
     roxxy: {
       loaded: false, loading: false, error: "",
@@ -3187,7 +3188,7 @@ import {
         title: it.title,
         fallbackText: it.title,
         initials,
-        cover: posterAttrs(coverUrlFrom(it)),
+        cover: coverAttrs(coverUrlFrom(it)),
         badges: [
           el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
           it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
@@ -3847,7 +3848,7 @@ import {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item)),
+      cover: coverAttrs(coverUrlFrom(item)),
       badges: mediaBadges,
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
@@ -4077,7 +4078,7 @@ import {
     );
     if (cover) {
       const img = el("img", {
-        ...posterAttrs(cover), alt: "", loading: "lazy", decoding: "async",
+        ...coverAttrs(cover), alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
       img.addEventListener("error", () => img.remove());
@@ -4166,7 +4167,7 @@ import {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item)),
+      cover: coverAttrs(coverUrlFrom(item)),
       badges: [
         el("span", { class: "v6-badge", text: item.site || "Adult" }),
         item.external_id ? el("span", { class: "v6-badge", text: item.external_id }) : null,
@@ -4859,7 +4860,7 @@ import {
       );
       if (siteCover) {
         const img = el("img", {
-          ...posterAttrs(siteCover), alt: "", loading: "lazy", decoding: "async",
+          ...coverAttrs(siteCover), alt: "", loading: "lazy", decoding: "async",
           referrerpolicy: "no-referrer",
         });
         img.addEventListener("error", () => img.remove());
@@ -5172,7 +5173,7 @@ import {
         title: item.title || hosterLabel,
         fallbackText: item.title || hosterLabel,
         initials,
-        cover: posterAttrs(coverUrlFrom(item)),
+        cover: coverAttrs(coverUrlFrom(item)),
         cardClass: "v6-card v6-card--adult",
         ariaLabel: item.title || hosterLabel,
         bodyNodes: [
@@ -5658,7 +5659,7 @@ import {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item)),
+      cover: coverAttrs(coverUrlFrom(item)),
       badges: mediaBadges,
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
@@ -7290,14 +7291,7 @@ function selectCuratedSub(subId) {
 
   // Covers from DNS-hijacked catalogue hosts are served through the local
   // poster proxy (the server resolves them via DoH + a pinned address), so an
-  // ISP block page cannot black out the grid. `posterAttrs` is the only
-  // implementation of that policy; do not re-add a local proxy wrapper.
-
-  // Cover attributes for one URL. Delegates to the shared resolver so the
-  // proxy policy and TMDb width variants have exactly one implementation.
-  function posterAttrs(url) {
-    return coverAttrs(url);
-  }
+  // ISP block page cannot black out the grid.
 
   // "Cari cover" sends only the fields the server needs; the resolver repeats
   // the documented fallback order and validates every candidate itself.
@@ -7344,7 +7338,7 @@ function selectCuratedSub(subId) {
       title,
       fallbackText: title,
       initials,
-      cover: posterAttrs(coverUrlFrom(item)),
+      cover: coverAttrs(coverUrlFrom(item)),
       badges: mediaBadges,
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
@@ -8189,6 +8183,9 @@ function selectCuratedSub(subId) {
       || { key, label: ROXXY_SOURCE_LABELS[key] || key, configured: false, catalog_count: 0 };
   }
 
+  // Stays a named helper (Fase 13 E5): the Roxxy WebDL form reads it to send
+  // an explicit Library `category`, not just a label. Deleting it would move
+  // the mapping table into the click handler.
   function roxxyCategoryForSource(source) {
     return ROXXY_CATEGORY[String(source || "").toLowerCase()] || "";
   }
@@ -9753,7 +9750,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, jsonBody, render, toast, emptyState, numberLabel,
       confirmDialog, openDiscoverDetail, showView, initials, runAsyncAction,
-      discoveryStatusNode, posterAttrs,
+      discoveryStatusNode,
     };
   }
 
@@ -9763,7 +9760,7 @@ function selectCuratedSub(subId) {
       refreshBootstrap, loadHomeTop10, loadSmartHome, runAsyncAction,
       catalogTotals, catalogCategoryCounts, CAT_LABELS, numberLabel, pct, posterUrl,
       entryUpdated, entryStar, truthyFlag, goLibrary, showView, runTask,
-      mediaCard, initials, discoveryBadgeNode, openDiscoverDetail, posterAttrs,
+      mediaCard, initials, discoveryBadgeNode, openDiscoverDetail,
       getSlideIndex: () => heroSlideIndex,
       setSlideIndex: (index) => { heroSlideIndex = index; },
     };

@@ -234,10 +234,10 @@ class CoverProxySweepTests(unittest.TestCase):
 
     def test_registry_and_banner_covers_use_the_proxy(self):
         registry = self.block("function finderRegistryCard(", "\n  function finderCard(")
-        self.assertIn("...posterAttrs(cover)", registry)
+        self.assertIn("...coverAttrs(cover)", registry)
         self.assertNotIn("src: cover,", registry)
         banner = self.block('if (activeSite) {', "host.append(el(\"p\", {\n        class: \"v6-panel__note\",\n        text: [activeSite.network")
-        self.assertIn("...posterAttrs(siteCover)", banner)
+        self.assertIn("...coverAttrs(siteCover)", banner)
 
     def test_roxxy_poster_and_related_cards_use_the_proxy(self):
         roxxy = self.block("function roxxyPosterCard(", "\n  function roxxyLibraryBadge(")

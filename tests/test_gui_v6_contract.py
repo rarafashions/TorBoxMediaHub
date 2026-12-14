@@ -1259,7 +1259,7 @@ class GuiV6ContractTests(unittest.TestCase):
         feed_card = self.js.split("function feedCard(item)", 1)[1]
         feed_card = feed_card.split("function feedDownloadMeta", 1)[0]
         self.assertIn("coverUrlFrom(item)", feed_card)
-        self.assertIn("posterAttrs(", feed_card)
+        self.assertIn("coverAttrs(", feed_card)
         open_item = self.js.split("function openFeedItem(item)", 1)[1].split(
             "function paintFeedItem", 1
         )[0]

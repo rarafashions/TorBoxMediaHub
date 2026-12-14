@@ -135,9 +135,9 @@ class PosterSrcsetContractTests(unittest.TestCase):
         cover = (self.ui / "core" / "cover.js").read_text(encoding="utf-8")
         self.assertIn('import { posterAttributes, CARD_SIZES } from "./posters.js";', cover)
         self.assertIn('import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";', self.app)
-        self.assertIn("function posterAttrs(url) {", self.app)
-        self.assertIn("return coverAttrs(url);", self.app)
-        self.assertGreaterEqual(self.app.count("posterAttrs("), 7)
+        self.assertIn("export function coverAttrs(", cover)
+        self.assertGreaterEqual(self.app.count("coverAttrs("), 8)
+        self.assertNotIn("posterAttrs(", self.app)
 
     def test_detail_poster_stays_high_resolution(self):
         # Detail sheets keep one high-res source (no small srcset) and share the
