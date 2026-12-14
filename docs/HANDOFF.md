@@ -8,7 +8,7 @@ Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
 contains unreleased v1.10 work: Trakt watched two-way sync, the Manual Finder
 provider/broadening/UI slice, the Settings indexer connection test with
 Prowlarr/Jackett XXX guidance, the completed Fase 11 post-UI hardening, and
-Fase 13 E1 (Discovery cards take action permission from `item.capabilities`).
+Fase 13 E1/E2 (Discovery capabilities plus server-annotated Library state).
 That slice is complete.
 
 ## Current UI
@@ -49,6 +49,12 @@ are gone; unknown legacy paths return 404.
   send button only for a supported host; "Website ini tidak didukung TorBox
   WebDL" lives only in `capabilityNote` on the source card.
   `WEBDL_SENDABLE` must stay equal to `discovery_sources._WEBDL_SENDABLE`.
+- **Film & Serial Library state is a server annotation (Fase 13 E2).**
+  `/api/discover` runs `adult_service.annotate_title_library()` before caching
+  (cache keys carry a `v2:` prefix; keep bumping it when the row shape grows).
+  The GUI trusts an annotated `in_library`/`was_in_library` first and keeps the
+  local index only as a fallback for negatives, because the server matcher is
+  title-scoped while the index also knows `tmdb_id` and series rows.
 - Offline detection and clear network errors.
 - V6 domain registry and native/bridge migration contract in `static/ui/core/v6-domains.js`.
 - Status labels/tones come from `static/ui/core/status.js` only; views must not

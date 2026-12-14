@@ -1,9 +1,9 @@
 # Fase 13 — Discovery Contract End-to-End (Rencana)
 
-> Status: **E1 Done (2026-12-14)**, E2–E5 planned. Ditulis 2026-12-14.
+> Status: **E1, E2 Done (2026-12-14)**, E3–E5 planned. Ditulis 2026-12-14.
 > Prasyarat: Fase 11 dan Fase 12 (D1–D8 + D1b/D4b/D5b) selesai; suite penuh
-> hijau **1.553 tes / 1.345 subtes** pada `fb9d9a8`; setelah E1,
-> **1.571 tes** (`python -m unittest discover -s tests`).
+> hijau **1.553 tes / 1.345 subtes** pada `fb9d9a8`; setelah E1, E2,
+> **1.578 tes** (`python -m unittest discover -s tests`).
 >
 > Baca `docs/AI_INSTRUCTIONS.md` dan `docs/TMH_DISCOVERY_INVENTORY.md` lebih
 > dulu. Dokumen ini hanya merencanakan pekerjaan, bukan mengganti aturan kerja.
@@ -100,6 +100,15 @@ hanya `ok`/`conditional` sebagai sendable, sama seperti
 `discovery_sources._WEBDL_SENDABLE`.
 
 ### E2 — Anotasi Library untuk Film & Serial
+
+> **Status: Done (2026-12-14).** `api_discover` memanggil
+> `annotate_title_library(normalized, category)` sebelum menulis cache, dan
+> cache key memakai prefix `v2:`. Klien mendahulukan `library_state`
+> `in_library`/`was_in_library` di `discoveryBadgeNode`, `discoveryStatusNode`,
+> dan filter "sembunyikan Library"; indeks lokal tetap fallback untuk negatif
+> karena bisa mencocokkan `tmdb_id`/series yang tidak dicakup pencocok judul
+> server. Tes: `DiscoverLibraryStateTests` (4) +
+> `DiscoveryLibraryAnnotationTests` (3). Suite penuh **1.578 tests OK**.
 
 **Tujuan:** `/api/discover` mengirim `library_state` nyata, sehingga badge
 ketujuh permukaan punya arti yang sama dan klien tidak perlu menebak.

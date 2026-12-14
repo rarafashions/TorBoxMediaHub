@@ -63,6 +63,16 @@ Future development after `v1.9` will be recorded here.
 
 ### Changed
 
+- **Film & Serial Library badge comes from the server (Fase 13 E2).**
+  `/api/discover` now annotates every row with
+  `adult_service.annotate_title_library()` before the response is cached, so
+  `library_state`/`in_library`/`library_count`/`library_match` are real values
+  instead of `unknown`. The cache key gained a `v2:` prefix so pre-deploy
+  entries are never reused. The GUI prefers an annotated `in_library` /
+  `was_in_library` in `discoveryBadgeNode`, `discoveryStatusNode`, and the
+  "hide Library" filter; the local index stays the fallback for rows without a
+  positive annotation, because it can still match by `tmdb_id`/series where the
+  server matcher is title-scoped.
 - **Discovery action permissions come from server capabilities (Fase 13 E1).**
   `static/ui/core/media-contract.js` now owns `capabilitiesOf()` plus
   `canSendTorbox()/canSendWebdl()/canStream()/canDownloadLocal()`. The adult,

@@ -79,6 +79,8 @@ kartu sumber panel unduhan (`capabilityNote` di
 (`routes_discovery.py:96-346`). Param: `category`, `feed`
 (`trending|popular|top_rated`), `query`, `limit` (≤ 50), `offset`.
 Cache server 12 batch per kunci, TTL ~10 menit (`routes_discovery.py:123-139`).
+Sejak Fase 13 E2 kunci cache berprefix `v2:` dan baris dianotasi Library sebelum
+disimpan (`annotate_title_library`), jadi cache hit tetap membawa status Library.
 Kartu dirender inline (bukan builder bersama) di `:3156-3182`, grid `v6-grid`,
 `Muat lebih banyak` memakai `has_more`. Filter klien: `hideLibrary` (`:3115`).
 Drain katalog saat filter aktif dikerjakan Fase 11.2.
@@ -86,12 +88,18 @@ Drain katalog saat filter aktif dikerjakan Fase 11.2.
 Item shape (`routes_discovery.py:204-217` / `:284-298`):
 `id (tmdb:<id>|anilist:<id>)`, `tmdb_id`, `anilist_id`, `title`, `year`,
 `rating`, `poster_url`, `overview` (240 char), `category`, `search_query`,
-plus `episodes` untuk anime/donghua.
+plus `episodes` untuk anime/donghua. Setelah E2 tiap baris juga membawa
+`library_state` (`in_library|was_in_library|not_in_library`), `in_library`,
+`was_in_library`, `library_count`, `library_match`, dan `was_library_match`
+(khusus tombstone: `deleted_at`, `delete_reason`).
 
 **Kartu.** Poster `posterAttrs(it.poster_url)` → `srcset` 185/342/500 untuk
 TMDb, proxy untuk AniList (`:3159-3162`). Badge: label kategori, `★ rating`,
-badge In/WAS/NOT-IN Library. Sub-line: tahun + jumlah episode. Klik →
-`openDiscoverDetail`. Cover tampil langsung (tanpa hover-reveal).
+badge In/WAS/NOT-IN Library. `discoveryBadgeNode`/`discoveryStatusNode` dan
+filter `hideLibrary` membaca `item.library_state` lebih dulu; indeks lokal tetap
+jadi fallback untuk baris negatif (bisa mencocokkan `tmdb_id`/series). Sub-line:
+tahun + jumlah episode. Klik → `openDiscoverDetail`. Cover tampil langsung
+(tanpa hover-reveal).
 
 **Detail.** `openDiscoverDetail` `:2934-3012`. Poster memakai
 `src: item.poster_url` **mentah** (`:2948`) — TMDb di-hotlink tanpa `srcset`,

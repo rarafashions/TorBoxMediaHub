@@ -1497,7 +1497,7 @@ Aturan: setiap tahap harus lulus suite penuh dan tidak boleh menambah
 duplikasi baru. `TMH_UI_INVENTORY.md` dan `TMH_UI_CONTRACT.md` diperbarui pada
 tahap yang mengubah boundary atau payload.
 
-## Fase 13 - Discovery Contract End-to-End (E1 done 2026-12-14)
+## Fase 13 - Discovery Contract End-to-End (E1, E2 done 2026-12-14)
 
 Fase 12 menyatukan bentuk data dan markup kartu, tetapi dua ujung kontraknya
 masih terbelah: klien belum membaca `capabilities` server, Film & Serial masih
@@ -1510,7 +1510,7 @@ Rencana lengkap, kondisi kode saat ini, dan acceptance per paket ada di
 | Paket | Isi | Bergantung pada | Status |
 |---|---|---|---|
 | E1 | Klien membaca `capabilities` server (izin aksi, bukan label) | — | **Done** (`2026-12-14`) |
-| E2 | Anotasi Library server untuk `/api/discover` | E1 (opsional) | Planned |
+| E2 | Anotasi Library server untuk `/api/discover` | E1 (opsional) | **Done** (`2026-12-14`) |
 | E3 | Klien memakai `POST /api/download/submit` | E1, E2 | Planned |
 | E4 | Panel kesehatan cover + metrik proxy (read-only) | — (paralel) | Planned |
 | E5 | Pembersihan simbol mati (`CAPABILITY_KEYS`, `posterAttrs`, `roxxyCategoryForSource`) | E1-E3 | Planned |
@@ -1522,6 +1522,16 @@ Discovery cards and the adult/feed detail sheets read them instead of
 old rule for rows without `capabilities`, and `WEBDL_SENDABLE` is asserted to
 match `discovery_sources._WEBDL_SENDABLE`. Contract test:
 `tests/test_discovery_capabilities_ui.py`.
+
+E2 detail: `api_discover` runs `annotate_title_library(normalized, category)`
+before writing `_DISCOVER_CACHE`, and the cache key is prefixed `v2:` so old
+entries without annotation are not served. Client: `discoveryBadgeNode`,
+`discoveryStatusNode`, and the "hide Library" filter read an annotated
+`in_library`/`was_in_library` first; the local index stays the fallback for
+negatives (it can match `tmdb_id`/series where the server matcher is
+title-scoped). Tests: `DiscoverLibraryStateTests` in
+`tests/test_discovery_catalog.py` and `DiscoveryLibraryAnnotationTests` in
+`tests/test_discovery_core_contract.py`.
 
 Fase 13 tidak menambah fitur pengguna selain panel read-only E4, dan tidak
 mengubah URL, skema database, atau gate 18+.
