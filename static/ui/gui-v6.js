@@ -3675,7 +3675,7 @@ import {
       runAdultSearch();
     });
 
-    const searchRow = el("div", { class: "v6-inline", style: "flex:1 1 320px" },
+    const searchRow = el("div", { class: "v6-inline", style: "flex:1 1 320px;max-width:560px;min-width:0" },
       adultQuery,
       el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Cari", onclick: () => runAdultSearch() }),
       a.q
@@ -3729,10 +3729,15 @@ import {
     ));
     appendAll(host, adultHealthPanel(a));
     if (a.warnings.length) {
-      host.append(el("div", { style: "display:grid;gap:6px;margin-bottom:14px" },
-        ...a.warnings.slice(0, 10).map((warn) => el("p", {
-          class: "v6-panel__note", text: warn && warn.message ? warn.message : String(warn),
-        }))
+      // Collapsed by default: ten provider warnings above the grid used to
+      // push the first cards below the fold.
+      host.append(el("details", { class: "v6-warning-fold" },
+        el("summary", { text: `${numberLabel(a.warnings.length)} peringatan sumber` }),
+        el("div", { class: "v6-warning-fold__body" },
+          ...a.warnings.slice(0, 10).map((warn) => el("p", {
+            class: "v6-panel__note", text: warn && warn.message ? warn.message : String(warn),
+          }))
+        )
       ));
     }
 
@@ -3988,8 +3993,13 @@ import {
   function runFinderSearch() {
     const f = state.discover.finder;
     const query = f.q.trim();
-    if (!query && !(f.siteIds || []).length && !f.siteId) {
+    const selected = f.siteIds || (f.siteId ? [f.siteId] : []);
+    if (!query && !selected.length) {
       toast("Pilih situs atau masukkan kata kunci.");
+      return;
+    }
+    if (!query && selected.length > 1) {
+      toast("Pilih satu situs atau masukkan kata kunci untuk beberapa situs.");
       return;
     }
     if (query && query.length < 2) {
@@ -4752,7 +4762,7 @@ import {
           : "Pilih situs (opsional)",
       }),
       el("div", { class: "v6-finder-site-picker__body" },
-        visibleSites.map((site) => {
+        ...visibleSites.map((site) => {
           const checked = f.siteIds.includes(site.id);
           const checkbox = el("input", {
             type: "checkbox", value: site.id, checked,
@@ -4768,7 +4778,10 @@ import {
             f.loadedKey = "";
             f.loaded = false;
             f.error = "";
-            render();
+            // One site browses its public page with no keyword; more than one
+            // still needs a query (the server rejects a multi-site browse).
+            if (f.q.trim() || f.siteIds.length === 1) loadFinderSearch(true);
+            else render();
           });
           return el("label", { class: "v6-finder-site-picker__option" },
             checkbox,
@@ -4783,7 +4796,10 @@ import {
         class: "v6-inline",
         style: "gap:12px;flex-wrap:wrap;align-items:flex-end;margin-bottom:14px",
       },
-        filterField(`Situs${selectedLabels.length ? `: ${selectedLabels.slice(0, 2).join(", ")}` : ""}`, sitePicker),
+        el("div", { class: "v6-filter" },
+          el("span", { class: "v6-filter__label", text: `Situs${selectedLabels.length ? `: ${selectedLabels.slice(0, 2).join(", ")}` : ""}` }),
+          sitePicker
+        ),
         el("div", { class: "v6-filter" },
           el("span", { class: "v6-filter__label", text: "Jenis konten" }),
           contentRow
@@ -4809,10 +4825,12 @@ import {
       host.append(registry);
       return;
     }
-    if (!f.q.trim()) {
+    if (!f.q.trim() && (f.siteIds || []).length !== 1) {
       host.append(emptyState(
         "Masukkan kata kunci",
-        "Pilih satu atau beberapa situs, lalu masukkan judul, kode adegan, atau performer untuk mulai mencari."
+        (f.siteIds || []).length > 1
+          ? "Pencarian beberapa situs sekaligus butuh kata kunci. Pilih satu situs untuk melihat daftar videonya tanpa kata kunci."
+          : "Pilih satu situs untuk melihat daftar videonya, atau masukkan judul, kode adegan, atau performer."
       ));
       return;
     }

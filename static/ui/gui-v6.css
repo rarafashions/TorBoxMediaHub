@@ -2477,7 +2477,21 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .v6-textarea { resize: vertical; min-height: 84px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 
 .v6-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.v6-inline .v6-input { flex: 1 1 240px; }
+/* Direct children only (Fase 13 UI fix): a flex-basis applied to inputs inside
+   a column `.v6-filter` became their height, so a select rendered 240px tall. */
+.v6-inline > .v6-input { flex: 1 1 240px; }
+.v6-inline > .v6-filter { flex: 0 1 auto; min-width: 0; }
+.v6-inline > .v6-filter .v6-input,
+.v6-inline > .v6-filter .v6-select { flex: 0 0 auto; width: 100%; }
+
+/* Provider warnings collapse to one line so they never push the grid down. */
+.v6-warning-fold { margin-bottom: 14px; }
+.v6-warning-fold > summary {
+  color: var(--v6-text-muted);
+  font-size: var(--v6-text-xs);
+  cursor: pointer;
+}
+.v6-warning-fold__body { display: grid; gap: 6px; margin-top: 6px; }
 
 /* Trakt cinema dashboard */
 .v6-trakt-hero {
