@@ -238,6 +238,13 @@ complete:
   favour of `coverAttrs()`. `roxxyCategoryForSource()` stays because it feeds
   the Roxxy WebDL `category`.
 
+QA recurrence fix (same cycle): the page scroll bar could disappear because
+GUI v6 modals and the Your Videos drawer each wrote `body.style.overflow`. The
+drawer captured the page's current overflow; opening a second detail while the
+first drawer was open captured the already-`hidden` value and restored it on
+close. `static/ui/core/scroll-lock.js` now owns the lock through a reference
+count, loaded before both controllers, and is pinned by three contract tests.
+
 Validation for this slice: full suite **1,590 tests** OK
 (`python -m unittest discover -s tests`), `node --check` clean, and a test-client
 smoke of `/`, `/gui-v6`, `/api/discovery/cover/health`, and the module assets.
@@ -267,6 +274,6 @@ Release commit history (staged by module, never mixed):
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
 - Latest full-suite result: `PYTHONPATH=tests; python -m unittest discover -s tests` —
-  **1,590 tests OK** (Fase 13 E1-E5, 2026-12-14).
+  **1,592 tests OK** (Fase 13 E1-E5 + scroll lock, 2026-12-14).
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.

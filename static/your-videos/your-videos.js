@@ -70,7 +70,25 @@
   let detailFocusReturn = null;
   let sidebarFocusReturn = null;
   let documentBound = false;
-  let previousOverflow = "";
+  // The detail drawer shares one reference-counted page-scroll lock with GUI
+  // v6 modals (static/ui/core/scroll-lock.js). A per-drawer capture used to
+  // store the already-`hidden` value and restore it on close, leaving the page
+  // without a scrollbar.
+  let drawerScrollLocked = false;
+
+  function lockDrawerScroll() {
+    if (drawerScrollLocked) return;
+    drawerScrollLocked = true;
+    if (window.TorBoxScrollLock) window.TorBoxScrollLock.lock();
+    else document.body.style.overflow = "hidden";
+  }
+
+  function unlockDrawerScroll() {
+    if (!drawerScrollLocked) return;
+    drawerScrollLocked = false;
+    if (window.TorBoxScrollLock) window.TorBoxScrollLock.unlock();
+    else document.body.style.overflow = "";
+  }
 
   /* ------------------------------- Helpers ------------------------------- */
 
@@ -553,8 +571,7 @@
     dom.drawerBody.innerHTML = drawerHtml(item);
     dom.drawerOverlay.hidden = false;
     dom.drawer.hidden = false;
-    if (!previousOverflow) previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockDrawerScroll();
     const closeBtn = root.querySelector("#yv-drawer-close");
     if (closeBtn) closeBtn.focus();
     // List rows are compact; fetch the rich detail once per item for the
@@ -575,10 +592,7 @@
     state.activeDetailId = null;
     if (dom.drawerOverlay) dom.drawerOverlay.hidden = true;
     if (dom.drawer) dom.drawer.hidden = true;
-    if (previousOverflow) {
-      document.body.style.overflow = previousOverflow;
-      previousOverflow = "";
-    }
+    unlockDrawerScroll();
     const focusTarget = detailFocusReturn;
     detailFocusReturn = null;
     if (focusTarget && typeof focusTarget.focus === "function" && focusTarget.isConnected) {
@@ -1085,10 +1099,7 @@
     if (dom.drawer) dom.drawer.hidden = true;
     if (dom.sidebar) dom.sidebar.classList.remove("is-open");
     if (dom.backdrop) dom.backdrop.hidden = true;
-    if (previousOverflow) {
-      document.body.style.overflow = previousOverflow;
-      previousOverflow = "";
-    }
+    unlockDrawerScroll();
     if (!silent && dom.sidebarOpen) dom.sidebarOpen.setAttribute("aria-expanded", "false");
   }
 

@@ -783,11 +783,45 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn(".v6-to-top {", self.css)
         self.assertIn(".v6-to-top.is-visible", self.css)
 
-    def test_modal_releases_page_lock_only_after_last_sheet(self):
+    def test_modal_releases_page_lock_through_shared_counter(self):
         # Capturing body overflow per sheet re-applied `hidden` when stacked
-        # sheets closed; the lock must be released only when the stack empties.
-        self.assertIn('if (!modalStack.length) document.body.style.overflow = "";', self.js)
+        # sheets closed. A single reference-counted owner now balances every
+        # overlay instead of each one writing `body.style.overflow` directly.
+        self.assertIn("function lockPageScroll(", self.js)
+        self.assertIn("function unlockPageScroll(", self.js)
+        self.assertIn("window.TorBoxScrollLock.lock()", self.js)
+        self.assertIn("window.TorBoxScrollLock.unlock()", self.js)
         self.assertNotIn("previousOverflow", self.js)
+        self.assertNotIn('if (!modalStack.length) document.body.style.overflow = "";', self.js)
+
+    def test_your_videos_drawer_shares_scroll_lock(self):
+        # The drawer used to capture `body.style.overflow`. Opening a second
+        # detail while the first drawer was open captured the already-`hidden`
+        # value and restored it on close, so the page lost its scrollbar. It
+        # now takes exactly one shared lock and never re-captures.
+        yv = (ROOT / "static" / "your-videos" / "your-videos.js").read_text(encoding="utf-8")
+        self.assertNotIn("previousOverflow", yv)
+        self.assertIn("let drawerScrollLocked = false;", yv)
+        self.assertIn("window.TorBoxScrollLock.lock()", yv)
+        self.assertIn("window.TorBoxScrollLock.unlock()", yv)
+        self.assertIn("function lockDrawerScroll(", yv)
+        self.assertIn("function unlockDrawerScroll(", yv)
+        # open: take the lock once; close paths: release once each.
+        self.assertGreaterEqual(yv.count("lockDrawerScroll();"), 1)
+        self.assertGreaterEqual(yv.count("unlockDrawerScroll();"), 2)
+
+    def test_scroll_lock_is_single_reference_counted_owner(self):
+        lock = (ROOT / "static" / "ui" / "core" / "scroll-lock.js").read_text(encoding="utf-8")
+        self.assertIn("window.TorBoxScrollLock", lock)
+        self.assertIn("locks += 1", lock)
+        self.assertIn("locks = Math.max(0, locks - 1)", lock)
+        # The page is only released once the last lock is gone.
+        self.assertIn('document.body.style.overflow = locks > 0 ? "hidden" : "";', lock)
+        # The template must load the lock before any overlay controller.
+        lock_tag = "ui/core/scroll-lock.js"
+        yv_tag = "your-videos/your-videos.js"
+        self.assertIn(lock_tag, self.html)
+        self.assertLess(self.html.find(lock_tag), self.html.find(yv_tag))
 
     def test_library_drains_catalog_before_client_filter_pagination(self):
         # Filters run on loaded rows only, so a category that is sparse in the

@@ -61,6 +61,7 @@
     </footer>
   </div>
 
+  <script src="{{ url_for('static', filename='ui/core/scroll-lock.js') }}?v={{ asset_version }}"></script>
   <script src="{{ url_for('static', filename='your-videos/your-videos.js') }}?v={{ asset_version }}"></script>
   <script type="module" src="{{ url_for('static', filename='ui/gui-v6-entry.js') }}?v={{ asset_version }}"></script>
 </body>

@@ -126,6 +126,14 @@ Future development after `v1.9` will be recorded here.
 
 ### Fixed
 
+- **Page scroll bar disappearing after overlays.** GUI v6 modals and the Your
+  Videos detail drawer each wrote `document.body.style.overflow` on their own.
+  The drawer captured the page's current overflow, so opening a second detail
+  while the first drawer was already open stored the already-`hidden` value and
+  restored it on close — the page then had no scrollbar until a reload. A new
+  `static/ui/core/scroll-lock.js` is now the single reference-counted owner:
+  every overlay takes one lock on open and releases one on close, and `body`
+  is only unlocked when the last overlay is gone.
 - **Adults Media Finder and English Adult filter layout.** The site picker
   passed its option nodes as one array child, so the dropdown listed
   `[object HTMLLabelElement]` instead of website names; it now spreads the

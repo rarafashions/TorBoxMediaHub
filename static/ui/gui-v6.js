@@ -832,6 +832,20 @@ import {
 
   const modalStack = [];
 
+  // The page scroll lock is shared with the Your Videos detail drawer through
+  // a single reference-counted owner (static/ui/core/scroll-lock.js). Writing
+  // `body.style.overflow` straight from each overlay let one restore a stale
+  // `hidden` value and leave the page without a scrollbar.
+  function lockPageScroll() {
+    if (window.TorBoxScrollLock) window.TorBoxScrollLock.lock();
+    else document.body.style.overflow = "hidden";
+  }
+
+  function unlockPageScroll() {
+    if (window.TorBoxScrollLock) window.TorBoxScrollLock.unlock();
+    else document.body.style.overflow = "";
+  }
+
   // The detail sheet reuses the item's own artwork as a soft backdrop, the way
   // a streaming app lets the key art continue behind the title. Only the first
   // image in the body is used, and only for wide (detail) sheets.
@@ -883,10 +897,10 @@ import {
         if (onClose) onClose();
       } finally {
         backdrop.remove();
-        // Only release the page lock when no sheet remains. Nested sheets each
-        // set `hidden`; restoring a captured value would re-apply `hidden` from
-        // the parent and leave the page stuck without a scrollbar.
-        if (!modalStack.length) document.body.style.overflow = "";
+        // Each sheet takes exactly one lock on open, so releasing exactly one
+        // here keeps the shared counter balanced. Nested sheets and the Your
+        // Videos drawer therefore cannot leave the page stuck.
+        unlockPageScroll();
         if (previouslyFocused && typeof previouslyFocused.focus === "function") {
           previouslyFocused.focus();
         }
@@ -918,7 +932,7 @@ import {
     closeBtn.addEventListener("click", close);
     backdrop.addEventListener("keydown", onKey);
     backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
-    document.body.style.overflow = "hidden";
+    lockPageScroll();
     backdrop.append(modal);
     document.body.append(backdrop);
     modalStack.push({ backdrop, modal, close });
