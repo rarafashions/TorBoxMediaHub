@@ -665,15 +665,29 @@ import {
 
   function discoveryInLibrary(item) {
     if (!item) return false;
+    if (discoveryAnnotatedState(item) === LIBRARY_STATES.IN) return true;
     const category = String(item.category || "").toLowerCase();
     if (!category) return false;
     return discoveryGlobalLibraryMatch(item).count > 0;
+  }
+
+  // A server-annotated row states its own Library state (Fase 13 E2). The local
+  // index stays the fallback for negatives: it knows `tmdb_id`/series matches
+  // the server's title-scoped matcher does not, so it can still find a positive
+  // the annotation missed, never the other way around.
+  function discoveryAnnotatedState(item) {
+    const value = String((item && item.library_state) || "").toLowerCase();
+    return Object.values(LIBRARY_STATES).includes(value) ? value : "";
   }
 
   function discoveryBadgeNode(item) {
     if (!item) return null;
     const category = String(item.category || "").toLowerCase();
     if (!category) return null;
+    const annotated = discoveryAnnotatedState(item);
+    if (annotated === LIBRARY_STATES.IN || annotated === LIBRARY_STATES.WAS) {
+      return libraryStatusNode(item, { baseClass: "v6-badge" });
+    }
     const library = discoveryGlobalLibraryMatch(item);
     if (library.count) {
       return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), {
@@ -699,6 +713,10 @@ import {
   // here: it reads `core/state.js`, which this controller does not populate.
   function discoveryStatusNode(item, opts) {
     const options = opts || {};
+    const annotated = discoveryAnnotatedState(item);
+    if (annotated === LIBRARY_STATES.IN || annotated === LIBRARY_STATES.WAS) {
+      return libraryStatusNode(item, options);
+    }
     const lib = discoveryGlobalLibraryMatch(item);
     if (lib.count) {
       return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), { ...options, count: lib.count });

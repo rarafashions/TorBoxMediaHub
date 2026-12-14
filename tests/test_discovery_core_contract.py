@@ -255,5 +255,33 @@ class CoverProxySweepTests(unittest.TestCase):
         self.assertNotIn("function proxiedImage(", self.app)
 
 
+class DiscoveryLibraryAnnotationTests(unittest.TestCase):
+    """Fase 13 E2: a server-annotated `library_state` is read before the index."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
+
+    def test_badge_builders_read_the_annotation_first(self):
+        for name in ("function discoveryBadgeNode(", "function discoveryStatusNode("):
+            block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
+            with self.subTest(surface=name):
+                self.assertIn("discoveryAnnotatedState(item)", block)
+                self.assertLess(
+                    block.index("discoveryAnnotatedState(item)"),
+                    block.index("discoveryGlobalLibraryMatch(item)"),
+                    "the server annotation must win over the local index",
+                )
+
+    def test_only_known_states_are_trusted(self):
+        block = self.app.split("function discoveryAnnotatedState(", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn("Object.values(LIBRARY_STATES).includes(value)", block)
+        self.assertIn('String((item && item.library_state) || "").toLowerCase()', block)
+
+    def test_hide_library_filter_honours_the_annotation(self):
+        block = self.app.split("function discoveryInLibrary(", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn("discoveryAnnotatedState(item) === LIBRARY_STATES.IN", block)
+
+
 if __name__ == "__main__":
     unittest.main()

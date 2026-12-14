@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Tuple
 from media_payloads import _public_items
 from download_service import DownloadRequestError, attach_request_envelope, standardize_source
+from adult_service import annotate_title_library
 from urllib.parse import quote_plus, urljoin, urlparse
 from werkzeug.exceptions import HTTPException
 import adult_nzb_discovery as adult_nzb
@@ -122,7 +123,9 @@ def api_discover():
     except ValueError:
         offset = 0
 
-    cache_key = f"{category}:{feed}:{query.lower()}:{limit}:{offset}"
+    # v2: rows carry the Library annotation (Fase 13 E2), so an old cached entry
+    # without it must never be served after this deploy.
+    cache_key = f"v2:{category}:{feed}:{query.lower()}:{limit}:{offset}"
     now_ts = time.time()
     with _DISCOVER_CACHE_LOCK:
         cached_entry = _DISCOVER_CACHE.get(cache_key)
@@ -314,6 +317,9 @@ def api_discover():
         normalized = catalog.normalize_items(
             final_results, source_key="mainstream", source_kind="catalog"
         )
+        # Fase 13 E2: Film & Serial states its real Library badge. Annotate
+        # before the cache so a cache hit returns the annotated rows too.
+        normalized = annotate_title_library(normalized, category)
         if discover_errors and final_results:
             # Keep a continuation button after a transient failure mid-page;
             # the next request retries from the number of results already shown.

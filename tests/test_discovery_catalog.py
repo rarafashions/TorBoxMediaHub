@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import app as tbh
 import discovery_catalog as catalog
+import roxxy_module
 import routes_adult
 import routes_curated
 import routes_discovery
@@ -295,6 +296,76 @@ class DiscoverRouteTests(unittest.TestCase):
         body = response.get_json()
         self.assertTrue(body["cache"]["hit"])
         self.assertEqual(body["items"][0]["poster"]["status"], "missing")
+
+
+class DiscoverLibraryStateTests(unittest.TestCase):
+    """Fase 13 E2: `/api/discover` states the Library badge itself."""
+
+    def setUp(self):
+        routes_discovery._DISCOVER_CACHE.clear()
+
+    def _library_row(self, title, category="general_movie", **extra):
+        row = {
+            "id": 1,
+            "title": title,
+            "file_name": f"{title}.mkv",
+            "parent_name": "",
+            "source_type": "local",
+            "content_category": category,
+            "has_metadata": 1,
+            "has_subtitle": 0,
+            "season_num": None,
+            "episode_num": None,
+            "code_id": "",
+        }
+        row.update(extra)
+        return row
+
+    def _index(self, rows=(), tombstones=()):
+        index = roxxy_module._build_library_index(rows)
+        index["tombstones"] = roxxy_module._build_library_index(tombstones)
+        return index
+
+    def _discover(self, library_index):
+        client = tbh.app.test_client()
+        fake_payload = {
+            "results": [{"id": 7, "title": "Contoh Film", "release_date": "2021-01-01"}],
+            "total_pages": 1,
+        }
+        with patch("routes_discovery.db.get_settings", return_value={"tmdb_api_key": "k"}), \
+                patch("routes_discovery.meta_eng.HTTP_SESSION.get", return_value=_FakeResponse(fake_payload)), \
+                patch("roxxy_module._load_library_index", return_value=library_index):
+            response = client.get("/api/discover?category=general_movie&query=contoh&limit=1")
+        return response.get_json()
+
+    def test_matching_row_marks_in_library(self):
+        body = self._discover(self._index([self._library_row("Contoh Film")]))
+        item = body["items"][0]
+        self.assertEqual(item["library_state"], "in_library")
+        self.assertTrue(item["in_library"])
+        self.assertEqual(item["library_count"], 1)
+
+    def test_tombstone_marks_was_in_library(self):
+        body = self._discover(self._index(tombstones=[self._library_row(
+            "Contoh Film", deleted_at="2026-12-01 10:00:00", delete_reason="user_delete",
+        )]))
+        item = body["items"][0]
+        self.assertEqual(item["library_state"], "was_in_library")
+        self.assertTrue(item["was_in_library"])
+        self.assertFalse(item["in_library"])
+
+    def test_unknown_title_is_not_in_library(self):
+        item = self._discover(self._index())["items"][0]
+        self.assertEqual(item["library_state"], "not_in_library")
+        self.assertFalse(item["in_library"])
+
+    def test_cache_hit_returns_the_annotated_state(self):
+        body = self._discover(self._index([self._library_row("Contoh Film")]))
+        self.assertFalse(body["cache"]["hit"])
+        # A cache hit must not fall back to "unknown" or re-query the index.
+        cached = self._discover(self._index())
+        self.assertTrue(cached["cache"]["hit"])
+        self.assertEqual(cached["items"][0]["library_state"], "in_library")
 
 
 class CuratedRouteTests(unittest.TestCase):
