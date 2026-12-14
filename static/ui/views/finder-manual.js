@@ -4,6 +4,7 @@
  * controller injects state, API policy, shared DOM helpers, and adult labels;
  * the mainstream/adult Finder view remains in gui-v6.js.
  */
+import { downloadRequest } from "../core/discovery/download.js";
 
 export function finderAvailabilityMeta(ctx, row) {
   const { formatBytes, numberLabel } = ctx;
@@ -425,21 +426,17 @@ export async function finderSendSource(ctx, row, mode, av, release, repaint) {
   av.sending = key;
   repaint();
   try {
-    const payload = {
-      kind,
-      cache_mode: mode === "cached" ? "cached" : "uncached",
+    const request = downloadRequest(kind, {
+      magnet: row.magnet,
+      nzbIndexer: row.indexer,
+      nzbItemId: row.nzb_item_id,
+      cacheMode: mode === "cached" ? "cached" : "uncached",
       title: row.title || detail.title || "Adults Media Finder",
       category: detail.category === "jav" || detail.metadata_endpoint === "jav" ? "jav" : "english_adult",
-      poster_url: detail.poster_url || detail.thumb || "",
-      delete_remote_on_replace: true,
-    };
-    if (kind === "usenet") {
-      payload.nzb_indexer = row.indexer;
-      payload.nzb_item_id = row.nzb_item_id;
-    } else {
-      payload.magnet = row.magnet;
-    }
-    const data = await api("/api/torbox/add-cached", jsonBody(payload));
+      posterUrl: detail.poster_url || detail.thumb || "",
+      deleteRemoteOnReplace: true,
+    });
+    const data = await api(request.endpoint, jsonBody(request.body));
     av.sent.add(key);
     toast(data.message || "Dikirim ke TorBox Cloud.");
   } catch (err) {

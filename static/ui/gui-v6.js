@@ -9295,17 +9295,18 @@ function selectCuratedSub(subId) {
         const downloadMeta = target || roxxyDownloadMeta(meta, null);
         try {
           await runAsyncAction(submit, async () => {
-            const data = await api("/api/torbox/webdl/add", jsonBody({
+            const request = downloadRequest("webdl_hoster", {
               provider,
-              provider_id: downloadMeta.id,
+              providerId: downloadMeta.id,
               title: downloadMeta.name || meta.name || "Roxxy",
               // The server re-downloads the cover, so this must be the raw
               // HTTPS URL, never the local proxy path used for display.
-              poster_url: /^https:\/\//i.test(String(meta.poster || "")) ? String(meta.poster) : "",
+              posterUrl: meta.poster,
               metadata: downloadMeta,
               subtitles: streamState.subtitles,
               category,
-            }));
+            });
+            const data = await api(request.endpoint, jsonBody(request.body));
             note.textContent = data.message || "Halaman dikirim ke TorBox WebDL.";
             toast(data.message || "Halaman dikirim ke TorBox WebDL.");
             modal.close();
@@ -9376,11 +9377,11 @@ function selectCuratedSub(subId) {
       result.textContent = "Mengirim tautan ke TorBox...";
       try {
         await runAsyncAction(event.currentTarget, async () => {
-          const data = await api("/api/torbox/webdl/add", jsonBody({
+          const request = downloadRequest("webdl_hoster", {
             url,
             title: titleInput.value.trim(),
-            category: "",
-          }));
+          });
+          const data = await api(request.endpoint, jsonBody(request.body));
           result.textContent = data.message || "Tautan dikirim ke TorBox WebDL. Unduhan dipantau otomatis.";
           toast(data.message || "Tautan dikirim ke TorBox WebDL.");
           setTimeout(() => modal.close(), 900);

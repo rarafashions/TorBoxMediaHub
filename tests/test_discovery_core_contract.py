@@ -201,6 +201,7 @@ class CoverProxySweepTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
+        cls.download = (UI / "core" / "discovery" / "download.js").read_text(encoding="utf-8")
 
     def block(self, start, end):
         return self.app.split(start, 1)[1].split(end, 1)[0]
@@ -250,9 +251,14 @@ class CoverProxySweepTests(unittest.TestCase):
 
     def test_roxxy_webdl_sends_the_raw_cover_not_the_proxy_path(self):
         block = self.block('submit.addEventListener("click", async () => {', "note.textContent = data.message")
-        self.assertIn("poster_url: /^https:\\/\\//i.test(String(meta.poster || \"\")) ? String(meta.poster) : \"\"", block)
+        # Fase 13 E3: the call site hands the raw provider URL to the shared
+        # builder; only `downloadablePoster()` decides HTTPS/HTTP.
+        self.assertIn("posterUrl: meta.poster,", block)
+        self.assertIn("downloadRequest(\"webdl_hoster\", {", block)
         self.assertNotIn("poster_url: posterValue", block)
         self.assertNotIn("function proxiedImage(", self.app)
+        self.assertIn("const poster = downloadablePoster(spec.posterUrl);", self.download)
+        self.assertIn('return /^https:\\/\\//i.test(raw) ? raw : "";', self.download)
 
 
 class DiscoveryLibraryAnnotationTests(unittest.TestCase):

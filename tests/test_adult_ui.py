@@ -30,7 +30,6 @@ class AdultDiscoveryUiTests(unittest.TestCase):
             "/api/adult/search",
             "/api/adult/link",
             "/api/adult/detail",
-            "/api/adult/webdl",
             "/api/adult/streams",
             "/api/adult/download-status",
             "/api/adult/local-status",
@@ -39,9 +38,12 @@ class AdultDiscoveryUiTests(unittest.TestCase):
                 self.assertIn(endpoint, surface)
 
     def test_local_engines_reuse_the_roxxy_pipeline(self):
-        surface = self.js + "\n" + self.download_js
+        # Fase 13 E3: submissions go through the dispatcher, so the client names
+        # `kind` instead of the old `/api/roxxy/local/start` route (kept as a
+        # server shim). The local engine itself is still the Roxxy pipeline.
         self.assertIn("/api/roxxy/analyze", self.js)
-        self.assertIn("/api/roxxy/local/start", surface)
+        self.assertIn('downloadRequest("local"', self.js)
+        self.assertIn('kind: "local"', self.download_js)
         self.assertIn('_roxxySource: "english_adult"', self.js)
 
     def test_mainstream_discovery_route_is_unchanged(self):

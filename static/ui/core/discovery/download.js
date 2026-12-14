@@ -1,10 +1,14 @@
-/* Shared Discovery download requests (Fase 12.5 / D4).
+/* Shared Discovery download requests (Fase 12.5 / D4, Fase 13 E3).
  *
  * Every Discovery surface used to spell out its own `fetch` body: the release
  * list, feed source rows, adult detail, Indo detail, stream analysis and the
  * local engine each repeated the same endpoints and field names. This module
  * owns that envelope so a new surface picks a request kind instead of copying
  * a payload.
+ *
+ * Since Fase 13 E3 every builder targets the single `POST /api/download/submit`
+ * dispatcher. The server resolves the Library category and 18+ gate from
+ * `source_key` + `kind`, so an old endpoint is never named by the client again.
  *
  * It stays pure: `downloadRequest()` returns `{endpoint, body}` and the caller
  * still sends it through the shared `api()` client, so busy indicators,
@@ -20,12 +24,7 @@
  */
 
 export const DOWNLOAD_ENDPOINTS = {
-  torrent: "/api/torbox/add-cached",
-  usenet: "/api/torbox/add-cached",
-  webdl: "/api/adult/webdl",
-  webdl_link: "/api/adult/link/webdl",
-  webdl_hoster: "/api/torbox/webdl/add",
-  local: "/api/roxxy/local/start",
+  submit: "/api/download/submit",
 };
 
 /** Only an absolute HTTPS URL is worth handing to the server; it re-downloads
@@ -52,6 +51,10 @@ function appendCommon(body, spec) {
   return body;
 }
 
+function submitRequest(body) {
+  return { endpoint: DOWNLOAD_ENDPOINTS.submit, body };
+}
+
 /** Torrent or Usenet submission. `kind` defaults to torrent. */
 export function torboxRequest(spec = {}) {
   const usenet = spec.kind === "usenet";
@@ -67,43 +70,42 @@ export function torboxRequest(spec = {}) {
     body.magnet = spec.magnet;
   }
   appendCommon(body, spec);
-  return { endpoint: DOWNLOAD_ENDPOINTS[usenet ? "usenet" : "torrent"], body };
+  return submitRequest(body);
 }
 
 /** Provider page -> TorBox WebDL (English Adult detail). */
 export function webdlPageRequest(spec = {}) {
-  const body = { url: spec.url || "", title: spec.title || "" };
+  const body = { kind: "webdl", url: spec.url || "", title: spec.title || "" };
   if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   if (spec.metadata) body.metadata = spec.metadata;
   const poster = downloadablePoster(spec.posterUrl);
   if (poster) body.poster_url = poster;
-  return { endpoint: DOWNLOAD_ENDPOINTS.webdl, body };
+  return submitRequest(body);
 }
 
 /** Page URL plus an explicit library category (Indo sites). */
 export function webdlLinkRequest(spec = {}) {
-  const body = { url: spec.url || "", title: spec.title || "" };
+  const body = { kind: "webdl_link", url: spec.url || "", title: spec.title || "" };
   if (spec.category) body.category = spec.category;
   if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   const poster = downloadablePoster(spec.posterUrl);
   if (poster) body.poster_url = poster;
-  return { endpoint: DOWNLOAD_ENDPOINTS.webdl_link, body };
+  return submitRequest(body);
 }
 
-/** Generic hoster/direct link -> TorBox WebDL (feed stream rows). */
+/** Generic hoster/direct link -> TorBox WebDL (feed stream rows and Roxxy). */
 export function webdlHosterRequest(spec = {}) {
-  const body = { url: spec.url || "", title: spec.title || "" };
-  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
-  if (spec.posterUrl) {
-    const poster = downloadablePoster(spec.posterUrl);
-    if (poster) body.poster_url = poster;
-  }
-  return { endpoint: DOWNLOAD_ENDPOINTS.webdl_hoster, body };
+  const body = { kind: "webdl_hoster", url: spec.url || "", title: spec.title || "" };
+  if (spec.provider) body.provider = spec.provider;
+  if (spec.providerId != null) body.provider_id = spec.providerId;
+  appendCommon(body, spec);
+  return submitRequest(body);
 }
 
 /** Local yt-dlp/aria2c job; the engine name is validated server-side. */
 export function localRequest(spec = {}) {
   const body = {
+    kind: "local",
     stream: spec.stream,
     meta: spec.meta || {},
     subtitles: Array.isArray(spec.subtitles) ? spec.subtitles : [],
@@ -111,12 +113,13 @@ export function localRequest(spec = {}) {
   if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   if (spec.engine === "yt-dlp" || spec.engine === "aria2c") body.engine = spec.engine;
   if (spec.convertMp4) body.convert_mp4 = true;
-  return { endpoint: DOWNLOAD_ENDPOINTS.local, body };
+  return submitRequest(body);
 }
 
 /**
- * One dispatcher: `kind` selects the endpoint and its field set. Unknown kinds
- * fall back to `torrent`, matching the server's own default.
+ * One dispatcher: `kind` picks the server-side field set, while every builder
+ * returns the same `submit` endpoint. Unknown kinds fall back to `torrent`,
+ * matching the server's own default.
  */
 export function downloadRequest(kind, spec = {}) {
   switch (String(kind || "").toLowerCase()) {

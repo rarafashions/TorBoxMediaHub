@@ -16,37 +16,42 @@ class DownloadRegistrySourceTests(unittest.TestCase):
         cls.module = DOWNLOAD_JS.read_text(encoding="utf-8")
         cls.gui = GUI_JS.read_text(encoding="utf-8")
 
-    def test_endpoint_table_matches_the_routes(self):
-        # The module is the only place that names a download endpoint, so a
-        # rename here must be mirrored by Flask. Every entry is POST.
+    def test_endpoint_table_names_only_the_dispatcher(self):
+        # Fase 13 E3: the client names one endpoint. The old routes stay alive
+        # as server shims for addons and stale clients.
         rules = {rule.rule: rule for rule in tbh.app.url_map.iter_rules()}
-        for path in (
-            "/api/torbox/add-cached",
-            "/api/adult/webdl",
-            "/api/adult/link/webdl",
-            "/api/torbox/webdl/add",
-            "/api/roxxy/local/start",
-        ):
-            with self.subTest(path=path):
-                self.assertIn(path, rules)
-                self.assertIn("POST", rules[path].methods)
+        self.assertIn("/api/download/submit", rules)
+        self.assertIn("POST", rules["/api/download/submit"].methods)
+        table = self.module.split("export const DOWNLOAD_ENDPOINTS = {", 1)[1].split("};", 1)[0]
+        self.assertEqual(
+            [line.strip() for line in table.splitlines() if line.strip()],
+            ['submit: "/api/download/submit",'],
+        )
 
     def test_surfaces_do_not_build_download_payloads_inline(self):
+        finder = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
+        series = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        surface = self.gui + "\n" + finder + "\n" + series
         for literal in (
             'api("/api/torbox/add-cached"',
+            'api("/api/torbox/webdl/add"',
             'api("/api/adult/webdl"',
             'api("/api/adult/link/webdl"',
             'api("/api/roxxy/local/start"',
         ):
             with self.subTest(literal=literal):
-                self.assertNotIn(literal, self.gui)
+                self.assertNotIn(literal, surface)
         self.assertGreaterEqual(self.gui.count("downloadRequest("), 10)
-        # Roxxy's own WebDL form keeps its generic route until D8.
-        self.assertIn('api("/api/torbox/webdl/add"', self.gui)
+        # Both Roxxy WebDL forms now use the shared builder too.
+        self.assertGreaterEqual(self.gui.count('downloadRequest("webdl_hoster"'), 3)
+        # The Finder and Series views submit through the same builders.
+        self.assertIn('downloadRequest(kind, {', finder)
+        self.assertGreaterEqual(series.count('downloadRequest(release.kind === "usenet"'), 2)
 
     def test_documented_kinds_and_dispatcher(self):
         for needle in (
             "export const DOWNLOAD_ENDPOINTS = {",
+            'submit: "/api/download/submit",',
             "export function torboxRequest(",
             "export function webdlPageRequest(",
             "export function webdlLinkRequest(",
@@ -58,6 +63,17 @@ class DownloadRegistrySourceTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.module)
+
+    def test_no_builder_knows_a_legacy_endpoint(self):
+        for legacy in (
+            "/api/torbox/add-cached",
+            "/api/torbox/webdl/add",
+            "/api/adult/webdl",
+            "/api/adult/link/webdl",
+            "/api/roxxy/local/start",
+        ):
+            with self.subTest(legacy=legacy):
+                self.assertNotIn(legacy, self.module)
 
 
 class DownloadRequestShapeTests(unittest.TestCase):
@@ -98,12 +114,26 @@ class DownloadRequestShapeTests(unittest.TestCase):
     def test_webdl_link_carries_the_category(self):
         for needle in (
             "export function webdlLinkRequest(spec = {}) {",
-            "const body = { url: spec.url || \"\", title: spec.title || \"\" };",
+            'const body = { kind: "webdl_link", url: spec.url || "", title: spec.title || "" };',
             "if (spec.category) body.category = spec.category;",
-            'webdl_link: "/api/adult/link/webdl"',
+            "return submitRequest(body);",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.source)
+
+    def test_every_builder_sends_its_kind_to_the_dispatcher(self):
+        # Explicit `kind` is the E3 contract: the server must never guess which
+        # field set a payload uses.
+        for needle in (
+            'kind: usenet ? "usenet" : "torrent"',
+            'const body = { kind: "webdl", url: spec.url || "", title: spec.title || "" };',
+            'const body = { kind: "webdl_link", url: spec.url || "", title: spec.title || "" };',
+            'const body = { kind: "webdl_hoster", url: spec.url || "", title: spec.title || "" };',
+            "kind: \"local\",",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.source)
+        self.assertEqual(self.source.count("return submitRequest(body);"), 5)
 
     def test_local_request_keeps_the_engine_optional(self):
         # Indo paste lets the server inspect the URL; forcing yt-dlp would
