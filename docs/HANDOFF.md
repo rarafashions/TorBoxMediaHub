@@ -8,8 +8,9 @@ Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
 contains unreleased v1.10 work: Trakt watched two-way sync, the Manual Finder
 provider/broadening/UI slice, the Settings indexer connection test with
 Prowlarr/Jackett XXX guidance, the completed Fase 11 post-UI hardening, and
-Fase 13 E1–E3 (Discovery capabilities, server-annotated Library state, and the
-single download dispatcher). That slice is complete.
+Fase 13 E1–E5 (Discovery capabilities, server-annotated Library state, the
+single download dispatcher, cover health, and dead-symbol cleanup). That slice
+is complete.
 
 ## Current UI
 
@@ -61,6 +62,12 @@ are gone; unknown legacy paths return 404.
   `source_key`. Add a new surface by calling `downloadRequest(kind, spec)` —
   never by recreating an old payload or naming a legacy route. The old routes
   stay registered as shims for addons and stale clients.
+- **Cover health is read-only (Fase 13 E4).** The poster proxy keeps
+  in-memory hit/fetch/error counters; `GET /api/discovery/cover/health` adds
+  Library buckets from `media_items.poster_status` and at most 20 `missing`
+  rows (id/title/status only). Retry uses `POST
+  /api/media/<id>/poster/retry`; never add a second cover write path or put a
+  stored URL/error into this payload.
 - Offline detection and clear network errors.
 - V6 domain registry and native/bridge migration contract in `static/ui/core/v6-domains.js`.
 - Status labels/tones come from `static/ui/core/status.js` only; views must not
@@ -222,12 +229,13 @@ complete ([`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)). Fase 12 (Discovery
 Core, D1-D8 + D1b/D4b/D5b) is done at `fb9d9a8` with **1.553 tests / 1.345
 subtests**.
 
-### Current phase (E4–E5 not started)
+### Current phase (complete)
 
-Fase 13 E1–E3 are done: the client reads server `capabilities`, `/api/discover`
-annotates `library_state`, and every client submission uses
-`POST /api/download/submit`. Remaining: a read-only cover-health panel (E4) and
-dead-symbol cleanup (E5). Plan and per-package acceptance:
+Fase 13 E1–E5 are done: the client reads server `capabilities`, `/api/discover`
+annotates `library_state`, every client submission uses
+`POST /api/download/submit`, `GET /api/discovery/cover/health` backs a
+read-only cover panel, and the dead Discovery symbols are gone. Full suite
+**1.585 tests OK** (2026-12-14). Plan and per-package acceptance:
 [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md).
 
 Open follow-ups that are not part of a phase:

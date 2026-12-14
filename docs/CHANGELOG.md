@@ -8,6 +8,13 @@ Future development after `v1.9` will be recorded here.
 
 ### Added
 
+- **Read-only cover health panel (Fase 13 E4).** `GET
+  /api/discovery/cover/health` reports Library cover buckets
+  (`found`/`pending`/`missing`) from the existing `media_items.poster_status`
+  column, plus in-memory poster-proxy counters (hit/fetch/error, per host).
+  Settings shows a small panel with up to 20 `missing` rows; "Ambil ulang
+  cover" calls the existing `POST /api/media/<id>/poster/retry`, so there is
+  no second write path and no URL or error text leaves the server.
 - **Trakt watched two-way sync.** The existing explicit local-to-Trakt
   `scope=watched` flow remains unchanged. The new explicit `scope=two_way`
   flow also reads Trakt watched movies and exact show episode records, then
@@ -63,6 +70,12 @@ Future development after `v1.9` will be recorded here.
 
 ### Changed
 
+- **Dead Discovery symbols removed (Fase 13 E5).** `discovery_catalog.py` no
+  longer carries the unused `CAPABILITY_KEYS`/`_WEBDL_SENDABLE` copies (the
+  live vocabulary is in `discovery_sources.py`), and `gui-v6.js` drops the
+  `posterAttrs()` alias: every card calls the shared `coverAttrs()` directly.
+  `roxxyCategoryForSource()` stays a named helper because the Roxxy WebDL form
+  uses it for the Library `category`, not just a label.
 - **One download endpoint for the whole client (Fase 13 E3).**
   `static/ui/core/discovery/download.js` now names only
   `POST /api/download/submit`; every builder (`torrent`, `usenet`, `webdl`,

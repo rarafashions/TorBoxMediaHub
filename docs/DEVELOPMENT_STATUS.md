@@ -204,9 +204,9 @@ blocked in Fase 11.
 The 13 `docs/assets/TMH-*.png` screenshots are documentation assets and are
 committed with the Fase 13 E1 slice.
 
-## Fase 13 — Discovery contract end-to-end (E1–E3 done, 2026-12-14)
+## Fase 13 — Discovery contract end-to-end (E1–E5 done, 2026-12-14)
 
-The plan lives in [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md). E1–E3 are
+The plan lives in [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md). E1–E5 are
 complete:
 
 - **E1** `static/ui/core/media-contract.js` exports `capabilitiesOf()` plus
@@ -228,10 +228,19 @@ complete:
   both Roxxy WebDL forms, the Manual Finder send action, and the Series
   "+ TorBox" buttons use the shared builders; old routes remain shims and no
   client file contains an old download-endpoint literal.
+- **E4** the poster proxy counts `hits`/`fetches`/`errors` (global and per
+  host) in memory, and `GET /api/discovery/cover/health` exposes those plus
+  Library buckets from `media_items.poster_status` and at most 20 `missing`
+  rows. The Settings panel is read-only apart from the existing
+  `POST /api/media/<id>/poster/retry`. No new table or write path.
+- **E5** `discovery_catalog.py` dropped its unused `CAPABILITY_KEYS`/
+  `_WEBDL_SENDABLE` copies and `gui-v6.js` dropped the `posterAttrs()` alias in
+  favour of `coverAttrs()`. `roxxyCategoryForSource()` stays because it feeds
+  the Roxxy WebDL `category`.
 
-E4–E5 remain planned. Validation for this slice: full suite **1,580 tests** OK
+Validation for this slice: full suite **1,585 tests** OK
 (`python -m unittest discover -s tests`), `node --check` clean, and a test-client
-smoke of `/`, `/gui-v6`, and the module assets.
+smoke of `/`, `/gui-v6`, `/api/discovery/cover/health`, and the module assets.
 
 ## Git state
 
@@ -258,6 +267,6 @@ Release commit history (staged by module, never mixed):
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
 - Latest full-suite result: `PYTHONPATH=tests; python -m unittest discover -s tests` —
-  **1,580 tests OK** (Fase 13 E1-E3, 2026-12-14).
+  **1,585 tests OK** (Fase 13 E1-E5, 2026-12-14).
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.

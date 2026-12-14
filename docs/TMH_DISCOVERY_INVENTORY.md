@@ -472,12 +472,19 @@ Diurutkan dari yang paling mahal untuk dirawat.
     (`:8842`), dan detail Film & Serial hotlink AniList (`:2948`). Di ISP yang
     memblokir host tersebut, cover gagal padahal server bisa mengambilnya.
     **Status: selesai di D8.** Kartu registry, banner situs, kartu Roxxy, dan
-    `relatedCard` memakai `posterAttrs`/`coverSrc`; tidak ada lagi
+    `relatedCard` memakai `coverAttrs`/`coverSrc`; tidak ada lagi
     `proxiedImage` lokal. Payload WebDL Roxxy mengirim URL HTTPS mentah (bukan
     path proxy) agar server bisa mengunduh cover. Tes:
     `test_registry_and_banner_covers_use_the_proxy`,
     `test_roxxy_poster_and_related_cards_use_the_proxy`,
     `test_roxxy_webdl_sends_the_raw_cover_not_the_proxy_path`.
+22. **Regresi cover tidak terlihat sebagai angka.** Proxy hanya cache di disk,
+    tanpa hitungan; baris Library tanpa cover hanya muncul di grid. **Status:
+    selesai di E4.** Proxy menyimpan hitungan hit/fetch/error di memori per
+    host; `GET /api/discovery/cover/health` menambah bucket Library dari
+    `media_items.poster_status` dan maks 20 baris `missing` (id/judul/status).
+    Panel Settings read-only; retry memakai `POST
+    /api/media/<id>/poster/retry`.
 
 ---
 
@@ -768,7 +775,8 @@ menormalkan payload katalog.
 | `/api/discover` | GET | Film & Serial | `routes_discovery.py:96` |
 | `/api/discover/search-cache` | POST | Film & Serial | `routes_discovery.py:804` |
 | `/api/discover/providers` | GET | Settings kesehatan | `routes_discovery.py` |
-| `/api/discover/poster-proxy` | GET | semua cover | `routes_discovery.py:674` |
+| `/api/discover/poster-proxy` | GET | semua cover | `routes_discovery.py:686` |
+| `/api/discovery/cover/health` | GET | Settings (read-only) | `routes_discovery.py` |
 | `/api/download/submit` | POST | semua unduhan klien (dispatcher `kind`) | `routes_downloads.py:88` |
 | `/api/torbox/add-cached` | POST | shim: torrent/NZB | `routes_discovery.py:1214` |
 | `/api/torbox/webdl/add` | POST | shim: Feeds 18+ stream | `routes_discovery.py` |
