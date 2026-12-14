@@ -24,8 +24,63 @@ export const OPERATION_STATES = Object.freeze({
   CANCELLED: "cancelled",
 });
 
+/* Channels the server describes in `item.capabilities`; kept identical to
+ * `discovery_sources.CAPABILITY_KEYS` so client and server read one vocabulary.
+ */
+export const CAPABILITY_CHANNELS = Object.freeze(["torbox", "webdl", "stream", "nzb", "local"]);
+
+/* Only these WebDL states mean "the TorBox host can fetch this page". The same
+ * set lives in `discovery_sources._WEBDL_SENDABLE` on the server.
+ */
+export const WEBDL_SENDABLE = Object.freeze(["ok", "conditional"]);
+
 function flag(value) {
   return value === true || value === 1 || value === "1" || String(value).toLowerCase() === "true";
+}
+
+/* Capabilities derived from the old provider fields. Only used for rows from an
+ * endpoint that predates `capabilities`, so a half-migrated surface keeps the
+ * exact permission it had before.
+ */
+export function legacyCapabilities(item) {
+  const row = item || {};
+  const kind = String(row.source_kind || "").trim().toLowerCase();
+  const pageUrl = String(row.page_url || row.url || "").trim();
+  const webdl = String(row.webdl || (row.webdl_supported ? "ok" : "")).trim().toLowerCase();
+  const rowKind = String(row.kind || "").trim().toLowerCase();
+  const sendable = kind !== "indo_site" && pageUrl !== "" && WEBDL_SENDABLE.includes(webdl);
+  return {
+    torbox: sendable || rowKind === "torrent" || rowKind === "usenet",
+    webdl: sendable,
+    stream: pageUrl !== "",
+    nzb: rowKind === "usenet",
+    local: pageUrl !== "",
+  };
+}
+
+export function capabilitiesOf(item) {
+  const row = item || {};
+  const caps = row.capabilities;
+  if (caps && typeof caps === "object" && CAPABILITY_CHANNELS.some((channel) => channel in caps)) {
+    return caps;
+  }
+  return legacyCapabilities(row);
+}
+
+export function canSendTorbox(item) {
+  return Boolean(capabilitiesOf(item).torbox);
+}
+
+export function canSendWebdl(item) {
+  return Boolean(capabilitiesOf(item).webdl);
+}
+
+export function canStream(item) {
+  return Boolean(capabilitiesOf(item).stream);
+}
+
+export function canDownloadLocal(item) {
+  return Boolean(capabilitiesOf(item).local);
 }
 
 export function normalizeLibraryState(item) {

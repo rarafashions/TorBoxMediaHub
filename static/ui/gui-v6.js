@@ -1,5 +1,6 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
 import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";
+import { canSendWebdl } from "./core/media-contract.js";
 import { badgeRow, coverImage, fallbackNode, subLine, subRow, videoCard } from "./core/video-card.js";
 import { renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, setDetailCover } from "./core/discovery/detail.js";
@@ -3755,6 +3756,8 @@ import {
     }
   }
 
+  /* Positive WebDL labels only. "This website is not supported" is a source
+   * card fact (`capabilityNote`), never a catalogue badge. */
   function adultWebdlBadge(item) {
     const status = String(item.webdl || "").toLowerCase();
     if (status === "ok") {
@@ -3767,12 +3770,6 @@ import {
       return el("span", {
         class: "v6-badge v6-badge--warn", text: "WebDL?",
         title: item.webdl_note || "Dukungan TorBox WebDL belum pasti.",
-      });
-    }
-    if (status === "unsupported") {
-      return el("span", {
-        class: "v6-badge", text: "Tanpa WebDL",
-        title: item.webdl_note || "Belum didukung TorBox WebDL.",
       });
     }
     return null;
@@ -3810,9 +3807,7 @@ import {
       else if (item.kind === "torrent") openAdultTorrentItem(item);
       else openAdultProviderDetail(item);
     };
-    const isSitePage = item.source_kind === "indo_site";
-    const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
-    const canSend = !isSitePage && item.page_url && (webdl === "ok" || webdl === "conditional");
+    const canSend = canSendWebdl(item);
     const send = async (event) => {
       event.stopPropagation();
       if (!canSend) return;
@@ -4137,8 +4132,7 @@ import {
     const duration = durationLabel(item.duration_sec);
 
     const open = () => openFinderDetail(item);
-    const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
-    const canSend = item.page_url && (webdl === "ok" || webdl === "conditional");
+    const canSend = canSendWebdl(item);
     const send = async (event) => {
       event.stopPropagation();
       if (!canSend) return;
@@ -5574,8 +5568,7 @@ import {
     // that page, so it never offers WebDL. Torrent/NZB rows keep their own
     // capability and stay sendable.
     const isSitePage = item.source_kind === "indo_site";
-    const webdl = String(item.webdl || (item.webdl_supported ? "ok" : "")).toLowerCase();
-    const canSend = !isSitePage && item.page_url && (webdl === "ok" || webdl === "conditional");
+    const canSend = canSendWebdl(item);
     const mediaBadges = [
       el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }),
       el("span", { class: "v6-badge v6-badge--ok", text: "Indo" }),
@@ -5948,14 +5941,12 @@ import {
     });
 
     const webdlState = String(merged.webdl || "").toLowerCase();
-    const canWebdl = !webdlState || webdlState === "ok" || webdlState === "conditional";
+    const canWebdl = canSendWebdl(merged);
     const webdlTag = webdlState === "ok"
       ? el("span", { class: "v6-tag v6-tag--ok", text: "WebDL didukung" })
       : webdlState === "conditional"
         ? el("span", { class: "v6-tag v6-tag--warn", text: "WebDL belum pasti" })
-        : webdlState === "unsupported"
-          ? el("span", { class: "v6-tag", text: "Tanpa WebDL" })
-          : null;
+        : null;
     const pageLink = merged.page_url ? el("a", {
       class: "v6-btn v6-btn--sm",
       href: merged.page_url,
@@ -5982,18 +5973,19 @@ import {
       coverSearchFor(merged, { adult: true }),
     ]);
 
+    // The WebDL action only exists for a supported host. An unsupported page
+    // is explained once, on its source card (`capabilityNote`), not here.
     const note = el("p", {
       class: "v6-panel__note",
       text: canWebdl
         ? "Link halaman dikirim ke TorBox WebDL; monitor mengimpor ke Library sebagai English Adult. Batas WebDL: 100 GB per tautan."
-        : "Situs ini belum terdaftar sebagai hoster TorBox WebDL. Anda tetap dapat membuka halaman rilis atau mencoba sumber lain.",
+        : "Gunakan kartu sumber di bawah untuk memutar atau mengunduh berkas, atau buka halaman rilis.",
     });
-    const webdlButton = el("button", {
+    const webdlButton = canWebdl ? el("button", {
       class: "v6-btn v6-btn--primary", type: "button",
-      text: canWebdl ? "Simpan ke TorBox Cloud (WebDL)" : "WebDL tidak tersedia",
-      disabled: !canWebdl,
-    });
-    webdlButton.addEventListener("click", async (event) => {
+      text: "Simpan ke TorBox Cloud (WebDL)",
+    }) : null;
+    if (webdlButton) webdlButton.addEventListener("click", async (event) => {
       try {
         await runAsyncAction(event.currentTarget, async () => {
           const request = adultWebdlRequest(merged, tpdb, page);
@@ -7533,8 +7525,7 @@ function selectCuratedSub(subId) {
       sections.push(el("p", { class: "v6-panel__note", text: warn.message || String(warn) }));
     });
 
-    const webdlState = String(data.webdl || "").toLowerCase();
-    const canWebdl = !webdlState || webdlState === "ok" || webdlState === "conditional";
+    const canWebdl = canSendWebdl(data);
     const webdlButton = canWebdl ? el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: "Simpan ke TorBox Cloud (WebDL)",
     }) : null;

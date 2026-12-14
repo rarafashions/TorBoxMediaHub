@@ -57,8 +57,10 @@ export function sourceLinkNode(raw) {
 export function capabilityNote(raw) {
   const card = sourceCard(raw);
   if (card.type === "direct" || card.type === "webdl") {
-    if (card.webdl_supported === false) return card.webdl_note || "Not Supported by TorBox WebDL.";
-    if (card.webdl_supported === true) return card.webdl_note || "Supported by TorBox WebDL.";
+    // One place states whether the host is sendable: the source card. The
+    // catalogue cards only show a positive WebDL label.
+    if (card.webdl_supported === false) return card.webdl_note || "Website ini tidak didukung TorBox WebDL.";
+    if (card.webdl_supported === true) return card.webdl_note || "Website ini didukung TorBox WebDL.";
     return "Dukungan TorBox WebDL belum diverifikasi.";
   }
   if (card.capabilities?.browser) return "";
