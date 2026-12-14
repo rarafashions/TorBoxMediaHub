@@ -1575,7 +1575,10 @@ class GuiV6ContractTests(unittest.TestCase):
         """A Smart Indo Finder site page only offers page/player/local."""
         card = self.js.split("function indoCard(item)", 1)[1].split("\n  function openIndoSiteDetail", 1)[0]
         self.assertIn('const isSitePage = item.source_kind === "indo_site";', card)
-        self.assertIn("const canSend = !isSitePage && item.page_url", card)
+        # Permission comes from `item.capabilities` (server truth), not from the
+        # provider string; `isSitePage` stays for the label only.
+        self.assertIn("const canSend = canSendWebdl(item);", card)
+        self.assertNotIn("webdl ===", card)
         self.assertIn("isSitePage ? null : adultWebdlBadge(item)", card)
         self.assertNotIn("webdl_link", card)
         detail = self.js.split("function paintIndoSiteDetail(", 1)[1].split(
