@@ -63,6 +63,19 @@ Future development after `v1.9` will be recorded here.
 
 ### Changed
 
+- **Discovery action permissions come from server capabilities (Fase 13 E1).**
+  `static/ui/core/media-contract.js` now owns `capabilitiesOf()` plus
+  `canSendTorbox()/canSendWebdl()/canStream()/canDownloadLocal()`. The adult,
+  finder, and Indo cards and the adult/feed detail sheets ask `canSendWebdl()`
+  instead of comparing `item.webdl` to `"ok"/"conditional"` or branching on
+  `source_kind === "indo_site"`. Rows without `capabilities` fall back to the
+  old rule (only `ok`/`conditional` are sendable, `indo_site` never is).
+  Catalogue cards keep only positive WebDL labels (`WebDL`, `WebDL?`) and show
+  the send button only for a supported host; the "not supported" fact is one
+  message on the source card (`capabilityNote`, now Indonesian). A new
+  `tests/test_discovery_capabilities_ui.py` pins the helper, the card call
+  sites, the message placement, and parity with `discovery_sources.CAPABILITY_KEYS`
+  / `_WEBDL_SENDABLE`.
 - **Status vocabulary and UI foundation.** All badge/pill labels and tones come
   from `static/ui/core/status.js`; pages gained a shared page header, Settings is
   grouped into eight fieldsets, and 41 alpha colour tokens replace repeated

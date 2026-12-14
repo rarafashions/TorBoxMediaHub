@@ -7,7 +7,8 @@
 Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
 contains unreleased v1.10 work: Trakt watched two-way sync, the Manual Finder
 provider/broadening/UI slice, the Settings indexer connection test with
-Prowlarr/Jackett XXX guidance, and the completed Fase 11 post-UI hardening.
+Prowlarr/Jackett XXX guidance, the completed Fase 11 post-UI hardening, and
+Fase 13 E1 (Discovery cards take action permission from `item.capabilities`).
 That slice is complete.
 
 ## Current UI
@@ -39,6 +40,15 @@ are gone; unknown legacy paths return 404.
   discovery-backed Home rails show the three states. Keep `NEEDS REVIEW`,
   watched, category, and source badges separate.
 - Curated catalogue endpoints annotate `general_movie` and `english_adult` rows through `adult_service.annotate_title_library()`. Do not merge ThePornDB records into `media_items`; PornDB is an external catalogue and its state must remain a safe, title/category-scoped hint.
+- **Discovery action permission is one client rule (Fase 13 E1).** Read
+  `static/ui/core/media-contract.js` (`capabilitiesOf`, `canSendWebdl`, …)
+  instead of comparing `item.webdl` to `"ok"/"conditional"` or branching on
+  `source_kind === "indo_site"` for permission; the server's
+  `item.capabilities` wins and rows without it fall back to the old rule.
+  Catalogue cards show only positive WebDL labels (`WebDL`, `WebDL?`) and the
+  send button only for a supported host; "Website ini tidak didukung TorBox
+  WebDL" lives only in `capabilityNote` on the source card.
+  `WEBDL_SENDABLE` must stay equal to `discovery_sources._WEBDL_SENDABLE`.
 - Offline detection and clear network errors.
 - V6 domain registry and native/bridge migration contract in `static/ui/core/v6-domains.js`.
 - Status labels/tones come from `static/ui/core/status.js` only; views must not

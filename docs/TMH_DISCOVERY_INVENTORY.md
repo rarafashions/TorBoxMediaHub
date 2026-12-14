@@ -52,6 +52,23 @@ Semua perbedaan antar-tab bisa dipetakan ke enam sumbu ini. Usulan standar
 6. **Auto-add** — kategori Library yang ditulis, hint metadata, pemantauan,
    dan apa yang terjadi bila cover tidak ada.
 
+### Izin aksi satu aturan (Fase 13 E1, 2026-12-14)
+
+Keputusan "bisa kirim TorBox/WebDL/stream/lokal" tidak lagi dibaca dari string
+provider. Server mengirim `capabilities{torbox, webdl, stream, nzb, local}` per
+baris (`discovery_catalog.normalize_item` → `discovery_sources`), dan klien
+memakai helper di `static/ui/core/media-contract.js`:
+`capabilitiesOf()`, `canSendTorbox()`, `canSendWebdl()`, `canStream()`,
+`canDownloadLocal()`. Kartu `adultCard`/`finderCard`/`indoCard` dan detail
+`paintAdultDetail`/`paintFeedItem` memanggil `canSendWebdl()`. Baris dari
+endpoint tanpa `capabilities` jatuh ke aturan lama (hanya `ok`/`conditional`
+yang sendable, `indo_site` tidak pernah), jadi tab yang belum dimigrasi tidak
+berubah. Kartu katalog hanya menampilkan label WebDL positif (`WebDL`,
+`WebDL?`) dan tombol kirim muncul hanya bila host didukung; info "Website ini
+tidak didukung TorBox WebDL" adalah satu-satunya pesan negatif dan hidup di
+kartu sumber panel unduhan (`capabilityNote` di
+`components/source-display.js`).
+
 ---
 
 ## 3. Detail per tab
@@ -170,10 +187,12 @@ Item shape: `provider`, `provider_id`, `page_url`, `title`, `thumb`,
 sources/magnet` untuk torrent. **Tidak ada `id` stabil.**
 
 **Kartu.** `adultCard` `:3779-3879`. Cover `posterAttrs(thumb || poster_url)`,
-selalu diproksikan bila bukan TMDb. Badge: site label, `WebDL`/`WebDL?`/
-`Tanpa WebDL`, sumber torrent, ukuran, durasi, badge Library — badge Library
-tidak pernah terisi status karena item tidak membawa `library_state`.
-Aksi inline: tautan halaman rilis dan **Send to TorBox** (WebDL). Klik
+selalu diproksikan bila bukan TMDb. Badge: site label, `WebDL`/`WebDL?`
+(hanya label positif), sumber torrent, ukuran, durasi, badge Library — badge
+Library tidak pernah terisi status karena item tidak membawa `library_state`.
+Info "website tidak didukung WebDL" tidak ada di kartu katalog; tempatnya di
+kartu sumber panel unduhan (`capabilityNote`). Aksi inline: tautan halaman
+rilis dan **Send to TorBox** (WebDL) hanya bila host didukung. Klik
 diarahkan menurut `source_kind` (`usenet`/`torrent`/lainnya).
 
 **Detail.** `openAdultProviderDetail` `:5961` → `paintAdultDetail` `:6040`.

@@ -1,8 +1,9 @@
 # Fase 13 — Discovery Contract End-to-End (Rencana)
 
-> Status: **Planned**, ditulis 2026-12-14. Belum ada kode yang diubah.
+> Status: **E1 Done (2026-12-14)**, E2–E5 planned. Ditulis 2026-12-14.
 > Prasyarat: Fase 11 dan Fase 12 (D1–D8 + D1b/D4b/D5b) selesai; suite penuh
-> hijau **1.553 tes / 1.345 subtes** pada `fb9d9a8`.
+> hijau **1.553 tes / 1.345 subtes** pada `fb9d9a8`; setelah E1,
+> **1.571 tes** (`python -m unittest discover -s tests`).
 >
 > Baca `docs/AI_INSTRUCTIONS.md` dan `docs/TMH_DISCOVERY_INVENTORY.md` lebih
 > dulu. Dokumen ini hanya merencanakan pekerjaan, bukan mengganti aturan kerja.
@@ -40,6 +41,13 @@ cover (E4) yang eksplisit diminta untuk observability.
 
 ### E1 — Klien membaca `capabilities` server
 
+> **Status: Done (2026-12-14).** Helper ada di `static/ui/core/media-contract.js`
+> (`capabilitiesOf`, `canSendTorbox`, `canSendWebdl`, `canStream`,
+> `canDownloadLocal`), `gui-v6.js` memakai `canSendWebdl()` di `adultCard`,
+> `finderCard`, `indoCard`, `paintAdultDetail`, dan `paintFeedItem`. Tes:
+> `tests/test_discovery_capabilities_ui.py` (15 tes) plus assert yang diperbarui
+> di `tests/test_gui_v6_contract.py`. Suite penuh **1.571 tests OK**.
+
 **Tujuan:** keputusan "bisa kirim TorBox/WebDL/stream/lokal" hanya dari
 `item.capabilities`, bukan dari string provider.
 
@@ -68,7 +76,10 @@ cover (E4) yang eksplisit diminta untuk observability.
   `feedCard`, `finderCard`, `indoCard`, `paintAdultDetail`, `openFeedItem`)
   dengan helper di atas.
 - Badge teks WebDL (`3495`, `5952`) tetap boleh membaca `webdl` untuk label;
-  yang dipindah hanya **izin aksi**.
+  yang dipindah hanya **izin aksi**. Hanya label positif (`WebDL`, `WebDL?`)
+  yang tampil di kartu katalog; pesan "Website ini tidak didukung TorBox
+  WebDL" hanya di kartu sumber panel unduhan (`capabilityNote`), dan tombol
+  WebDL detail disembunyikan bila host tidak didukung.
 - `isSitePage` boleh tetap dipakai untuk label/atribut, bukan untuk izin.
 
 **Acceptance:**

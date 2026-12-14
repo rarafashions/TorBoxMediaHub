@@ -201,8 +201,25 @@ errors on the checked surfaces, and live checks for poster variants, provider
 notices, job status, and subtitle shift. No work package remains planned or
 blocked in Fase 11.
 
-The 13 `docs/assets/TMH-*.png` screenshots are documentation assets kept for a
-later docs pass and are intentionally not committed yet.
+The 13 `docs/assets/TMH-*.png` screenshots are documentation assets and are
+committed with the Fase 13 E1 slice.
+
+## Fase 13 — Discovery contract end-to-end (E1 done, 2026-12-14)
+
+The plan lives in [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md). E1 is complete:
+
+- **E1** `static/ui/core/media-contract.js` exports `capabilitiesOf()` plus
+  `canSendTorbox()/canSendWebdl()/canStream()/canDownloadLocal()`. The adult,
+  finder, and Indo cards and both detail sheets read `item.capabilities`
+  instead of comparing `webdl`/`source_kind`; rows from endpoints without
+  `capabilities` fall back to the old `ok`/`conditional` rule. Catalogue cards
+  keep only positive WebDL labels and the send button only for a supported
+  host; "Website ini tidak didukung TorBox WebDL" lives only in
+  `capabilityNote` on the source card.
+
+E2–E5 remain planned. Validation for this slice: full suite **1,571 tests** OK
+(`python -m unittest discover -s tests`), `node --check` clean, and a test-client
+smoke of `/`, `/gui-v6`, and the module asset.
 
 ## Git state
 
@@ -228,7 +245,7 @@ Release commit history (staged by module, never mixed):
 
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
-- Latest full-suite result: `PYTHONPATH=tests python -m pytest -q` —
-  **1,457 passed / 1,203 subtests**.
+- Latest full-suite result: `PYTHONPATH=tests; python -m unittest discover -s tests` —
+  **1,571 tests OK** (Fase 13 E1, 2026-12-14).
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.
