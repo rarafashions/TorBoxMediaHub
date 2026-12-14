@@ -171,6 +171,187 @@ def derive_series_title(raw_title: str) -> str:
     return t or (raw_title or "Untitled Series")
 
 
+# A TorBox parent (site rip / season pack) that expands to several video files
+# loses the pack name when each file becomes its own Library row. These helpers
+# group such packs under the parent title so the Series surface can show them.
+_PACK_MIN_FILES = 3
+_PACK_VIDEO_EXTENSIONS = (
+    ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".m2ts",
+)
+_PACK_SXXE_RE = re.compile(
+    r"(?i)(?:^|[\s._\-\[\(])S\d{1,2}[\s._-]*E\d{1,3}(?:$|[\s._\-\]\)])"
+)
+_PACK_NXN_RE = re.compile(
+    r"(?i)(?:^|[\s._\-\[\(])\d{1,2}x\d{1,3}(?:$|[\s._\-\]\)])"
+)
+_PACK_EPISODE_PREFIX_RE = re.compile(r"^\s*(\d{1,4})(?:\D|$)")
+_PACK_SITE_RIP_RE = re.compile(r"(?i)\bsite\s*[-_. ]?rip\b")
+_PACK_SPLIT_SCENES_RE = re.compile(r"(?i)\bsplit\s*[-_. ]*scenes?\b")
+_PACK_QUALITY_SPLIT_RE = re.compile(
+    r"(?i)(?:^|\s)(?:"
+    r"1080p|720p|2160p|480p|4K|WEB-?DL|WEBRip|BluRay|BDRip|DVDRip|HDRip|"
+    r"x264|x265|H264|H265|HEVC|10bit|AAC|AC3|DTS|FLAC"
+    r")(?:$|\s)"
+)
+
+
+def _pack_normalize_name(raw: str) -> str:
+    """Turn ``a+b.c_d`` into ``a b c d`` for marker matching and titles."""
+    return re.sub(r"[+._]+", " ", str(raw or ""))
+
+
+def _pack_is_site_rip(raw_parent: str) -> bool:
+    return bool(_PACK_SITE_RIP_RE.search(_pack_normalize_name(raw_parent)))
+
+
+def _pack_is_split_scenes(raw_parent: str) -> bool:
+    return bool(_PACK_SPLIT_SCENES_RE.search(_pack_normalize_name(raw_parent)))
+
+
+def _pack_series_title(raw_parent: str) -> str:
+    """Turn a TorBox parent name into a usable base series title.
+
+    Returns an empty string for opaque hashes and too-short names so an
+    unhelpful parent never becomes a fake series.
+    """
+    raw = str(raw_parent or "").strip()
+    if not raw:
+        return ""
+    compact = re.sub(r"[^0-9A-Za-z]", "", raw)
+    if len(compact) >= 24 and re.fullmatch(r"[0-9a-fA-F]{24,}", compact):
+        return ""
+    title = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", raw)
+    title = _pack_normalize_name(title)
+    title = _PACK_QUALITY_SPLIT_RE.split(title)[0]
+    title = re.sub(r"(?i)\b(?:full[\s._-]*)?site[\s._-]*rip\b", " ", title)
+    title = re.sub(r"(?i)\b\d+\s+(?:movies?|films?)\b", " ", title)
+    title = re.sub(r"@\S+", " ", title)
+    title = re.sub(r"\s+", " ", title).strip(" -_@")
+    if len(title) < 2 or title.isdigit():
+        return ""
+    return title[:300]
+
+
+def _pack_leading_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
+    """Return file-name leading numbers, or ``{}`` when they are not unique."""
+    numbers: Dict[int, int] = {}
+    seen = set()
+    for item in video_items:
+        stem = os.path.splitext(str(item.get("file_name") or ""))[0]
+        match = _PACK_EPISODE_PREFIX_RE.match(stem)
+        if not match:
+            return {}
+        value = int(match.group(1))
+        if value <= 0 or value in seen:
+            return {}
+        seen.add(value)
+        numbers[item["id"]] = value
+    return numbers
+
+
+def _pack_episode_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
+    """Assign an episode number per row: leading filename number, else order."""
+    numbers = _pack_leading_numbers(video_items)
+    if len(numbers) == len(video_items):
+        return numbers
+    ordered = sorted(video_items, key=lambda it: str(it.get("file_name") or "").lower())
+    return {item["id"]: index for index, item in enumerate(ordered, start=1)}
+
+
+_PACK_ELIGIBLE_CATEGORIES = {"english_adult", "general_movie", "uncategorized"}
+
+
+def _apply_pack_series_grouping(
+    conn: sqlite3.Connection, items: List[Dict[str, Any]]
+) -> Tuple[int, set]:
+    """Group multi-file TorBox parents into one series (idempotent).
+
+    Only finished cloud parents in a category that has no external episode
+    catalogue (adult site rips, leftover movie rows) with at least
+    ``_PACK_MIN_FILES`` video files qualify. A parent qualifies only when it is
+    branded a site rip or its files are numbered 1..N, so a single film split
+    into scenes is never shown as a fake series. Mainstream ``tv_show``/
+    ``anime``/``donghua`` packs are left to their own SxxExx consolidation, and
+    JAV/Indo code packs are skipped because a code is one title, not a series.
+    Packs that already expose SxxExx/NxNN keep their parsed episode numbers;
+    manually titled rows are never renumbered. Category is left alone so adult
+    packs keep their adult category and gate.
+
+    Returns ``(updated_rows, touched_ids)`` so the caller can keep the assigned
+    series title instead of re-deriving it from the file name.
+    """
+    parents: Dict[tuple, List[Dict[str, Any]]] = {}
+    for item in items:
+        if str(item.get("source_type") or "") != "cloud":
+            continue
+        if str(item.get("content_category") or "") not in _PACK_ELIGIBLE_CATEGORIES:
+            continue
+        kind = str(item.get("torbox_kind") or "").strip().lower()
+        parent_id = str(item.get("torbox_item_id") or "").strip()
+        if not kind or not parent_id:
+            continue
+        parents.setdefault((kind, parent_id), []).append(item)
+
+    updated = 0
+    touched: set = set()
+    for group in parents.values():
+        videos = [
+            item for item in group
+            if os.path.splitext(str(item.get("file_name") or ""))[1].lower()
+            in _PACK_VIDEO_EXTENSIONS
+        ]
+        if len(videos) < _PACK_MIN_FILES:
+            continue
+        if any(int(item.get("title_is_manual") or 0) for item in videos):
+            continue
+        parent_raw = str(videos[0].get("parent_name") or "")
+        if _pack_is_split_scenes(parent_raw):
+            continue
+        if any(
+            _PACK_SXXE_RE.search(
+                f"{item.get('parent_name') or ''} {item.get('file_name') or ''}"
+            )
+            or _PACK_NXN_RE.search(
+                f"{item.get('parent_name') or ''} {item.get('file_name') or ''}"
+            )
+            for item in videos
+        ):
+            continue
+        # A pack needs evidence that it is a collection and not one film cut
+        # into parts: either the parent is a site rip, or every file starts
+        # with a unique number (001.mp4, 002.mp4...). Unnumbered, unbranded
+        # multi-file parents (clip compilations, split scenes without a label)
+        # stay as individual rows.
+        leading = _pack_leading_numbers(videos)
+        if not leading and not _pack_is_site_rip(parent_raw):
+            continue
+        title = _pack_series_title(parent_raw)
+        if not title:
+            continue
+        numbers = leading or _pack_episode_numbers(videos)
+        for item in videos:
+            episode = numbers.get(item["id"])
+            if episode is None:
+                continue
+            touched.add(item["id"])
+            if (
+                (item.get("series_title") or "") == title
+                and item.get("season_num") == 1
+                and item.get("episode_num") == episode
+            ):
+                continue
+            conn.execute(
+                "UPDATE media_items SET series_title = ?, season_num = 1, episode_num = ? "
+                "WHERE id = ?",
+                (title, episode, item["id"]),
+            )
+            item["series_title"] = title
+            item["season_num"] = 1
+            item["episode_num"] = episode
+            updated += 1
+    return updated, touched
+
+
 class ClosingSQLiteConnection(sqlite3.Connection):
     """SQLite connection that also closes when used as a context manager.
 
@@ -258,6 +439,10 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
         rows = conn.execute("SELECT * FROM media_items").fetchall()
         items = [dict(r) for r in rows]
 
+        # Langkah 0: paket site rip / season pack dari satu TorBox parent yang
+        # tidak punya pola SxxExx tetap harus punya judul seri dan nomor episode.
+        updated_rows, pack_ids = _apply_pack_series_grouping(conn, items)
+
         # Langkah A: Perbaiki item episodik yang salah kategori atau belum punya season/episode/series_title bersih
         for it in items:
             raw_name = f"{it.get('parent_name') or ''} {it.get('file_name') or ''}".strip()
@@ -274,7 +459,13 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
                 new_e = new_e if new_e is not None else int(m_nxn.group(2))
 
             cur_st = (it.get("series_title") or "").strip()
-            clean_st = derive_series_title(cur_st or it.get("title") or it.get("file_name") or "")
+            if it["id"] in pack_ids:
+                # A pack title came from the parent name, not from the file
+                # name. Re-deriving it here would undo the grouping on every
+                # start, so keep the assigned title and only fix the category.
+                clean_st = cur_st
+            else:
+                clean_st = derive_series_title(cur_st or it.get("title") or it.get("file_name") or "")
 
             new_cat = it.get("content_category")
             if (new_s is not None or new_e is not None) and new_cat in ("general_movie", "uncategorized"):

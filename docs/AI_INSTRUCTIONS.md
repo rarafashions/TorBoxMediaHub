@@ -42,7 +42,7 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.592 OK** (2026-12-14, Fase 13 E1-E5 + scroll lock) |
+| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.617 OK** (2026-12-14, Fase 13 E1-E5 + scroll lock + egress probe + pack series) |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -121,8 +121,8 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline terverifikasi pada checkpoint ini: **1.592 OK** (2026-12-14, setelah
-  Fase 13 E1-E5; sebelumnya **1.553** pada `c5f2a58`). Jika jumlah turun atau ada
+- Baseline terverifikasi pada checkpoint ini: **1.617 OK** (2026-12-14, setelah
+  Fase 13 E1-E5 + egress probe + pack series; sebelumnya **1.553** pada `c5f2a58`). Jika jumlah turun atau ada
   failure yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan
   "perbaiki" tes agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan
@@ -255,6 +255,25 @@ python -m unittest discover -s tests
   jangan menulis `src` eksternal mentah di layar baru dan jangan menambah pembungkus proxy
   lokal kedua. Endpoint ini sudah memakai DoH pin untuk host yang di-sinkhole. Payload
   server (mis. `poster_url` WebDL) justru wajib URL HTTPS mentah, bukan path proxy.
+- **Blokir ISP hanya ditembus VPN, bukan proxy gambar** — `dns_pin` hanya menang
+  melawan DNS hijack (default pin `film-adult.video`; `SSLError`/`ConnectTimeout`
+  saja). Blokir IP/SNI tetap 502. Untuk pengguna VPN full-tunnel, panel
+  **Settings → Jaringan & VPN** memanggil `GET /api/system/egress` untuk
+  memastikan server, `yt-dlp`, dan `aria2c` keluar lewat tunnel. Detail dan
+  panduan split-tunnel: `docs/NETWORK_EGRESS.md`. Jangan membangun klien
+  VPN/routing di aplikasi.
+- **Paket multi-file satu parent = satu series** — `consolidate_series_groups()`
+  menggabungkan parent TorBox dengan ≥3 file video tanpa SxxExx/NxNN menjadi
+  `series_title` dari nama parent, `season_num = 1`, `episode_num` dari nomor
+  awal file atau urutan nama file. Syarat bukti paket: parent berlabel
+  `site rip`/`siterip` **atau** semua file bernomor unik di awal nama. Tanpa itu
+  (kompilasi klip, film tunggal yang dipecah jadi `scene 1..N`), baris tetap
+  terpisah. Kategori TV/anime/donghua tidak disentuh (tetap lewat SxxExx), dan
+  paket berkode JAV/Indo tidak digabung. Kategori dewasa **tidak** diubah dan
+  tetap di balik gate 18+; Series view memuat `english_adult`/`jav`/`indo` hanya
+  setelah konfirmasi. Judul manual tidak boleh dinomori ulang, nama parent
+  berupa hash diabaikan, dan `fetch_official_series_seasons()` wajib melewati
+  kategori dewasa (jangan sampai TMDb mencocokkan acara lain).
 - **Detail satu shell** — poster detail wajib memakai `detailPoster`/`setDetailCover` dari
   `core/discovery/detail.js`; jangan menulis ulang markup `v6-detail__poster` atau
   `v6-detail__head`. Detail tanpa cover menampilkan tombol **Cari cover** yang memanggil

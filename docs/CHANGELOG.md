@@ -8,6 +8,28 @@ Future development after `v1.9` will be recorded here.
 
 ### Added
 
+- **Multi-file TorBox parents group into one Library series.** During auto-add
+  and full sync, a TorBox parent with at least three video files, no
+  SxxExx/NxNN, and clear pack evidence (a `site rip`/`siterip` parent name or
+  files numbered `001`, `002`, …) now becomes one series: `series_title` from
+  the cleaned parent name, `season_num = 1`, and `episode_num` from a leading
+  filename number or sorted file order. The pass is idempotent inside
+  `consolidate_series_groups()`, so existing site-rip rows are repaired on the
+  next start/sync without re-import. Unbranded, unnumbered multi-file parents
+  (clip collections) and single films split into scenes stay individual rows;
+  mainstream TV/anime packs keep their SxxExx consolidation and JAV/Indo code
+  packs are not grouped. Adult packs keep their adult category and appear in
+  Series behind the existing 18+ gate with hover-revealed covers; TMDb season
+  lookup is skipped for adult categories. Manual titles are never renumbered
+  and hash-like parent names are ignored.
+- **Outbound network identity probe for VPN users.** `GET /api/system/egress`
+  reports the public IP the server actually leaves from, the proxy variables
+  `requests` honours (scheme/host/port only; credentials are never returned), and
+  the current DoH-pinned hosts. Settings gains a read-only **Jaringan & VPN**
+  panel with a "Periksa" button, so a full-tunnel user can confirm the tunnel
+  covers Flask, `yt-dlp`, and `aria2c` — not just the browser. The route always
+  returns `200`; a failed IP lookup is reported in `ip_error`. See
+  `docs/NETWORK_EGRESS.md`.
 - **Read-only cover health panel (Fase 13 E4).** `GET
   /api/discovery/cover/health` reports Library cover buckets
   (`found`/`pending`/`missing`) from the existing `media_items.poster_status`

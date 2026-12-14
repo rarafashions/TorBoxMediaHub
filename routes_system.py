@@ -20,6 +20,7 @@ from player_detection import (
     resolve_player_binary,
 )
 import database_manager as db
+import dns_pin
 import dual_subtitle_engine as dual_subs
 import media_payloads as media_payload
 import subtitle_engine
@@ -52,6 +53,95 @@ def api_health():
     if not healthy:
         payload["error"] = "Satu atau lebih dependency tidak sehat."
     return jsonify(payload), (200 if healthy else 503)
+
+
+# Outbound identity probe for users who route the whole OS through a VPN
+# (full tunnel). It reports the public IP this server actually leaves from plus
+# the proxy variables requests honours, so a user can confirm the tunnel covers
+# Flask and the download tools - not just the browser. Never returns proxy
+# credentials; only scheme/host/port and whether credentials are present.
+_EGRESS_IP_ENDPOINTS = (
+    "https://api.ipify.org?format=json",
+    "https://www.cloudflare.com/cdn-cgi/trace",
+)
+_EGRESS_TIMEOUT = (3, 5)
+_PROXY_ENV_KEYS = (
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy",
+)
+
+
+def _proxy_env_summary() -> dict:
+    """Summarise configured outbound proxies without leaking credentials."""
+    entries = []
+    seen = set()
+    for key in _PROXY_ENV_KEYS:
+        raw = (os.environ.get(key) or "").strip()
+        if not raw:
+            continue
+        parsed = urlparse(raw if "://" in raw else "http://" + raw)
+        host = parsed.hostname or ""
+        if not host:
+            continue
+        signature = ((parsed.scheme or "").lower(), host, parsed.port)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        entries.append({
+            "key": key,
+            "scheme": (parsed.scheme or "").lower(),
+            "host": host,
+            "port": parsed.port,
+            "has_credentials": bool(parsed.username or parsed.password),
+        })
+    no_proxy = (os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or "").strip()
+    return {"configured": bool(entries), "entries": entries, "no_proxy": no_proxy}
+
+
+def _public_ip_lookup() -> tuple:
+    """Return ``(ip, error)``; ``ip`` is empty when every probe failed."""
+    error = ""
+    for url in _EGRESS_IP_ENDPOINTS:
+        try:
+            response = requests.get(url, timeout=_EGRESS_TIMEOUT)
+        except requests.RequestException as exc:
+            error = str(exc) or exc.__class__.__name__
+            continue
+        if response.status_code != 200:
+            error = f"HTTP {response.status_code}"
+            continue
+        ip = ""
+        try:
+            payload = response.json()
+            ip = str((payload or {}).get("ip") or "").strip()
+        except ValueError:
+            ip = ""
+        if not ip:
+            for line in (response.text or "").splitlines():
+                if line.startswith("ip="):
+                    ip = line.split("=", 1)[1].strip()
+                    break
+        if ip:
+            return ip, ""
+    return "", error
+
+
+@bp.route("/api/system/egress", methods=["GET"])
+def api_system_egress():
+    """Report the server's outbound identity so a full-tunnel VPN can be verified."""
+    check_ip = str(request.args.get("ip", "1")).lower() not in {"0", "false", "no"}
+    public_ip = ""
+    ip_error = ""
+    if check_ip:
+        public_ip, ip_error = _public_ip_lookup()
+    payload = {
+        "ok": True,
+        "proxy": _proxy_env_summary(),
+        "pinned_hosts": sorted(dns_pin.pinned_hosts()),
+        "public_ip": public_ip or None,
+        "ip_error": ip_error,
+        "checked_at": int(time.time()),
+    }
+    return jsonify(payload)
 
 
 # Optional comma-separated allowlist for Roxxy player/subtitle hosts. Off by

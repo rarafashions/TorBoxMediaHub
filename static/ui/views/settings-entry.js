@@ -483,6 +483,65 @@ function coverHealthPanel(ctx) {
   );
 }
 
+function egressPanel(ctx) {
+  const { state, el, api, render } = ctx;
+  if (!state.settings.egress) {
+    state.settings.egress = { busy: false, data: null, error: "", checkedAt: 0 };
+  }
+  const e = state.settings.egress;
+  const data = e.data || null;
+  const proxy = data && data.proxy ? data.proxy : null;
+  const rows = [];
+  if (proxy) {
+    const parts = (proxy.entries || []).map((entry) => {
+      const port = entry.port ? `:${entry.port}` : "";
+      const creds = entry.has_credentials ? " (kredensial tersembunyi)" : "";
+      return `${entry.scheme || "http"}://${entry.host}${port}${creds}`;
+    });
+    rows.push(el("span", { text: "Proxy lingkungan" }));
+    rows.push(el("strong", { text: proxy.configured ? parts.join(", ") : "Tidak ada (koneksi langsung)" }));
+    rows.push(el("span", { text: "Host DoH pin" }));
+    rows.push(el("strong", { text: (data.pinned_hosts || []).join(", ") || "-" }));
+  }
+  const body = data
+    ? el("div", { class: "v6-kv" },
+        el("span", { text: "IP keluar server" }),
+        el("strong", { text: data.public_ip || (e.busy ? "Memeriksa..." : "Tidak terbaca") }),
+        ...rows
+      )
+    : el("p", { class: "v6-panel__note", text: e.busy ? "Memeriksa jaringan..." : "Klik Periksa untuk melihat IP keluar server dan proxy lingkungan." });
+  const note = e.error
+    ? e.error
+    : data && data.ip_error
+      ? `IP keluar tidak terbaca: ${data.ip_error}`
+      : "Pakai VPN full-tunnel, lalu bandingkan IP keluar ini dengan IP ISP Anda. Bila berbeda, server, yt-dlp, dan aria2c ikut lewat tunnel.";
+  return settingsPanel(
+    ctx,
+    "Jaringan & VPN",
+    note,
+    [body],
+    [el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: e.busy ? "Memeriksa..." : "Periksa",
+      disabled: e.busy,
+      onclick: async () => {
+        if (e.busy) return;
+        e.busy = true;
+        e.error = "";
+        render();
+        try {
+          e.data = await api("/api/system/egress");
+          e.checkedAt = Date.now();
+        } catch (err) {
+          e.error = err.message;
+        } finally {
+          e.busy = false;
+          if (state.view === "settings") render();
+        }
+      },
+    })]
+  );
+}
+
 function indexerHealthPanel(ctx) {
   const { state, el, numberLabel } = ctx;
   const h = state.settings.indexerHealth;
@@ -777,7 +836,8 @@ export function renderSettingsView(host, ctx) {
               : el("strong", { text: "-" }),
             el("span", { text: "Data dir" }), el("strong", { text: env.data_dir || "-" })
           )
-        ])
+        ]),
+        egressPanel(ctx)
       ),
       dashCol(
         settingsPanel(ctx, "Media player", "Player dan path executable yang dipakai saat memutar media.", [

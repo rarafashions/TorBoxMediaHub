@@ -1750,6 +1750,12 @@ def fetch_official_series_seasons(
     if not clean_q:
         return None, []
 
+    # Adult packs (site rips) have no external season catalogue. Returning early
+    # stops a TMDb TV lookup from matching an unrelated show and inventing an
+    # official episode count for a Library-only series.
+    if category in ("english_adult", "jav", "indo", "indo_movie"):
+        return None, []
+
     if category in ("anime", "donghua"):
         seasons: List[Dict[str, Any]] = []
         ext_id: Optional[str] = str(anilist_id) if anilist_id else None

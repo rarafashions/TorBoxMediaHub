@@ -318,6 +318,7 @@ import {
       tmdbDraft: "",
       indexerHealth: { busy: false, rows: [], error: "", checkedAt: 0 },
       coverHealth: { busy: false, data: null, error: "", checkedAt: 0 },
+      egress: { busy: false, data: null, error: "", checkedAt: 0 },
     },
     roxxy: {
       loaded: false, loading: false, error: "",
@@ -3254,6 +3255,19 @@ import {
     if (state.discover.tab === "finder") ensureFinder(true);
     else if (state.discover.tab === "indo") ensureIndoFinder(true);
     else ensureAdultDiscover(true);
+  }
+
+  function approveAdultSeriesGate() {
+    // Series view only needs the confirmation flag; it must not trigger an
+    // adult discovery request just because the shared gate button did.
+    try {
+      localStorage.setItem(ADULT_GATE_KEY, "1");
+    } catch (_) {
+      /* Mode privat: konfirmasi berlaku untuk sesi ini saja. */
+    }
+    state.discover.adult.approved = true;
+    state.discover.finder.approved = true;
+    render();
   }
 
   function revokeAdultGate() {
@@ -9730,6 +9744,8 @@ function selectCuratedSub(subId) {
       posterUrl, numberLabel, pct, pill, row, formatBytes, initials,
       qualityLabel, truthyFlag, render, openBrowserPlayer, playExternal, runAsyncAction,
       CAT_LABELS, SERIES_CATEGORIES,
+      adultSeriesApproved: adultGateApproved(),
+      approveAdultSeriesGate,
     };
   }
 

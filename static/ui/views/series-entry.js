@@ -18,11 +18,19 @@ export const SERIES_VIEW = Object.freeze({
   status: "migrated",
 });
 
+// The Series surface groups mainstream series plus adult site-rip packs that an
+// import detected as one parent. Adult categories stay behind the 18+ gate and
+// keep hover-revealed covers; they are never reclassified as tv_show.
+const SERIES_VIEW_CATEGORIES = new Set([
+  "tv_show", "anime", "donghua", "english_adult", "jav", "indo",
+]);
+const ADULT_SERIES_CATEGORIES = new Set(["english_adult", "jav", "indo"]);
+
 export function computeSeriesGroups(ctx) {
-  const { state, SERIES_CATEGORIES, posterUrl } = ctx;
+  const { state, posterUrl } = ctx;
   const map = new Map();
   for (const item of state.items) {
-    if (!SERIES_CATEGORIES.has(item.content_category)) continue;
+    if (!SERIES_VIEW_CATEGORIES.has(item.content_category)) continue;
     if (!String(item.series_title || "").trim() && item.episode_num == null) continue;
     const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
     if (!key) continue;
@@ -580,6 +588,7 @@ export async function openSeriesDetailView(ctx, group) {
 function seriesCard(ctx, group) {
   const { el, posterUrl, initials, pct, numberLabel, CAT_LABELS } = ctx;
   const status = seriesGroupStatus(group);
+  const isAdult = ADULT_SERIES_CATEGORIES.has(String(group.category || "").toLowerCase());
   const pUrl = group.posterItem ? posterUrl(group.posterItem) : "";
   const progress = pct(group.watched, Math.max(1, group.total));
   const resumeItem = seriesProgressItem(ctx, group);
@@ -619,7 +628,7 @@ function seriesCard(ctx, group) {
     ],
     badgesClass: "v6-serie__badges",
     mediaNodes,
-    cardClass: "v6-card v6-serie",
+    cardClass: "v6-card v6-serie" + (isAdult ? " v6-card--hover-cover" : ""),
     ariaLabel: `${group.title} — ${metaLine}, ${seriesStatusLabel(ctx, status, group.missing)}`,
     titleNode: el("h3", { class: "v6-serie__title", title: group.title, text: group.title }),
     bodyClass: "v6-serie__body",
@@ -645,8 +654,17 @@ function seriesCard(ctx, group) {
 }
 
 export function renderSeriesView(host, ctx) {
-  const { state, el, emptyState, numberLabel, render } = ctx;
-  const all = computeSeriesGroups(ctx);
+  const {
+    state, el, emptyState, numberLabel, render, CAT_LABELS,
+    adultSeriesApproved, approveAdultSeriesGate,
+  } = ctx;
+  const approved = Boolean(adultSeriesApproved);
+  const rawGroups = computeSeriesGroups(ctx);
+  const hiddenAdult = rawGroups.filter((g) => ADULT_SERIES_CATEGORIES.has(g.category));
+  if (!approved && ADULT_SERIES_CATEGORIES.has(state.seriesCat)) state.seriesCat = "all";
+  const all = approved
+    ? rawGroups
+    : rawGroups.filter((g) => !ADULT_SERIES_CATEGORIES.has(g.category));
   const q = String(state.seriesQuery || "").trim().toLowerCase();
   let groups = all.filter((g) => state.seriesCat === "all" || g.category === state.seriesCat);
   if (q) groups = groups.filter((g) => g.title.toLowerCase().includes(q));
@@ -680,8 +698,34 @@ export function renderSeriesView(host, ctx) {
   );
   host.append(head);
 
+  if (hiddenAdult.length && !approved) {
+    host.append(el("div", { class: "v6-gate" },
+      el("span", { class: "v6-gate__badge", text: "18+" }),
+      el("h2", { class: "v6-gate__title", text: "Serial dewasa" }),
+      el("p", {
+        class: "v6-gate__text",
+        text: `${numberLabel(hiddenAdult.length)} paket serial dewasa disembunyikan. Konfirmasi bahwa Anda berusia 18 tahun atau lebih untuk menampilkannya.`,
+      }),
+      el("button", {
+        class: "v6-btn v6-btn--primary", type: "button",
+        text: "Saya 18+ \u2014 tampilkan serial dewasa",
+        onclick: () => {
+          if (typeof approveAdultSeriesGate === "function") approveAdultSeriesGate();
+        },
+      })
+    ));
+  }
+
+  const chipDefs = [["all", "Semua serial"], ["tv_show", "Serial TV"], ["anime", "Anime"], ["donghua", "Donghua"]];
+  if (approved) {
+    for (const key of ["english_adult", "jav", "indo"]) {
+      if (all.some((g) => g.category === key)) {
+        chipDefs.push([key, (CAT_LABELS && CAT_LABELS[key]) || key]);
+      }
+    }
+  }
   const chips = el("div", { class: "v6-chips v6-serie-chips" });
-  [["all", "Semua serial"], ["tv_show", "Serial TV"], ["anime", "Anime"], ["donghua", "Donghua"]].forEach(([k, lbl]) => {
+  chipDefs.forEach(([k, lbl]) => {
     const count = all.filter((g) => k === "all" || g.category === k).length;
     chips.append(el("button", {
       class: "v6-chip" + (state.seriesCat === k ? " is-active" : ""),
@@ -717,12 +761,14 @@ export function renderSeriesView(host, ctx) {
   }
 
   if (!groups.length) {
-    host.append(emptyState(
-      state.seriesGaps ? "Semua serial lengkap" : "Belum ada serial",
-      state.seriesGaps
-        ? "Tidak ada celah episode terdeteksi pada filter ini."
-        : "Serial TV, anime, dan donghua yang punya judul seri atau nomor episode muncul di sini."
-    ));
+    if (!(hiddenAdult.length && !approved)) {
+      host.append(emptyState(
+        state.seriesGaps ? "Semua serial lengkap" : "Belum ada serial",
+        state.seriesGaps
+          ? "Tidak ada celah episode terdeteksi pada filter ini."
+          : "Serial TV, anime, donghua, dan paket dewasa yang punya judul seri atau nomor episode muncul di sini."
+      ));
+    }
     return;
   }
 
