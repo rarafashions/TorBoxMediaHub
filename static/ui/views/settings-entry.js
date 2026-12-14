@@ -542,6 +542,208 @@ function egressPanel(ctx) {
   );
 }
 
+const PACK_REASON_LABELS = {
+  auto: "otomatis",
+  sequential: "berurutan",
+  manual: "manual",
+  grouped: "digabung",
+  sxxe: "sudah SxxExx (tidak diubah)",
+  split_scenes: "film dipecah per scene",
+  no_evidence: "tanpa bukti paket",
+  manual_title: "judul manual",
+  no_title: "nama induk tidak berguna",
+  off: "dimatikan",
+};
+
+function packPanel(ctx) {
+  const { state, el, api, render, numberLabel, toast } = ctx;
+  if (!state.settings.packs) state.settings.packs = { busy: false, rows: null, error: "" };
+  const p = state.settings.packs;
+
+  const load = async () => {
+    if (p.busy) return;
+    p.busy = true;
+    p.error = "";
+    render();
+    try {
+      const data = await api("/api/packs");
+      p.rows = Array.isArray(data.items) ? data.items : [];
+    } catch (err) {
+      p.error = err.message;
+    } finally {
+      p.busy = false;
+      if (state.view === "settings") render();
+    }
+  };
+
+  const save = async (item, modeInput, titleInput, startInput) => {
+    try {
+      const data = await api("/api/packs/update", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: item.kind,
+          item_id: item.item_id,
+          mode: modeInput.value,
+          series_title: titleInput.value,
+          episode_start: Number(startInput.value || 1),
+        }),
+      });
+      toast(data.message || "Paket diperbarui");
+      await load();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  const reset = async (item) => {
+    try {
+      const data = await api("/api/packs/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: item.kind, item_id: item.item_id }),
+      });
+      toast(data.message || "Override dihapus");
+      await load();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+
+  const rows = Array.isArray(p.rows) ? p.rows : [];
+  const grouped = rows.filter((r) => r.decision === "grouped").length;
+  const skipped = rows.length - grouped;
+  const list = rows.map((item) => {
+    const modeInput = el("select", { class: "v6-input" },
+      ...["auto", "sequential", "manual", "off"].map((mode) =>
+        el("option", { value: mode, selected: item.mode === mode, text: mode })
+      )
+    );
+    const titleInput = el("input", {
+      class: "v6-input", type: "text", value: item.series_title || "",
+      placeholder: "Judul seri", maxlength: "300",
+    });
+    const startInput = el("input", {
+      class: "v6-input", type: "number", min: "1", value: String(item.episode_start || 1),
+    });
+    const reason = PACK_REASON_LABELS[item.reason] || item.reason || "-";
+    return el("div", { class: "v6-field" },
+      el("span", {
+        class: "v6-field__label",
+        text: `${item.parent_name || item.pack_key} · ${numberLabel(item.video_files)} file`,
+      }),
+      el("span", {
+        class: "v6-field__hint",
+        text: `${item.decision === "grouped" ? "Series" : "Tidak digabung"} · ${reason}${item.overridden ? " · override aktif" : ""}`,
+      }),
+      el("div", { class: "v6-chips" },
+        modeInput, titleInput, startInput,
+        el("button", {
+          class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Simpan",
+          onclick: () => save(item, modeInput, titleInput, startInput),
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Reset",
+          disabled: !item.overridden,
+          onclick: () => reset(item),
+        })
+      )
+    );
+  });
+
+  const body = p.error
+    ? el("p", { class: "v6-panel__empty", text: p.error })
+    : !p.rows
+      ? el("p", { class: "v6-panel__note", text: p.busy ? "Memuat paket..." : "Muat daftar untuk melihat keputusan pengelompokan terakhir." })
+      : rows.length
+        ? el("div", { class: "v6-rowlist" }, ...list)
+        : el("p", { class: "v6-panel__empty", text: "Belum ada paket multi-file terdeteksi pada kategori dewasa." });
+
+  return settingsPanel(
+    ctx,
+    "Paket series (site rip)",
+    rows.length
+      ? `${numberLabel(grouped)} digabung · ${numberLabel(skipped)} dilewati. Mode sequential/manual memakai urutan nama file; off memisahkan kembali.`
+      : "Paket multi-file satu TorBox parent bisa digabung menjadi satu series. Nama induk dipakai sebagai judul; adult tetap di balik gate 18+.",
+    [body],
+    [el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: p.busy ? "Memuat..." : "Muat paket",
+      disabled: p.busy, onclick: load,
+    })]
+  );
+}
+
+const SYNC_STATUS_LABELS = {
+  running: "berjalan",
+  completed: "selesai",
+  warning: "selesai dengan peringatan",
+  failed: "gagal",
+  interrupted: "terputus",
+};
+
+function syncReportPanel(ctx) {
+  const { state, el, api, render, numberLabel } = ctx;
+  if (!state.settings.syncReports) state.settings.syncReports = { busy: false, runs: null, error: "" };
+  const r = state.settings.syncReports;
+
+  const load = async () => {
+    if (r.busy) return;
+    r.busy = true;
+    r.error = "";
+    render();
+    try {
+      const data = await api("/api/sync/reports");
+      r.runs = Array.isArray(data.runs) ? data.runs : [];
+    } catch (err) {
+      r.error = err.message;
+    } finally {
+      r.busy = false;
+      if (state.view === "settings") render();
+    }
+  };
+
+  const runs = Array.isArray(r.runs) ? r.runs : [];
+  const list = runs.map((run) => {
+    const status = SYNC_STATUS_LABELS[run.status] || run.status || "-";
+    const flags = [
+      run.resumed ? "dilanjutkan dari checkpoint" : "",
+      run.incremental ? "incremental" : "penuh",
+    ].filter(Boolean).join(" · ");
+    const sourceText = `Torrent ${numberLabel(run.torrent_files || 0)} · Usenet ${numberLabel(run.usenet_files || 0)} · WebDL ${numberLabel(run.webdl_files || 0)}`;
+    const errors = Array.isArray(run.errors) ? run.errors : [];
+    return el("div", { class: "v6-field" },
+      el("span", { class: "v6-field__label", text: `${run.started_at || "-"} · ${status}` }),
+      el("span", {
+        class: "v6-field__hint",
+        text: `${numberLabel(run.discovered || 0)} file diproses · ${sourceText} · dilewati ${numberLabel(run.skipped || 0)} · diarsipkan ${numberLabel(run.archived || 0)} · ${flags}`,
+      }),
+      errors.length
+        ? el("span", { class: "v6-field__hint", text: `Peringatan: ${errors.slice(0, 2).join(" | ")}` })
+        : null
+    );
+  });
+
+  const body = r.error
+    ? el("p", { class: "v6-panel__empty", text: r.error })
+    : !r.runs
+      ? el("p", { class: "v6-panel__note", text: r.busy ? "Memuat laporan..." : "Muat laporan untuk melihat hasil sync TorBox terakhir." })
+      : runs.length
+        ? el("div", { class: "v6-rowlist" }, ...list)
+        : el("p", { class: "v6-panel__empty", text: "Belum ada riwayat sync TorBox." });
+
+  return settingsPanel(
+    ctx,
+    "Audit sync TorBox",
+    "Ringkasan tiap sync penuh: file diproses per sumber, item dilewati tanpa video, item diarsipkan, dan peringatan. Sync yang dilanjutkan dari checkpoint diberi tanda.",
+    [body],
+    [el("button", {
+      class: "v6-btn v6-btn--sm", type: "button",
+      text: r.busy ? "Memuat..." : "Muat laporan",
+      disabled: r.busy, onclick: load,
+    })]
+  );
+}
+
 function indexerHealthPanel(ctx) {
   const { state, el, numberLabel } = ctx;
   const h = state.settings.indexerHealth;
@@ -820,6 +1022,8 @@ export function renderSettingsView(host, ctx) {
           indexerGuideNode(ctx),
         ]),
         indexerHealthPanel(ctx),
+        packPanel(ctx),
+        syncReportPanel(ctx),
         coverHealthPanel(ctx),
         settingsPanel(ctx, "Lingkungan runtime", "Set TBH_HOST=0.0.0.0 untuk akses LAN atau TBH_DATA_DIR untuk volume Docker.", [
           el("div", { class: "v6-kv" },

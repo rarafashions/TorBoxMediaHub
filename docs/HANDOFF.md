@@ -235,7 +235,7 @@ Fase 13 E1–E5 are done: the client reads server `capabilities`, `/api/discover
 annotates `library_state`, every client submission uses
 `POST /api/download/submit`, `GET /api/discovery/cover/health` backs a
 read-only cover panel, and the dead Discovery symbols are gone. Full suite
-**1.617 tests OK** (2026-12-14). Plan and per-package acceptance:
+**1.639 tests OK** (2026-12-14). Plan and per-package acceptance:
 [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md).
 
 Open follow-ups that are not part of a phase:

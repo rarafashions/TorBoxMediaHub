@@ -290,13 +290,22 @@ def _resolve_import_posters(discovered: List[Dict[str, Any]]) -> None:
 def _sync_torbox_cloud_worker(
     auto_enrich: bool = False,
     incremental_entries: Optional[List[Dict[str, Any]]] = None,
+    _run_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Import completed video files from TorBox Torrents, Usenet and Web Downloads."""
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
     if not api_key:
+        run_id = db.sync_run_start(incremental=bool(incremental_entries))
+        db.sync_run_finish(
+            run_id, "failed",
+            errors=["TorBox API Key is not configured in Settings."],
+            summary="Failed: TorBox API Key is not configured in Settings.",
+        )
         TASK_MGR.finish("Failed: TorBox API Key is not configured in Settings.")
         return {"skipped": {}}
+
+    run_id = _run_id or db.sync_run_start(incremental=bool(incremental_entries))
 
     headers = {"Authorization": f"Bearer {api_key}"}
     discovered: List[Dict[str, Any]] = []
@@ -318,16 +327,55 @@ def _sync_torbox_cloud_worker(
     page_size = 1000
     max_pages = 100
 
+    # Resume a crashed full sync: staged entries cover the pages already read,
+    # checkpoints say which page to continue from. Import remains idempotent, so
+    # re-reading a page after a hard stop is safe.
+    resumed_from_checkpoint = False
+    if not incremental_entries:
+        staged = db.sync_pending_load()
+        if staged:
+            discovered.extend(staged)
+            for entry in staged:
+                kind_key = str(entry.get("kind") or "")
+                if kind_key in source_counts:
+                    source_counts[kind_key] += 1
+            resumed_from_checkpoint = True
+            TASK_MGR.update(
+                log_line=(
+                    f"Melanjutkan sync dari checkpoint: {len(staged)} file video"
+                    " yang sudah ditemukan dimuat ulang."
+                )
+            )
+        for kind_key, _ in sources:
+            checkpoint = db.sync_checkpoint_get(kind_key)
+            if checkpoint is not None:
+                resumed_from_checkpoint = True
+
     for kind, ep in sources:
         if incremental_entries:
             # The monitor supplied the completed parent snapshots below.
             continue
-        offset = 0
+        checkpoint = db.sync_checkpoint_get(kind)
+        checkpoint_offset = int(checkpoint.get("offset") or 0) if checkpoint else 0
+        if checkpoint_offset < 0:
+            source_complete[kind] = True
+            TASK_MGR.update(
+                log_line=f"{kind}: daftar sudah lengkap di checkpoint; tidak diambil ulang."
+            )
+            continue
+        offset = max(0, checkpoint_offset)
+        if offset:
+            TASK_MGR.update(
+                log_line=f"{kind}: melanjutkan pengambilan daftar dari offset {offset}."
+            )
         page_num = 0
         while page_num < max_pages:
             page_num += 1
             TASK_MGR.update(
-                message=f"Fetching {kind} list from TorBox Cloud (page {page_num})..."
+                message=(
+                    f"Fetching {kind} list from TorBox Cloud (page {page_num},"
+                    f" {len(discovered)} video ditemukan)..."
+                )
             )
             try:
                 resp = meta_eng.HTTP_SESSION.get(
@@ -360,7 +408,9 @@ def _sync_torbox_cloud_worker(
                     TASK_MGR.update(log_line=f"Warning {kind}: unexpected response data format")
                     break
 
+                page_entries: List[Dict[str, Any]] = []
                 for parent in data_list:
+                    before = len(discovered)
                     _collect_parent_entries(
                         kind,
                         parent,
@@ -369,17 +419,42 @@ def _sync_torbox_cloud_worker(
                         source_counts,
                         remote_inventory,
                     )
+                    page_entries.extend(discovered[before:])
+                if page_entries:
+                    db.sync_pending_save(page_entries)
 
                 if len(data_list) < page_size:
                     source_complete[kind] = True
+                    db.sync_checkpoint_done(kind)
                     break
                 offset += page_size
+                db.sync_checkpoint_save(kind, offset)
             except Exception as exc:
                 errors.append(f"{kind}: {exc}")
                 TASK_MGR.update(log_line=f"Connection error ({kind}): {exc}")
                 break
         if not source_complete[kind] and page_num >= max_pages:
             errors.append(f"{kind}: pagination limit reached; missing-item reconciliation skipped")
+
+    all_sources_complete_before_resume = all(source_complete.values())
+    if resumed_from_checkpoint:
+        # A resumed run did not read every page, so it cannot prove that a
+        # Library row is absent from TorBox. Never archive on partial evidence.
+        for kind_key in source_complete:
+            source_complete[kind_key] = False
+        seen_entry_keys = set()
+        unique_entries: List[Dict[str, Any]] = []
+        for entry in discovered:
+            entry_key = (
+                str(entry.get("kind") or ""),
+                str(entry.get("item_id") or ""),
+                str(entry.get("file_id") or ""),
+            )
+            if entry_key in seen_entry_keys:
+                continue
+            seen_entry_keys.add(entry_key)
+            unique_entries.append(entry)
+        discovered = unique_entries
 
     # The monitor already fetched the completed parent response. Reuse it for
     # auto-add instead of downloading every page of every TorBox inventory.
@@ -422,7 +497,7 @@ def _sync_torbox_cloud_worker(
             TASK_MGR.update(
                 log_line="Incremental auto-add snapshot incomplete; falling back to full sync."
             )
-            return _sync_torbox_cloud_worker(auto_enrich=auto_enrich)
+            return _sync_torbox_cloud_worker(auto_enrich=auto_enrich, _run_id=run_id)
         else:
             TASK_MGR.update(
                 message=f"Incremental auto-add: {len(discovered)} completed video file(s)..."
@@ -740,6 +815,8 @@ def _sync_torbox_cloud_worker(
         f"WebDL {source_counts['webdl']}); "
         f"{archived_missing_cloud} missing Library item(s) archived to history."
     )
+    if resumed_from_checkpoint:
+        summary += " Resumed from a previous sync checkpoint."
     if errors:
         summary += " Warnings: " + " | ".join(errors[:3])
     if skipped_items:
@@ -747,5 +824,23 @@ def _sync_torbox_cloud_worker(
             f" {len(skipped_items)} completed item(s) skipped: no supported video file"
             f" ({', '.join(info['title'] for info in list(skipped_items.values())[:3])})."
         )
+    if (
+        not incremental_entries
+        and not errors
+        and all_sources_complete_before_resume
+    ):
+        # Inventory and import both finished; a future sync must start clean.
+        db.sync_checkpoint_clear()
+    db.sync_run_finish(
+        run_id,
+        "completed" if not errors else "warning",
+        discovered=len(discovered),
+        source_counts=source_counts,
+        skipped=len(skipped_items),
+        archived=archived_missing_cloud,
+        resumed=resumed_from_checkpoint,
+        errors=errors,
+        summary=summary,
+    )
     TASK_MGR.finish(summary)
     return {"skipped": skipped_items}

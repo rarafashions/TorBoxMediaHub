@@ -11,6 +11,9 @@ class _FakeCursor:
     def fetchall(self):
         return []
 
+    def fetchone(self):
+        return None
+
 
 class _FakeConnection:
     def __enter__(self):

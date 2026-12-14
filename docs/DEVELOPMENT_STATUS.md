@@ -274,6 +274,6 @@ Release commit history (staged by module, never mixed):
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
 - Latest full-suite result: `PYTHONPATH=tests; python -m unittest discover -s tests` —
-  **1,617 tests OK** (Fase 13 E1-E5 + scroll lock + egress probe + pack series, 2026-12-14).
+  **1,639 tests OK** (Fase 13 E1-E5 + scroll lock + egress probe + pack series + curation, resumable sync + sync audit report, startup safety, 2026-12-14).
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.

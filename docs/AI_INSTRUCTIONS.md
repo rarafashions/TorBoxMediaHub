@@ -42,7 +42,7 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.617 OK** (2026-12-14, Fase 13 E1-E5 + scroll lock + egress probe + pack series) |
+| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.639 OK** (2026-12-14, Fase 13 E1-E5 + scroll lock + egress probe + pack series + curation, resumable sync + sync audit report, startup safety) |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -121,8 +121,8 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline terverifikasi pada checkpoint ini: **1.617 OK** (2026-12-14, setelah
-  Fase 13 E1-E5 + egress probe + pack series; sebelumnya **1.553** pada `c5f2a58`). Jika jumlah turun atau ada
+- Baseline terverifikasi pada checkpoint ini: **1.639 OK** (2026-12-14, setelah
+  Fase 13 E1-E5 + egress probe + pack series + curation, resumable sync + sync audit report, startup safety; sebelumnya **1.553** pada `c5f2a58`). Jika jumlah turun atau ada
   failure yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan
   "perbaiki" tes agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan
@@ -274,6 +274,32 @@ python -m unittest discover -s tests
   setelah konfirmasi. Judul manual tidak boleh dinomori ulang, nama parent
   berupa hash diabaikan, dan `fetch_official_series_seasons()` wajib melewati
   kategori dewasa (jangan sampai TMDb mencocokkan acara lain).
+- **Kurasi paket lewat `pack_settings`** — jangan menambal `media_items` manual.
+  Mode `auto`/`sequential`/`manual`/`off` disimpan per `pack_key`
+  (`<kind>:<item_id>`), audit ada di `pack_audit`, dan setiap perubahan override
+  wajib memanggil ulang `consolidate_series_groups()`. Mode `off` hanya
+  membatalkan season/episode hasil paket, bukan judul hasil Stage A.
+- **Sync penuh harus bisa dilanjutkan** — staging `sync_pending_entries` dan
+  `sync_checkpoints` diisi per halaman inventory. Sync yang dilanjutkan tidak
+  boleh melakukan rekonsiliasi arsip karena inventory parsial tidak membuktikan
+  file hilang. Checkpoint kedaluwarsa 1 jam dan dibersihkan setelah sync bersih.
+- **Audit sync wajib dicatat** — setiap sync menulis baris `sync_runs` (jumlah file
+  per sumber, dilewati, diarsipkan, error, resumed) dan ditampilkan lewat
+  `GET /api/sync/reports`. Jangan menghapus pencatatan ini; run `running` yang
+  tertinggal harus ditandai `interrupted` saat sync baru mulai.
+- **Startup aman** — `init_db()` menjalankan `PRAGMA quick_check` dan backup
+  mingguan (`STARTUP_BACKUP_MAX_AGE_DAYS`) sebelum migrasi. Jangan menghapus
+  langkah ini demi mempercepat start; DB corrupt harus gagal dengan pesan jelas.
+- **Tes perilaku UI** — logika murni (mis. `static/ui/core/series-groups.js`)
+  diuji lewat Node (`tests/ui/*.mjs`), bukan hanya grep string di file view.
+  `static/ui/package.json` menandai modul sebagai ESM untuk Node.
+- **Series view dewasa butuh bukti paket** — kategori `english_adult`/`jav`/
+  `indo` hanya tampil bila grup punya **≥3 baris dan ≥3 episode bernomor**
+  (`MIN_ADULT_PACK_ITEMS`, sama dengan ambang paket DB). Jangan tampilkan film
+  tunggal/JAV code yang hanya punya `series_title` sebagai "series" satu
+  episode. Film split-scene tanpa nomor episode juga dikecualikan; chip kategori
+  yang tidak punya paket valid harus hilang/reset ke "Semua serial". Serial
+  TV/anime/donghua tidak kena ambang ini.
 - **Detail satu shell** — poster detail wajib memakai `detailPoster`/`setDetailCover` dari
   `core/discovery/detail.js`; jangan menulis ulang markup `v6-detail__poster` atau
   `v6-detail__head`. Detail tanpa cover menampilkan tombol **Cari cover** yang memanggil

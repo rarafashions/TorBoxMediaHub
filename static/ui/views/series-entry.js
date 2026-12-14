@@ -12,84 +12,18 @@
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "../components/source-display.js";
 import { downloadRequest } from "../core/discovery/download.js";
 import { videoCard } from "../core/video-card.js";
+import {
+  ADULT_SERIES_CATEGORIES,
+  groupSeriesItems,
+} from "../core/series-groups.js";
 export const SERIES_VIEW = Object.freeze({
   name: "series",
   fallback: "gui-v6.js",
   status: "migrated",
 });
 
-// The Series surface groups mainstream series plus adult site-rip packs that an
-// import detected as one parent. Adult categories stay behind the 18+ gate and
-// keep hover-revealed covers; they are never reclassified as tv_show.
-const SERIES_VIEW_CATEGORIES = new Set([
-  "tv_show", "anime", "donghua", "english_adult", "jav", "indo",
-]);
-const ADULT_SERIES_CATEGORIES = new Set(["english_adult", "jav", "indo"]);
-
 export function computeSeriesGroups(ctx) {
-  const { state, posterUrl } = ctx;
-  const map = new Map();
-  for (const item of state.items) {
-    if (!SERIES_VIEW_CATEGORIES.has(item.content_category)) continue;
-    if (!String(item.series_title || "").trim() && item.episode_num == null) continue;
-    const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
-    if (!key) continue;
-    let group = map.get(key);
-    if (!group) {
-      group = {
-        key,
-        title: String(item.series_title || item.title || item.file_name || "Tanpa Judul").trim(),
-        category: item.content_category,
-        items: [],
-        seasons: new Map(),
-        watched: 0,
-        total: 0,
-        missing: 0,
-        seasonCount: 0,
-        episodeCount: 0,
-        posterItem: null,
-        year: item.year || null,
-      };
-      map.set(key, group);
-    }
-    group.items.push(item);
-    group.total += 1;
-    if (Number(item.is_watched || 0)) group.watched += 1;
-    if (!group.posterItem && posterUrl(item)) group.posterItem = item;
-    if (!group.year && item.year) group.year = item.year;
-
-    const sn = Number(item.season_num || 1);
-    let season = group.seasons.get(sn);
-    if (!season) {
-      season = { season: sn, episodes: new Set(), items: [], watched: 0 };
-      group.seasons.set(sn, season);
-    }
-    season.items.push(item);
-    const epNum = Number(item.episode_num);
-    if (item.episode_num != null && Number.isFinite(epNum)) season.episodes.add(epNum);
-    if (Number(item.is_watched || 0)) season.watched += 1;
-  }
-
-  for (const group of map.values()) {
-    let missing = 0;
-    for (const season of group.seasons.values()) {
-      const nums = Array.from(season.episodes).sort((a, b) => a - b);
-      const max = nums.length ? nums[nums.length - 1] : 0;
-      const present = new Set(nums);
-      season.missing = [];
-      for (let ep = 1; ep <= max; ep++) {
-        if (!present.has(ep)) season.missing.push(ep);
-      }
-      season.total = max;
-      missing += season.missing.length;
-    }
-    group.missing = missing;
-    group.seasonCount = group.seasons.size;
-    group.episodeCount = Array.from(group.seasons.values())
-      .reduce((sum, season) => sum + season.total, 0);
-  }
-
-  return Array.from(map.values()).sort((a, b) => a.title.localeCompare(b.title));
+  return groupSeriesItems(ctx.state.items, ctx.posterUrl);
 }
 
 function seriesGroupStatus(group) {
@@ -665,9 +599,18 @@ export function renderSeriesView(host, ctx) {
   const all = approved
     ? rawGroups
     : rawGroups.filter((g) => !ADULT_SERIES_CATEGORIES.has(g.category));
+  if (state.seriesCat !== "all" && !all.some((g) => g.category === state.seriesCat)) {
+    // A category can disappear (e.g. no adult pack meets the 3-file threshold).
+    state.seriesCat = "all";
+  }
   const q = String(state.seriesQuery || "").trim().toLowerCase();
   let groups = all.filter((g) => state.seriesCat === "all" || g.category === state.seriesCat);
-  if (q) groups = groups.filter((g) => g.title.toLowerCase().includes(q));
+  if (q) {
+    groups = groups.filter((g) =>
+      g.title.toLowerCase().includes(q)
+      || Array.from(g.aliases || []).some((alias) => alias.includes(q))
+    );
+  }
   if (state.seriesGaps) groups = groups.filter((g) => g.missing > 0);
 
   const scoped = all.filter((g) => state.seriesCat === "all" || g.category === state.seriesCat);
@@ -766,7 +709,7 @@ export function renderSeriesView(host, ctx) {
         state.seriesGaps ? "Semua serial lengkap" : "Belum ada serial",
         state.seriesGaps
           ? "Tidak ada celah episode terdeteksi pada filter ini."
-          : "Serial TV, anime, donghua, dan paket dewasa yang punya judul seri atau nomor episode muncul di sini."
+          : "Serial TV, anime, donghua, dan paket dewasa berisi minimal 3 video bernomor muncul di sini."
       ));
     }
     return;

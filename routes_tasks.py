@@ -6,6 +6,7 @@ from task_state import TASK_MGR
 from torbox_sync import _sync_torbox_cloud_worker
 
 import curated_films
+import database_manager as db
 import job_registry
 
 bp = Blueprint("tasks", __name__)
@@ -86,3 +87,12 @@ def api_task_status():
         "stats": _task_telemetry_stats(),
         "jobs": job_registry.job_summary(),
     })
+
+
+@bp.route("/api/sync/reports", methods=["GET"])
+def api_sync_reports():
+    """Last TorBox sync outcomes (counts, skips, archives, warnings)."""
+    try:
+        return jsonify({"ok": True, "runs": db.sync_run_list(15)})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500

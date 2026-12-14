@@ -609,3 +609,101 @@ def api_system_list_fs():
         return jsonify({"ok": False, "error": f"Permission denied: {abs_path}"}), 403
 
     return jsonify({"ok": True, "current_path": abs_path, "parent_path": parent_path, "entries": entries})
+
+
+# --- Series pack curation -------------------------------------------------
+# A multi-file TorBox parent (site rip) is grouped automatically, but some
+# parents are ambiguous. These endpoints let the user pick the numbering mode,
+# rename the series, or split it back into individual movies.
+
+def _pack_rows_payload() -> list:
+    settings = {row["pack_key"]: row for row in db.pack_settings_list()}
+    payload = []
+    for row in db.pack_audit_rows():
+        key = row.get("pack_key") or ""
+        setting = settings.get(key) or {}
+        payload.append({
+            "pack_key": key,
+            "kind": row.get("torbox_kind") or "",
+            "item_id": row.get("torbox_item_id") or "",
+            "parent_name": row.get("parent_name") or "",
+            "series_title": (
+                setting.get("series_title")
+                or row.get("series_title")
+                or ""
+            ),
+            "video_files": int(row.get("video_files") or 0),
+            "decision": row.get("decision") or "skipped",
+            "reason": row.get("reason") or "",
+            "mode": setting.get("numbering_mode") or "auto",
+            "episode_start": int(setting.get("episode_start") or 1),
+            "overridden": bool(setting),
+            "updated_at": row.get("updated_at") or "",
+        })
+    return payload
+
+
+@bp.route("/api/packs", methods=["GET"])
+def api_packs_list():
+    """Detected packs plus the decision reason from the last consolidation."""
+    try:
+        return jsonify({"ok": True, "items": _pack_rows_payload()})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@bp.route("/api/packs/update", methods=["POST"])
+def api_packs_update():
+    """Set numbering mode / title for one TorBox parent and re-consolidate."""
+    data = request.get_json(silent=True) or {}
+    kind = str(data.get("kind") or "").strip().lower()
+    item_id = str(data.get("item_id") or "").strip()
+    if not kind or not item_id:
+        return jsonify({"ok": False, "error": "kind dan item_id wajib diisi."}), 400
+    mode = str(data.get("mode") or "auto").strip().lower()
+    if mode not in ("auto", "sequential", "manual", "off"):
+        return jsonify({
+            "ok": False,
+            "error": "mode harus auto, sequential, manual, atau off.",
+        }), 400
+    title = str(data.get("series_title") or "").strip()
+    try:
+        start = int(data.get("episode_start") or 1)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "episode_start harus angka."}), 400
+    if start < 1:
+        return jsonify({"ok": False, "error": "episode_start minimal 1."}), 400
+    try:
+        db.pack_settings_set(kind, item_id, mode, title, start)
+        updated = db.consolidate_series_groups()
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    key = db.pack_key(kind, item_id)
+    row = next((r for r in _pack_rows_payload() if r["pack_key"] == key), None)
+    message = (
+        f"Paket diperbarui ({updated} baris)." if updated
+        else "Paket diperbarui; tidak ada baris yang perlu diubah."
+    )
+    return jsonify({"ok": True, "message": message, "item": row, "updated_rows": updated})
+
+
+@bp.route("/api/packs/reset", methods=["POST"])
+def api_packs_reset():
+    """Drop an override so automatic detection applies again."""
+    data = request.get_json(silent=True) or {}
+    kind = str(data.get("kind") or "").strip().lower()
+    item_id = str(data.get("item_id") or "").strip()
+    if not kind or not item_id:
+        return jsonify({"ok": False, "error": "kind dan item_id wajib diisi."}), 400
+    try:
+        removed = db.pack_settings_delete(kind, item_id)
+        updated = db.consolidate_series_groups()
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({
+        "ok": True,
+        "removed": removed,
+        "updated_rows": updated,
+        "message": "Override paket dihapus; deteksi otomatis dipakai kembali."
+        if removed else "Tidak ada override untuk paket ini.",
+    })

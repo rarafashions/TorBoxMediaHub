@@ -6,6 +6,18 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 Future development after `v1.9` will be recorded here.
 
+### Fixed
+
+- **Series view no longer lists single adult/JAV films as one-episode series.**
+  Every adult row and every JAV code carries a `series_title`, so the Series
+  view previously grouped them as fake series. A category in
+  `english_adult`/`jav`/`indo` now appears only when its group has at least
+  three rows and at least three numbered episodes (`MIN_ADULT_PACK_ITEMS`),
+  matching the database pack threshold. Split-scene films with a shared title
+  but no episode numbers are excluded, and a category chip that no longer has
+  a qualifying pack disappears/resets to "Semua serial". Mainstream
+  TV/anime/donghua series are unaffected.
+
 ### Added
 
 - **Multi-file TorBox parents group into one Library series.** During auto-add
@@ -22,6 +34,35 @@ Future development after `v1.9` will be recorded here.
   Series behind the existing 18+ gate with hover-revealed covers; TMDb season
   lookup is skipped for adult categories. Manual titles are never renumbered
   and hash-like parent names are ignored.
+- **Pack curation with numbering modes.** Settings gains a **Paket series
+  (site rip)** panel fed by `GET /api/packs`. Each detected parent shows the
+  last decision and reason (`grouped`, `sxxe`, `split_scenes`, `no_evidence`,
+  `manual_title`, `off`) plus controls for `auto`, `sequential`, `manual`
+  (start number), and `off` (split back). Overrides persist in `pack_settings`
+  and are applied by every consolidation; `POST /api/packs/update` and
+  `POST /api/packs/reset` re-run grouping immediately. Decisions are stored in
+  `pack_audit`, and a pack's cover is shared across its episodes when only one
+  file resolved a poster.
+- **Resumable full sync.** `sync_checkpoints` and `sync_pending_entries` stage
+  each inventory page and every discovered file, so a crashed or restarted full
+  sync continues from the saved page instead of re-reading the whole TorBox
+  catalogue. A resumed run never archives missing Library rows (partial
+  inventory cannot prove absence). Checkpoints expire after one hour and are
+  cleared after a clean sync. Progress messages now include the running video
+  count per page.
+- **Sync audit report.** Every TorBox sync now writes a `sync_runs` row with
+  discovered file counts per source, skipped/archived totals, errors, and
+  whether it resumed from a checkpoint. Runs still marked `running` when a new
+  sync starts become `interrupted`. Settings gains an **Audit sync TorBox** panel
+  backed by `GET /api/sync/reports` so the last runs survive a page reload.
+- **Startup database safety.** `init_db()` runs `PRAGMA quick_check` before any
+  migration and raises a clear error when the file is corrupt; it also keeps a
+  rolling weekly backup (`STARTUP_BACKUP_MAX_AGE_DAYS = 7`), on top of the
+  existing pre-migration backup.
+- **Series grouping behaviour tests.** The pure grouping rules moved to
+  `static/ui/core/series-groups.js`. A Node test (`tests/ui/series-groups.test.mjs`,
+  invoked by `tests/test_series_groups_ui.py`) exercises categories, per-season
+  gaps, aliases, poster choice, and sort order instead of grepping view strings.
 - **Outbound network identity probe for VPN users.** `GET /api/system/egress`
   reports the public IP the server actually leaves from, the proxy variables
   `requests` honours (scheme/host/port only; credentials are never returned), and

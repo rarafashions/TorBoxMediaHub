@@ -259,6 +259,60 @@ def _pack_episode_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
 
 
 _PACK_ELIGIBLE_CATEGORIES = {"english_adult", "general_movie", "uncategorized"}
+_PACK_MODES = {"auto", "sequential", "manual", "off"}
+
+
+def pack_key(kind: Any, item_id: Any) -> str:
+    """Stable key for a TorBox parent across syncs and restarts."""
+    return f"{str(kind or '').strip().lower()}:{str(item_id or '').strip()}"
+
+
+def _pack_table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    ).fetchone() is not None
+
+
+def _pack_settings_map(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any]]:
+    if not _pack_table_exists(conn, "pack_settings"):
+        return {}
+    return {
+        row["pack_key"]: dict(row)
+        for row in conn.execute("SELECT * FROM pack_settings")
+    }
+
+
+def _pack_numbers_for_mode(
+    videos: List[Dict[str, Any]], mode: str, episode_start: int
+) -> Dict[int, int]:
+    if mode == "auto":
+        return _pack_episode_numbers(videos)
+    ordered = sorted(videos, key=lambda it: str(it.get("file_name") or "").lower())
+    start = 1 if mode == "sequential" else max(1, int(episode_start or 1))
+    return {item["id"]: start + index for index, item in enumerate(ordered)}
+
+
+def _pack_replace_audit(
+    conn: sqlite3.Connection, rows: List[Dict[str, Any]]
+) -> None:
+    """Record the last decision for every candidate pack (one row per parent)."""
+    if not _pack_table_exists(conn, "pack_audit"):
+        return
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.execute("DELETE FROM pack_audit")
+    for row in rows:
+        conn.execute(
+            "INSERT OR REPLACE INTO pack_audit ("
+            "pack_key, torbox_kind, torbox_item_id, parent_name, series_title,"
+            " video_files, decision, reason, updated_at"
+            ") VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                row["pack_key"], row.get("torbox_kind"), row.get("torbox_item_id"),
+                row.get("parent_name") or "", row.get("series_title") or "",
+                int(row.get("video_files") or 0), row.get("decision") or "skipped",
+                row.get("reason") or "", now,
+            ),
+        )
 
 
 def _apply_pack_series_grouping(
@@ -277,9 +331,15 @@ def _apply_pack_series_grouping(
     manually titled rows are never renumbered. Category is left alone so adult
     packs keep their adult category and gate.
 
+    ``pack_settings`` can override a parent: ``auto`` (default), ``sequential``
+    (1..N by file name), ``manual`` (``episode_start``..N), or ``off`` (never
+    group). Every candidate decision is written to ``pack_audit`` for the
+    Settings panel.
+
     Returns ``(updated_rows, touched_ids)`` so the caller can keep the assigned
     series title instead of re-deriving it from the file name.
     """
+    settings = _pack_settings_map(conn)
     parents: Dict[tuple, List[Dict[str, Any]]] = {}
     for item in items:
         if str(item.get("source_type") or "") != "cloud":
@@ -294,7 +354,8 @@ def _apply_pack_series_grouping(
 
     updated = 0
     touched: set = set()
-    for group in parents.values():
+    audit_rows: List[Dict[str, Any]] = []
+    for (kind, parent_id), group in parents.items():
         videos = [
             item for item in group
             if os.path.splitext(str(item.get("file_name") or ""))[1].lower()
@@ -302,10 +363,52 @@ def _apply_pack_series_grouping(
         ]
         if len(videos) < _PACK_MIN_FILES:
             continue
-        if any(int(item.get("title_is_manual") or 0) for item in videos):
-            continue
+        key = pack_key(kind, parent_id)
         parent_raw = str(videos[0].get("parent_name") or "")
+        decision = {
+            "pack_key": key,
+            "torbox_kind": kind,
+            "torbox_item_id": parent_id,
+            "parent_name": parent_raw,
+            "video_files": len(videos),
+            "decision": "skipped",
+            "reason": "",
+        }
+        settings_row = settings.get(key) or {}
+        mode = str(settings_row.get("numbering_mode") or "auto").strip().lower()
+        if mode not in _PACK_MODES:
+            mode = "auto"
+
+        if mode == "off":
+            # Explicit user choice: undo a grouping this pass applied earlier.
+            # Rows that already lost their episode numbers (Stage A derived
+            # only a title) are left alone so the pass stays idempotent.
+            for item in videos:
+                if (
+                    item.get("season_num") is None
+                    and item.get("episode_num") is None
+                ):
+                    continue
+                conn.execute(
+                    "UPDATE media_items SET series_title = NULL, season_num = NULL,"
+                    " episode_num = NULL WHERE id = ?",
+                    (item["id"],),
+                )
+                item["series_title"] = None
+                item["season_num"] = None
+                item["episode_num"] = None
+                updated += 1
+            decision["reason"] = "off"
+            audit_rows.append(decision)
+            continue
+
+        if any(int(item.get("title_is_manual") or 0) for item in videos):
+            decision["reason"] = "manual_title"
+            audit_rows.append(decision)
+            continue
         if _pack_is_split_scenes(parent_raw):
+            decision["reason"] = "split_scenes"
+            audit_rows.append(decision)
             continue
         if any(
             _PACK_SXXE_RE.search(
@@ -316,19 +419,42 @@ def _apply_pack_series_grouping(
             )
             for item in videos
         ):
+            decision["reason"] = "sxxe"
+            audit_rows.append(decision)
             continue
+
         # A pack needs evidence that it is a collection and not one film cut
         # into parts: either the parent is a site rip, or every file starts
         # with a unique number (001.mp4, 002.mp4...). Unnumbered, unbranded
         # multi-file parents (clip compilations, split scenes without a label)
-        # stay as individual rows.
+        # stay as individual rows. An explicit manual title or mode counts as
+        # user intent and bypasses the evidence gate.
         leading = _pack_leading_numbers(videos)
-        if not leading and not _pack_is_site_rip(parent_raw):
+        if mode == "auto" and not leading and not _pack_is_site_rip(parent_raw):
+            decision["reason"] = "no_evidence"
+            audit_rows.append(decision)
             continue
-        title = _pack_series_title(parent_raw)
+
+        title = str(settings_row.get("series_title") or "").strip()
         if not title:
+            title = _pack_series_title(parent_raw)
+        if not title:
+            decision["reason"] = "no_title"
+            audit_rows.append(decision)
             continue
-        numbers = leading or _pack_episode_numbers(videos)
+
+        numbers = _pack_numbers_for_mode(
+            videos, mode, int(settings_row.get("episode_start") or 1)
+        )
+        # A pack shares one cover so Library cards are not blank when only one
+        # file got a poster promise.
+        cover_source = next(
+            (
+                item for item in videos
+                if item.get("local_poster_path") or item.get("poster_url")
+            ),
+            None,
+        )
         for item in videos:
             episode = numbers.get(item["id"])
             if episode is None:
@@ -339,17 +465,342 @@ def _apply_pack_series_grouping(
                 and item.get("season_num") == 1
                 and item.get("episode_num") == episode
             ):
-                continue
-            conn.execute(
-                "UPDATE media_items SET series_title = ?, season_num = 1, episode_num = ? "
-                "WHERE id = ?",
-                (title, episode, item["id"]),
-            )
-            item["series_title"] = title
-            item["season_num"] = 1
-            item["episode_num"] = episode
-            updated += 1
+                pass
+            else:
+                conn.execute(
+                    "UPDATE media_items SET series_title = ?, season_num = 1,"
+                    " episode_num = ? WHERE id = ?",
+                    (title, episode, item["id"]),
+                )
+                item["series_title"] = title
+                item["season_num"] = 1
+                item["episode_num"] = episode
+                updated += 1
+            if cover_source is not None and cover_source is not item:
+                if not item.get("local_poster_path") and cover_source.get("local_poster_path"):
+                    conn.execute(
+                        "UPDATE media_items SET local_poster_path = ? WHERE id = ?",
+                        (cover_source["local_poster_path"], item["id"]),
+                    )
+                    item["local_poster_path"] = cover_source["local_poster_path"]
+                if not item.get("poster_url") and cover_source.get("poster_url"):
+                    conn.execute(
+                        "UPDATE media_items SET poster_url = ? WHERE id = ?",
+                        (cover_source["poster_url"], item["id"]),
+                    )
+                    item["poster_url"] = cover_source["poster_url"]
+
+        decision["series_title"] = title
+        decision["decision"] = "grouped"
+        decision["reason"] = mode
+        audit_rows.append(decision)
+
+    _pack_replace_audit(conn, audit_rows)
     return updated, touched
+
+
+def pack_audit_rows(limit: int = 300) -> List[Dict[str, Any]]:
+    """Last consolidation decision per candidate TorBox pack."""
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "pack_audit"):
+            return []
+        rows = conn.execute(
+            "SELECT * FROM pack_audit ORDER BY video_files DESC, parent_name COLLATE NOCASE"
+            " LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def pack_settings_list() -> List[Dict[str, Any]]:
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "pack_settings"):
+            return []
+        rows = conn.execute("SELECT * FROM pack_settings ORDER BY pack_key").fetchall()
+    return [dict(row) for row in rows]
+
+
+def pack_settings_get(kind: Any, item_id: Any) -> Dict[str, Any]:
+    key = pack_key(kind, item_id)
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "pack_settings"):
+            return {}
+        row = conn.execute(
+            "SELECT * FROM pack_settings WHERE pack_key = ?", (key,)
+        ).fetchone()
+    return dict(row) if row else {}
+
+
+def pack_settings_set(
+    kind: Any,
+    item_id: Any,
+    numbering_mode: str = "auto",
+    series_title: str = "",
+    episode_start: int = 1,
+) -> Dict[str, Any]:
+    """Persist a per-pack curation choice. ``auto`` removes the override."""
+    kind_value = str(kind or "").strip().lower()
+    item_value = str(item_id or "").strip()
+    if not kind_value or not item_value:
+        raise ValueError("kind and item_id are required.")
+    mode = str(numbering_mode or "auto").strip().lower()
+    if mode not in _PACK_MODES:
+        raise ValueError("numbering_mode must be auto, sequential, manual or off.")
+    title = str(series_title or "").strip()[:300]
+    start = int(episode_start or 1)
+    if start < 1:
+        start = 1
+    key = pack_key(kind_value, item_value)
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        if mode == "auto" and not title and start == 1:
+            conn.execute("DELETE FROM pack_settings WHERE pack_key = ?", (key,))
+        else:
+            conn.execute(
+                "INSERT INTO pack_settings (pack_key, numbering_mode, series_title,"
+                " episode_start, updated_at) VALUES (?,?,?,?,?)"
+                " ON CONFLICT(pack_key) DO UPDATE SET numbering_mode = excluded.numbering_mode,"
+                " series_title = excluded.series_title,"
+                " episode_start = excluded.episode_start, updated_at = excluded.updated_at",
+                (key, mode, title, start, now),
+            )
+        conn.commit()
+    return pack_settings_get(kind_value, item_value)
+
+
+def pack_settings_delete(kind: Any, item_id: Any) -> bool:
+    key = pack_key(kind, item_id)
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "pack_settings"):
+            return False
+        cur = conn.execute("DELETE FROM pack_settings WHERE pack_key = ?", (key,))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+SYNC_RESUME_TTL_SEC = 3600
+SYNC_PENDING_TTL_SEC = 6 * 3600
+
+
+def sync_checkpoint_get(kind: str, ttl_sec: int = SYNC_RESUME_TTL_SEC) -> Optional[Dict[str, Any]]:
+    """Return a fresh checkpoint for a provider kind, or ``None``."""
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "sync_checkpoints"):
+            return None
+        row = conn.execute(
+            "SELECT * FROM sync_checkpoints WHERE kind = ?", (kind,)
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        stamp = datetime.fromisoformat(row["updated_at"])
+    except (TypeError, ValueError):
+        return None
+    if (datetime.now() - stamp).total_seconds() > max(1, int(ttl_sec)):
+        return None
+    return dict(row)
+
+
+def sync_checkpoint_save(kind: str, offset: int) -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "sync_checkpoints"):
+            return
+        conn.execute(
+            "INSERT INTO sync_checkpoints (kind, offset, updated_at) VALUES (?,?,?)"
+            " ON CONFLICT(kind) DO UPDATE SET offset = excluded.offset,"
+            " updated_at = excluded.updated_at",
+            (kind, max(-1, int(offset)), now),
+        )
+        conn.commit()
+
+
+def sync_checkpoint_done(kind: str) -> None:
+    """Mark a provider list fully fetched so a resume skips re-reading it."""
+    sync_checkpoint_save(kind, -1)
+
+
+def sync_checkpoint_clear() -> None:
+    with get_connection() as conn:
+        if _pack_table_exists(conn, "sync_checkpoints"):
+            conn.execute("DELETE FROM sync_checkpoints")
+        if _pack_table_exists(conn, "sync_pending_entries"):
+            conn.execute("DELETE FROM sync_pending_entries")
+        conn.commit()
+
+
+def sync_pending_save(entries: List[Dict[str, Any]]) -> None:
+    """Stage discovered entries so a restarted sync can resume importing them."""
+    if not entries:
+        return
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "sync_pending_entries"):
+            return
+        for entry in entries:
+            key = f"{entry.get('kind')}:{entry.get('item_id')}:{entry.get('file_id')}"
+            payload = json.dumps(entry, default=str)
+            conn.execute(
+                "INSERT OR REPLACE INTO sync_pending_entries"
+                " (unique_key, payload_json, created_at) VALUES (?,?,?)",
+                (key, payload, now),
+            )
+        conn.commit()
+
+
+def sync_pending_load(ttl_sec: int = SYNC_PENDING_TTL_SEC) -> List[Dict[str, Any]]:
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "sync_pending_entries"):
+            return []
+        rows = conn.execute(
+            "SELECT payload_json, created_at FROM sync_pending_entries"
+            " ORDER BY unique_key"
+        ).fetchall()
+    now = datetime.now()
+    entries: List[Dict[str, Any]] = []
+    for row in rows:
+        try:
+            created = datetime.fromisoformat(row["created_at"])
+        except (TypeError, ValueError):
+            continue
+        if (now - created).total_seconds() > max(1, int(ttl_sec)):
+            continue
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, dict):
+            entries.append(payload)
+    return entries
+
+
+def sync_run_start(incremental: bool = False) -> int:
+    """Open a run row so the last sync outcome survives a page reload."""
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "sync_runs"):
+            return 0
+        # A run still marked running belongs to a crashed process.
+        conn.execute(
+            "UPDATE sync_runs SET status = 'interrupted', finished_at = ?"
+            " WHERE status = 'running'",
+            (now,),
+        )
+        cur = conn.execute(
+            "INSERT INTO sync_runs (started_at, status, incremental) VALUES (?, 'running', ?)",
+            (now, 1 if incremental else 0),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+
+
+def sync_run_finish(
+    run_id: int,
+    status: str,
+    discovered: int = 0,
+    source_counts: Optional[Dict[str, int]] = None,
+    skipped: int = 0,
+    archived: int = 0,
+    resumed: bool = False,
+    errors: Optional[List[str]] = None,
+    summary: str = "",
+) -> None:
+    if not run_id:
+        return
+    counts = source_counts or {}
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "sync_runs"):
+            return
+        conn.execute(
+            "UPDATE sync_runs SET finished_at = ?, status = ?, discovered = ?,"
+            " torrent_files = ?, usenet_files = ?, webdl_files = ?, skipped = ?,"
+            " archived = ?, resumed = ?, errors_json = ?, summary = ? WHERE id = ?",
+            (
+                now, str(status or "completed"), max(0, int(discovered)),
+                int(counts.get("torrent") or 0), int(counts.get("usenet") or 0),
+                int(counts.get("webdl") or 0), max(0, int(skipped)),
+                max(0, int(archived)), 1 if resumed else 0,
+                json.dumps(list(errors or [])[:20]), str(summary or "")[:2000],
+                int(run_id),
+            ),
+        )
+        conn.commit()
+
+
+def sync_run_list(limit: int = 15) -> List[Dict[str, Any]]:
+    with get_connection() as conn:
+        if not _pack_table_exists(conn, "sync_runs"):
+            return []
+        rows = conn.execute(
+            "SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["errors"] = json.loads(item.pop("errors_json", "[]") or "[]")
+        except (TypeError, ValueError):
+            item["errors"] = []
+        out.append(item)
+    return out
+
+
+STARTUP_BACKUP_MAX_AGE_DAYS = 7
+
+
+def _latest_backup_age_days() -> Optional[float]:
+    if not os.path.isdir(BACKUP_DIR):
+        return None
+    newest = None
+    for name in os.listdir(BACKUP_DIR):
+        if not name.endswith(".db"):
+            continue
+        path = os.path.join(BACKUP_DIR, name)
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    if newest is None:
+        return None
+    return (time.time() - newest) / 86400.0
+
+
+def ensure_startup_safety() -> Dict[str, Any]:
+    """Quick-check the DB and keep a rolling weekly backup.
+
+    Runs before migrations so a latent corruption is reported with a clear
+    message instead of surfacing as a random SQL error later.
+    """
+    result: Dict[str, Any] = {"checked": False, "backup_file": None}
+    if not os.path.isfile(DB_PATH):
+        return result
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        row = probe.execute("PRAGMA quick_check").fetchone()
+        status = str(row[0] if row else "unknown")
+    except sqlite3.DatabaseError as exc:
+        raise RuntimeError(
+            f"Database cannot be opened or is corrupt ({exc}). Restore a backup"
+            " from the backups folder before starting the app again."
+        ) from exc
+    finally:
+        probe.close()
+    result["checked"] = True
+    result["integrity"] = status
+    if status.lower() != "ok":
+        raise RuntimeError(
+            f"Database quick_check failed ({status}). Restore a backup from the"
+            " backups folder before starting the app again."
+        )
+    age = _latest_backup_age_days()
+    result["backup_age_days"] = None if age is None else round(age, 2)
+    if age is None or age > STARTUP_BACKUP_MAX_AGE_DAYS:
+        result["backup_file"] = create_db_backup().get("backup_file")
+    return result
 
 
 class ClosingSQLiteConnection(sqlite3.Connection):
@@ -743,6 +1194,9 @@ def init_db() -> None:
     os.makedirs(PLAYLIST_DIR, exist_ok=True)
     os.makedirs(STATIC_DIR, exist_ok=True)
 
+    # Integrity check + rolling weekly backup before any schema mutation.
+    ensure_startup_safety()
+
     # Back up an existing v1.1 database before the first schema mutation.
     if not (
         _classification_migration_already_applied()
@@ -875,6 +1329,55 @@ def init_db() -> None:
                 metadata_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (torbox_kind, torbox_item_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS pack_settings (
+                pack_key TEXT PRIMARY KEY,
+                numbering_mode TEXT NOT NULL DEFAULT 'auto',
+                series_title TEXT,
+                episode_start INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS pack_audit (
+                pack_key TEXT PRIMARY KEY,
+                torbox_kind TEXT,
+                torbox_item_id TEXT,
+                parent_name TEXT,
+                series_title TEXT,
+                video_files INTEGER NOT NULL DEFAULT 0,
+                decision TEXT NOT NULL DEFAULT 'skipped',
+                reason TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_checkpoints (
+                kind TEXT PRIMARY KEY,
+                offset INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_pending_entries (
+                unique_key TEXT PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL DEFAULT 'running',
+                discovered INTEGER NOT NULL DEFAULT 0,
+                torrent_files INTEGER NOT NULL DEFAULT 0,
+                usenet_files INTEGER NOT NULL DEFAULT 0,
+                webdl_files INTEGER NOT NULL DEFAULT 0,
+                skipped INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                resumed INTEGER NOT NULL DEFAULT 0,
+                incremental INTEGER NOT NULL DEFAULT 0,
+                errors_json TEXT NOT NULL DEFAULT '[]',
+                summary TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS roxxy_library_tasks (

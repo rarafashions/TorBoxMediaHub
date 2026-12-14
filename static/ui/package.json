@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "Browser ES modules for the v6 UI; this file lets Node run the same files in behaviour tests."
+}

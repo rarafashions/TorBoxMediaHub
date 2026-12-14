@@ -33,7 +33,25 @@ CREATE TABLE media_items (
     anilist_id INTEGER,
     local_poster_path TEXT,
     poster_url TEXT
-)
+);
+CREATE TABLE pack_settings (
+    pack_key TEXT PRIMARY KEY,
+    numbering_mode TEXT NOT NULL DEFAULT 'auto',
+    series_title TEXT,
+    episode_start INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE pack_audit (
+    pack_key TEXT PRIMARY KEY,
+    torbox_kind TEXT,
+    torbox_item_id TEXT,
+    parent_name TEXT,
+    series_title TEXT,
+    video_files INTEGER NOT NULL DEFAULT 0,
+    decision TEXT NOT NULL DEFAULT 'skipped',
+    reason TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -41,7 +59,7 @@ class PackGroupingTests(unittest.TestCase):
     def setUp(self):
         self.conn = sqlite3.connect(":memory:")
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute(SCHEMA)
+        self.conn.executescript(SCHEMA)
 
     def tearDown(self):
         self.conn.close()
@@ -60,19 +78,22 @@ class PackGroupingTests(unittest.TestCase):
                 "season_num": None,
                 "episode_num": None,
                 "title_is_manual": 0,
+                "local_poster_path": None,
+                "poster_url": None,
             }
             base.update(row)
             self.conn.execute(
                 "INSERT INTO media_items ("
                 "id, source_type, torbox_kind, torbox_item_id, parent_name, file_name,"
-                " title, content_category, series_title, season_num, episode_num, title_is_manual"
-                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                " title, content_category, series_title, season_num, episode_num, title_is_manual,"
+                " local_poster_path, poster_url"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     base["id"], base["source_type"], base["torbox_kind"],
                     base["torbox_item_id"], base["parent_name"], base["file_name"],
                     base["title"] or base["file_name"], base["content_category"],
                     base["series_title"], base["season_num"], base["episode_num"],
-                    base["title_is_manual"],
+                    base["title_is_manual"], base["local_poster_path"], base["poster_url"],
                 ),
             )
         self.conn.commit()
@@ -283,6 +304,103 @@ class PackGroupingTests(unittest.TestCase):
         self.assertEqual(rows[1]["series_title"], "Defloration com xXx")
         self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [1, 2, 3])
 
+    def _pack_setting(self, mode, title="", start=1, item_id="9001"):
+        self.conn.execute(
+            "INSERT OR REPLACE INTO pack_settings (pack_key, numbering_mode,"
+            " series_title, episode_start, updated_at) VALUES (?,?,?,?,?)",
+            (f"torrent:{item_id}", mode, title, start, "2026-01-01T00:00:00"),
+        )
+
+    def test_sequential_mode_ignores_file_numbers(self):
+        self._insert([
+            {"id": 1, "file_name": "010.mp4"},
+            {"id": 2, "file_name": "020.mp4"},
+            {"id": 3, "file_name": "030.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        self._pack_setting("sequential")
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [1, 2, 3])
+        self.assertEqual(rows[1]["series_title"], "Massage Czech")
+
+    def test_manual_mode_uses_episode_start(self):
+        self._insert([
+            {"id": 1, "file_name": "010.mp4"},
+            {"id": 2, "file_name": "020.mp4"},
+            {"id": 3, "file_name": "030.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        self._pack_setting("manual", title="Massage Files", start=101)
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [101, 102, 103])
+        self.assertEqual(rows[1]["series_title"], "Massage Files")
+
+    def test_off_mode_splits_a_grouped_pack_again(self):
+        self._insert([
+            {"id": 1, "file_name": "001.mp4"},
+            {"id": 2, "file_name": "002.mp4"},
+            {"id": 3, "file_name": "003.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        db.consolidate_series_groups(self.conn)
+        self.assertIsNotNone(self._rows()[1]["episode_num"])
+        self._pack_setting("off")
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        for i in (1, 2, 3):
+            self.assertIsNone(rows[i]["episode_num"])
+            self.assertIsNone(rows[i]["season_num"])
+        self.assertEqual(db.consolidate_series_groups(self.conn), 0)
+
+    def test_audit_records_grouped_and_skipped_reasons(self):
+        self._insert([
+            {"id": 1, "file_name": "001.mp4"},
+            {"id": 2, "file_name": "002.mp4"},
+            {"id": 3, "file_name": "003.mp4"},
+            {"id": 4, "file_name": "scene1.mp4", "torbox_item_id": "9002"},
+            {"id": 5, "file_name": "scene2.mp4", "torbox_item_id": "9002"},
+            {"id": 6, "file_name": "scene3.mp4", "torbox_item_id": "9002"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = 'Massage Czech site rip'"
+            " WHERE torbox_item_id = '9001'"
+        )
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = 'Some Film SPLIT SCENES'"
+            " WHERE torbox_item_id = '9002'"
+        )
+        db.consolidate_series_groups(self.conn)
+        audit = {
+            row["pack_key"]: dict(row)
+            for row in self.conn.execute("SELECT * FROM pack_audit")
+        }
+        self.assertEqual(audit["torrent:9001"]["decision"], "grouped")
+        self.assertEqual(audit["torrent:9001"]["reason"], "auto")
+        self.assertEqual(audit["torrent:9002"]["decision"], "skipped")
+        self.assertEqual(audit["torrent:9002"]["reason"], "split_scenes")
+
+    def test_pack_shares_one_poster(self):
+        self._insert([
+            {"id": 1, "file_name": "001.mp4"},
+            {"id": 2, "file_name": "002.mp4", "poster_url": "https://example.test/a.jpg"},
+            {"id": 3, "file_name": "003.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual(rows[1]["poster_url"], "https://example.test/a.jpg")
+        self.assertEqual(rows[3]["poster_url"], "https://example.test/a.jpg")
+
     def test_jav_code_pack_is_not_grouped(self):
         self._insert([
             {"id": 1, "file_name": "SDJS-390.mp4", "content_category": "jav"},
@@ -327,7 +445,10 @@ class AdultSeriesLookupTests(unittest.TestCase):
 class SeriesSurfaceContractTests(unittest.TestCase):
     def test_series_view_includes_gated_adult_packs(self):
         series = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
-        self.assertIn('"english_adult", "jav", "indo"', series)
+        groups = (ROOT / "static" / "ui" / "core" / "series-groups.js").read_text(encoding="utf-8")
+        self.assertIn('"english_adult", "jav", "indo"', groups)
+        self.assertIn("MIN_ADULT_PACK_ITEMS = 3", groups)
+        self.assertIn("qualifiesForSeriesView", groups)
         self.assertIn("v6-card--hover-cover", series)
         self.assertIn("approveAdultSeriesGate", series)
         self.assertIn("18+", series)

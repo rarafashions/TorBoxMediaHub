@@ -1446,7 +1446,8 @@ class GuiV6ContractTests(unittest.TestCase):
         # per-season episode gaps feed a status badge, a hover resume chip and
         # a detail panel with season tabs and per-episode actions.
         series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
-        series_js = self.js + "\n" + series_entry
+        series_groups = (ROOT / "static" / "ui" / "core" / "series-groups.js").read_text(encoding="utf-8")
+        series_js = self.js + "\n" + series_entry + "\n" + series_groups
         for needle in (
             "export function computeSeriesGroups(ctx) {",
             "function seriesGroupStatus(group) {",
