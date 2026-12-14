@@ -42,7 +42,7 @@ yang tidak Anda pahami, atau mengubah perilaku yang sudah dilindungi tes kontrak
 | Mesin media | `classification_engine.py`, `metadata_engine.py`, `intelligence_service.py`, `link_resolver.py`, `manifest_policy.py`, `playlist_service.py` | Logika domain — ubah dengan hati-hati, ada tes klasifikasi emas |
 | Adult stack | `adult_*.py`, `indo_*.py` | Banyak sub-sistem; jangan ubah satu tanpa cek pemanggil |
 | Front-end | `static/ui/` (`gui-v6-entry.js` modul native, `gui-v6.js` fallback/bridge, `core/`, `views/`, `components/`), `templates/` | **Zero-framework, zero-CDN, offline**; pelajari pola yang ada, jangan masukkan dependensi |
-| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.578 OK** (2026-12-14, Fase 13 E1/E2) |
+| Tes | `tests/test_*.py` | Baseline penuh terbaru: **1.580 OK** (2026-12-14, Fase 13 E1-E3) |
 | Dokumen | `docs/` | `CHANGELOG.md` wajib; `DEVELOPMENT_STATUS.md` + `HANDOFF.md` adalah status |
 
 Prinsip arsitektur yang tidak boleh dilanggar:
@@ -121,8 +121,8 @@ $env:TBH_DATA_DIR="$env:TEMP\opencode\<nama-sesi>"; $env:PYTHONPATH="$PWD;tests"
 python -m unittest discover -s tests
 ```
 
-- Baseline terverifikasi pada checkpoint ini: **1.578 OK** (2026-12-14, setelah
-  Fase 13 E1/E2; sebelumnya **1.553** pada `c5f2a58`). Jika jumlah turun atau ada
+- Baseline terverifikasi pada checkpoint ini: **1.580 OK** (2026-12-14, setelah
+  Fase 13 E1-E3; sebelumnya **1.553** pada `c5f2a58`). Jika jumlah turun atau ada
   failure yang bukan akibat perubahan Anda, **berhenti dan selidiki** — jangan
   "perbaiki" tes agar lolos dengan mengubah ekspektasinya.
 - Catatan: exit code 1 dari PowerShell bisa muncul dari noise stderr, bukan kegagalan

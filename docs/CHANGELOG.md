@@ -63,6 +63,15 @@ Future development after `v1.9` will be recorded here.
 
 ### Changed
 
+- **One download endpoint for the whole client (Fase 13 E3).**
+  `static/ui/core/discovery/download.js` now names only
+  `POST /api/download/submit`; every builder (`torrent`, `usenet`, `webdl`,
+  `webdl_link`, `webdl_hoster`, `local`) writes an explicit `kind` and the
+  server resolves the Library category and 18+ gate from `source_key`. The GUI
+  cards/detail sheets, both Roxxy WebDL forms, the Manual Finder send action,
+  and the Series "+ TorBox" buttons all use the shared builders, so no client
+  file contains an `api("/api/torbox/add-cached"`-style literal anymore. The
+  old routes stay registered as shims for addons and stale clients.
 - **Film & Serial Library badge comes from the server (Fase 13 E2).**
   `/api/discover` now annotates every row with
   `adult_service.annotate_title_library()` before the response is cached, so

@@ -204,9 +204,9 @@ blocked in Fase 11.
 The 13 `docs/assets/TMH-*.png` screenshots are documentation assets and are
 committed with the Fase 13 E1 slice.
 
-## Fase 13 — Discovery contract end-to-end (E1, E2 done, 2026-12-14)
+## Fase 13 — Discovery contract end-to-end (E1–E3 done, 2026-12-14)
 
-The plan lives in [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md). E1 and E2 are
+The plan lives in [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md). E1–E3 are
 complete:
 
 - **E1** `static/ui/core/media-contract.js` exports `capabilitiesOf()` plus
@@ -222,10 +222,16 @@ complete:
   before caching (cache key `v2:`). `discoveryBadgeNode`/`discoveryStatusNode`
   and the "hide Library" filter prefer an annotated `in_library`/
   `was_in_library`; the local index remains the fallback for negatives.
+- **E3** `static/ui/core/discovery/download.js` names only
+  `submit: "/api/download/submit"`. Every builder writes an explicit `kind`
+  (six kinds) and the server resolves category/gate from `source_key`. The GUI,
+  both Roxxy WebDL forms, the Manual Finder send action, and the Series
+  "+ TorBox" buttons use the shared builders; old routes remain shims and no
+  client file contains an old download-endpoint literal.
 
-E3–E5 remain planned. Validation for this slice: full suite **1,578 tests** OK
+E4–E5 remain planned. Validation for this slice: full suite **1,580 tests** OK
 (`python -m unittest discover -s tests`), `node --check` clean, and a test-client
-smoke of `/`, `/gui-v6`, and the module asset.
+smoke of `/`, `/gui-v6`, and the module assets.
 
 ## Git state
 
@@ -252,6 +258,6 @@ Release commit history (staged by module, never mixed):
 - Run targeted tests after each module commit.
 - Run full test suite before tagging.
 - Latest full-suite result: `PYTHONPATH=tests; python -m unittest discover -s tests` —
-  **1,578 tests OK** (Fase 13 E1/E2, 2026-12-14).
+  **1,580 tests OK** (Fase 13 E1-E3, 2026-12-14).
 - CI (`.github/workflows/ci.yml`) runs the same suite on every push to `main` and every pull request (ubuntu + windows); a red CI run blocks a release.
 - Keep rollback points at every module commit.

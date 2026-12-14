@@ -1,9 +1,9 @@
 # Fase 13 — Discovery Contract End-to-End (Rencana)
 
-> Status: **E1, E2 Done (2026-12-14)**, E3–E5 planned. Ditulis 2026-12-14.
+> Status: **E1–E3 Done (2026-12-14)**, E4–E5 planned. Ditulis 2026-12-14.
 > Prasyarat: Fase 11 dan Fase 12 (D1–D8 + D1b/D4b/D5b) selesai; suite penuh
-> hijau **1.553 tes / 1.345 subtes** pada `fb9d9a8`; setelah E1, E2,
-> **1.578 tes** (`python -m unittest discover -s tests`).
+> hijau **1.553 tes / 1.345 subtes** pada `fb9d9a8`; setelah E1–E3,
+> **1.580 tes** (`python -m unittest discover -s tests`).
 >
 > Baca `docs/AI_INSTRUCTIONS.md` dan `docs/TMH_DISCOVERY_INVENTORY.md` lebih
 > dulu. Dokumen ini hanya merencanakan pekerjaan, bukan mengganti aturan kerja.
@@ -146,6 +146,16 @@ anilist_id lebih dulu, lalu judul+tahun dengan batas minimal yang sama), dan
 jangan menambah heuristik baru.
 
 ### E3 — Klien memakai `POST /api/download/submit`
+
+> **Status: Done (2026-12-14).** `DOWNLOAD_ENDPOINTS` hanya berisi
+> `submit: "/api/download/submit"`; keenam builder menulis `kind` eksplisit dan
+> `webdlHosterRequest()` meneruskan `provider`/`provider_id` untuk form Roxxy.
+> `gui-v6.js` (termasuk dua form WebDL Roxxy), `views/finder-manual.js`, dan
+> `views/series-entry.js` memakai builder bersama; tidak ada lagi literal
+> `api("/api/torbox/..."` di klien. Route lama tetap shim. Tes:
+> `test_discovery_download_registry.py` (tabel endpoint tunggal, `kind` per
+> builder, tanpa literal lama) + `DispatcherTests` (6 kind). Suite penuh
+> **1.580 tests OK**.
 
 **Tujuan:** satu endpoint unduhan dari klien; kategori/gate sepenuhnya server.
 

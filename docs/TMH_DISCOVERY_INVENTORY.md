@@ -110,7 +110,8 @@ badge Library. Serial menampilkan input Season/Episode. Aksi: satu tombol
 
 **Unduh.** `runReleaseSearch` `:2846-2915` → `POST /api/discover/search-cache`
 (`routes_discovery.py:804-903`), lalu tiap baris `releaseRowNode` `:2797`
-mengirim `POST /api/torbox/add-cached` dengan
+memanggil `downloadRequest("torrent"|"usenet", …)` sehingga klien mengirim
+`POST /api/download/submit` dengan
 `{kind, magnet|nzb_url, cache_mode, title, category, season, episode,
 poster_url, metadata, replace_media_id, delete_remote_on_replace}`
 (`:2825-2836`). `metadata` dibangun `:2805-2815` dengan `_metadataSource`
@@ -168,8 +169,8 @@ Tidak ada field yang bisa diedit.
 `/api/movies/search/sources` untuk hasil pencarian (`:7580`). Baris yang
 ditawarkan: cached / uncached / unknown-cache torrent dan NZB. **Tidak ada
 WebDL** (`webdl: "unsupported"`), **tidak ada stream/lokal**
-(`streams_unsupported`). Pengiriman tetap `POST /api/torbox/add-cached`;
-meta dari `feedDownloadMeta` `:7515-7534`.
+(`streams_unsupported`). Pengiriman lewat `downloadRequest("torrent"|"usenet")`
+→ `POST /api/download/submit`; meta dari `feedDownloadMeta` `:7515-7534`.
 
 **Auto-add.** Sama seperti §3.1. Kategori: `general_movie` untuk kurasi
 umum, `english_adult` + `_roxxySource` untuk sub dewasa.
@@ -212,14 +213,15 @@ Metadata: site label, durasi, rating, tayangan, tag WebDL, sinopsis dari
 halaman (`page.description || tpdb.plot`), sampai 8 tag, catatan Library yang
 teks kategorinya di-hardcode. Tidak ada edit.
 
-**Unduh.** WebDL (`/api/adult/webdl`, kategori dipaksa `english_adult`),
-cached/uncached torrent dan NZB (`/api/torbox/add-cached`), yt-dlp/aria2c
-(`/api/roxxy/local/start`), pencarian torrent alternatif. Pemutar web/VLC/MPV
-**tidak** dirender di detail tab ini (`:6148-6154`).
+**Unduh.** Semua lewat `downloadRequest()` → `POST /api/download/submit`:
+`kind: webdl` (kategori dipaksa server `english_adult`), `torrent`/`usenet`
+cached-uncached, `local` untuk yt-dlp/aria2c, plus pencarian torrent
+alternatif. Pemutar web/VLC/MPV **tidak** dirender di detail tab ini
+(`:6148-6154`).
 
-**Auto-add.** `add-cached` → monitor; WebDL → `webdl_service._webdl_submit`
-`webdl_service.py:141-273`; lokal → antrean Roxxy. Kategori selalu
-`english_adult`.
+**Auto-add.** Dispatcher memanggil core yang sama: `add-cached` → monitor;
+WebDL → `webdl_service._webdl_submit` `webdl_service.py:141-273`; lokal →
+antrean Roxxy. Kategori selalu `english_adult`.
 
 ---
 
@@ -243,10 +245,11 @@ merender baris stream + `roxxyPlayerBar` bila payload membawa `streams`.
 WebDL rilis halaman memakai `POST /api/adult/feeds/<feed>/<id>/webdl`
 (kategori dipaksa `english_adult`, `routes_adult.py:441-465`).
 
-**Unduh & auto-add.** Torrent/NZB via `add-cached`, WebDL rilis halaman,
-**stream langsung** via `POST /api/torbox/webdl/add` yang hanya mengirim
-`{url, title}` (`:7847-7850`) sehingga kategori/metadata hilang — beda dengan
-tab adult. Lokal yt-dlp/aria2c tidak ditawarkan dari detail ini.
+**Unduh & auto-add.** Semua lewat `POST /api/download/submit`: torrent/NZB
+`kind: torrent|usenet`, WebDL rilis halaman (`webdl`), dan **stream langsung**
+`kind: webdl_hoster` yang hanya mengirim `{url, title, source_key}`
+(`:7847-7850`) sehingga kategori/metadata hilang — beda dengan tab adult. Lokal
+yt-dlp/aria2c tidak ditawarkan dari detail ini.
 
 ---
 
@@ -270,10 +273,10 @@ kartu situs; ketersediaan dikelompokkan `cached/uncached/unknown` dengan
 rekomendasi `torbox_cached > nzb > torrent_uncached`
 (`adult_local_sources.py:1114-1131`).
 
-**Unduh.** Torrent/NZB `add-cached`, WebDL halaman, lokal yt-dlp/aria2c.
-Kategori: `jav` bila `detail.category === "jav"` atau
-`metadata_endpoint === "jav"`, selain itu `english_adult`
-(`finderDownloadMeta` `:4257`).
+**Unduh.** `downloadRequest()` → `POST /api/download/submit`: torrent/NZB,
+WebDL halaman, lokal yt-dlp/aria2c. Kategori: `jav` bila
+`detail.category === "jav"` atau `metadata_endpoint === "jav"`, selain itu
+`english_adult` (`finderDownloadMeta` `:4257`).
 
 ---
 
@@ -291,9 +294,10 @@ Detail `openIndoSiteDetail` `:5812` → `/indo-site/detail` + `/indo-site/stream
 (`routes_adult.py:864, 882`), painter `paintIndoSiteDetail` `:5868`,
 poster `proxiedImage(poster_url || thumb)`.
 
-**Unduh & auto-add.** WebDL `POST /api/adult/link/webdl` (kategori
-`indo`), lokal `/api/roxxy/local/start`, torrent/NZB `add-cached`.
-`auto_add.category = "indo"` (`adult_indo_finder.py:630-637`).
+**Unduh & auto-add.** `downloadRequest()` → `POST /api/download/submit`:
+WebDL `kind: webdl_link` (kategori `indo`), lokal `kind: local`, torrent/NZB
+`kind: torrent|usenet`. `auto_add.category = "indo"`
+(`adult_indo_finder.py:630-637`).
 
 **Catatan penting.** Situs Indo adalah halaman web, bukan magnet/NZB, dan
 host-nya tidak dapat diunduh TorBox hosted. **Sejak D7** payload tidak lagi
@@ -315,8 +319,9 @@ dipanggil dua tahap lalu digabung di klien (`mergeAvailability` `:136`).
 Baris ketersediaan: `id`, `title`, `site`, `network`, `date`, `external_id`,
 `poster_url`, `url`, `metadata_endpoint` (`adult_availability.py:213-228`).
 
-**Unduh.** `finderSendSource` (`:412-442`) → `POST /api/torbox/add-cached`
-dengan `{kind, cache_mode, title, category, poster_url, magnet|nzb_indexer+
+**Unduh.** `finderSendSource` (`:412-442`) memanggil
+`downloadRequest(kind)` → `POST /api/download/submit` dengan
+`{kind, cache_mode, title, category, poster_url, magnet|nzb_indexer+
 nzb_item_id}`. `poster_url` selalu string kosong dari server
 (`adult_availability.py:164-182`), jadi auto-add berjalan tanpa cover.
 Kategori `jav`/`english_adult` — satu-satunya permukaan adult yang bisa
@@ -388,9 +393,10 @@ Diurutkan dari yang paling mahal untuk dirawat.
    `finderDownloadMeta` (`jav`/`english_adult`), `adultWebdlPayload`
    (`english_adult`), Indo (`indo`), manual (`jav`/`english_adult`). Server
    hanya memaksa kategori di WebDL adult.
-6. **Stream langsung mengirim payload berbeda**: child feed
-   `/api/torbox/webdl/add` hanya `{url, title}`; tab adult mengirim
-   `metadata + poster_url + category`. Item yang sama bisa masuk Library
+6. **Stream langsung mengirim payload berbeda**: child feed memakai
+   `kind: webdl_hoster` dengan `{url, title, source_key}`; tab adult memakai
+   `kind: webdl` dengan `metadata + poster_url + category`. Keduanya kini lewat
+   `POST /api/download/submit`, tetapi item yang sama masih bisa masuk Library
    dengan kategori berbeda tergantung dari tab mana dikirim.
 7. **Gate 18+ tidak konsisten**: `switchDiscoverTab("movies")` memuat kurasi
    tanpa gate, padahal main `sexiest_all_time` berkategori `english_adult`.
@@ -521,7 +527,7 @@ boleh berada di `static/ui/core/`)
 | `video-card.js` | `videoCard(item, spec)` — fallback inisial, cover, badge slot, sub-line, aksi, hover policy, aksesibilitas | `spec.badges[]`, `spec.actions[]`, `spec.hoverReveal`, `spec.libraryBadge` |
 | `detail.js` | `openDiscoveryDetail(item, spec)` — poster, metadata rows, actions, panel rilis | `spec.metadataRows(item, data)`, `spec.sources(data)`, `spec.coverOrder` |
 | `cover.js` | `resolveCover(item, ctx)` + `coverAttrs(url)` — urutan fallback, `posterAttributes`, proxy wajib non-TMDb | `ctx.prefer` (tmdb/page/site), `ctx.proxy` |
-| `download.js` | `downloadRequest(kind, spec)` - satu envelope per jenis unduhan | `spec.kind` (`torrent`, `usenet`, `webdl`, `webdl_link`, `webdl_hoster`, `local`), `spec.category` |
+| `download.js` | `downloadRequest(kind, spec)` - satu envelope, satu endpoint dispatcher | `spec.kind` (`torrent`, `usenet`, `webdl`, `webdl_link`, `webdl_hoster`, `local`), `spec.category` |
 
 `download.js` (D4, done) mengembalikan `{endpoint, body}` dan pemanggil tetap
 mengirim lewat `api()` bersama; aturan kategori/poster/field hanya ada di satu
@@ -529,7 +535,10 @@ tempat. D4b (done) menambahkan `POST /api/download/submit` sebagai dispatcher
 kanonik di atas `discovery_sources.prepare` + `download_service`, dan endpoint
 lama (`/api/torbox/add-cached`, `/api/adult/webdl`, `/api/adult/link/webdl`,
 `/api/torbox/webdl/add`, `/api/roxxy/local/start`) menjadi shim tipis ke core
-yang sama. Tidak ada URL yang berubah.
+yang sama. E3 (done) memindahkan seluruh pemanggil klien ke dispatcher:
+`DOWNLOAD_ENDPOINTS` hanya berisi `submit`, tiap builder menulis `kind`, dan
+tidak ada lagi literal endpoint lama di `static/ui`. Tidak ada URL yang
+berubah.
 
 ### 6.3 Resolusi cover berlapis (menjawab "detail tanpa cover")
 
@@ -760,8 +769,9 @@ menormalkan payload katalog.
 | `/api/discover/search-cache` | POST | Film & Serial | `routes_discovery.py:804` |
 | `/api/discover/providers` | GET | Settings kesehatan | `routes_discovery.py` |
 | `/api/discover/poster-proxy` | GET | semua cover | `routes_discovery.py:674` |
-| `/api/torbox/add-cached` | POST | semua torrent/NZB | `routes_discovery.py:1168` |
-| `/api/torbox/webdl/add` | POST | Feeds 18+ stream | `routes_discovery.py` |
+| `/api/download/submit` | POST | semua unduhan klien (dispatcher `kind`) | `routes_downloads.py:88` |
+| `/api/torbox/add-cached` | POST | shim: torrent/NZB | `routes_discovery.py:1214` |
+| `/api/torbox/webdl/add` | POST | shim: Feeds 18+ stream | `routes_discovery.py` |
 | `/api/curated/feeds` | GET | Film Kurasi | `routes_curated.py:59` |
 | `/api/curated/feeds/<sub>` | GET | Film Kurasi | `routes_curated.py:65` |
 | `/api/curated/feeds/<sub>/<key>/sources` | GET | Film Kurasi | `routes_curated.py:153` |
@@ -774,8 +784,8 @@ menormalkan payload katalog.
 | `/api/adult/nzb/torrents` | GET | English Adult | `routes_adult.py:517` |
 | `/api/adult/detail` | GET | English Adult, Indo | `routes_adult.py:923` |
 | `/api/adult/streams` | POST | English Adult | `routes_adult.py:1012` |
-| `/api/adult/webdl` | POST | Adult/Finder | `routes_adult.py:539` |
-| `/api/adult/link/webdl` | POST | Indo | `routes_adult.py:610` |
+| `/api/adult/webdl` | POST | shim: Adult/Finder | `routes_adult.py:586` |
+| `/api/adult/link/webdl` | POST | shim: Indo | `routes_adult.py:665` |
 | `/api/adult/feeds` | GET | Feeds 18+ | `routes_adult.py:389` |
 | `/api/adult/feeds/<id>` | GET | Feeds 18+ | `routes_adult.py:395` |
 | `/api/adult/feeds/<id>/<item>/sources` | GET | Feeds 18+ | `routes_adult.py:412` |
@@ -787,5 +797,5 @@ menormalkan payload katalog.
 | `/api/adult/indo-site/{category,detail,streams,stream}` | GET | Indo | `routes_adult.py:847-916` |
 | `/api/adult/link/resolve` | POST | Indo | `routes_adult.py` |
 | `/api/adult/availability/search` | GET | Finder Manual | `routes_adult.py:254` |
-| `/api/roxxy/local/start` | POST | Adult, Finder, Indo | `roxxy_download_engine.py:1441` |
+| `/api/roxxy/local/start` | POST | shim: lokal Adult/Finder/Indo | `roxxy_download_engine.py:1441` |
 | `/api/media/<id>/poster*` | GET/POST | setelah import | `routes_media.py:147-278` |

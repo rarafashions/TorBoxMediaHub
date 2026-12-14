@@ -8,8 +8,8 @@ Runtime version is `v1.9` (`APP_VERSION` and release tag); the branch also
 contains unreleased v1.10 work: Trakt watched two-way sync, the Manual Finder
 provider/broadening/UI slice, the Settings indexer connection test with
 Prowlarr/Jackett XXX guidance, the completed Fase 11 post-UI hardening, and
-Fase 13 E1/E2 (Discovery capabilities plus server-annotated Library state).
-That slice is complete.
+Fase 13 E1–E3 (Discovery capabilities, server-annotated Library state, and the
+single download dispatcher). That slice is complete.
 
 ## Current UI
 
@@ -55,6 +55,12 @@ are gone; unknown legacy paths return 404.
   The GUI trusts an annotated `in_library`/`was_in_library` first and keeps the
   local index only as a fallback for negatives, because the server matcher is
   title-scoped while the index also knows `tmdb_id` and series rows.
+- **One client download endpoint (Fase 13 E3).** `static/ui/core/discovery/
+  download.js` exposes only `submit: "/api/download/submit"`; every builder
+  writes an explicit `kind` and the server resolves category/gate from
+  `source_key`. Add a new surface by calling `downloadRequest(kind, spec)` —
+  never by recreating an old payload or naming a legacy route. The old routes
+  stay registered as shims for addons and stale clients.
 - Offline detection and clear network errors.
 - V6 domain registry and native/bridge migration contract in `static/ui/core/v6-domains.js`.
 - Status labels/tones come from `static/ui/core/status.js` only; views must not
@@ -216,19 +222,16 @@ complete ([`TMH_MANUAL_FINDER.md`](TMH_MANUAL_FINDER.md)). Fase 12 (Discovery
 Core, D1-D8 + D1b/D4b/D5b) is done at `fb9d9a8` with **1.553 tests / 1.345
 subtests**.
 
-### Next planned phase (not started)
+### Current phase (E4–E5 not started)
 
-Fase 13 closes the Discovery contract end-to-end: client reads server
-`capabilities`, `/api/discover` annotates `library_state`, client switches to
-`POST /api/download/submit`, plus a read-only cover-health panel and dead-symbol
-cleanup. Plan and per-package acceptance:
+Fase 13 E1–E3 are done: the client reads server `capabilities`, `/api/discover`
+annotates `library_state`, and every client submission uses
+`POST /api/download/submit`. Remaining: a read-only cover-health panel (E4) and
+dead-symbol cleanup (E5). Plan and per-package acceptance:
 [`TMH_FASE13_PLAN.md`](TMH_FASE13_PLAN.md).
 
 Open follow-ups that are not part of a phase:
 
-- **Documentation assets:** 13 `docs/assets/TMH-*.png` screenshots are kept
-  untracked for a later docs pass; commit them together with the page that uses
-  them, not as loose files.
 - **Optional optimization:** with `nzb` enabled, Prowlarr is queried twice per
   manual search (torrent and NZB wants); a shared response cache would remove
   the duplicate call. No correctness impact.
