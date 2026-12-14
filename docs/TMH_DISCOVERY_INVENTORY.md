@@ -262,7 +262,12 @@ pencarian `GET /api/adult/finder/search?page&per_page=24&order&q&sites&content&s
 (`_item` `adult_site_search.py:667-742`), cover hasil derivasi halaman
 (`adult_streams.page_metadata`), bukan TMDb/ThePornDB.
 
-**Kartu.** `finderCard` `:4154`; cover `posterAttrs(poster_url || background_url)`;
+Pemilih situs adalah `<details>` multi-checkbox; tanpa kata kunci, tepat satu
+situs akan membuka halaman browse publiknya (`search.browse`), sedangkan
+beberapa situs tetap butuh kata kunci (server menolak multi-site browse dengan
+400). Tanpa situs terpilih, halaman menampilkan kartu registry.
+
+**Kartu.** `finderCard` `:4154`; cover `coverAttrs(poster_url || background_url)`;
 badge konten/WebDL/Library; aksi WebDL langsung dari kartu (`:4200`).
 
 **Detail.** `openFinderDetail` `:4511` / `openSiteFinderDetail` `:4519`,

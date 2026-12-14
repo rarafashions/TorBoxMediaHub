@@ -126,6 +126,16 @@ Future development after `v1.9` will be recorded here.
 
 ### Fixed
 
+- **Adults Media Finder and English Adult filter layout.** The site picker
+  passed its option nodes as one array child, so the dropdown listed
+  `[object HTMLLabelElement]` instead of website names; it now spreads the
+  options and is no longer wrapped in a `<label>`. Selecting exactly one site
+  browses that site's public page without a keyword (the server already
+  supported it); multi-site selection still asks for a keyword. Layout: the
+  `.v6-inline` flex-basis now applies to direct children only, so a `<select>`
+  inside a column filter no longer renders 240px tall, the adult search row is
+  capped at 560px, and provider warnings collapse into one `<details>` line
+  instead of up to ten `<p>` rows above the grid.
 - **Scroll, modal, and paging integrity.** Locked-height dashboards now scroll,
   closing the innermost modal no longer keeps `body` overflow hidden, a shared
   back-to-top button appears after 600 px, and Library pages drain the catalog

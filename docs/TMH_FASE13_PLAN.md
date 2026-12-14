@@ -3,7 +3,7 @@
 > Status: **E1–E5 Done (2026-12-14)**. Ditulis 2026-12-14.
 > Prasyarat: Fase 11 dan Fase 12 (D1–D8 + D1b/D4b/D5b) selesai; suite penuh
 > hijau **1.553 tes / 1.345 subtes** pada `fb9d9a8`; setelah E1–E5,
-> **1.585 tes** (`python -m unittest discover -s tests`).
+> **1.590 tes** (`python -m unittest discover -s tests`).
 >
 > Baca `docs/AI_INSTRUCTIONS.md` dan `docs/TMH_DISCOVERY_INVENTORY.md` lebih
 > dulu. Dokumen ini hanya merencanakan pekerjaan, bukan mengganti aturan kerja.
@@ -155,7 +155,7 @@ jangan menambah heuristik baru.
 > `api("/api/torbox/..."` di klien. Route lama tetap shim. Tes:
 > `test_discovery_download_registry.py` (tabel endpoint tunggal, `kind` per
 > builder, tanpa literal lama) + `DispatcherTests` (6 kind). Suite penuh
-> **1.585 tests OK**.
+> **1.590 tests OK**.
 
 **Tujuan:** satu endpoint unduhan dari klien; kategori/gate sepenuhnya server.
 
@@ -198,7 +198,7 @@ dispatcher menolak kind tak dikenal dengan 400.
 > mengembalikan `{ok, library, items, proxy, retry_endpoint}` dan Settings
 > menampilkan panel read-only dengan tombol retry ke endpoint lama. Tes:
 > `tests/test_discovery_cover_health.py` (shape, counter, tanpa URL). Suite
-> penuh **1.585 tests OK**.
+> penuh **1.590 tests OK**.
 
 **Tujuan:** regresi cover terlihat sebagai angka, bukan ditemukan lewat
 screenshot; baris `missing` bisa di-retry.
