@@ -3213,10 +3213,6 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-card--hover-cover .v6-card__media img { opacity: 1; transform: none; }
 }
 
-.v6-indo-feeders { margin: 12px 0; font-size: var(--v6-text-xs); color: var(--v6-text-muted); }
-.v6-indo-feeders summary { cursor: pointer; font-weight: 600; color: var(--v6-text); }
-.v6-indo-feeders__list { margin: 8px 0 0; padding-left: 20px; display: grid; gap: 4px; }
-
 /* Catalog dropdowns (site + category) and their listing block. */
 .v6-indo-catalog { display: grid; gap: 10px; margin: 6px 0 18px; }
 .v6-indo-catalog .v6-section-head { margin-bottom: 0; }
@@ -3242,21 +3238,40 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 }
 .v6-indo-catalog .v6-grid { margin-top: 2px; }
 
+/* Indo scope, catalog, and search info are folded rows above the grid. */
+.v6-indo-feeders { margin: 0 0 6px; }
+.v6-indo-feeders summary { color: var(--v6-text-muted); font-size: var(--v6-text-xs); cursor: pointer; }
+.v6-indo-catalog-bar { margin: 0 0 6px; }
+.v6-indo-catalog-bar > summary {
+  color: var(--v6-text-muted);
+  font-size: var(--v6-text-xs);
+  cursor: pointer;
+}
+.v6-indo-catalog-bar .v6-warning-fold__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 8px;
+}
+.v6-indo-info { margin: 0 0 10px; }
+.v6-indo-info .v6-warning-fold__body { margin-top: 8px; }
+.v6-indo-info .v6-indo-intent { margin: 0; }
+
 .v6-indo-intent { margin: 10px 0 14px; }
+/* The paste-link tool is a secondary surface like the other folds. */
 .v6-indo-paste {
-  margin: 12px 0 18px;
-  padding: 12px 14px;
-  border: 1px solid var(--v6-border);
-  border-radius: 12px;
-  background: var(--v6-surface-alt, var(--v6-white-a030));
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 .v6-indo-paste > summary {
   cursor: pointer;
-  font-weight: 600;
-  color: var(--v6-accent-strong, var(--v6-accent));
-  font-size: var(--v6-text-sm);
+  color: var(--v6-text-muted);
+  font-size: var(--v6-text-xs);
 }
-.v6-indo-paste__body { display: grid; gap: 10px; margin-top: 12px; }
+.v6-indo-paste__body { display: grid; gap: 10px; margin-top: 10px; }
 .v6-indo-paste__result { display: grid; gap: 10px; }
 .v6-indo-paste__result:empty { display: none; }
 .v6-indo-paste__result .v6-card { max-width: 460px; }

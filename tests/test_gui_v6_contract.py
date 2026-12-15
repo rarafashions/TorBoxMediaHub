@@ -1762,6 +1762,63 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn('const request = downloadRequest("webdl", {', self.js)
         self.assertNotIn('downloadRequest(indo ? "webdl_link"', self.js)
 
+    def test_smart_indo_finder_uses_the_standard_toolbar(self):
+        # Smart Indo Finder mirrors the other Discovery tabs: one glass toolbar
+        # (sort select + shared search capsule + 18+ exit), a muted meta strip,
+        # then the grid. The per-line note wall is folded into <details>.
+        indo = self.js.split("function renderIndoFinder(host)", 1)[1].split(
+            "function indoCard(item)", 1
+        )[0]
+        for needle in (
+            'class: "v6-discover-toolbar"',
+            'sortSelect.className = "v6-sort__select"',
+            "discoverySearchCapsule(",
+            'class: "v6-discover-meta"',
+            "adultGateExitButton()",
+            "indoCatalogBar(f)",
+            "indoInfoFold(f)",
+            "indoFeederNode(f.feeders)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, indo)
+        for legacy in (
+            'class: "v6-chips"',
+            'class: "v6-chip',
+            'class: "v6-section-head"',
+            'class: "v6-searchbar"',
+            'text: "Reset"',
+            "indoAutoAddNote(",
+            "indoIntentNode(",
+            "Kata kunci ${",
+        ):
+            with self.subTest(legacy=legacy):
+                self.assertNotIn(legacy, indo)
+
+        fold = self.js.split("function indoInfoFold(f)", 1)[1].split(
+            "function indoIntentNode(", 1
+        )[0]
+        for needle in (
+            'class: "v6-warning-fold v6-indo-info"',
+            "indoIntentNode(f.intent, f.expansion)",
+            "indoAutoAddNote(f)",
+            "duplikat lintas sumber",
+            "f.smartMessage",
+            "f.warnings",
+        ):
+            with self.subTest(fold_needle=needle):
+                self.assertIn(needle, fold)
+
+        catalog = self.js.split("function indoCatalogBar(f)", 1)[1].split(
+            "async function loadIndoCategory(", 1
+        )[0]
+        self.assertIn('class: "v6-warning-fold v6-indo-catalog-bar"', catalog)
+        self.assertIn("open: Boolean(c.open)", catalog)
+        self.assertIn("ontoggle:", catalog)
+
+        for css_rule in (".v6-indo-catalog-bar", ".v6-indo-info"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
     def test_indo_site_cards_never_offer_torbox(self):
         """A Smart Indo Finder site page only offers page/player/local."""
         card = self.js.split("function indoCard(item)", 1)[1].split("\n  function openIndoSiteDetail", 1)[0]

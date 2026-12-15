@@ -239,7 +239,7 @@ import {
         smartMessage: "", sites: "", siteOptions: [], autoAdd: null,
         catalog: {
           site: "", cat: "", page: 1, items: [], loading: false, loaded: false,
-          error: "", hasMore: false, key: "", label: "",
+          error: "", hasMore: false, key: "", label: "", open: false,
         },
         paste: { url: "", loading: false, error: "", item: null, sending: false, result: "" },
       },
@@ -5215,6 +5215,10 @@ import {
       el("summary", { text: `Sumber pencarian: ${sites.length} situs video Indonesia` }),
       el("p", {
         class: "v6-panel__note",
+        text: "Khusus situs video Indonesia · English Adult ada di tabnya sendiri. Tidak ada situs English Adult yang dihubungi dari halaman ini.",
+      }),
+      el("p", {
+        class: "v6-panel__note",
         text: feeders.note || "Smart Indo Finder diisolasi ke situs Indo terdaftar; English Adult punya tab sendiri.",
       }),
       el("p", {
@@ -5231,6 +5235,36 @@ import {
       class: "v6-panel__note",
       text: `Auto-add: ${note}`,
     });
+  }
+
+  // Search intelligence and warnings are useful but each line used to push the
+  // poster grid further down. They now share one folded panel above the grid.
+  function indoInfoFold(f) {
+    const notes = [];
+    if (Array.isArray(f.queries) && f.queries.length) {
+      notes.push(`Kata kunci ${f.q.trim() ? "khusus" : "otomatis"}: ${f.queries.join(", ")}`);
+    }
+    if (f.duplicates > 0) {
+      notes.push(`${numberLabel(f.duplicates)} duplikat lintas sumber digabung ke satu kartu.`);
+    }
+    if (f.smartMessage) notes.push(f.smartMessage);
+    if (Array.isArray(f.warnings)) {
+      f.warnings.slice(0, 6).forEach((warning) => {
+        notes.push(warning && warning.message ? warning.message : String(warning));
+      });
+    }
+    const intent = indoIntentNode(f.intent, f.expansion);
+    if (!notes.length && !intent) return null;
+    return el("details", { class: "v6-warning-fold v6-indo-info" },
+      el("summary", {
+        text: `Info pencarian${notes.length ? ` · ${numberLabel(notes.length)} catatan` : ""}`,
+      }),
+      el("div", { class: "v6-warning-fold__body" },
+        ...notes.map((text) => el("p", { class: "v6-panel__note", text })),
+        indoAutoAddNote(f),
+        intent
+      )
+    );
   }
 
   function indoIntentNode(intent, expansion) {
@@ -5462,12 +5496,21 @@ import {
     );
     catSelect.disabled = !cats.length;
 
-    return el("div", {
-      class: "v6-inline",
-      style: "gap:12px;flex-wrap:wrap;align-items:flex-end;margin:0 0 14px",
+    return el("details", {
+      class: "v6-warning-fold v6-indo-catalog-bar",
+      // A selection re-renders the tab, so the open state is stored on the
+      // catalog slice instead of being reset with the DOM node.
+      open: Boolean(c.open),
+      ontoggle: (event) => { c.open = event.currentTarget.open; },
     },
-      filterField("Katalog situs Indo", siteSelect),
-      filterField("Kategori", catSelect)
+      el("summary", { text: `Katalog situs Indo · ${numberLabel(sites.length)} situs` }),
+      el("div", {
+        class: "v6-warning-fold__body v6-inline",
+        style: "gap:12px;flex-wrap:wrap;align-items:flex-end",
+      },
+        filterField("Situs katalog", siteSelect),
+        filterField("Kategori", catSelect)
+      )
     );
   }
 
@@ -5576,95 +5619,64 @@ import {
     }
     ensureSmartProfile();
 
-    host.append(el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: "Smart Indo Finder" }),
-      el("span", {
-        class: "v6-panel__note",
-        text: "Khusus situs video Indonesia · English Adult ada di tabnya sendiri",
-      }),
+    // Standard Discovery hierarchy: one glass toolbar (sort + search capsule +
+    // the 18+ exit) and one muted meta strip, then the grid. Every secondary
+    // surface — catalog browser, source list, paste-link tool, keyword intent,
+    // warnings, and the auto-add note — folds into <details>, so posters sit
+    // above the fold instead of a wall of note lines.
+    const sortOptions = [
+      ["relevance", "Relevan"], ["smart", "Untuk Anda"], ["duration", "Durasi"],
+      ["size", "Ukuran"], ["quality", "Kualitas"],
+    ];
+    const sortSelect = selectInput(sortOptions, f.sort, (value) => {
+      if (f.sort === value) return;
+      f.sort = value;
+      f.loadedKey = "";
+      loadIndoFinder(true);
+    }, "Urutkan hasil Indo");
+    sortSelect.className = "v6-sort__select";
+    const sortBar = el("label", { class: "v6-sort" },
+      el("span", { class: "v6-sort__label", text: "Urut" }),
+      sortSelect,
+      el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
+    );
+
+    const search = discoverySearchCapsule({
+      value: f.q,
+      placeholder: "Kata kunci Indo opsional (mis. indonesian, janda)",
+      label: "Kata kunci Smart Indo Finder",
+      submitText: f.loading ? "Mencari..." : "Cari",
+      disabled: f.loading,
+      onSearch: (q) => { f.q = q; runIndoSearch(); },
+      onClear: () => { f.q = ""; f.loadedKey = ""; loadIndoFinder(true); },
+    });
+    search.input.addEventListener("input", () => { f.q = search.input.value; });
+
+    host.append(el("div", { class: "v6-discover-toolbar" },
+      sortBar,
+      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+      search.form,
       el("span", { style: "flex:1 1 auto" }),
       adultGateExitButton()
     ));
 
     const siteCount = Array.isArray(f.siteOptions) ? f.siteOptions.length : 0;
-    host.append(el("p", {
-      class: "v6-panel__note",
-      text: siteCount
-        ? `Feed dan pencarian hanya membaca ${siteCount} situs Indo terdaftar. Tidak ada situs English Adult yang dihubungi dari halaman ini.`
-        : "Feed dan pencarian hanya membaca situs video Indonesia terdaftar; English Adult punya tab sendiri.",
-    }));
+    const sortLabel = (sortOptions.find(([id]) => id === f.sort) || ["", "Relevan"])[1];
+    const metaParts = [];
+    if (f.items.length) metaParts.push(`${numberLabel(f.items.length)} hasil Indo`);
+    metaParts.push(`Urut ${sortLabel}`);
+    if (f.q.trim()) metaParts.push(`Cari \u201C${f.q.trim()}\u201D`);
+    else if (f.queries.length) metaParts.push(`${numberLabel(f.queries.length)} kata kunci otomatis`);
+    if (siteCount) metaParts.push(`${numberLabel(siteCount)} situs Indo`);
+    if (f.hasMore) metaParts.push("masih ada halaman berikutnya");
+    host.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
 
-    const sortBar = el("div", { class: "v6-chips", role: "group", "aria-label": "Urutkan hasil Indo" });
-    [["relevance", "Relevan"], ["smart", "Untuk Anda"], ["duration", "Durasi"], ["size", "Ukuran"], ["quality", "Kualitas"]].forEach(([id, label]) => {
-      sortBar.append(el("button", {
-        class: "v6-chip" + (f.sort === id ? " is-active" : ""),
-        type: "button", text: label,
-        "aria-pressed": f.sort === id ? "true" : "false",
-        onclick: () => {
-          if (f.sort === id) return;
-          f.sort = id;
-          f.loadedKey = "";
-          loadIndoFinder(true);
-        },
-      }));
-    });
-    host.append(sortBar);
-
-    const queryInput = el("input", {
-      class: "v6-input", type: "search", value: f.q,
-      placeholder: "Kata kunci Indo opsional (mis. indonesian, bokep, janda)",
-      "aria-label": "Kata kunci Smart Indo Finder",
-    });
-    queryInput.addEventListener("input", () => { f.q = queryInput.value; });
-    const searchForm = el("form", {
-      style: "display:flex;gap:8px;margin:14px 0",
-      onsubmit: (event) => {
-        event.preventDefault();
-        f.q = queryInput.value.trim();
-        runIndoSearch();
-      },
-    },
-      queryInput,
-      el("button", { class: "v6-btn v6-btn--primary", type: "submit", text: "Cari" }),
-      f.q.trim()
-        ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Reset",
-          onclick: () => { f.q = ""; f.loadedKey = ""; loadIndoFinder(true); },
-        })
-        : null
-    );
-    host.append(searchForm, indoFeederNode(f.feeders));
     const catalogBar = indoCatalogBar(f);
     if (catalogBar) host.append(catalogBar);
     const catalogSection = indoCatalogSection(f);
     if (catalogSection) host.append(catalogSection);
     host.append(indoPasteNode(f));
-    host.append(indoAutoAddNote(f));
-
-    const keywordNote = f.queries.length
-      ? `Kata kunci ${f.q.trim() ? "khusus" : "otomatis"}: ${f.queries.join(", ")}`
-      : "";
-    if (keywordNote) host.append(el("p", { class: "v6-panel__note", text: keywordNote }));
-    const intentNode = indoIntentNode(f.intent, f.expansion);
-    if (intentNode) host.append(intentNode);
-    if (f.duplicates > 0) {
-      host.append(el("p", {
-        class: "v6-panel__note",
-        text: `${numberLabel(f.duplicates)} duplikat lintas sumber digabung ke satu kartu.`,
-      }));
-    }
-    if (f.smartMessage) {
-      host.append(el("p", { class: "v6-panel__note", text: f.smartMessage }));
-    }
-
-    if (f.warnings.length) {
-      host.append(el("div", { style: "display:grid;gap:6px;margin:10px 0" },
-        ...f.warnings.slice(0, 6).map((warning) => el("p", {
-          class: "v6-panel__note",
-          text: warning && warning.message ? warning.message : String(warning),
-        }))
-      ));
-    }
+    appendAll(host, indoFeederNode(f.feeders), indoInfoFold(f));
 
     // When a catalog category is open, the keyword grid below would only
     // duplicate the listing that already sits under the dropdowns.
@@ -5694,10 +5706,6 @@ import {
       return;
     }
 
-    host.append(el("p", {
-      class: "v6-panel__note",
-      text: `${numberLabel(f.items.length)} hasil Indo${f.hasMore ? " · masih ada halaman berikutnya" : ""}.`,
-    }));
     const grid = el("div", { class: "v6-grid" });
     f.items.forEach((item) => grid.append(indoCard(item)));
     host.append(grid);
