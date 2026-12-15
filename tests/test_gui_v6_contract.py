@@ -1000,7 +1000,7 @@ class GuiV6ContractTests(unittest.TestCase):
         ui_js = self.js + "\n" + series_entry + "\n" + library_grid + "\n" + home_entry
         for call in (
             "appendAll(host, renderHomeRail(",
-            "appendAll(host, controls, modeNode, manualRow)",
+            'modeBar ? el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }) : null',
             'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header" },',
             'mountAll(box,\n          completeness,\n          seasonBar,',
             'mountAll(host,\n      detailHead(poster, info),',
@@ -1362,6 +1362,39 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("discoverySearchCapsule(", search)
         self.assertIn("wide: true", search)
         self.assertNotIn('class: "v6-inline"', search)
+
+    def test_english_adult_tab_uses_the_standard_toolbar(self):
+        # English Adult 18+ follows the same hierarchy: one glass toolbar with
+        # the provider dropdown, mode segments, the shared search capsule, and
+        # the 18+ exit action, then a muted meta strip. Manual links fold away.
+        adult = self.js.split("function renderAdultDiscover(host)", 1)[1].split(
+            "function adultWebdlBadge(item)", 1
+        )[0]
+        for needle in (
+            'class: "v6-discover-toolbar"',
+            'class: "v6-sort v6-sort--provider"',
+            'class: "v6-segmented"',
+            'class: "v6-segmented__btn',
+            "discoverySearchCapsule(",
+            'class: "v6-discover-meta"',
+            "adultGateExitButton()",
+            "v6-manual-sources",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, adult)
+        for legacy in (
+            'class: "v6-chips"',
+            'class: "v6-chip',
+            "filterField(",
+            'class: "v6-inline"',
+            'text: "Reset"',
+        ):
+            with self.subTest(legacy=legacy):
+                self.assertNotIn(legacy, adult)
+        for css_rule in (".v6-sort--provider", ".v6-manual-sources"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
     def test_curated_adult_subcategory_carries_the_18_gate(self):
         """Only the adult curation is gated; General Movies stays open."""
         curated = self.js.split("function renderCuratedFeeds(host)", 1)[1].split(

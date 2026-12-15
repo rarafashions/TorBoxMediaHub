@@ -47,7 +47,11 @@ class AdultFilterLayoutTests(unittest.TestCase):
         self.assertNotIn(".v6-inline .v6-input { flex: 1 1 240px; }", self.css)
 
     def test_search_row_is_bounded(self):
-        self.assertIn('style: "flex:1 1 320px;max-width:560px;min-width:0"', self.js)
+        # The adult search row now uses the shared compact capsule, which is
+        # width-capped by CSS instead of a 560px inline flex-basis.
+        self.assertIn("discoverySearchCapsule({", self.js)
+        self.assertIn(".v6-discover-search {", self.css)
+        self.assertNotIn('style: "flex:1 1 320px;max-width:560px;min-width:0"', self.js)
 
     def test_provider_warnings_collapse(self):
         self.assertIn('el("details", { class: "v6-warning-fold" }', self.js)

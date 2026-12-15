@@ -3752,6 +3752,9 @@ import {
     providerOptions.push(["free_nzb", "NZB Gratis · Usenet TorBox"]);
     providerOptions.push(["free_torrent", "Torrent Gratis · TorBox"]);
 
+    // One glass toolbar, the same shape as Film & Serial and Film Kurasi:
+    // provider dropdown, mode segments, the compact search capsule, and the
+    // 18+ exit action at the right. Everything above the grid stays one row.
     const providerSelect = selectInput(providerOptions, a.provider, (value) => {
       a.provider = value;
       const modes = adultProviderModes(value);
@@ -3761,75 +3764,83 @@ import {
       a.loadedKey = "";
       loadAdultFeed(true);
     }, "Sumber katalog adult");
+    providerSelect.className = "v6-sort__select";
+    const providerBar = el("label", { class: "v6-sort v6-sort--provider" },
+      el("span", { class: "v6-sort__label", text: "Sumber" }),
+      providerSelect,
+      el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
+    );
 
-    const adultQuery = el("input", {
-      class: "v6-input", type: "search", value: a.q,
+    const modes = adultProviderModes(a.provider);
+    let modeBar = null;
+    if (modes.length) {
+      modeBar = el("div", { class: "v6-segmented", role: "group", "aria-label": "Mode katalog adult" });
+      modes.forEach((mode) => {
+        const active = a.mode === mode.id;
+        modeBar.append(el("button", {
+          class: "v6-segmented__btn" + (active ? " is-active" : ""),
+          type: "button", text: mode.label,
+          "aria-pressed": active ? "true" : "false",
+          onclick: () => {
+            a.mode = mode.id;
+            if (a.provider !== "free_nzb") a.q = "";
+            a.loadedKey = "";
+            loadAdultFeed(true);
+          },
+        }));
+      });
+    }
+
+    const search = discoverySearchCapsule({
+      value: a.q,
       placeholder: a.provider === "free_nzb"
         ? "Cari rilis NZB..."
         : a.provider === "free_torrent"
           ? "Cari torrent English Adult..."
           : "Cari judul di sumber adult...",
-      "aria-label": "Cari di katalog English Adult",
+      label: "Cari di katalog English Adult",
+      onSearch: (q) => { a.q = q; runAdultSearch(); },
+      onClear: () => { a.q = ""; a.loadedKey = ""; loadAdultFeed(true); },
     });
-    adultQuery.addEventListener("input", () => { a.q = adultQuery.value; });
-    adultQuery.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      runAdultSearch();
-    });
+    // Keep the query live while typing, matching the previous adult behaviour.
+    search.input.addEventListener("input", () => { a.q = search.input.value; });
 
-    const searchRow = el("div", { class: "v6-inline", style: "flex:1 1 320px;max-width:560px;min-width:0" },
-      adultQuery,
-      el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Cari", onclick: () => runAdultSearch() }),
-      a.q
-        ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Reset",
-          onclick: () => { a.q = ""; a.loadedKey = ""; loadAdultFeed(true); },
-        })
-        : null
+    const toolbar = el("div", { class: "v6-discover-toolbar" },
+      providerBar,
+      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+      modeBar,
+      modeBar ? el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }) : null,
+      search.form,
+      el("span", { style: "flex:1 1 auto" }),
+      adultGateExitButton()
     );
+    host.append(toolbar);
 
-    const controls = el("div", { class: "v6-inline", style: "margin-bottom:14px;align-items:flex-end" },
-      el("div", { style: "flex:0 1 260px" }, filterField("Sumber", providerSelect)),
-      searchRow
-    );
-
-    const modeNode = a.provider === "free_torrent"
-      ? el("p", { class: "v6-panel__note", text: "Hasil torrent diurutkan menurut seeds lalu rasio seeds/leechers." })
-      : (() => {
-        const modes = adultProviderModes(a.provider);
-        const row = el("div", { class: "v6-chips" });
-        modes.forEach((mode) => {
-          row.append(el("button", {
-            class: "v6-chip" + (a.mode === mode.id ? " is-active" : ""),
-            type: "button", text: mode.label,
-            onclick: () => {
-              a.mode = mode.id;
-              if (a.provider !== "free_nzb") a.q = "";
-              a.loadedKey = "";
-              loadAdultFeed(true);
-            },
-          }));
-        });
-        return row;
-      })();
+    const providerLabel = (providerOptions.find(([key]) => key === a.provider) || ["", "Semua sumber"])[1];
+    const modeLabel = modes.find((mode) => mode.id === a.mode);
+    const metaParts = [];
+    if (a.items.length) metaParts.push(`${numberLabel(a.items.length)} item`);
+    metaParts.push(providerLabel);
+    if (modeLabel) metaParts.push(modeLabel.label);
+    if (a.provider === "free_torrent") metaParts.push("urut seeds");
+    if (a.q) metaParts.push(`Cari "${a.q}"`);
+    host.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
 
     const manual = a.providers.filter((p) => p.manual);
-    const manualRow = manual.length
-      ? el("div", { class: "v6-inline", style: "margin-bottom:14px" },
-        el("span", { class: "v6-panel__note", text: "Sumber yang memblokir otomatis:" }),
-        ...manual.map((p) => el("button", {
-          class: "v6-btn v6-btn--sm", type: "button",
-          text: `Tempel link ${p.label || p.id}`,
-          onclick: () => openAdultManualLink(p),
-        }))
-      )
-      : null;
-
-    appendAll(host, controls, modeNode, manualRow);
-    host.append(el("div", { class: "v6-inline", style: "justify-content:flex-end;margin-bottom:10px" },
-      adultGateExitButton()
-    ));
+    if (manual.length) {
+      // Manual links are a fallback for blocked sources, not a control row:
+      // fold them so the first poster keeps its place above the fold.
+      host.append(el("details", { class: "v6-warning-fold v6-manual-sources" },
+        el("summary", { text: `${numberLabel(manual.length)} sumber manual` }),
+        el("div", { class: "v6-warning-fold__body v6-inline" },
+          ...manual.map((p) => el("button", {
+            class: "v6-btn v6-btn--sm", type: "button",
+            text: `Tempel link ${p.label || p.id}`,
+            onclick: () => openAdultManualLink(p),
+          }))
+        )
+      ));
+    }
     appendAll(host, adultHealthPanel(a));
     if (a.warnings.length) {
       // Collapsed by default: ten provider warnings above the grid used to
