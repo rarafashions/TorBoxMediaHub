@@ -689,9 +689,19 @@ class GuiV6ContractTests(unittest.TestCase):
         body_rule = re.search(r"html, body\.v6-body \{([^}]*)\}", self.css)
         self.assertIsNotNone(body_rule)
         self.assertIn("font-family: var(--v6-font)", body_rule.group(1))
-        # The nav pill is centred on the viewport at desktop widths.
-        self.assertIn("transform: translateX(-50%)", self.css)
-        self.assertIn("margin-right: auto", self.css)
+        # The header is a three-cell grid (brand | nav | tools); the nav sits in
+        # the flexible middle cell so it stays balanced instead of drifting.
+        header_rule = re.search(r"\.v6-header \{([^}]*)\}", self.css)
+        self.assertIsNotNone(header_rule)
+        self.assertIn(
+            "grid-template-columns: auto minmax(0, 1fr) auto",
+            header_rule.group(1),
+        )
+        nav_rule = re.search(r"\.v6-nav \{([^}]*)\}", self.css)
+        self.assertIsNotNone(nav_rule)
+        self.assertIn("justify-self: center", nav_rule.group(1))
+        self.assertNotIn("position: absolute", nav_rule.group(1))
+        self.assertNotIn("translateX(-50%)", nav_rule.group(1))
 
     def test_dashboard_views_are_single_screen_and_keys_link_to_docs(self):
         # Unduhan, Intelligence, and Pengaturan share one 3-column dashboard
