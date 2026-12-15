@@ -207,6 +207,78 @@ class GuiV6ContractTests(unittest.TestCase):
         movie = self.js.split("async function runMovieSearch(", 1)[1].split("function displayImageUrl(", 1)[0]
         self.assertIn("if (s.q !== q) return;", movie)
 
+    def test_discover_tab_uses_compact_hierarchy(self):
+        # Discovery keeps two control rows above the grid: underlined channel
+        # tabs, then one glass toolbar (type segmented control, sort, compact
+        # search, Library toggle) and a muted meta strip.
+        tabs = self.js.split('const tabs = el("div", { class: "v6-channel-tabs"', 1)[1]
+        tabs = tabs.split("host.append(tabs);", 1)[0]
+        for needle in (
+            "v6-channel-tab",
+            '"mainstream", "Film & Serial"',
+            '"manual", "Finder Manual"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, tabs)
+
+        mainstream = self.js.split("function renderMainstreamDiscover(host)", 1)[1]
+        mainstream = mainstream.split("\n  function ", 1)[0]
+        for needle in (
+            'class: "v6-discover-toolbar"',
+            'class: "v6-segmented"',
+            'class: "v6-sort__select"',
+            "discoverySearchCapsule(",
+            'class: "v6-filter-toggle"',
+            'class: "v6-discover-meta"',
+            "v6-toolbar__divider",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, mainstream)
+        # The shared capsule owns the search markup for Film & Serial, Film
+        # Kurasi, and the movie search tool.
+        capsule = self.js.split("function discoverySearchCapsule(spec)", 1)[1].split(
+            "function renderMainstreamDiscover(host)", 1
+        )[0]
+        for needle in (
+            'class: "v6-discover-search',
+            'class: "v6-discover-search__clear"',
+            'class: "v6-discover-search__input"',
+            'class: "v6-discover-search__submit"',
+            # The icon must carry an explicit size: an unsized <svg> with a
+            # viewBox took the whole capsule and left the text input 16px wide.
+            'setAttribute("width", "16")',
+            'setAttribute("height", "16")',
+        ):
+            with self.subTest(capsule_needle=needle):
+                self.assertIn(needle, capsule)
+        # The old five-row layout (duplicate head, chip rows, countBeforeText)
+        # must not come back.
+        for legacy in (
+            "catLabelFallback",
+            "feedLabelFallback",
+            "countBeforeText",
+            'class: "v6-toggle-row"',
+        ):
+            with self.subTest(legacy=legacy):
+                self.assertNotIn(legacy, mainstream)
+
+        for css_rule in (
+            ".v6-channel-tabs",
+            ".v6-channel-tab.is-active",
+            ".v6-discover-toolbar",
+            ".v6-segmented__btn.is-active",
+            ".v6-sort__select",
+            ".v6-discover-search:focus-within",
+            ".v6-discover-search__input::-webkit-search-cancel-button",
+            "align-self: stretch;",
+            ".v6-filter-toggle.is-active",
+            ".v6-discover-meta",
+        ):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+        self.assertIn("background: #131720;", self.css)
+        self.assertIn("color: #94a3b8;", self.css)
+
     def test_parity_features_call_the_v2_endpoints(self):
         # v6 must reproduce the curation and maintenance actions that exist in v2.
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
@@ -2205,7 +2277,9 @@ class PagePrimitiveTests(unittest.TestCase):
             source = (ROOT / "static" / "ui" / "views" / view).read_text(encoding="utf-8")
             with self.subTest(view=view):
                 self.assertIn("v6-section-head v6-page-header", source)
-        self.assertIn('el("h2", { class: "v6-section-title", text: "Discovery" })', self.js)
+        # Discovery has no duplicate page head; the channel tabs are its header.
+        discover = self.js.split("function renderDiscover(host)", 1)[1].split("\n  function ", 1)[0]
+        self.assertNotIn('text: "Discovery"', discover)
         self.assertIn('class: "v6-section-head v6-page-header"', self.js)
 
     def test_settings_groups_are_fieldsets_with_pill_legends(self):

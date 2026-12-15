@@ -639,6 +639,338 @@ h1, h2, h3, h4 {
   box-shadow: none;
 }
 
+/* --------------------- Discovery channel tabs & toolbar ------------------ */
+
+/* Channel tabs are underlined text, not pills, so the primary navigation is
+   visually distinct from the filters that live inside a channel. */
+.v6-channel-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  margin: 0 0 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.v6-channel-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.v6-channel-tab {
+  flex: 0 0 auto;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--v6-text-muted);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-sm);
+  font-weight: 600;
+  padding: 9px 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.v6-channel-tab:hover {
+  color: var(--v6-text);
+}
+
+.v6-channel-tab.is-active {
+  color: var(--v6-accent-strong);
+  border-bottom-color: var(--v6-accent);
+}
+
+/* One quiet glass surface groups type, sort, search and the Library toggle. */
+.v6-discover-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  background: #131720;
+  border: 1px solid var(--v6-border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.v6-toolbar__divider {
+  flex: 0 0 auto;
+  width: 1px;
+  height: 22px;
+  background: var(--v6-border);
+}
+
+.v6-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--v6-border);
+}
+
+.v6-segmented__btn {
+  border: 0;
+  background: transparent;
+  color: var(--v6-text-muted);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-xs);
+  font-weight: 600;
+  padding: 5px 12px;
+  min-height: 28px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.v6-segmented__btn:hover {
+  color: var(--v6-text);
+}
+
+.v6-segmented__btn.is-active {
+  background: linear-gradient(180deg, var(--v6-accent-strong), var(--v6-accent));
+  color: #04121a;
+  font-weight: 650;
+  box-shadow: 0 4px 12px -6px rgba(0, 168, 225, 0.7);
+}
+
+.v6-sort {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--v6-text-muted);
+  font-size: var(--v6-text-xs);
+  font-weight: 600;
+}
+
+.v6-sort__label {
+  color: var(--v6-text-dim);
+  font-weight: 500;
+}
+
+.v6-sort__select {
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  border: 0;
+  color: var(--v6-text);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-xs);
+  font-weight: 600;
+  padding: 4px 16px 4px 2px;
+  cursor: pointer;
+  outline: none;
+}
+
+.v6-sort__select option {
+  background: #11151f;
+  color: var(--v6-text);
+}
+
+.v6-sort__caret {
+  position: absolute;
+  right: 0;
+  color: var(--v6-text-dim);
+  font-size: 10px;
+  pointer-events: none;
+}
+
+/* Compact search capsule: icon + input + clear + Cari share one shape and
+   widen only while focused, keeping the 1280px toolbar on one line. */
+.v6-discover-search {
+  display: flex;
+  align-items: center;
+  flex: 0 1 280px;
+  width: 280px;
+  min-width: 180px;
+  height: 34px;
+  border: 1px solid var(--v6-border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.045);
+  overflow: hidden;
+  transition: width 0.2s ease, flex-basis 0.2s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.v6-discover-search:focus-within {
+  width: 360px;
+  flex-basis: 360px;
+  border-color: var(--v6-accent-a600);
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: 0 0 0 3px var(--v6-accent-a140);
+}
+
+.v6-discover-search__icon {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin-left: 12px;
+  color: var(--v6-text-dim);
+}
+
+.v6-discover-search__input {
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  color: var(--v6-text);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-sm);
+  padding: 0 8px;
+}
+
+/* The capsule owns the clear affordance, so hide Chrome's native one. */
+.v6-discover-search__input::-webkit-search-cancel-button,
+.v6-discover-search__input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.v6-discover-search__clear {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--v6-text-dim);
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.v6-discover-search__clear:hover {
+  color: var(--v6-text);
+}
+
+.v6-discover-search__submit {
+  flex: 0 0 auto;
+  align-self: stretch;
+  border: 0;
+  background: linear-gradient(180deg, var(--v6-accent-strong), var(--v6-accent));
+  color: #04121a;
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-xs);
+  font-weight: 700;
+  padding: 0 16px;
+  cursor: pointer;
+}
+
+.v6-discover-search__submit:hover {
+  filter: brightness(1.05);
+}
+
+.v6-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+  border: 1px solid var(--v6-border);
+  background: transparent;
+  color: var(--v6-text-muted);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-xs);
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 999px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.v6-filter-toggle:hover {
+  color: var(--v6-text);
+  background: var(--v6-white-a070);
+}
+
+.v6-filter-toggle__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--v6-border-strong);
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.v6-filter-toggle.is-active {
+  background: var(--v6-accent-soft);
+  color: var(--v6-accent-strong);
+  border-color: var(--v6-accent-a450);
+}
+
+.v6-filter-toggle.is-active .v6-filter-toggle__dot {
+  background: var(--v6-accent);
+  box-shadow: 0 0 0 3px var(--v6-accent-a140);
+}
+
+.v6-discover-meta {
+  margin: 0 0 10px;
+  font-size: var(--v6-text-xs);
+  color: #94a3b8;
+}
+
+@media (max-width: 900px) {
+  .v6-discover-toolbar { gap: 8px; }
+  .v6-toolbar__divider { display: none; }
+  .v6-discover-search,
+  .v6-discover-search:focus-within {
+    flex: 1 1 240px;
+    width: 100%;
+  }
+}
+
+/* Sub-level tabs (Film Kurasi main categories) sit one step below the
+   Discovery channel tabs, so they keep the underline but read lighter. */
+.v6-channel-tabs--sub {
+  margin-top: 0;
+}
+
+.v6-channel-tabs--sub .v6-channel-tab {
+  font-size: var(--v6-text-xs);
+  padding: 8px 10px;
+}
+
+/* The curated section hands its frame to the tabs and the toolbar. */
+.v6-tool--flush {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 10px;
+}
+
+.v6-discover-search--wide {
+  flex: 0 1 380px;
+  width: 380px;
+}
+
+.v6-discover-search--wide:focus-within {
+  width: 460px;
+  flex-basis: 460px;
+}
+
+/* Provider names are long; the dropdown stays compact inside the toolbar. */
+.v6-sort--provider .v6-sort__select {
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+
+/* Manual source links are a fallback, folded like provider warnings. */
+.v6-manual-sources > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--v6-text-muted);
+}
+
+.v6-manual-sources .v6-warning-fold__body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 8px;
+}
+
 /* ----------------------------- Library Filters -------------------------- */
 
 /* Ten controls in a loose grid is a wall of fields, so they are grouped in a
@@ -4637,8 +4969,19 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
     height: 40px;
   }
 
+  .v6-discover-search {
+    height: 40px;
+  }
+
+  .v6-channel-tab,
+  .v6-segmented__btn,
+  .v6-filter-toggle {
+    min-height: 40px;
+  }
+
   /* 16px keeps iOS from zooming when the search field takes focus. */
-  .v6-search input {
+  .v6-search input,
+  .v6-discover-search__input {
     font-size: var(--v6-text-md);
   }
 }

@@ -3052,17 +3052,13 @@ import {
 
   function renderDiscover(host) {
     const d = state.discover;
-    host.append(el("div", { class: "v6-section-head v6-page-header" },
-      el("div", null,
-        el("h2", { class: "v6-section-title", text: "Discovery" }),
-        el("p", { class: "v6-panel__note", text: "Sumber publik, kurasi, dan Finder dalam satu tempat." })
-      )
-    ));
-    const tabs = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Sumber Discovery" });
+    // No page-head here: the top nav already names this view, so the channel
+    // tabs double as the view header and keep the poster grid above the fold.
+    const tabs = el("div", { class: "v6-channel-tabs", role: "tablist", "aria-label": "Sumber Discovery" });
     [["mainstream", "Film & Serial"], ["movies", "Film Kurasi"], ["adult", "English Adult 18+"], ["feeds", "Discovery Feeds 18+"], ["finder", "Adults Media Finder"], ["indo", "Smart Indo Finder"], ["manual", "Finder Manual"]].forEach(([key, label]) => {
       const active = d.tab === key;
       tabs.append(el("button", {
-        class: "v6-chip" + (active ? " is-active" : ""),
+        class: "v6-channel-tab" + (active ? " is-active" : ""),
         type: "button", role: "tab", text: label,
         "aria-selected": active ? "true" : "false",
         onclick: () => switchDiscoverTab(key),
@@ -3126,45 +3122,128 @@ import {
     if (!a.loaded && !a.loading && !a.providersLoading) ensureAdultDiscover(false);
   }
 
+  /* Shared Discovery search capsule (icon + input + clear + submit). Film &
+     Serial, Film Kurasi, and the movie search tool all use this shape so a
+     search box is identical wherever it appears in the Discovery hub. The
+     icon must carry an explicit size: a viewBox-only <svg> expands to the
+     whole capsule and leaves the text input a few pixels wide. */
+  function discoverySearchCapsule(spec) {
+    const opts = spec || {};
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("width", "16");
+    icon.setAttribute("height", "16");
+    icon.setAttribute("fill", "none");
+    icon.setAttribute("stroke", "currentColor");
+    icon.setAttribute("stroke-width", "2.2");
+    icon.setAttribute("aria-hidden", "true");
+    icon.setAttribute("class", "v6-discover-search__icon");
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("cx", "11");
+    circle.setAttribute("cy", "11");
+    circle.setAttribute("r", "7");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "m21 21-4.3-4.3");
+    icon.append(circle, path);
+
+    const value = String(opts.value || "");
+    const clear = el("button", {
+      class: "v6-discover-search__clear", type: "button", text: "\u00D7",
+      title: "Hapus pencarian", "aria-label": "Hapus pencarian", hidden: !value,
+    });
+    const input = el("input", {
+      type: "search", value, class: "v6-discover-search__input",
+      placeholder: opts.placeholder || "Cari judul...",
+      "aria-label": opts.label || "Cari judul",
+      oninput: (e) => { clear.hidden = !e.target.value; },
+    });
+    clear.addEventListener("click", () => {
+      input.value = "";
+      clear.hidden = true;
+      input.focus();
+      if (typeof opts.onClear === "function") opts.onClear();
+    });
+    const submit = el("button", {
+      class: "v6-discover-search__submit", type: "submit",
+      text: opts.submitText || "Cari", disabled: Boolean(opts.disabled),
+    });
+    const form = el("form", {
+      class: "v6-discover-search" + (opts.wide ? " v6-discover-search--wide" : ""),
+      role: "search",
+      onsubmit: (e) => {
+        e.preventDefault();
+        if (typeof opts.onSearch === "function") opts.onSearch(input.value.trim());
+      },
+    }, icon, input, clear, submit);
+    return { form, input, clear, submit };
+  }
+
   function renderMainstreamDiscover(host) {
     const d = state.discover;
     if (!d.loaded && !d.loading) { loadDiscover(true); return; }
 
     const cats = [["general_movie", "Film"], ["tv_show", "Serial TV"], ["anime", "Anime"], ["donghua", "Donghua"]];
     const feeds = [["trending", "Trending"], ["popular", "Popular"], ["top_rated", "Rating Tertinggi"]];
-    const catBar = el("div", { class: "v6-chips" });
+
+    // One glass toolbar holds every control so the page shows a single filter
+    // row above the grid instead of five stacked pill rows.
+    const catBar = el("div", { class: "v6-segmented", role: "group", "aria-label": "Tipe media" });
     cats.forEach(([k, lbl]) => catBar.append(el("button", {
-      class: "v6-chip" + (d.cat === k ? " is-active" : ""), type: "button", text: lbl,
+      class: "v6-segmented__btn" + (d.cat === k ? " is-active" : ""),
+      type: "button", text: lbl,
+      "aria-pressed": d.cat === k ? "true" : "false",
       onclick: () => { d.cat = k; loadDiscover(true); },
     })));
-    const feedBar = el("div", { class: "v6-chips" });
-    feeds.forEach(([k, lbl]) => feedBar.append(el("button", {
-      class: "v6-chip" + (d.feed === k && !d.q ? " is-active" : ""), type: "button", text: lbl,
-      onclick: () => { d.feed = k; d.q = ""; loadDiscover(true); },
+
+    const feedSelect = el("select", {
+      class: "v6-sort__select", "aria-label": "Urutan hasil Discovery",
+      onchange: (e) => { d.feed = e.target.value; d.q = ""; loadDiscover(true); },
+    }, ...feeds.map(([k, lbl]) => el("option", {
+      value: k, selected: d.feed === k, text: lbl,
     })));
-
-    const qInput = el("input", {
-      type: "search", value: d.q, placeholder: "Cari judul di TMDb / AniList...",
-      class: "v6-input", style: "flex:1;min-width:220px",
-    });
-    const searchForm = el("form", {
-      style: "display:flex;gap:8px;margin-bottom:18px",
-      onsubmit: (e) => { e.preventDefault(); d.q = qInput.value.trim(); recordDiscoverSearch(d.q); loadDiscover(true); },
-    }, qInput, el("button", { class: "v6-btn v6-btn--primary", type: "submit", text: "Cari" }));
-
-    const hideBox = el("input", {
-      type: "checkbox", checked: d.hideLibrary,
-      onchange: (e) => { d.hideLibrary = e.target.checked; render(); },
-    });
-
-    const header = el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: "Discovery" }),
-      el("label", { class: "v6-toggle-row" }, hideBox, el("span", { text: "Sembunyikan yang sudah di Library" })),
-      d.loading ? el("span", { class: "v6-panel__note", text: "Memuat..." }) : null
+    const feedBar = el("label", { class: "v6-sort" },
+      el("span", { class: "v6-sort__label", text: "Urut" }),
+      feedSelect,
+      el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
     );
 
-    host.append(header, catBar, feedBar, searchForm);
+    const search = discoverySearchCapsule({
+      value: d.q,
+      label: "Cari judul Discovery",
+      onSearch: (q) => { d.q = q; recordDiscoverSearch(q); loadDiscover(true); },
+      onClear: () => { if (d.q) { d.q = ""; recordDiscoverSearch(""); loadDiscover(true); } },
+    });
+
+    const hideChip = el("button", {
+      class: "v6-filter-toggle" + (d.hideLibrary ? " is-active" : ""),
+      type: "button", role: "switch",
+      "aria-checked": d.hideLibrary ? "true" : "false",
+      title: "Sembunyikan judul yang sudah ada di Library",
+      onclick: () => { d.hideLibrary = !d.hideLibrary; render(); },
+    },
+      el("span", { class: "v6-filter-toggle__dot", "aria-hidden": "true" }),
+      el("span", { text: "Sembunyikan di Library" })
+    );
+
+    const toolbar = el("div", { class: "v6-discover-toolbar" },
+      catBar,
+      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+      feedBar,
+      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+      search.form,
+      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+      hideChip
+    );
+    host.append(toolbar);
+
     const visible = d.hideLibrary ? d.items.filter((it) => !discoveryInLibrary(it)) : d.items;
+    const hiddenCount = d.items.length - visible.length;
+    const catLabel = (cats.find(([k]) => k === d.cat) || [d.cat, "Film"])[1];
+    const feedLabel = (feeds.find(([k]) => k === d.feed) || [d.feed, "Trending"])[1];
+    const context = d.q ? `Cari "${d.q}"` : `${catLabel} \u00B7 ${feedLabel}`;
+    const metaText = d.items.length
+      ? `${numberLabel(visible.length)} judul \u00B7 ${context}${hiddenCount > 0 ? ` \u00B7 ${numberLabel(hiddenCount)} di Library disembunyikan` : ""}`
+      : "";
     const empty = d.items.length
       ? {
         title: "Semua judul sudah ada di Library",
@@ -3187,11 +3266,7 @@ import {
       loading: d.loading,
       loadingText: "Memuat katalog Discovery...",
       items: visible,
-      countBeforeText: d.items.length
-        ? (d.hideLibrary
-          ? `${numberLabel(visible.length)} dari ${numberLabel(d.items.length)} judul ditampilkan (yang sudah ada di Library disembunyikan).`
-          : `${numberLabel(visible.length)} judul ditampilkan.`)
-        : "",
+      intro: metaText ? el("p", { class: "v6-discover-meta", text: metaText }) : null,
       empty,
       hasMore: Boolean(d.hasMore),
       moreWhenEmpty: true,
