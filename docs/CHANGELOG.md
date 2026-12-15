@@ -6,8 +6,55 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 Future development after `v1.9` will be recorded here.
 
+### Changed
+
+- **Discovery tab is compact and hierarchical.** The duplicate "Discovery"
+  heading is gone and the seven channel tabs are underlined text tabs over a
+  single hairline instead of pill chips. Film & Serial now stacks only two
+  control rows above the grid: one glass toolbar (`#131720`, 12px radius) with
+  a segmented type control (Film/Serial TV/Anime/Donghua), a divider, an
+  "Urut" dropdown, a compact search capsule (icon + input + clear `×` + `Cari`,
+  280px that widens to 360px on focus), and a "Sembunyikan di Library" toggle
+  at the far right; then a muted `#94A3B8` meta strip such as
+  `40 judul · Film · Trending`. Behaviour, endpoints, and the adult/feed/finder
+  tabs are unchanged.
+- **Film Kurasi follows the same hierarchy.** The two stacked pill rows and the
+  duplicate "Film Kurasi" heading are replaced by underlined main-category
+  sub-tabs (General Movies / Sexiest Movies of all time), one glass toolbar
+  with the sub-categories as a segmented control and the refresh/enrich
+  actions at the right, and a muted meta strip such as
+  `500 film · Letterboxd Top 500 · halaman 1/11`. "Mesin Pencari Film" now
+  uses the shared compact search capsule (wide variant) instead of its own
+  full-width input row. The 18+ gate and endpoints are unchanged.
+- **English Adult 18+ follows the same hierarchy.** The stacked provider row,
+  chip mode row, and full-width search input collapse into one glass toolbar:
+  the "Sumber" dropdown, divider, mode segments (Populer/Terbaru/Rating
+  Tertinggi), the shared compact search capsule, and the "Sembunyikan 18+"
+  action at the right, with a muted meta strip such as
+  `60 item · Semua sumber · Populer`. Blocked-source manual links fold into a
+  `<details>` summary instead of taking a row above the grid. Provider and feed
+  behaviour is unchanged.
+- **Smart Indo Finder follows the same hierarchy.** The duplicate "Smart Indo
+  Finder" heading, the sort chip row, the standalone search bar, and the wall
+  of one-line notes above the results are replaced by one glass toolbar (an
+  "Urut" dropdown, divider, the shared compact search capsule, and the 18+
+  exit), a muted meta strip such as
+  `80 hasil Indo · Urut Relevan · 11 situs Indo`, then the grid. The catalog
+  site/category selectors, the paste-link tool, the source list, and search
+  intelligence/warnings/auto-add notes now fold into compact `<details>` rows
+  (`Katalog situs Indo · 11 situs`, `Sumber pencarian: 11 situs video
+  Indonesia`, `Info pencarian · 5 catatan`), cutting the poster grid's top
+  offset roughly in half. Endpoints and the Indo isolation from English Adult
+  are unchanged.
+
 ### Fixed
 
+- **Top navigation bar is balanced on wide screens.** `.v6-header` is now a
+  three-cell CSS grid (`auto minmax(0, 1fr) auto`) instead of flex with an
+  absolutely centred nav, so the `v6-nav` pill is centred inside the flexible
+  middle cell with equal gaps to the brand and the search/Sync Cloud/Scan Lokal
+  group. Below 1180px the header becomes a two-row grid (brand + tools, then the
+  nav spanning both columns) so the pill scrolls without overlapping the tools.
 - **Series view no longer lists single adult/JAV films as one-episode series.**
   Every adult row and every JAV code carries a `series_title`, so the Series
   view previously grouped them as fake series. A category in
