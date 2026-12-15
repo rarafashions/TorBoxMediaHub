@@ -1294,7 +1294,6 @@ class GuiV6ContractTests(unittest.TestCase):
             "api(`/api/movies/search?q=",
             '"/api/movies/search/sources"',
             "function feedDownloadMeta(item)",
-            # Film Kurasi: two main chips + sub-category chips from the curated feeds.
             "function renderCuratedFeeds(host)",
             'api("/api/curated/feeds")',
             'batch-enrich-film-adult',
@@ -1321,6 +1320,48 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("renderCuratedFeeds(host)", movie_render)
         self.assertNotIn("adultGateNode", movie_render)
 
+    def test_film_kurasi_uses_the_standard_discovery_hierarchy(self):
+        # Film Kurasi mirrors Film & Serial: underlined main categories, one
+        # glass toolbar with the sub-categories as a segmented control plus the
+        # refresh actions, then a muted meta strip. The old stacked pill rows
+        # and the duplicate "Film Kurasi" head are gone.
+        curated = self.js.split("function renderCuratedFeeds(host)", 1)[1].split(
+            "function curatedSurfaceActive()", 1
+        )[0]
+        for needle in (
+            'class: "v6-channel-tabs v6-channel-tabs--sub"',
+            'class: "v6-channel-tab"',
+            'class: "v6-discover-toolbar"',
+            'class: "v6-segmented"',
+            'class: "v6-segmented__btn',
+            'class: "v6-discover-meta"',
+            "selectCuratedMain(",
+            "selectCuratedSub(",
+            "Segarkan feed",
+            "Enrich metadata katalog",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, curated)
+        for legacy in (
+            'class: "v6-chips"',
+            'class: "v6-chip',
+            'text: "Film Kurasi"',
+            "v6-section-head",
+        ):
+            with self.subTest(legacy=legacy):
+                self.assertNotIn(legacy, curated)
+        for css_rule in (".v6-channel-tabs--sub", ".v6-tool--flush", ".v6-discover-search--wide"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
+        # The movie search tool reuses the same capsule (wide variant) instead of
+        # its own full-width input row.
+        search = self.js.split("function movieSearchPanel(host)", 1)[1].split(
+            "async function runMovieSearch", 1
+        )[0]
+        self.assertIn("discoverySearchCapsule(", search)
+        self.assertIn("wide: true", search)
+        self.assertNotIn('class: "v6-inline"', search)
     def test_curated_adult_subcategory_carries_the_18_gate(self):
         """Only the adult curation is gated; General Movies stays open."""
         curated = self.js.split("function renderCuratedFeeds(host)", 1)[1].split(

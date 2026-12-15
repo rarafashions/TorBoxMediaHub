@@ -6957,27 +6957,10 @@ import {
 
     const activeMain = curatedMain(c.mains, c.main);
     const activeSub = ((activeMain && activeMain.subs) || []).find((row) => row.id === c.sub) || ((activeMain && activeMain.subs) || [])[0];
-    const section = el("section", { class: "v6-tool" },
-      el("div", { class: "v6-section-head" },
-        el("h2", { class: "v6-section-title", text: "Film Kurasi" }),
-        el("span", {
-          class: "v6-panel__note",
-          text: activeMain ? activeMain.subtitle : "Feed film dari situs kurasi terpilih.",
-        }),
-        el("span", { style: "flex:1 1 auto" }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button",
-          text: (c.loading || c.loadingMore) ? "Memuat..." : "Segarkan feed",
-          disabled: c.loading || c.loadingMore || !c.sub,
-          onclick: () => loadCuratedItems(c.sub, true),
-        }),
-        c.sub === "sexiest_porn_db" && activeSub && activeSub.crawl_complete ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Enrich metadata katalog",
-          disabled: c.loading || c.loadingMore,
-          onclick: () => runTask("enrichFilmAdult", "Enrich film-adult"),
-        }) : null
-      )
-    );
+    // Film Kurasi borrows the Film & Serial hierarchy: underlined main
+    // categories, then one glass toolbar (segmented sub-categories + refresh
+    // actions) and a muted meta strip. No duplicate page head.
+    const section = el("section", { class: "v6-tool v6-tool--flush" });
 
     if (c.mainsError) {
       section.append(el("p", { class: "v6-panel__note", text: c.mainsError }));
@@ -6990,46 +6973,67 @@ import {
       return;
     }
 
-    // Chip 1: main categories (General Movies / Sexiest Movies of all time).
-    const mainChips = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Kategori Film Kurasi" });
+    // Main categories (General Movies / Sexiest Movies of all time) are
+    // underlined sub-tabs, the same primitive as the channel tabs above.
+    const mainTabs = el("div", {
+      class: "v6-channel-tabs v6-channel-tabs--sub", role: "tablist", "aria-label": "Kategori Film Kurasi",
+    });
     c.mains.forEach((main) => {
       const active = c.main === main.id;
-      mainChips.append(el("button", {
-        class: "v6-chip" + (active ? " is-active" : ""), type: "button", role: "tab",
-        text: main.title, "aria-selected": active ? "true" : "false",
+      mainTabs.append(el("button", {
+        class: "v6-channel-tab" + (active ? " is-active" : ""), type: "button", role: "tab",
+        text: main.title, title: main.subtitle || "", "aria-selected": active ? "true" : "false",
         onclick: () => selectCuratedMain(main.id),
       }));
     });
-    section.append(mainChips);
+    section.append(mainTabs);
 
-    // Chip 2: sub-categories of the active main category.
     const subs = (activeMain && activeMain.subs) || [];
+    const toolbar = el("div", { class: "v6-discover-toolbar" });
     if (subs.length) {
-      const subChips = el("div", { class: "v6-chips", role: "tablist", "aria-label": "Sub-kategori Film Kurasi" });
+      const subBar = el("div", { class: "v6-segmented", role: "group", "aria-label": "Sub-kategori Film Kurasi" });
       subs.forEach((sub) => {
         const active = c.sub === sub.id;
-        subChips.append(el("button", {
-          class: "v6-chip" + (active ? " is-active" : ""), type: "button", role: "tab",
-          text: sub.title, "aria-selected": active ? "true" : "false",
-          title: `${sub.label} - ${sub.item_count || 0} film`,
+        subBar.append(el("button", {
+          class: "v6-segmented__btn" + (active ? " is-active" : ""), type: "button",
+          text: sub.title, title: `${sub.label} - ${sub.item_count || 0} film`,
+          "aria-pressed": active ? "true" : "false",
           onclick: () => selectCuratedSub(sub.id),
         }));
       });
-      section.append(subChips);
+      toolbar.append(subBar);
     }
+    toolbar.append(el("span", { style: "flex:1 1 auto" }));
+    toolbar.append(el("button", {
+      class: "v6-btn v6-btn--sm", type: "button",
+      text: (c.loading || c.loadingMore) ? "Memuat..." : "Segarkan feed",
+      disabled: c.loading || c.loadingMore || !c.sub,
+      onclick: () => loadCuratedItems(c.sub, true),
+    }));
+    if (c.sub === "sexiest_porn_db" && activeSub && activeSub.crawl_complete) {
+      toolbar.append(el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Enrich metadata katalog",
+        disabled: c.loading || c.loadingMore,
+        onclick: () => runTask("enrichFilmAdult", "Enrich film-adult"),
+      }));
+    }
+    section.append(toolbar);
 
     if (activeSub) {
-      const parts = [activeSub.label];
-      if (activeSub.item_count) parts.push(`${numberLabel(activeSub.item_count)} film`);
+      const parts = [];
+      const count = (c.serverPaged && c.resultTotal) ? c.resultTotal : activeSub.item_count;
+      if (count) parts.push(`${numberLabel(count)} film`);
+      if (activeSub.label) parts.push(activeSub.label);
       if (activeSub.paged || activeSub.crawl_total_pages) {
         const cp = activeSub.crawl_page || 0;
         const ct = activeSub.crawl_total_pages || 0;
         if (ct) parts.push(`crawl halaman ${cp}/${ct}` + (activeSub.crawl_complete ? " selesai" : ""));
       }
-      section.append(el("p", {
-        class: "v6-panel__note",
-        text: parts.join(" - ") + (activeSub.last_error ? ` (${activeSub.last_error})` : ""),
-      }));
+      if (c.serverPaged && c.resultPages > 1) parts.push(`halaman ${c.page}/${c.resultPages}`);
+      if (activeSub.last_error) parts.push(activeSub.last_error);
+      if (parts.length) {
+        section.append(el("p", { class: "v6-discover-meta", text: parts.join(" \u00B7 ") }));
+      }
     }
 
     // The adult curation (Sexiest Movies of all time) carries the same 18+ gate
@@ -7068,10 +7072,6 @@ import {
         };
       })(),
       message: c.message,
-      countAfterText: c.serverPaged && c.resultTotal
-        ? `${numberLabel(c.items.length)} dari ${numberLabel(c.resultTotal)} film` +
-          (c.resultPages > 1 ? ` - halaman ${c.page}/${c.resultPages}` : "")
-        : "",
       renderItem: (item) => feedCard(item),
       hasMore: Boolean(c.hasMore),
       moreLabel: c.serverPaged ? "Muat halaman berikutnya" : "Muat lebih banyak film",
@@ -7326,21 +7326,16 @@ function selectCuratedSub(subId) {
         text: "Cari judul di TMDb dan Rotten Tomatoes, lalu periksa Cached TorBox, torrent uncached, dan NZB per film.",
       })
     );
-    const input = el("input", {
-      type: "search", class: "v6-input", value: s.q,
-      placeholder: "Judul film, mis. Body Heat...", style: "flex:1;min-width:220px",
-      "aria-label": "Kata kunci pencarian film",
+    const search = discoverySearchCapsule({
+      value: s.q,
+      placeholder: "Judul film, mis. Body Heat...",
+      label: "Kata kunci pencarian film",
+      submitText: s.loading ? "Mencari..." : "Cari film",
+      disabled: s.loading,
+      wide: true,
+      onSearch: (q) => runMovieSearch(q),
     });
-    const button = el("button", {
-      class: "v6-btn v6-btn--primary", type: "button",
-      text: s.loading ? "Mencari..." : "Cari film", disabled: s.loading,
-    });
-    const submit = () => runMovieSearch(input.value);
-    button.addEventListener("click", submit);
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") { event.preventDefault(); submit(); }
-    });
-    section.append(el("div", { class: "v6-inline" }, input, button));
+    section.append(el("div", { class: "v6-discover-toolbar" }, search.form));
 
     if (s.error) {
       section.append(el("p", { class: "v6-panel__note", text: s.error }));
