@@ -1384,3 +1384,32 @@
   align-self: flex-start;
   font-size: 0.72rem;
 }
+
+/* --------------------------------------------------------------------------
+   Touch targets (< 860px)
+   The drawer, filter pills, and utility bar are the only way around this
+   view, so on a phone each one is a 40px thumb target (UX-21, D-20b). Width
+   matters as much as height: "4K" and "All" pills are naturally narrow.
+   -------------------------------------------------------------------------- */
+@media (max-width: 859.98px) {
+  .yv-icon-btn,
+  .yv-segmented__btn {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .yv-cat-item,
+  .yv-filter-pill,
+  .yv-input,
+  .yv-search__field,
+  .yv-select,
+  .yv-section-label--toggle {
+    min-height: 40px;
+  }
+
+  .yv-filter-pill {
+    min-width: 40px;
+  }
+}

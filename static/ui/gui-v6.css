@@ -702,6 +702,16 @@ h1, h2, h3, h4 {
   background: var(--v6-border);
 }
 
+/* Type and order groups travel together. Wide screens lay them out as one
+   flex row; a phone turns the band into a single scrollable row so the
+   toolbar stays at three rows instead of four (D-05). */
+.v6-toolbar__lead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
 .v6-segmented {
   display: inline-flex;
   align-items: center;
@@ -971,6 +981,26 @@ h1, h2, h3, h4 {
   padding-top: 8px;
 }
 
+/* Film Kurasi: the movie search tool folds into one row (summary) so the
+   curated sub-tabs, toolbar, and meta strip stay the only rows above the grid. */
+.v6-movie-search { margin: 0 0 14px; }
+
+.v6-movie-search > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--v6-text-muted);
+}
+
+.v6-movie-search .v6-tool {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.v6-movie-search .v6-section-title { display: none; }
+
+.v6-movie-search .v6-discover-toolbar { margin: 10px 0 0; }
+
 /* ----------------------------- Library Filters -------------------------- */
 
 /* Ten controls in a loose grid is a wall of fields, so they are grouped in a
@@ -1206,6 +1236,31 @@ h1, h2, h3, h4 {
       rgba(255, 255, 255, 0.012) 0 12px,
       transparent 12px 24px
     );
+}
+
+/* When the cover really fails the monogram stops being a watermark: the box
+   gets a calm tile, a readable monogram and a caption, so a missing poster
+   reads as a labelled placeholder rather than an empty tile (UX-15). */
+.is-cover-missing > .v6-card__fallback {
+  flex-direction: column;
+  gap: 5px;
+  padding: 12px;
+  color: #cbd5e1;
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.02) 0 12px,
+      transparent 12px 24px
+    ),
+    linear-gradient(160deg, #1d2634, #0e131d);
+}
+
+.v6-card__fallback__label {
+  font-size: var(--v6-text-2xs);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: var(--v6-text-muted);
 }
 
 .v6-card__badges {
@@ -4324,8 +4379,14 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 
 @media (max-width: 640px) {
   .v6-header { padding: 10px 14px; }
-  .v6-tools { gap: 6px; }
-  .v6-search { min-width: 0; height: 36px; }
+  /* The wordmark eats the width the search needs on a phone; the logo alone
+     stays as the way home, and the field keeps enough room to read the
+     placeholder. */
+  .v6-brand > span:not(.v6-pill-badge) { display: none; }
+  .v6-brand { gap: 0; min-height: 40px; }
+  .v6-tools { gap: 6px; flex: 1 1 auto; min-width: 0; justify-self: stretch; }
+  .v6-search { flex: 1 1 auto; min-width: 0; max-width: none; height: 40px; }
+  .v6-search input { height: 100%; }
   .v6-actions .v6-btn { padding: 7px 9px; font-size: var(--v6-text-xs); }
   .v6-pill-badge { display: none; }
 }
@@ -4965,32 +5026,99 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .source-card__facts,.source-card__link{display:block;font-size: var(--v6-text-xs);color:var(--muted,#94a3b8);margin-top:6px;overflow-wrap:anywhere}.source-card__link{color:var(--accent,#38bdf8);text-decoration:none}.source-card__link:hover{text-decoration:underline}.v6-source-details{font-size: var(--v6-text-xs);color:var(--muted,#94a3b8)}
 .source-group{display:block;margin:10px 0;border:1px solid var(--v6-border,#263449);border-radius:10px;background:color-mix(in srgb,var(--v6-panel,#111827) 78%,transparent);overflow:hidden}.source-group__summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;cursor:pointer;list-style:none;font-size: var(--v6-text-xs);font-weight:700}.source-group__summary::-webkit-details-marker{display:none}.source-group__summary::before{content:"▸";color:var(--v6-text-muted,#94a3b8);transition:transform .15s}.source-group[open]>.source-group__summary::before{transform:rotate(90deg)}.source-group__title{flex:1}.source-group__toggle{font-size: var(--v6-text-2xs);font-weight:500;color:var(--v6-text-muted,#94a3b8)}.source-group__body{display:flex;flex-direction:column;gap:8px;padding:0 10px 10px}.source-group>.source-group__body>.source-group{margin:0}.source-group--torrent{border-color:color-mix(in srgb,#38bdf8 30%,var(--v6-border,#263449))}
 .library-status{display:inline-flex;align-items:center;max-width:100%;padding:3px 8px;border-radius:999px;background:var(--v6-white-a100);color:var(--v6-text-muted,#cbd5e1);font-size: var(--v6-text-2xs);font-weight:700;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.library-status--in{background:rgba(52,211,153,.9);color:#052e24}.library-status--was{background:var(--v6-amber-a900);color:#422006}
-/* ------------------------------ Touch sizes ------------------------------ */
+/* ------------------------------ Phone toolbar ---------------------------- */
 
+/* Three rows instead of four: the type/order band scrolls sideways, the
+   capsule and the actions each take a full row. Four wrapped rows of 40px
+   controls would overrun the D-05b budget at 390px (48 × row + 16 = 160px
+   for three rows). */
+@media (max-width: 859.98px) {
+  .v6-toolbar__lead {
+    flex: 1 1 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .v6-toolbar__lead::-webkit-scrollbar {
+    display: none;
+  }
+
+  .v6-toolbar__lead > * {
+    flex: 0 0 auto;
+  }
+
+  /* The pill inset would make the row 4px taller than a control. */
+  .v6-segmented {
+    padding: 0;
+  }
+
+  .v6-discover-toolbar .v6-discover-search {
+    flex: 1 1 100%;
+  }
+}
+
+/* ------------------------------ Touch sizes ------------------------------ */
 /* A mouse can hit a 32px control; a thumb cannot. Coarse pointers get the
-   40px target back, and the header search grows with it. */
-@media (hover: none), (pointer: coarse) {
+   40px target back, and the header search grows with it. A narrow viewport
+   counts as well: the phone layout is judged by width (UX-21), not by what
+   the browser reports about its pointer. 860px itself stays on the desktop
+   side because D-05b caps a two-row toolbar at 100px there. */
+@media (hover: none), (pointer: coarse), (max-width: 859.98px) {
   .v6-btn,
   .v6-chip,
-  .v6-input {
+  .v6-input,
+  .v6-nav__btn,
+  .v6-brand,
+  .v6-channel-tab,
+  .v6-segmented__btn,
+  .v6-filter-toggle,
+  .v6-sort__select {
     min-height: 40px;
   }
 
+  /* The small variant is a density choice for a mouse, not for a phone. */
   .v6-btn--sm {
-    min-height: 36px;
+    min-height: 40px;
+    min-width: 40px;
   }
 
-  .v6-search {
-    height: 40px;
+  /* An icon-only brand link is narrower than a thumb. */
+  .v6-brand {
+    min-width: 40px;
+    justify-content: center;
   }
 
+  /* A fold summary is a caption-sized row by contract (D-16 keeps it at
+     24px); it stays a small target, documented as a secondary exception. */
+  summary {
+    min-height: 24px;
+  }
+
+  .v6-key-link,
+  .v6-task-chip {
+    min-height: 40px;
+  }
+
+  /* 42px outer keeps the field itself at 40px inside the 1px border. */
+  .v6-search,
   .v6-discover-search {
-    height: 40px;
+    height: 42px;
   }
 
-  .v6-channel-tab,
-  .v6-segmented__btn,
-  .v6-filter-toggle {
+  .v6-search input {
+    height: 100%;
+  }
+
+  /* A checkbox keeps its own size; the label around it is the target. */
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* ...so the label has to be tall enough to be a target itself. */
+  .v6-toggle-row,
+  .v6-check {
     min-height: 40px;
   }
 
@@ -4998,6 +5126,51 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-search input,
   .v6-discover-search__input {
     font-size: var(--v6-text-md);
+  }
+
+  /* Hero arrows and slide dots are controls too. A dot keeps its thin bar
+     (drawn by ::before) inside a 40px-tall button, so the target grows while
+     the bar stays put at 18px above the hero edge. */
+  .v6-hcar__nav {
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .v6-hcar__dots {
+    bottom: 0;
+  }
+
+  .v6-hcar__dot,
+  .v6-hcar__dot.is-active {
+    min-width: 40px;
+    height: 40px;
+    background: transparent;
+    overflow: visible;
+  }
+
+  .v6-hcar__dot.is-active {
+    min-width: 44px;
+  }
+
+  .v6-hcar__dot::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 18px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--v6-white-a240);
+  }
+
+  .v6-hcar__dot.is-active::before {
+    background: var(--v6-white-a160);
+  }
+
+  .v6-hcar__dot-fill {
+    top: 18px;
+    bottom: auto;
+    height: 4px;
   }
 }
 

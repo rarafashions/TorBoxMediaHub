@@ -1363,6 +1363,16 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("wide: true", search)
         self.assertNotIn('class: "v6-inline"', search)
 
+        # It is a secondary tool on Film Kurasi, so the tab folds it into one
+        # summary row instead of stacking a third control block above the grid.
+        movies = self.js.split("function renderMovies(host)", 1)[1].split(
+            "function curatedMain(", 1
+        )[0]
+        self.assertIn('class: "v6-warning-fold v6-movie-search"', movies)
+        self.assertIn('el("summary", { text: "Mesin Pencari Film" })', movies)
+        self.assertIn("ontoggle", movies)
+        self.assertIn(".v6-movie-search", self.css)
+
     def test_english_adult_tab_uses_the_standard_toolbar(self):
         # English Adult 18+ follows the same hierarchy: one glass toolbar with
         # the provider dropdown, mode segments, the shared search capsule, and
@@ -2433,6 +2443,24 @@ class PagePrimitiveTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.settings)
+
+
+    def test_phone_layout_is_three_toolbar_rows_of_40px_targets(self):
+        # D-05/D-20b: on a phone the type/order band scrolls sideways, so the
+        # toolbar stays three rows of thumb-sized controls.
+        self.assertIn("function toolbarLead(", self.js)
+        self.assertGreaterEqual(self.js.count("toolbarLead("), 3)
+        for needle in (
+            ".v6-toolbar__lead {",
+            "@media (max-width: 859.98px)",
+            ".v6-toggle-row,",
+            "min-width: 40px",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.css)
+        # A failed cover turns into a labelled placeholder (UX-15).
+        self.assertIn(".is-cover-missing > .v6-card__fallback {", self.css)
+        self.assertIn(".v6-card__fallback__label {", self.css)
 
 
 class ColorTokenTests(unittest.TestCase):

@@ -59,6 +59,18 @@ class VideoCardContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.card)
 
+    def test_failed_cover_becomes_a_labelled_placeholder(self):
+        # UX-15: a 404 cover reads as "no artwork yet", not an empty tile.
+        for needle in (
+            "export function markCoverMissing(",
+            'media.classList.add("is-cover-missing")',
+            'text: "Poster belum tersedia"',
+            "markCoverMissing(media);",
+            "onError(img, media);",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.card)
+
     def test_every_video_surface_uses_the_builder(self):
         for path in CARD_SURFACES:
             text = path.read_text(encoding="utf-8")

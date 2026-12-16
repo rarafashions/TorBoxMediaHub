@@ -253,7 +253,7 @@ import {
         page: 1,
         movieSearch: {
           q: "", loading: false, loaded: false, results: [],
-          providers: [], warnings: [], error: "", message: "",
+          providers: [], warnings: [], error: "", message: "", open: false,
         },
       },
       curated: {
@@ -3122,6 +3122,14 @@ import {
     if (!a.loaded && !a.loading && !a.providersLoading) ensureAdultDiscover(false);
   }
 
+  /* The controls above the search (type/order groups) share one band so a
+     phone gets three toolbar rows instead of four: the band scrolls sideways
+     instead of wrapping each group onto its own row (D-05b budget at 390px).
+     On a wide screen the band is an ordinary flex row and changes nothing. */
+  function toolbarLead(...nodes) {
+    return el("div", { class: "v6-toolbar__lead" }, ...nodes.filter(Boolean));
+  }
+
   /* Shared Discovery search capsule (icon + input + clear + submit). Film &
      Serial, Film Kurasi, and the movie search tool all use this shape so a
      search box is identical wherever it appears in the Discovery hub. The
@@ -3226,9 +3234,11 @@ import {
     );
 
     const toolbar = el("div", { class: "v6-discover-toolbar" },
-      catBar,
-      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
-      feedBar,
+      toolbarLead(
+        catBar,
+        el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+        feedBar
+      ),
       el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
       search.form,
       el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
@@ -3806,10 +3816,12 @@ import {
     search.input.addEventListener("input", () => { a.q = search.input.value; });
 
     const toolbar = el("div", { class: "v6-discover-toolbar" },
-      providerBar,
-      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
-      modeBar,
-      modeBar ? el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }) : null,
+      toolbarLead(
+        providerBar,
+        el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+        modeBar,
+        modeBar ? el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }) : null
+      ),
       search.form,
       el("span", { style: "flex:1 1 auto" }),
       adultGateExitButton()
@@ -6945,7 +6957,18 @@ import {
   }
 
   function renderMovies(host) {
-    movieSearchPanel(host);
+    // The movie search is a secondary tool on this tab: folded so the curated
+    // sub-tabs, toolbar, and meta strip stay the only rows above the grid.
+    const s = state.discover.feeds.movieSearch;
+    const panel = el("details", {
+      class: "v6-warning-fold v6-movie-search",
+      open: Boolean(s.open),
+      ontoggle: (e) => { s.open = e.target.open; },
+    }, el("summary", { text: "Mesin Pencari Film" }));
+    const body = el("div", { class: "v6-warning-fold__body" });
+    panel.append(body);
+    movieSearchPanel(body);
+    host.append(panel);
     renderCuratedFeeds(host);
   }
 

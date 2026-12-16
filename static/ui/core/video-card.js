@@ -45,8 +45,10 @@ export function coverImage(attrs, { onError } = {}) {
     referrerpolicy: "no-referrer",
   });
   img.addEventListener("error", () => {
+    const media = img.parentElement;
+    markCoverMissing(media);
     img.remove();
-    if (typeof onError === "function") onError(img);
+    if (typeof onError === "function") onError(img, media);
   });
   return img;
 }
@@ -56,6 +58,23 @@ export function subLine(parts, separator = " · ") {
   const list = (parts || []).filter((part) => part != null && part !== "");
   if (!list.length) return null;
   return el("div", { class: "v6-card__sub" }, el("span", { text: list.join(separator) }));
+}
+
+/**
+ * A cover that never loads leaves the faint monogram behind. Record the state
+ * on the media box and give it a caption, so a 404 reads as "no artwork yet"
+ * instead of an empty or broken tile (UX-15).
+ */
+export function markCoverMissing(media) {
+  if (!media || media.classList.contains("is-cover-missing")) return;
+  media.classList.add("is-cover-missing");
+  const fallback = media.querySelector(":scope > .v6-card__fallback");
+  if (fallback) {
+    fallback.append(el("span", {
+      class: "v6-card__fallback__label",
+      text: "Poster belum tersedia",
+    }));
+  }
 }
 
 /** Metadata line with one `<span>` per value (Library/Katalog style). */
