@@ -25,7 +25,9 @@ Future development after `v1.9` will be recorded here.
   actions at the right, and a muted meta strip such as
   `500 film · Letterboxd Top 500 · halaman 1/11`. "Mesin Pencari Film" now
   uses the shared compact search capsule (wide variant) instead of its own
-  full-width input row. The 18+ gate and endpoints are unchanged.
+  full-width input row, and the tool folds into a single "Mesin Pencari Film"
+  `<details>` row so it no longer adds a third control block above the grid.
+  The 18+ gate and endpoints are unchanged.
 - **English Adult 18+ follows the same hierarchy.** The stacked provider row,
   chip mode row, and full-width search input collapse into one glass toolbar:
   the "Sumber" dropdown, divider, mode segments (Populer/Terbaru/Rating
@@ -34,6 +36,12 @@ Future development after `v1.9` will be recorded here.
   `60 item · Semua sumber · Populer`. Blocked-source manual links fold into a
   `<details>` summary instead of taking a row above the grid. Provider and feed
   behaviour is unchanged.
+- **The Discovery toolbar is three rows on a phone.** Below 860px the type
+  and order controls travel together in one sideways-scrolling band
+  (`.v6-toolbar__lead`), the search capsule takes the next row, and the
+  remaining actions the third. Every control keeps a 40px target, so the
+  measured height at 390px is 156px inside the D-05 budget of
+  `48px × rows + 16px` (160px for three rows). Desktop rows are unchanged.
 - **Smart Indo Finder follows the same hierarchy.** The duplicate "Smart Indo
   Finder" heading, the sort chip row, the standalone search bar, and the wall
   of one-line notes above the results are replaced by one glass toolbar (an
@@ -64,9 +72,47 @@ Future development after `v1.9` will be recorded here.
   but no episode numbers are excluded, and a category chip that no longer has
   a qualifying pack disappears/resets to "Semua serial". Mainstream
   TV/anime/donghua series are unaffected.
+- **A broken poster is a labelled placeholder, not an empty box.** When a
+  cover URL 404s, `markCoverMissing()` in `core/video-card.js` tags the media
+  box (`is-cover-missing`) and appends "Poster belum tersedia" under the
+  initials, which switch from a 26%-opacity watermark to a readable monogram on
+  a calm gradient tile. The Library grid still reports the failure to
+  `/api/media/:id/poster/load-error` for a retry.
+- **Phone tap targets are 40×40px.** Below 860px the nav, brand, chips,
+  buttons, text inputs, segmented controls, filter toggles, sort selects, key
+  links and task chips keep a 40px height; the header and Discovery search
+  capsules are 42px outside so the field inside the 1px border is 40px; hero
+  arrows and slide dots get a 40px target (the dot keeps its 4px bar); and the
+  Your Videos drawer, filter pills, advanced inputs and grid/list switch do the
+  same. Checkboxes are hit through their 40px label. In the 45-screen set the
+  only remaining small target is one inline text link in Settings; fold
+  summaries stay 24px because D-16 requires it.
+- **The layout gate waits for the page it is measuring.** `measure.py` now
+  waits for the meta strip and poster grid on every Discovery tab, not only
+  adult and Indo; a slow feed used to be recorded as "D-04 meta missing" and
+  silently drop five checks. It also enforces three toolbar rows at 390px
+  instead of four.
 
 ### Added
 
+- **Written layout rules and a measurable visual gate.** `docs/UI-DESIGN.md`
+  states the Discovery hierarchy as numbered rules (D-01–D-20b: one primary
+  toolbar per tab, glass surface `#131720`/12px, capsule widths, dividers,
+  copy, phone target sizes, breakpoints at 1440/1280/1100/900/860/390). `scripts/measure.py` drives
+  a headless Chrome over DevTools, switches every Discovery tab, and checks the
+  live layout against those rule IDs — 639 checks over four tabs and six
+  viewports, exiting 1 on a violation. `scripts/measure.ps1` owns the throwaway
+  browser, because Chrome launched from a job-object process exits before
+  binding its DevTools port.
+- **Screenshot set and UX review rubric.** `scripts/shots.py` captures 45 screens
+  (11 views × 1440/390, four Discovery tabs × four widths, and seven states:
+  detail modal, search typing/empty, both folds open, adult hover, 18+ gate)
+  with `manifest.json`/`manifest.md` recording horizontal overflow, small tap
+  targets, page height, and console errors per screen.
+  `docs/UX-REVIEW-RUBRIC.md` turns those screens into a repeatable review:
+  UX-01–UX-30 with severity (S1 blocks, S2 breaks a task, S3 polish), weights
+  for the TorBox user / film enthusiast / movie addict personas, a 1–5 aesthetic
+  scale with anchors, and an evidence rule that forbids judging from memory.
 - **Multi-file TorBox parents group into one Library series.** During auto-add
   and full sync, a TorBox parent with at least three video files, no
   SxxExx/NxNN, and clear pack evidence (a `site rip`/`siterip` parent name or
