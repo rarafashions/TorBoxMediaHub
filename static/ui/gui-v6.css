@@ -443,6 +443,13 @@ h1, h2, h3, h4 {
   transition: background 0.16s ease, border-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
 }
 
+/* The `display:inline-flex` above outranks the UA `[hidden]{display:none}`
+   rule, so a button toggled with `hidden` (the "Batal" next to "Cari rilis")
+   stayed on screen before its action existed. */
+.v6-btn[hidden] {
+  display: none;
+}
+
 .v6-btn:hover:not(:disabled) {
   background: var(--v6-white-a100);
   border-color: var(--v6-border-strong);
@@ -1403,6 +1410,28 @@ h1, h2, h3, h4 {
   color: #451a03;
   border-color: transparent;
   font-variant-numeric: tabular-nums;
+}
+
+/* D-21a: on a Discovery card the Library verdict is one 25px icon instead of
+   a sentence. "Not in Library" renders nothing, so the default state stops
+   painting grey chips across every poster; IN and WAS keep a single square
+   that cannot be clipped by a narrow card. */
+.v6-badge--icon {
+  width: 25px;
+  height: 25px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 7px;
+  flex: 0 0 auto;
+}
+
+.v6-badge--icon .btn__svg {
+  width: 14px;
+  height: 14px;
+}
+
+.v6-card__badges .v6-badge--icon {
+  display: inline-flex;
 }
 
 .v6-home-top10 {

@@ -81,10 +81,13 @@ class VideoCardContractTests(unittest.TestCase):
     def test_discovery_cards_carry_one_shared_library_badge(self):
         # D-21: one badge row per Discovery card, built by one helper, so the
         # rating and the three-state Library verdict cannot drift per surface.
-        # finderLibraryBadge stays for detail sheets only.
+        # The verdict is an icon and the default "not in library" state is not
+        # painted at all. finderLibraryBadge stays for detail sheets only.
         helper = self.app.split("function discoveryCardBadges(", 1)[1].split("\n  function ", 1)[0]
         self.assertIn("discoveryRatingBadge(item)", helper)
-        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge" })', helper)
+        self.assertIn('iconOnly: true', helper)
+        self.assertIn('hideNot: true', helper)
+        self.assertIn('baseClass: "v6-badge"', helper)
         for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
             block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
             with self.subTest(card=name):
@@ -303,6 +306,61 @@ class DiscoveryLibraryAnnotationTests(unittest.TestCase):
     def test_hide_library_filter_honours_the_annotation(self):
         block = self.app.split("function discoveryInLibrary(", 1)[1].split("\n  function ", 1)[0]
         self.assertIn("discoveryAnnotatedState(item) === LIBRARY_STATES.IN", block)
+
+
+class DiscoveryCardDisplayContractTests(unittest.TestCase):
+    """D-21a/b: the Library verdict is an icon and a Library item can be played."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
+        cls.status = (UI / "components" / "library-status.js").read_text(encoding="utf-8")
+        cls.css = (UI / "gui-v6.css").read_text(encoding="utf-8")
+
+    def test_negative_library_state_is_not_painted_on_cards(self):
+        # "Not in library" is the default. Painting it put 40 grey chips on a
+        # poster grid and clipped the WAS label at a 160px card width.
+        for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
+            block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
+            with self.subTest(card=name):
+                self.assertIn("discoveryCardBadges(item)", block)
+        helper = self.app.split("function discoveryCardBadges(", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn("iconOnly: true", helper)
+        self.assertIn("hideNot: true", helper)
+        mainstream = self.app.split("function renderMainstreamDiscover(host) {", 1)[1].split(
+            "\n  function ", 1
+        )[0]
+        self.assertIn("discoveryBadgeNode(it, { iconOnly: true, hideNot: true })", mainstream)
+
+    def test_library_status_icon_keeps_the_label_accessible(self):
+        self.assertIn("ICON.bookmarkCheck", self.status)
+        self.assertIn("ICON.history", self.status)
+        self.assertIn("family}--icon", self.status)
+        self.assertIn('role: "img"', self.status)
+        self.assertIn('"aria-label": aria', self.status)
+        self.assertIn("options.hideNot && !meta.tone", self.status)
+        self.assertIn(".v6-badge--icon", self.css)
+
+    def test_discovery_sheet_plays_a_library_item(self):
+        sheet = self.app.split("function openDiscoverDetail(item) {", 1)[1].split(
+            "\n  function renderDiscover", 1
+        )[0]
+        self.assertIn("discoveryGlobalLibraryMatch(item)", sheet)
+        self.assertIn("libraryMatch.media_id", sheet)
+        self.assertIn('text: "Putar"', sheet)
+        self.assertIn("openBrowserPlayer(libraryMedia)", sheet)
+        self.assertIn("playExternal(libraryMedia)", sheet)
+        # Search is the primary action only when there is nothing to play.
+        self.assertIn('class: libraryMedia ? "v6-btn" : "v6-btn v6-btn--primary"', sheet)
+
+    def test_index_keeps_the_media_id_for_playback(self):
+        for source in (self.app, (UI / "core" / "discovery-index.js").read_text(encoding="utf-8")):
+            with self.subTest(twin=source[:24]):
+                build = source.split("function buildDiscoveryIndex(", 1)[1].split(
+                    "\nfunction discoveryLibraryIndex", 1
+                )[0]
+                self.assertIn("id: row.id != null ? row.id : null", build)
+                self.assertIn("media_id: live ? live.id : null", source)
 
 
 if __name__ == "__main__":

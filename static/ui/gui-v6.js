@@ -555,9 +555,11 @@ import {
       if (!norm && !tmdb && !anilist && !code) continue;
       if (norm) bucket.exact.set(`${norm}|${year}`, (bucket.exact.get(`${norm}|${year}`) || 0) + 1);
       bucket.rows.push({
+        id: row.id != null ? row.id : null,
         norm, year, code, tmdb, anilist,
         deleted_at: row.deleted_at || "",
         delete_reason: row.delete_reason || "",
+        title: row.title || row.file_name || "",
       });
     }
     return byCategory;
@@ -590,8 +592,13 @@ import {
       const latest = rows
         .filter((row) => row.deleted_at)
         .sort((a, b) => String(b.deleted_at).localeCompare(String(a.deleted_at)))[0];
+      // D-21b: the first live row carries the media id, so a Discovery card that
+      // already exists in the Library can offer "Putar" without a second lookup.
+      const live = rows.find((row) => row && row.id != null && !row.deleted_at) || null;
       return {
         count,
+        media_id: live ? live.id : null,
+        title: live ? live.title || "" : "",
         deleted_at: latest ? latest.deleted_at : "",
         delete_reason: latest ? latest.delete_reason : "",
       };
@@ -682,31 +689,32 @@ import {
     return Object.values(LIBRARY_STATES).includes(value) ? value : "";
   }
 
-  function discoveryBadgeNode(item) {
+  function discoveryBadgeNode(item, opts) {
     if (!item) return null;
     const category = String(item.category || "").toLowerCase();
     if (!category) return null;
+    const options = { baseClass: "v6-badge", ...(opts || {}) };
     const annotated = discoveryAnnotatedState(item);
     if (annotated === LIBRARY_STATES.IN || annotated === LIBRARY_STATES.WAS) {
-      return libraryStatusNode(item, { baseClass: "v6-badge" });
+      return libraryStatusNode(item, options);
     }
     const library = discoveryGlobalLibraryMatch(item);
     if (library.count) {
       return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.IN), {
-        baseClass: "v6-badge",
+        ...options,
         count: library.count,
       });
     }
     const removed = matchDiscoveryBucket(discoveryTombstoneIndex().get(category), item, { allowContainment: false });
     if (removed.count) {
       return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.WAS, { was_library_match: removed }), {
-        baseClass: "v6-badge",
+        ...options,
         count: removed.count,
         date: removed.deleted_at,
         reason: removed.delete_reason,
       });
     }
-    return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.NOT), { baseClass: "v6-badge" });
+    return libraryStatusNode(withLibraryState(item, LIBRARY_STATES.NOT), options);
   }
 
   // Status variant for surfaces outside this controller (Trakt). It reads the
@@ -3005,6 +3013,13 @@ import {
 
     const searchHost = el("div", { class: "v6-tool__result" });
     const note = el("p", { class: "v6-panel__note", text: "Rilis CACHED siap instan. UNCACHED tetap bisa dikirim, tetapi TorBox mengunduh lebih dulu sebelum impor ke Library." });
+    // D-21: a row that already exists in the Library must be watchable from the
+    // sheet. The local index keeps the media id for the matching live row, so
+    // "Putar" does not need a second lookup or a trip to the Library view.
+    const libraryMatch = discoveryGlobalLibraryMatch(item);
+    const libraryMedia = libraryMatch.media_id
+      ? { id: libraryMatch.media_id, title: item.title || "" }
+      : null;
     let searchController = null;
     const cancelButton = el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: "Batal",
@@ -3014,7 +3029,7 @@ import {
       },
     });
     const searchButton = el("button", {
-      class: "v6-btn v6-btn--primary", type: "button", text: "Cari rilis",
+      class: libraryMedia ? "v6-btn" : "v6-btn v6-btn--primary", type: "button", text: "Cari rilis",
       onclick: async (e) => {
          searchController = new AbortController();
          cancelButton.hidden = false;
@@ -3043,7 +3058,28 @@ import {
           settingsField("Episode", episodeInput)
         ) : null,
         coverSearchFor(item),
-        el("div", { class: "v6-inline" }, searchButton, cancelButton),
+        el("div", { class: "v6-inline" },
+          libraryMedia
+            ? el("button", {
+              class: "v6-btn v6-btn--primary", type: "button", text: "Putar",
+              onclick: () => {
+                modal.close();
+                openBrowserPlayer(libraryMedia);
+              },
+            })
+            : null,
+          libraryMedia
+            ? el("button", {
+              class: "v6-btn", type: "button", text: "Putar VLC/MPV",
+              onclick: () => {
+                modal.close();
+                playExternal(libraryMedia);
+              },
+            })
+            : null,
+          searchButton,
+          cancelButton
+        ),
       ])),
       detailSection("Kirim ke TorBox Cloud", [searchHost, note], { tag: "div" })
     );
@@ -3296,7 +3332,7 @@ import {
             ? el("span", { class: "v6-badge", text: CAT_LABELS[it.category] })
             : null,
           discoveryRatingBadge(it),
-          discoveryBadgeNode(it),
+          discoveryBadgeNode(it, { iconOnly: true, hideNot: true }),
         ],
         onOpen: () => openDiscoverDetail(it),
         bodyNodes: [
@@ -3926,7 +3962,8 @@ import {
   function discoveryCardBadges(item) {
     return [
       discoveryRatingBadge(item),
-      libraryStatusNode(item, { baseClass: "v6-badge" }),
+      // D-21a: silent when the item is not in the Library, one icon when it is.
+      libraryStatusNode(item, { baseClass: "v6-badge", iconOnly: true, hideNot: true }),
     ];
   }
 

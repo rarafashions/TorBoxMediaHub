@@ -81,6 +81,15 @@ Future development after `v1.9` will be recorded here.
   server caps change). Endpoints and every fetch path are unchanged, and this
   supersedes the earlier per-card badge trimming in this release. Measured by
   `measure.py` rule D-21e and the discovery contract tests.
+- **Discovery cards: Library state is an icon, and a Library item plays from
+  the sheet.** "Not in Library" is the default and is no longer painted, so the
+  grid stops showing a grey chip on every poster; "In Library" and "Was in
+  Library" render as a 26px bookmark/history badge that cannot be clipped at a
+  160px card width, with the full label kept in the tooltip and the
+  screen-reader text. Opening a card whose live Library row is known now shows
+  `Putar` (web player) as the primary action with `Putar VLC/MPV` beside it,
+  and `Cari rilis` drops to secondary; the local Discovery index keeps the
+  media id, so the sheet needs no extra request. D-21a/D-21d.
 
 ### Fixed
 
@@ -95,7 +104,13 @@ Future development after `v1.9` will be recorded here.
 - **"WAS IN LIBRARY" no longer runs past the poster.** Card badges clip to the
   card with an ellipsis (`inline-block` is what makes `text-overflow` apply),
   and the badge date drops the clock time and the year ("· 13 Des"); the full
-  timestamp stays in the tooltip and aria text.
+  timestamp stays in the tooltip and aria text. The D-21a icon badge above
+  supersedes the sentence on Discovery cards; the text form remains in detail
+  sheets.
+- **A button toggled with `hidden` is actually hidden.** `.v6-btn` sets
+  `display: inline-flex`, which outranked the browser's `[hidden]` rule, so the
+  `Batal` button next to `Cari rilis` was visible before any search had
+  started. `.v6-btn[hidden] { display: none }` closes that gap.
 - **The search capsule's clear button is a real target.** It is 28x28 on a
   pointer device and 40x40 on touch (the capsule is already 42px there), instead
   of a 23x16 glyph.

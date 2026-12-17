@@ -207,10 +207,14 @@ Discovery Feeds 18+, Adults Media Finder, Smart Indo Finder — memakai satu
 bentuk kartu. Yang boleh berbeda hanya rasio media (D-21e).
 
 - **D-21a Badge poster maksimal dua: rating dan status Library.** Poster hanya
-  membawa `★ rating` dan `libraryStatusNode` (`IN`/`WAS`/`NOT IN LIBRARY`).
-  Label sumber, WebDL, durasi, tanggal, id, quality, ukuran, Tomat, dan skor
-  ranking tidak boleh menjadi badge poster. Satu pengecualian state:
-  `Link mati` pada kartu Indo.
+  membawa `★ rating` dan satu badge status Library. Status Library adalah
+  **ikon 26×26**, bukan kalimat: `IN` = bookmark bercentang (hijau), `WAS` =
+  jam riwayat (kuning). `NOT IN LIBRARY` adalah keadaan default dan **tidak
+  dirender sama sekali**, supaya grid tidak dipenuhi chip abu-abu dan label
+  `WAS` tidak terpotong di kartu 160px. Label lengkap tetap hidup di `title`
+  dan teks pembaca layar. Label sumber, WebDL, durasi, tanggal, id, quality,
+  ukuran, Tomat, dan skor ranking tidak boleh menjadi badge poster. Satu
+  pengecualian state: `Link mati` pada kartu Indo.
 - **D-21b Satu baris fakta:** `tahun | durasi | batas usia`, dipisah ` | `,
   urut tetap. Field yang tidak tersedia **dihilangkan**, bukan diisi `—`.
   Contoh: `2019 | 1j 42m | 18+`. Kalau tidak ada satu pun, baris tidak
@@ -221,7 +225,11 @@ bentuk kartu. Yang boleh berbeda hanya rasio media (D-21e).
 - **D-21d Aksi dan info lain pindah ke sheet detail.** Tombol `Send to TorBox`
   tidak berada di kartu; kirim, ukuran, seeds/peers/leech/ratio, quality,
   views, tanggal rilis, alasan ranking, dan Tomat tampil di detail. Kartu
-  tinggal satu aksi: membuka detail.
+  tinggal satu aksi: membuka detail. Di dalam sheet, kalau baris itu **sudah
+  ada di Library** (`libraryMatch.media_id`), aksi primer adalah `Putar`
+  (pemutar web) dengan `Putar VLC/MPV` sebagai sekunder dan `Cari rilis`
+  turun pangkat; kalau belum ada, `Cari rilis` tetap primer. Dengan begitu
+  alur tonton tetap ≤ 2 klik untuk judul yang sudah dimiliki (UX-26).
 - **D-21e Grid:** `.v6-grid--discovery` = **8 kolom** di ≥1400px, 6 kolom di
   1100–1399px, 4 kolom di 700–1099px, 2 kolom di bawah 700px;
   `grid-auto-rows: 1fr` menyamakan tinggi baris. Lebar kartu mengikuti lebar
@@ -296,7 +304,7 @@ Viewport acuan (D-05, D-18, D-19):
 | Film Kurasi | `renderMovies()` (~6947) → `renderCuratedFeeds()` (~6984); panel pencarian dilipat lewat `movieSearchPanel()` (~7350) |
 | English Adult 18+ | `renderAdultDiscover()` (~3725) |
 | Smart Indo Finder | `renderIndoFinder()` (~5612), `indoCatalogBar`, `indoInfoFold`, `indoPasteNode` |
-| Kartu Discovery (D-21) | `discoveryCardBadges()`, `discoveryRatingBadge()`, `discoveryFactLine()` di `static/ui/gui-v6.js`; builder `adultCard`, `feedCard`, `finderCard`, `indoCard`, dan spec `videoCard` di `renderMainstreamDiscover()`; kelas `.v6-grid--discovery` (CSS ~1195) |
+| Kartu Discovery (D-21) | `discoveryCardBadges()`, `discoveryRatingBadge()`, `discoveryFactLine()` di `static/ui/gui-v6.js`; badge ikon di `libraryStatusNode({ iconOnly })` (`components/library-status.js`); builder `adultCard`, `feedCard`, `finderCard`, `indoCard`, dan spec `videoCard` di `renderMainstreamDiscover()`; `openDiscoverDetail()` untuk tombol `Putar`; kelas `.v6-grid--discovery` (CSS ~1195) |
 | CSS Discovery | `static/ui/gui-v6.css` blok "Discovery channel tabs & toolbar" (~642) |
 | CSS fold | `.v6-warning-fold*` (~2839), `.v6-movie-search` (~976), `.v6-indo-*` (~3281) |
 | Tes struktur | `tests/test_gui_v6_contract.py`, `tests/test_discovery_finder_layout.py` |

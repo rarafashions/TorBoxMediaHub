@@ -45,6 +45,7 @@ function buildDiscoveryIndex(rows) {
       const key = `${norm}|${year}`;
       if (norm) bucket.exact.set(key, (bucket.exact.get(key) || 0) + 1);
       bucket.rows.push({
+        id: row.id != null ? row.id : null,
         norm, year, code, tmdb, anilist,
         deleted_at: row.deleted_at || "",
         delete_reason: row.delete_reason || "",
@@ -83,8 +84,11 @@ function matchDiscoveryBucket(bucket, item, options) {
       const latest = rows
         .filter((row) => row.deleted_at)
         .sort((a, b) => String(b.deleted_at).localeCompare(String(a.deleted_at)))[0];
+      const live = rows.find((row) => row && row.id != null && !row.deleted_at) || null;
       return {
         count,
+        media_id: live ? live.id : null,
+        title: live ? live.title || "" : "",
         deleted_at: latest ? latest.deleted_at : "",
         delete_reason: latest ? latest.delete_reason : "",
       };

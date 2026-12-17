@@ -1,7 +1,7 @@
 /* Library-state node builder. Labels, tones, hints, and aria text live in
  * core/status.js so discovery badges, Roxxy history, and Finder cards cannot
  * drift apart again. */
-import { el } from "../core/dom.js";
+import { ICON, el } from "../core/dom.js";
 import { LIBRARY_STATES, normalizeLibraryState } from "../core/media-contract.js";
 import { libraryStatusMeta, statusToneClass } from "../core/status.js";
 export { LIBRARY_STATES };
@@ -27,11 +27,37 @@ export function libraryStatusNode(item, options = {}) {
   const base = options.baseClass || (options.tag ? "tag tag--lib" : "library-status");
   const family = base.split(/\s+/)[0];
   const toneClass = statusToneClass(family, meta.tone);
+  const label = meta.label({ count, date });
+  const hint = options.hint || meta.hint({ count, date, reason: options.reason, title });
+  const aria = meta.aria({ count, date });
+
+  // D-21a: on a poster, "not in library" is the default and stays silent. The
+  // positive states become one icon badge instead of a sentence that used to
+  // clip against the 160px card edge. The full label survives in the tooltip
+  // and in the screen-reader text, so nothing is lost.
+  if (options.iconOnly) {
+    if (options.hideNot && !meta.tone) return null;
+    const icon = state === LIBRARY_STATES.IN ? ICON.bookmarkCheck
+      : state === LIBRARY_STATES.WAS ? ICON.history
+        : "";
+    if (icon) {
+      const node = el("span", {
+        class: `${base} ${family}--icon${toneClass ? ` ${toneClass}` : ""}${options.className ? ` ${options.className}` : ""}`,
+        title: hint,
+        "aria-label": aria,
+        role: "img",
+        html: icon,
+      });
+      node.dataset.libraryState = state;
+      return node;
+    }
+  }
+
   const node = el("span", {
     class: `${base}${toneClass ? ` ${toneClass}` : ""}${options.className ? ` ${options.className}` : ""}`,
-    text: meta.label({ count, date }),
-    title: options.hint || meta.hint({ count, date, reason: options.reason, title }),
-    "aria-label": meta.aria({ count, date }),
+    text: label,
+    title: hint,
+    "aria-label": aria,
   });
   node.dataset.libraryState = state;
   return node;
