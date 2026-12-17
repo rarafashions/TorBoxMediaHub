@@ -79,15 +79,19 @@ class VideoCardContractTests(unittest.TestCase):
                 self.assertNotIn('class: "v6-card__media"', text)
 
     def test_discovery_cards_carry_one_shared_library_badge(self):
-        # One library badge, in the media row, with all three states, on every
-        # Discovery card. finderLibraryBadge stays for detail sheets only.
+        # D-21: one badge row per Discovery card, built by one helper, so the
+        # rating and the three-state Library verdict cannot drift per surface.
+        # finderLibraryBadge stays for detail sheets only.
+        helper = self.app.split("function discoveryCardBadges(", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn("discoveryRatingBadge(item)", helper)
+        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge" })', helper)
         for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
             block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
             with self.subTest(card=name):
                 self.assertIn(
-                    'libraryStatusNode(item, { baseClass: "v6-badge" })',
+                    "discoveryCardBadges(item)",
                     block,
-                    f"{name} must render the shared library badge",
+                    f"{name} must render the shared badge helper",
                 )
                 self.assertNotIn("finderLibraryBadge(", block)
                 # The release page belongs to the detail sheet, not the card.
@@ -121,7 +125,7 @@ class CatalogContractTests(unittest.TestCase):
         for needle in (
             "export function renderCatalog(",
             "export function providerNote(",
-            'class: "v6-grid"',
+            'class: "v6-grid v6-grid--discovery"',
             'class: "v6-pagination"',
             "host.append(emptyState(s.errorTitle",
             "host.append(emptyState(s.empty.title",
@@ -134,7 +138,7 @@ class CatalogContractTests(unittest.TestCase):
             "if (s.error) {",
             "if (s.loading && !items.length) {",
             "if (s.filters) host.append(s.filters);",
-            'const grid = el("div", { class: "v6-grid" });',
+            'const grid = el("div", { class: "v6-grid v6-grid--discovery" });',
             "if (s.hasMore) host.append(moreBlock(s));",
             "const providers = providerNote(s.providers);",
         ]

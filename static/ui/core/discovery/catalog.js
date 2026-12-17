@@ -91,7 +91,7 @@ export function renderCatalog(host, spec) {
   const message = note(s.message);
   if (message) host.append(message);
 
-  const grid = el("div", { class: "v6-grid" });
+  const grid = el("div", { class: "v6-grid v6-grid--discovery" });
   items.forEach((item) => grid.append(s.renderItem(item)));
   host.append(grid);
 

@@ -163,12 +163,19 @@ class ClientPermissionTests(unittest.TestCase):
         self.assertIn('from "./core/media-contract.js"', self.app)
         self.assertIn("canSendWebdl", self.app.split('from "./core/media-contract.js"', 1)[0].rsplit("import", 1)[1])
 
-    def test_cards_ask_the_helper_instead_of_comparing_webdl(self):
-        for name in ("function adultCard(", "function finderCard(", "function indoCard("):
+    def test_cards_leave_webdl_permission_to_the_detail_sheet(self):
+        """D-21: a card carries no send action, so it must not read webdl at all.
+
+        Capability is decided in the detail sheet through `canSendWebdl` (see
+        below); a card that reintroduced a WebDL pill or a send button would
+        break the two-badge standard and the one-line fact budget.
+        """
+        for name in ("function adultCard(", "function finderCard(", "function indoCard(", "function feedCard("):
             body = block(self.app, name)
             with self.subTest(card=name):
-                self.assertIn("canSendWebdl(item)", body)
-                self.assertNotIn('webdl === "ok"', body)
+                self.assertNotIn("canSendWebdl(", body)
+                self.assertNotIn("webdl ===", body)
+                self.assertNotIn("Send to TorBox", body)
 
     def test_adult_detail_and_feed_sheet_ask_the_helper(self):
         adult = block(self.app, "function paintAdultDetail(")
@@ -183,9 +190,13 @@ class ClientPermissionTests(unittest.TestCase):
         self.assertNotIn('(webdl === "ok" || webdl === "conditional")', self.app)
         self.assertNotIn('(webdlState === "ok" || webdlState === "conditional")', self.app)
 
-    def test_webdl_badge_still_reads_the_provider_label(self):
-        badge = block(self.app, "function adultWebdlBadge(")
-        self.assertIn('String(item.webdl || "").toLowerCase()', badge)
+    def test_adult_detail_reads_the_provider_webdl_state(self):
+        # The card no longer advertises WebDL; the detail sheet names the
+        # provider state and picks its action from the shared helper.
+        detail = block(self.app, "function paintAdultDetail(")
+        self.assertIn('const webdlState = String(merged.webdl || "").toLowerCase();', detail)
+        self.assertIn('text: "WebDL didukung"', detail)
+        self.assertIn('text: "WebDL belum pasti"', detail)
 
 
 class WebdlMessagePlacementTests(unittest.TestCase):
@@ -196,10 +207,13 @@ class WebdlMessagePlacementTests(unittest.TestCase):
         cls.app = APP.read_text(encoding="utf-8")
         cls.source_display = (UI / "components" / "source-display.js").read_text(encoding="utf-8")
 
-    def test_catalogue_badges_never_say_unsupported(self):
+    def test_catalogue_cards_never_mention_webdl(self):
+        """D-21: only the detail sheet names WebDL, and never negatively."""
         self.assertNotIn("Tanpa WebDL", self.app)
-        badge = block(self.app, "function adultWebdlBadge(")
-        self.assertNotIn('status === "unsupported"', badge)
+        self.assertNotIn("adultWebdlBadge", self.app)
+        for name in ("function adultCard(", "function finderCard(", "function indoCard(", "function feedCard("):
+            with self.subTest(card=name):
+                self.assertNotIn("WebDL", block(self.app, name))
 
     def test_adult_detail_hides_the_button_for_an_unsupported_host(self):
         detail = block(self.app, "function paintAdultDetail(")

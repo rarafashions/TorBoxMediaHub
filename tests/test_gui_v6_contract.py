@@ -1378,7 +1378,7 @@ class GuiV6ContractTests(unittest.TestCase):
         # the provider dropdown, mode segments, the shared search capsule, and
         # the 18+ exit action, then a muted meta strip. Manual links fold away.
         adult = self.js.split("function renderAdultDiscover(host)", 1)[1].split(
-            "function adultWebdlBadge(item)", 1
+            "function adultCard(item)", 1
         )[0]
         for needle in (
             'class: "v6-discover-toolbar"',
@@ -1769,7 +1769,7 @@ class GuiV6ContractTests(unittest.TestCase):
             r"/api/adult/indo-finder\?[^\"`]*providers=",
             "the isolated finder must not forward a provider filter",
         )
-        self.assertIn('const request = downloadRequest("webdl", {', self.js)
+        self.assertIn('return downloadRequest("webdl", {', self.js)
         self.assertNotIn('downloadRequest(indo ? "webdl_link"', self.js)
 
     def test_smart_indo_finder_uses_the_standard_toolbar(self):
@@ -1830,15 +1830,15 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(css_rule, self.css)
 
     def test_indo_site_cards_never_offer_torbox(self):
-        """A Smart Indo Finder site page only offers page/player/local."""
-        card = self.js.split("function indoCard(item)", 1)[1].split("\n  function openIndoSiteDetail", 1)[0]
-        self.assertIn('const isSitePage = item.source_kind === "indo_site";', card)
-        # Permission comes from `item.capabilities` (server truth), not from the
-        # provider string; `isSitePage` stays for the label only.
-        self.assertIn("const canSend = canSendWebdl(item);", card)
-        self.assertNotIn("webdl ===", card)
-        self.assertIn("isSitePage ? null : adultWebdlBadge(item)", card)
-        self.assertNotIn("webdl_link", card)
+        """A Smart Indo Finder card is a page/metadata card, never a source."""
+        card = self.js.split("function indoCard(item)", 1)[1].split("\n  function ", 1)[0]
+        # D-21 removed the send button and the WebDL pill from every card, so
+        # an Indo page and an Indo torrent look the same on the poster. The
+        # capability decision now lives in the detail sheet only.
+        self.assertIn("discoveryCardBadges(item)", card)
+        for banned in ("canSendWebdl", "Send to TorBox", "adultWebdlBadge", "WebDL", "webdl_link"):
+            with self.subTest(banned=banned):
+                self.assertNotIn(banned, card)
         detail = self.js.split("function paintIndoSiteDetail(", 1)[1].split(
             "\n  function openAdultProviderDetail", 1
         )[0]
@@ -1947,7 +1947,6 @@ class GuiV6ContractTests(unittest.TestCase):
             "async function loadSmartHome(",
             "/api/smart/home?limit=12",
             "/api/smart/profile",
-            'class: "v6-card__reason"',
             "function finderSmartNode(",
             'params.set("smart", "1")',
             '["smart", "Untuk Anda"]',
@@ -1958,6 +1957,10 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        # The smart reason line moved off the Discovery cards in D-21; the
+        # Library grid keeps it (`library-grid.js` renders `v6-card__reason`).
+        library = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        self.assertIn('class: "v6-card__reason"', library)
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
         for needle in (
             "renderSmartHome",

@@ -199,10 +199,10 @@ class IndoRouteLabelTests(unittest.TestCase):
 
 class IndoGuiContractTests(unittest.TestCase):
     def test_indo_card_uses_the_shared_library_badge_once(self):
-        # One badge, in the media row, with all three states - the same rule as
-        # adultCard, finderCard, and feedCard.
+        # One badge row, from the shared D-21 helper, with all three states -
+        # the same rule as adultCard, finderCard, and feedCard.
         card = GUI_JS.split("function indoCard(item)", 1)[1].split("\n  function openAdultManualLink", 1)[0]
-        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge" })', card)
+        self.assertIn("discoveryCardBadges(item)", card)
         self.assertNotIn("finderLibraryBadge(", card)
         self.assertNotIn("v6-tagrow", card)
 
@@ -214,9 +214,9 @@ class IndoGuiContractTests(unittest.TestCase):
 
     def test_adult_finder_card_uses_the_shared_library_badge(self):
         # The English Adult Finder shows all three states in the same media row
-        # as every other Discovery card.
+        # as every other Discovery card, through the shared D-21 helper.
         card = GUI_JS.split("function finderCard(item)", 1)[1].split("\n  function finderManualContext", 1)[0]
-        self.assertIn('libraryStatusNode(item, { baseClass: "v6-badge" })', card)
+        self.assertIn("discoveryCardBadges(item)", card)
         self.assertNotIn("finderLibraryBadge(", card)
 
 

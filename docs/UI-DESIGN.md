@@ -200,6 +200,37 @@ dengan `<summary>` yang menyebut isi + jumlah:
 - Fold tidak boleh menggantikan kontrol utama: pencarian, urutan, dan tipe
   selalu terlihat, tidak pernah dilipat.
 
+### 3.7 Kartu Discovery (D-21)
+
+Keenam permukaan Discovery — Film & Serial, Film Kurasi, English Adult 18+,
+Discovery Feeds 18+, Adults Media Finder, Smart Indo Finder — memakai satu
+bentuk kartu. Yang boleh berbeda hanya rasio media (D-21e).
+
+- **D-21a Badge poster maksimal dua: rating dan status Library.** Poster hanya
+  membawa `★ rating` dan `libraryStatusNode` (`IN`/`WAS`/`NOT IN LIBRARY`).
+  Label sumber, WebDL, durasi, tanggal, id, quality, ukuran, Tomat, dan skor
+  ranking tidak boleh menjadi badge poster. Satu pengecualian state:
+  `Link mati` pada kartu Indo.
+- **D-21b Satu baris fakta:** `tahun | durasi | batas usia`, dipisah ` | `,
+  urut tetap. Field yang tidak tersedia **dihilangkan**, bukan diisi `—`.
+  Contoh: `2019 | 1j 42m | 18+`. Kalau tidak ada satu pun, baris tidak
+  dirender. Hanya Film Kurasi yang saat ini punya ketiganya.
+- **D-21c Tidak mengulang label tab.** Badge kategori hanya muncul bila
+  kategori baris berbeda dari tipe aktif (mis. hasil pencarian campuran). Tab
+  18+ tidak mencetak `18+` karena tabnya sudah menyatakannya.
+- **D-21d Aksi dan info lain pindah ke sheet detail.** Tombol `Send to TorBox`
+  tidak berada di kartu; kirim, ukuran, seeds/peers/leech/ratio, quality,
+  views, tanggal rilis, alasan ranking, dan Tomat tampil di detail. Kartu
+  tinggal satu aksi: membuka detail.
+- **D-21e Grid:** `.v6-grid--discovery` = **8 kolom** di ≥1400px, 6 kolom di
+  1100–1399px, 4 kolom di 700–1099px, 2 kolom di bawah 700px;
+  `grid-auto-rows: 1fr` menyamakan tinggi baris. Lebar kartu mengikuti lebar
+  halaman, bukan sebaliknya. Rasio media tetap per permukaan: poster 2/3 untuk
+  Film & Serial, 16/10 untuk lima permukaan 18+ yang memakai hover-cover.
+- **D-21f Satu layar = 40 kartu; `Muat lebih banyak` menambah 40.** Endpoint
+  yang tidak menerima ukuran halaman (adult feed, feeds 18+, indo) mengikuti
+  batch provider (≤60/80) sampai batas server diubah.
+
 ---
 
 ## 4. Batas & breakpoint
@@ -248,7 +279,9 @@ Viewport acuan (D-05, D-18, D-19):
 - Huruf normal, sentence case. Bukan KAPITAL SEMUA, kecuali badge status
   sesuai `TMH_UI_CONTRACT.md`.
 - Label kontrol pendek: `Film`, `Serial TV`, `Urut`, `Sumber`, `Cari`.
-- Pemisah bagian: ` · ` — bukan `|`, bukan `-`.
+- Pemisah bagian: ` · ` — bukan `|`, bukan `-`. Pengecualian tertulis: baris
+  fakta kartu Discovery memakai ` | ` (D-21b) dan baris fakta film di sheet
+  feed juga ` | `.
 - Jangan mencetak `null`, `undefined`, `[object Object]`, atau nama kelas ke UI.
 
 ---
@@ -263,6 +296,7 @@ Viewport acuan (D-05, D-18, D-19):
 | Film Kurasi | `renderMovies()` (~6947) → `renderCuratedFeeds()` (~6984); panel pencarian dilipat lewat `movieSearchPanel()` (~7350) |
 | English Adult 18+ | `renderAdultDiscover()` (~3725) |
 | Smart Indo Finder | `renderIndoFinder()` (~5612), `indoCatalogBar`, `indoInfoFold`, `indoPasteNode` |
+| Kartu Discovery (D-21) | `discoveryCardBadges()`, `discoveryRatingBadge()`, `discoveryFactLine()` di `static/ui/gui-v6.js`; builder `adultCard`, `feedCard`, `finderCard`, `indoCard`, dan spec `videoCard` di `renderMainstreamDiscover()`; kelas `.v6-grid--discovery` (CSS ~1195) |
 | CSS Discovery | `static/ui/gui-v6.css` blok "Discovery channel tabs & toolbar" (~642) |
 | CSS fold | `.v6-warning-fold*` (~2839), `.v6-movie-search` (~976), `.v6-indo-*` (~3281) |
 | Tes struktur | `tests/test_gui_v6_contract.py`, `tests/test_discovery_finder_layout.py` |
@@ -297,8 +331,12 @@ Viewport acuan (D-05, D-18, D-19):
 
 Aturan yang diukur otomatis: **D-01, D-02 (termasuk D-02b), D-03, D-04,
 D-05, D-06, D-07, D-08, D-09, D-10, D-11, D-12, D-13, D-14, D-16, D-17, D-18,
-D-19, D-20**. D-15 (state fold) diperiksa lewat tes kontrak dan review kode,
-karena hanya terlihat saat fold dibuka/tutup.
+D-19, D-20, D-21e**. D-15 (state fold) diperiksa lewat tes kontrak dan review
+kode, karena hanya terlihat saat fold dibuka/tutup. D-21a–D-21d dan D-21f
+diperiksa tes kontrak (`test_discovery_core_contract`,
+`test_discovery_capabilities_ui`) dan review screenshot; jumlah kartu
+(D-21f) dilaporkan `measure.py` tanpa gate karena tiga permukaan mengikuti
+batch provider.
 
 Ambang di atas adalah target dengan toleransi ±2px (pembulatan subpiksel
 Chrome). Jangan mengunci angka lebih ketat dari itu.

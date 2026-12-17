@@ -110,6 +110,28 @@ CONTENT = (
     " return !!m && m.children.length > 0; })()"
 )
 
+# A skeleton is a loading frame, not a screen. Home and Katalog mount
+# `skeletonGrid()` while the bootstrap fetch is in flight, so a shot taken at
+# CONTENT time can show six empty tiles and an empty hero. Wait for the real
+# render (rails, rows) or the documented empty state instead.
+VIEW_READY = (
+    "(() => { const m = document.getElementById('v6-main');"
+    " if (!m || !m.children.length) return false;"
+    " return !m.querySelector('.v6-skeleton'); })()"
+)
+
+# Views whose first paint is a text placeholder rather than a skeleton need
+# their own predicate, otherwise the shot shows "Memuat …" instead of content.
+VIEW_READY_BY_VIEW = {
+    "trakt": (
+        "(() => { const m = document.getElementById('v6-main');"
+        " if (!m) return false;"
+        " const loading = [...m.querySelectorAll('.v6-panel__empty')]"
+        "   .some((e) => /^Memuat\\b/i.test(e.textContent.trim()));"
+        " return !loading; })()"
+    ),
+}
+
 # The channel tab turns .is-active immediately; the cards arrive later. Each
 # tab therefore needs its own "content rendered" predicate before the shot.
 TAB_READY = {
@@ -163,6 +185,22 @@ STATE_SCENES = [
         "note": "capsule focused and filled: try the clear button and Enter",
     },
     {
+        "key": "state-search-touch",
+        "tab": "mainstream",
+        "width": 390,
+        "prep": (
+            "(() => {"
+            " const i = [...document.querySelectorAll('.v6-discover-search__input')]"
+            "   .find((x) => x.checkVisibility());"
+            " if (!i) return false;"
+            " i.focus(); i.value = 'dune';"
+            " i.dispatchEvent(new Event('input', { bubbles: true }));"
+            " return true; })()"
+        ),
+        "settle": 1.2,
+        "note": "phone: capsule + clear button at a 40x40 touch target",
+    },
+    {
         "key": "state-search-empty",
         "tab": "mainstream",
         "prep": (
@@ -172,9 +210,21 @@ STATE_SCENES = [
             " if (!i) return false;"
             " i.focus(); i.value = 'zzqxjv';"
             " i.dispatchEvent(new Event('input', { bubbles: true }));"
+            # Typing alone only fills the capsule; the empty state appears after
+            # the query is submitted, so press the capsule's own Cari button.
+            " const form = i.closest('form');"
+            " const submit = form && form.querySelector('.v6-discover-search__submit');"
+            " if (submit) submit.click();"
             " return true; })()"
         ),
-        "settle": 1.6,
+        "settle": 0.4,
+        # The request replaces the grid with a loading line first; wait for the
+        # settled state so the shot is the empty state, not the spinner.
+        "wait": (
+            "(() => { const m = document.getElementById('v6-main');"
+            " if (!m) return false;"
+            " return !/Memuat katalog/i.test(m.innerText); })()"
+        ),
         "note": "search with no results: empty state copy and grid collapse",
     },
     {
@@ -302,6 +352,30 @@ def wait_event(cdp: CDP, method: str, timeout: float = 30.0) -> bool:
 
 
 
+def wait_for_idle(cdp: CDP, hold: float = 0.6, timeout: float = 12.0) -> bool:
+    """Wait until no visible API request has been in flight for `hold` seconds.
+
+    The app can finish one request and start the next a few milliseconds
+    later (status, then the feed it unlocks), so a single not-busy sample is
+    not enough: the busy pill would reappear right before the screenshot.
+    """
+    deadline = time.time() + timeout
+    calm = 0.0
+    while time.time() < deadline:
+        try:
+            busy = cdp.eval("document.documentElement.classList.contains('is-api-busy')")
+        except Exception:
+            busy = True
+        if busy:
+            calm = 0.0
+        else:
+            calm += 0.25
+            if calm >= hold:
+                return True
+        time.sleep(0.25)
+    return False
+
+
 def wait_for(cdp: CDP, expression: str, timeout: float = 15.0) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -385,12 +459,15 @@ def plan_scenes(args) -> list[dict]:
     state_width = args.state_width or 1440
     labels = dict(DISCOVER_TABS)
     for spec in STATE_SCENES:
-        if widths and state_width not in widths:
+        # A state can pin its own width (e.g. the phone touch target of the
+        # search capsule), otherwise it follows --state-width.
+        width = spec.get("width") or state_width
+        if widths and width not in widths:
             continue
         scene = dict(spec)
         scene.setdefault("view", "discover")
-        scene["width"] = state_width
-        scene["key"] = f"{spec['key']}-{state_width}"
+        scene["width"] = width
+        scene["key"] = f"{spec['key']}-{width}"
         # State scenes name the channel by key; the DOM click needs the label.
         scene["tab_key"] = spec.get("tab", "")
         scene["tab"] = labels.get(scene["tab_key"], scene["tab_key"])
@@ -543,6 +620,11 @@ def main(argv: list[str] | None = None) -> int:
                             ).strip("; ")
                 else:
                     wait_for(cdp, CONTENT, 20)
+                    ready = VIEW_READY_BY_VIEW.get(scene.get("view", ""), VIEW_READY)
+                    if not wait_for(cdp, ready, 25):
+                        entry["warning"] = (
+                            entry.get("warning", "") + "; view still showing a loading state"
+                        ).strip("; ")
                 time.sleep(scene.get("settle", 0.9))
 
                 prep_ok = True
@@ -564,6 +646,10 @@ def main(argv: list[str] | None = None) -> int:
                         time.sleep(0.5)
 
                 cdp.eval("window.__hover = null; 'ok'")
+                # The busy pill is a transient overlay: let the last background
+                # request land so the shot is the settled screen, not a frame
+                # with "Memproses..." across the footer.
+                wait_for_idle(cdp)
                 metrics = cdp.eval(MEASURE_JS) or {}
                 size = capture(cdp, out_dir / entry["file"], args.full)
                 entry.update({

@@ -21,14 +21,19 @@ function countSuffix(count) {
 // Accept either an ISO timestamp (from tombstones) or an already formatted
 // date so every "WAS IN LIBRARY" badge reads the same. Before this, discovery
 // surfaces appended a raw ISO string while Roxxy formatted id-ID.
-export function formatStatusDate(value) {
+export function formatStatusDate(value, options = {}) {
   if (!value) return "";
   const text = String(value);
   if (!/^\d{4}-\d{2}-\d{2}/.test(text)) return text;
   const date = new Date(text.replace(" ", "T"));
-  return Number.isNaN(date.getTime())
-    ? text
-    : date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
+  if (Number.isNaN(date.getTime())) return text;
+  // A card badge carries the day only; the clock time stays in the hint and
+  // aria text where there is room for it. "WAS IN LIBRARY · 13 Des 2026,
+  // 01.01" was wider than the poster and got clipped at the card edge.
+  if (options.dateOnly) {
+    return date.toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+  }
+  return date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
 }
 
 // Removal audit reason. Shared by discovery badges, Roxxy history, and the
@@ -61,7 +66,7 @@ export const LIBRARY_STATUS = Object.freeze({
     tone: "was",
     icon: "refresh",
     label: ({ count = 0, date = "" } = {}) => {
-      const shown = formatStatusDate(date);
+      const shown = formatStatusDate(date, { dateOnly: true });
       return `WAS IN LIBRARY${countSuffix(count)}${shown ? ` · ${shown}` : ""}`;
     },
     hint: ({ count = 0, date = "", reason = "" } = {}) => {

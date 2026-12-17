@@ -111,6 +111,12 @@ MEASURE_JS = r"""
   const metaEls = [...main.querySelectorAll('.v6-discover-meta')];
   const meta = metaEls.find(visible) || metaEls[0] || null;
   const grid = [...main.querySelectorAll('.v6-grid')].find(visible) || null;
+  // D-21: the Discovery ladder is eight, six, four, then two columns; the card
+  // count tells us the page size without asking the network.
+  const gridCols = grid
+    ? getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
+    : null;
+  const gridCards = grid ? grid.querySelectorAll('.v6-card').length : 0;
   const folds = [...main.querySelectorAll('details.v6-warning-fold')]
     .filter(visible)
     .map((d) => {
@@ -186,6 +192,8 @@ MEASURE_JS = r"""
       style: style(meta, ['color', 'fontSize', 'marginBottom']),
     }) : null,
     gridTop: grid ? Math.round(rect(grid).top * 10) / 10 : null,
+    gridCols: gridCols,
+    gridCards: gridCards,
     folds: folds,
     headings: headings,
     chips: chips,
@@ -665,6 +673,27 @@ def check(data: dict, tab_key: str, label: str, standard: bool, width: int, repo
     # D-20 no legacy chip rows and no global Reset button.
     add("D-20a", data["chips"], "0 chips", data["chips"] == 0)
     add("D-20b", data["resetButtons"], "0 reset buttons", data["resetButtons"] == 0)
+
+    # D-21e one Discovery column ladder: 8 / 6 / 4 / 2. The card count is
+    # reported but not gated, because three surfaces page in provider batches
+    # (adult feed 60, feeds 60, indo 80) rather than the UI's 40.
+    if data["gridCols"]:
+        if width >= 1400:
+            expected_cols = 8
+        elif width >= 1100:
+            expected_cols = 6
+        elif width >= 700:
+            expected_cols = 4
+        else:
+            expected_cols = 2
+        add("D-21e", data["gridCols"], f"{expected_cols} columns", data["gridCols"] == expected_cols)
+        add(
+            "D-21f",
+            data["gridCards"],
+            "40 cards on the first page (provider batches may differ)",
+            True,
+            skip=True,
+        )
 
 
 # --------------------------------------------------------------------------- #

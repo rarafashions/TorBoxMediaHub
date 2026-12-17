@@ -1,7 +1,7 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid } from "./core/v6-ui.js";
 import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";
 import { canSendWebdl } from "./core/media-contract.js";
-import { badgeRow, coverImage, fallbackNode, subLine, subRow, videoCard } from "./core/video-card.js";
+import { badgeRow, coverImage, fallbackNode, subLine, videoCard } from "./core/video-card.js";
 import { renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, setDetailCover } from "./core/discovery/detail.js";
 import { downloadRequest } from "./core/discovery/download.js";
@@ -3290,16 +3290,19 @@ import {
         initials,
         cover: coverAttrs(coverUrlFrom(it)),
         badges: [
-          el("span", { class: "v6-badge", text: CAT_LABELS[it.category] || "Media" }),
-          it.rating ? el("span", { class: "v6-badge", text: `★ ${it.rating}` }) : null,
+          // The active type tab already names the category ("Film", "Serial
+          // TV", ...). Print it only when a search row differs from the tab.
+          CAT_LABELS[it.category] && CAT_LABELS[it.category] !== catLabel
+            ? el("span", { class: "v6-badge", text: CAT_LABELS[it.category] })
+            : null,
+          discoveryRatingBadge(it),
           discoveryBadgeNode(it),
         ],
         onOpen: () => openDiscoverDetail(it),
         bodyNodes: [
-          subRow([
-            it.year ? String(it.year) : "",
-            it.episodes ? `${it.episodes} eps` : "",
-          ]),
+          // Catalogue entries carry a year but no runtime or age rating; the
+          // episode count belongs to the detail sheet.
+          discoveryFactLine([it.year ? String(it.year) : ""]),
         ],
       }),
     });
@@ -3891,7 +3894,7 @@ import {
       return;
     }
 
-    const grid = el("div", { class: "v6-grid" });
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
     a.items.forEach((item) => grid.append(adultCard(item)));
     host.append(grid);
     if (a.hasMore) {
@@ -3906,93 +3909,53 @@ import {
     }
   }
 
-  /* Positive WebDL labels only. "This website is not supported" is a source
-   * card fact (`capabilityNote`), never a catalogue badge. */
-  function adultWebdlBadge(item) {
-    const status = String(item.webdl || "").toLowerCase();
-    if (status === "ok") {
-      return el("span", {
-        class: "v6-badge v6-badge--ok", text: "WebDL",
-        title: item.webdl_note || "Didukung TorBox WebDL.",
-      });
-    }
-    if (status === "conditional") {
-      return el("span", {
-        class: "v6-badge v6-badge--warn", text: "WebDL?",
-        title: item.webdl_note || "Dukungan TorBox WebDL belum pasti.",
-      });
-    }
-    return null;
+  /* ----------------------- Discovery card standard ------------------------- */
+  /* UI-DESIGN D-21. Every Discovery Hub card shows the same two things around
+   * the artwork: at most two poster badges - the rating and the shared Library
+   * verdict - and one fact line under the title: "year | duration | age".
+   * Source labels, WebDL capability, quality, size, views, seeds, Tomat, ids,
+   * and ranker reasons all belong to the detail sheet, so the poster is never
+   * buried under a wall of pills and no card repeats the active tab's label. */
+  function discoveryRatingBadge(item) {
+    const score = Number(item.rating);
+    return score > 0
+      ? el("span", { class: "v6-badge", text: `★ ${score.toFixed(1)}` })
+      : null;
+  }
+
+  function discoveryCardBadges(item) {
+    return [
+      discoveryRatingBadge(item),
+      libraryStatusNode(item, { baseClass: "v6-badge" }),
+    ];
+  }
+
+  function discoveryFactLine(parts) {
+    return subLine(parts, " | ");
   }
 
   function adultCard(item) {
     const title = item.title || "Tanpa judul";
-    const mediaBadges = [
-      el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }),
-      adultWebdlBadge(item),
-    ];
-    if (item.kind === "torrent") {
-      const sources = (Array.isArray(item.sources) ? item.sources : [item.source]).filter(Boolean).join(" + ");
-      mediaBadges.push(el("span", { class: "v6-badge", text: sources || "Torrent" }));
-    }
-    const size = adultFileSize(item);
-    if (size) mediaBadges.push(el("span", { class: "v6-badge", text: size }));
-    const duration = durationLabel(item.duration_sec);
-    if (duration) mediaBadges.push(el("span", { class: "v6-badge", text: duration }));
-    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
-
-    const sub = [];
-    if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
-    if (item.views) sub.push(`${numberLabel(item.views)} tayangan`);
-    if (item.kind === "torrent") {
-      sub.push(`Seeds ${item.seeders == null ? "—" : numberLabel(item.seeders)}`);
-      sub.push(`Peers ${item.peers == null ? "—" : numberLabel(item.peers)}`);
-      sub.push(`Leech ${item.leechers == null ? "—" : numberLabel(item.leechers)}`);
-      if (item.health_ratio != null) sub.push(`Rasio ${item.health_ratio}`);
-    }
-    if (item.kind === "usenet" && item.published) sub.push(item.published);
-
     const open = () => {
       if (item.kind === "usenet") openAdultNzbItem(item);
       else if (item.kind === "torrent") openAdultTorrentItem(item);
       else openAdultProviderDetail(item);
-    };
-    const canSend = canSendWebdl(item);
-    const send = async (event) => {
-      event.stopPropagation();
-      if (!canSend) return;
-      try {
-        await runAsyncAction(event.currentTarget, async () => {
-          const request = downloadRequest("webdl", {
-            url: item.page_url,
-            title,
-            sourceKey: item.source_kind === "registry_site" ? "adult_finder" : "adult_feed",
-          });
-          const data = await api(request.endpoint, jsonBody(request.body));
-          if (data && data.message) toast(data.message);
-        }, { busyText: "Mengirim..." });
-      } catch (err) {
-        toast(err.message || "Gagal mengirim ke TorBox.");
-      }
     };
     return videoCard(item, {
       title,
       fallbackText: title,
       initials,
       cover: coverAttrs(coverUrlFrom(item)),
-      badges: mediaBadges,
+      badges: discoveryCardBadges(item),
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
       ariaLabel: `Buka ${title}`,
       titleAttr: `Buka ${title}`,
       onOpen: open,
       bodyNodes: [
-        subLine(sub),
-        canSend ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
-          onclick: send,
-          onkeydown: (event) => event.stopPropagation(),
-        }) : null,
+        // Adult sources publish no year and carry no per-item age rating; the
+        // tab itself is the 18+ statement, so the line degrades to duration.
+        discoveryFactLine([durationLabel(item.duration_sec)]),
       ],
     });
   }
@@ -4169,7 +4132,7 @@ import {
     try {
       const params = new URLSearchParams({
         page: String(page),
-        per_page: "24",
+        per_page: "40",
         order: f.order,
       });
       if (query) params.set("q", query);
@@ -4277,53 +4240,21 @@ import {
 
   function finderCard(item) {
     const title = item.title || "Tanpa judul";
-    const sub = [];
-    if (Array.isArray(item.performers) && item.performers.length) {
-      sub.push(item.performers.slice(0, 3).join(", "));
-    }
-    if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
-    // Duration is a media fact, so it sits in the badge row like the other
-    // Discovery cards instead of the text line.
-    const duration = durationLabel(item.duration_sec);
-
-    const open = () => openFinderDetail(item);
-    const canSend = canSendWebdl(item);
-    const send = async (event) => {
-      event.stopPropagation();
-      if (!canSend) return;
-      try {
-        const request = downloadRequest("webdl", { url: item.page_url, title, sourceKey: item.source_kind === "registry_site" ? "adult_finder" : "adult_feed" });
-        const data = await api(request.endpoint, jsonBody(request.body));
-        if (data && data.message) toast(data.message);
-      } catch (err) {
-        toast(err.message || "Gagal mengirim ke TorBox.");
-      }
-    };
     return videoCard(item, {
       title,
       fallbackText: title,
       initials,
       cover: coverAttrs(coverUrlFrom(item)),
-      badges: [
-        el("span", { class: "v6-badge", text: item.site || "Adult" }),
-        item.external_id ? el("span", { class: "v6-badge", text: item.external_id }) : null,
-        item.date ? el("span", { class: "v6-badge", text: item.date }) : null,
-        adultWebdlBadge(item),
-        duration ? el("span", { class: "v6-badge", text: duration }) : null,
-        libraryStatusNode(item, { baseClass: "v6-badge" }),
-      ],
+      badges: discoveryCardBadges(item),
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
       ariaLabel: `Buka metadata ${title}`,
       titleAttr: `Buka metadata ${title}`,
-      onOpen: open,
+      onOpen: () => openFinderDetail(item),
       bodyNodes: [
-        subLine(sub),
-        canSend ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
-          onclick: send,
-          onkeydown: (event) => event.stopPropagation(),
-        }) : null,
+        // Performers, date, id, site, and the provider verdict live in the
+        // detail sheet; the card keeps the duration fact only.
+        discoveryFactLine([durationLabel(item.duration_sec)]),
       ],
     });
   }
@@ -5095,7 +5026,7 @@ import {
       return;
     }
 
-    const grid = el("div", { class: "v6-grid" });
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
     f.items.forEach((item) => grid.append(finderCard(item)));
     host.append(grid);
     if (f.hasMore) {
@@ -5605,7 +5536,7 @@ import {
       class: "v6-panel__note",
       text: `${numberLabel(c.items.length)} kartu${c.hasMore ? " · masih ada halaman berikutnya" : ""}.`,
     }));
-    const grid = el("div", { class: "v6-grid" });
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
     c.items.forEach((item) => grid.append(indoCard(item)));
     node.append(grid);
     if (c.hasMore) {
@@ -5718,7 +5649,7 @@ import {
       return;
     }
 
-    const grid = el("div", { class: "v6-grid" });
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
     f.items.forEach((item) => grid.append(indoCard(item)));
     host.append(grid);
     if (f.hasMore) {
@@ -5735,27 +5666,10 @@ import {
 
   function indoCard(item) {
     const title = item.title || "Tanpa judul";
-    // A "Situs Indo" card points at a release page; TorBox hosted cannot fetch
-    // that page, so it never offers WebDL. Torrent/NZB rows keep their own
-    // capability and stay sendable.
-    const isSitePage = item.source_kind === "indo_site";
-    const canSend = canSendWebdl(item);
-    const mediaBadges = [
-      el("span", { class: "v6-badge", text: item.site_label || item.provider || "Adult" }),
-      el("span", { class: "v6-badge v6-badge--ok", text: "Indo" }),
-      isSitePage ? el("span", { class: "v6-badge", text: "Situs Indo" }) : null,
-      isSitePage ? null : adultWebdlBadge(item),
-      item.quality ? el("span", { class: "v6-badge", text: String(item.quality) }) : null,
-    ];
-    if (Number(item.finder_score) > 0) {
-      const score = Number(item.finder_score).toFixed(2);
-      const detail = Array.isArray(item.finder_reasons) ? item.finder_reasons.join(" · ") : "";
-      mediaBadges.push(el("span", {
-        class: "v6-badge v6-badge--rank",
-        text: `Skor ${score}`,
-        title: detail || `Skor hybrid ${score}`,
-      }));
-    }
+    // D-21: rating + Library verdict, plus the "Link mati" state when the HEAD
+    // probe found a dead page. Source, quality, size, views, and the ranker's
+    // reasons belong to the detail sheet.
+    const mediaBadges = discoveryCardBadges(item);
     if (item.dead_link) {
       mediaBadges.push(el("span", {
         class: "v6-badge v6-badge--danger",
@@ -5763,50 +5677,12 @@ import {
         title: "Pemeriksaan HEAD menandai halaman rilis ini tidak tersedia (404/410).",
       }));
     }
-    const duration = durationLabel(item.duration_sec);
-    if (duration) mediaBadges.push(el("span", { class: "v6-badge", text: duration }));
-    const size = adultFileSize(item);
-    if (size) mediaBadges.push(el("span", { class: "v6-badge", text: size }));
-    // One library badge in one place on every Discovery card. The detail sheet
-    // holds the release link and the "also available on" list, so the card
-    // keeps only the title, facts, and the torrent/NZB action.
-    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
-
-    const sub = [];
-    if (Number(item.rating) > 0) sub.push(`★ ${Number(item.rating).toFixed(1)}`);
-    if (item.views) sub.push(`${numberLabel(item.views)} tayangan`);
-    if (item.indo_finder && item.indo_finder.relaxed) sub.push("cocok dari judul");
 
     const open = () => {
       if (item.kind === "usenet") openAdultNzbItem(item);
       else if (item.kind === "torrent") openAdultTorrentItem(item);
       else openAdultProviderDetail(item);
     };
-    const send = async (event) => {
-      event.stopPropagation();
-      if (!canSend) return;
-      try {
-        await runAsyncAction(event.currentTarget, async () => {
-          const request = downloadRequest("webdl", {
-            url: item.page_url,
-            title,
-            sourceKey: item.source_kind === "registry_site" ? "adult_finder" : "adult_feed",
-          });
-          const data = await api(request.endpoint, jsonBody(request.body));
-          if (data && data.message) toast(data.message);
-        }, { busyText: "Mengirim..." });
-      } catch (err) {
-        toast(err.message || "Gagal mengirim ke TorBox.");
-      }
-    };
-    const reasons = Array.isArray(item.finder_reasons) ? item.finder_reasons : [];
-    const reasonLine = reasons.length
-      ? el("p", {
-        class: "v6-card__reason",
-        text: reasons.slice(0, 3).join(" · "),
-        title: reasons.join(" · "),
-      })
-      : null;
     return videoCard(item, {
       title,
       fallbackText: title,
@@ -5819,13 +5695,7 @@ import {
       titleAttr: `Buka ${title}`,
       onOpen: open,
       bodyNodes: [
-        subLine(sub),
-        reasonLine,
-        canSend ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Send to TorBox",
-          onclick: send,
-          onkeydown: (event) => event.stopPropagation(),
-        }) : null,
+        discoveryFactLine([durationLabel(item.duration_sec)]),
       ],
     });
   }
@@ -5935,6 +5805,10 @@ import {
   function paintIndoSiteDetail(host, modal, item, streamData, streamError, downloadMeta, ctx) {
     const description = String(item.description || "").trim();
     const duration = durationLabel(item.duration_sec);
+    // D-21: quality, size, and the ranker's match reasons left the card; the
+    // detail sheet is where they stay readable.
+    const shownReasons = (Array.isArray(item.finder_reasons) ? item.finder_reasons : [])
+      .filter((reason) => !/^relevansi\b/i.test(String(reason)));
 
     const poster = detailPoster({
       url: coverUrlFrom(item),
@@ -5958,11 +5832,28 @@ import {
         el("span", { class: "v6-tag v6-tag--ok", text: "Indo" }),
         finderLibraryBadge(item),
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
+        item.quality ? el("span", { class: "v6-tag", text: String(item.quality) }) : null,
+        adultFileSize(item) ? el("span", { class: "v6-tag", text: adultFileSize(item) }) : null,
         Number(item.views) > 0 ? el("span", { class: "v6-tag", text: `${numberLabel(item.views)} tayangan` }) : null,
+        // The hybrid ranker score lives here, not on the poster: a viewer
+        // reading a card does not need "Skor 0.43", but the detail sheet is
+        // where the number and its reasons are worth showing.
+        Number(item.finder_score) > 0
+          ? el("span", {
+            class: "v6-tag",
+            text: `Skor ${Number(item.finder_score).toFixed(2)}`,
+            title: Array.isArray(item.finder_reasons) && item.finder_reasons.length
+              ? item.finder_reasons.join(" · ")
+              : "Skor kecocokan dari pencarian pintar.",
+          })
+          : null,
       ]),
       description
         ? el("p", { class: "v6-hero__plot", text: description })
         : el("p", { class: "v6-panel__note", text: "Sinopsis tidak dipublikasikan di halaman ini." }),
+      shownReasons.length
+        ? el("p", { class: "v6-panel__note", text: `Cocok karena: ${shownReasons.join(" · ")}` })
+        : null,
       coverSearchFor(item, { adult: true, category: "indo" }),
     ]);
 
@@ -6113,6 +6004,22 @@ import {
 
     const webdlState = String(merged.webdl || "").toLowerCase();
     const canWebdl = canSendWebdl(merged);
+    // D-21: the card keeps only the rating and the Library verdict, so the
+    // facts it used to stack under the title (size, torrent sources, seeds,
+    // peers, leech, ratio, publish date) are listed here.
+    const cardFacts = [];
+    const adultSize = adultFileSize(merged);
+    if (adultSize) cardFacts.push(adultSize);
+    if (merged.kind === "torrent") {
+      const sources = (Array.isArray(merged.sources) ? merged.sources : [merged.source])
+        .filter(Boolean).join(" + ");
+      if (sources) cardFacts.push(sources);
+      cardFacts.push(`Seeds ${merged.seeders == null ? "—" : numberLabel(merged.seeders)}`);
+      cardFacts.push(`Peers ${merged.peers == null ? "—" : numberLabel(merged.peers)}`);
+      cardFacts.push(`Leech ${merged.leechers == null ? "—" : numberLabel(merged.leechers)}`);
+      if (merged.health_ratio != null) cardFacts.push(`Rasio ${merged.health_ratio}`);
+    }
+    if (merged.kind === "usenet" && merged.published) cardFacts.push(String(merged.published));
     const webdlTag = webdlState === "ok"
       ? el("span", { class: "v6-tag v6-tag--ok", text: "WebDL didukung" })
       : webdlState === "conditional"
@@ -6137,6 +6044,12 @@ import {
       description
         ? el("p", { class: "v6-hero__plot", text: description })
         : el("p", { class: "v6-panel__note", text: "Sinopsis belum tersedia dari halaman provider." }),
+      // D-21: the card keeps only the rating and the Library verdict, so the
+      // facts it used to stack under the title (size, torrent sources, seeds,
+      // peers, leech, ratio, publish date) are listed here.
+      cardFacts.length
+        ? el("p", { class: "v6-panel__note", text: cardFacts.join(" | ") })
+        : null,
       uniqueTags.length
         ? detailTagRow(uniqueTags.slice(0, 8))
         : null,
@@ -7304,6 +7217,8 @@ function selectCuratedSub(subId) {
     try {
       const params = [];
       if (force) params.push("force=1");
+      // D-21: one display holds 40 cards; the endpoint default is 48.
+      params.push("per_page=40");
       if (more && !c.serverPaged) params.push("more=1");
       if (more && c.serverPaged) params.push(`page=${encodeURIComponent(nextPage)}`);
       const cf = c.filters || {};
@@ -7400,7 +7315,7 @@ function selectCuratedSub(subId) {
           text: `Sebagian mesin pencari tidak dapat dimuat: ${failed.map((row) => `${row.label || row.id} (${row.status})`).join(", ")}.`,
         }));
       }
-      const grid = el("div", { class: "v6-grid" });
+      const grid = el("div", { class: "v6-grid v6-grid--discovery" });
       s.results.forEach((row) => {
         grid.append(feedCard({
           ...row,
@@ -7476,34 +7391,26 @@ function selectCuratedSub(subId) {
   function feedCard(item) {
     const title = item.title || "Tanpa judul";
     const isMovie = item.media_type === "movie";
-    const mediaBadges = [
-      el("span", { class: "v6-badge", text: item.site_label || item.provider || (isMovie ? "Film" : "Adult") }),
-    ];
-    const duration = durationLabel(item.duration_sec);
-    if (duration) mediaBadges.push(el("span", { class: "v6-badge", text: duration }));
-    if (isMovie && Number(item.tomato_score) > 0) {
-      mediaBadges.push(el("span", { class: "v6-badge", text: `Tomat ${Number(item.tomato_score)}%` }));
-    }
-    mediaBadges.push(libraryStatusNode(item, { baseClass: "v6-badge" }));
-
-    const sub = [];
-    if (isMovie && item.year) sub.push(String(item.year));
-    if (Number(item.rating) > 0) sub.push(`Rating ${Number(item.rating).toFixed(1)}`);
-    if (item.views) sub.push(`${numberLabel(item.views)} tayangan`);
-    if (item.published) sub.push(String(item.published));
-
     return videoCard(item, {
       title,
       fallbackText: title,
       initials,
       cover: coverAttrs(coverUrlFrom(item)),
-      badges: mediaBadges,
+      badges: discoveryCardBadges(item),
       badgesClass: "v6-card__badges v6-card__badges--adult",
       cardClass: "v6-card v6-card--adult v6-card--hover-cover",
       ariaLabel: `Cek sumber untuk ${title}`,
       titleAttr: `Cek sumber untuk ${title}`,
       onOpen: () => openFeedItem(item),
-      bodyNodes: [subLine(sub)],
+      bodyNodes: [
+        // Curated films carry the full year | duration | age set; adult feeds
+        // have no year and no per-item age rating, so their line is duration.
+        discoveryFactLine([
+          isMovie && item.year ? String(item.year) : "",
+          durationLabel(item.duration_sec),
+          item.age_rating ? String(item.age_rating) : "",
+        ]),
+      ],
     });
   }
 
@@ -9952,6 +9859,7 @@ function selectCuratedSub(subId) {
       if (active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     });
+    scrollNavToActive();
     const host = document.getElementById("v6-main");
     if (!host) return;
     if (state.view !== "yourvideos" && window.TorBoxYourVideos?.cancelPendingRequests) {
@@ -9985,6 +9893,44 @@ function selectCuratedSub(subId) {
     const header = document.querySelector(".v6-header");
     const height = header ? Math.round(header.getBoundingClientRect().height) : 0;
     document.documentElement.style.setProperty("--v6-header-h", `${height}px`);
+  }
+
+  // The twelve view tabs are wider than the middle header cell below ~1750px,
+  // and D-18 forbids a second header row. The rail scrolls sideways, so: expose
+  // the hidden side with an edge fade, and keep the active tab in view so
+  // "Statistik"/"Pengaturan" never sit off-screen once selected.
+  function navOverflowState() {
+    const nav = document.querySelector(".v6-nav");
+    if (!nav) return;
+    const max = nav.scrollWidth - nav.clientWidth;
+    const start = nav.scrollLeft > 2;
+    const end = nav.scrollLeft < max - 2;
+    nav.classList.toggle("is-overflow-start", start);
+    nav.classList.toggle("is-overflow-end", end);
+    nav.classList.toggle("is-overflow-both", start && end);
+  }
+
+  function scrollNavToActive() {
+    const nav = document.querySelector(".v6-nav");
+    const active = nav && nav.querySelector(".v6-nav__btn.is-active");
+    if (!nav || !active) return;
+    const max = nav.scrollWidth - nav.clientWidth;
+    if (max <= 2) return;
+    const navRect = nav.getBoundingClientRect();
+    const itemRect = active.getBoundingClientRect();
+    if (itemRect.left >= navRect.left + 4 && itemRect.right <= navRect.right - 4) return;
+    const delta = (itemRect.left - navRect.left) - (nav.clientWidth - itemRect.width) / 2;
+    nav.scrollLeft = Math.max(0, Math.min(max, nav.scrollLeft + delta));
+    navOverflowState();
+  }
+
+  function initNavOverflow() {
+    const nav = document.querySelector(".v6-nav");
+    if (!nav || nav.dataset.overflowBound === "1") return;
+    nav.dataset.overflowBound = "1";
+    nav.addEventListener("scroll", navOverflowState, { passive: true });
+    if (typeof ResizeObserver === "function") new ResizeObserver(navOverflowState).observe(nav);
+    navOverflowState();
   }
 
   // One shared "back to top" affordance for every view. It stays hidden until
@@ -10058,6 +10004,7 @@ function selectCuratedSub(subId) {
     restoreRoxxyUiState();
     syncHeaderHeight();
     initBackToTop();
+    initNavOverflow();
     window.addEventListener("resize", syncHeaderHeight);
     document.querySelectorAll("[data-v6-view]").forEach((btn) => {
       btn.addEventListener("click", () => showView(btn.getAttribute("data-v6-view") || "home"));

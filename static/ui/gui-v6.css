@@ -297,6 +297,37 @@ h1, h2, h3, h4 {
   display: none;
 }
 
+/* Twelve view tabs are wider than the middle header cell below ~1750px, and
+   D-18 forbids a second header row. The rail therefore scrolls: the active tab
+   is always scrolled into view, snap keeps a label from resting half-cut, and
+   the edge that still hides tabs fades so the overflow is discoverable. */
+.v6-nav {
+  scroll-snap-type: x proximity;
+  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+}
+
+.v6-nav__btn {
+  scroll-snap-align: center;
+}
+
+.v6-nav.is-overflow-start {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 42px);
+  mask-image: linear-gradient(90deg, transparent 0, #000 42px);
+}
+
+.v6-nav.is-overflow-end {
+  -webkit-mask-image: linear-gradient(270deg, transparent 0, #000 42px);
+  mask-image: linear-gradient(270deg, transparent 0, #000 42px);
+}
+
+.v6-nav.is-overflow-both {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 42px,
+    #000 calc(100% - 42px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 42px,
+    #000 calc(100% - 42px), transparent 100%);
+}
+
 .v6-nav__btn {
   flex: 0 0 auto;
   white-space: nowrap;
@@ -851,10 +882,30 @@ h1, h2, h3, h4 {
   line-height: 1;
   padding: 0 6px;
   cursor: pointer;
+  /* A 23x16 glyph is below the desktop control floor; 28px still fits inside
+     the 34px capsule and costs no layout room. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
 }
 
 .v6-discover-search__clear:hover {
   color: var(--v6-text);
+}
+
+/* A 23x16 glyph is not a thumb target. The wrapper keeps a hit area the size
+   of the capsule row so the X stays reachable without growing the pill. */
+@media (hover: none), (pointer: coarse), (max-width: 859.98px) {
+  .v6-discover-search__clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+  }
 }
 
 .v6-discover-search__submit {
@@ -1141,6 +1192,28 @@ h1, h2, h3, h4 {
   gap: 16px 14px;
 }
 
+/* D-21: the six Discovery Hub grids share one column ladder - eight posters on
+   a 1440px desktop, six, four, then two on a phone. `minmax(0, 1fr)` keeps
+   every card the same width at a given viewport, and `grid-auto-rows: 1fr`
+   keeps every row the same height so a card with a short fact line sits level
+   with its neighbours. Card width follows the page width, never the reverse. */
+.v6-grid--discovery {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+}
+
+@media (max-width: 1399px) {
+  .v6-grid--discovery { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1099px) {
+  .v6-grid--discovery { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
+@media (max-width: 700px) {
+  .v6-grid--discovery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .v6-card {
   position: relative;
   display: flex;
@@ -1276,6 +1349,18 @@ h1, h2, h3, h4 {
   pointer-events: none;
 }
 
+/* A badge may never escape the poster it annotates. Long labels (a WAS IN
+   LIBRARY tombstone with its date) clip to the card instead of running past
+   the right edge of the artwork. `inline-block` is what makes ellipsis work:
+   an inline-flex box would clip the text without the marker. */
+.v6-card__badges .v6-badge {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: top;
+}
+
 .v6-badge {
   display: inline-flex;
   align-items: center;
@@ -1376,6 +1461,16 @@ h1, h2, h3, h4 {
   align-items: center;
   gap: 6px;
   font-variant-numeric: tabular-nums;
+}
+
+/* D-21b: the fact line is exactly one line. A long age rating ("PG-13") or a
+   provider date may be clipped, never wrapped into a second line that would
+   make one card taller than its row. */
+.v6-card__sub > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .v6-card__reason {
@@ -2391,8 +2486,11 @@ h1, h2, h3, h4 {
 
 .v6-busy-indicator {
   position: fixed;
-  top: calc(var(--v6-header-h, 64px) + 10px);
-  right: 16px;
+  /* Bottom-left, not under the header: the top-right corner belongs to page
+     actions (the Trakt "@me" link, toolbar buttons) and a status pill there
+     covered them. The back-to-top button owns the bottom-right corner. */
+  bottom: max(18px, env(safe-area-inset-bottom, 0px));
+  left: max(16px, env(safe-area-inset-left, 0px));
   z-index: 1200;
   display: none;
   align-items: center;
@@ -5067,6 +5165,7 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-btn,
   .v6-chip,
   .v6-input,
+  .v6-select,
   .v6-nav__btn,
   .v6-brand,
   .v6-channel-tab,
