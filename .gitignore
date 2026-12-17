@@ -9,8 +9,6 @@ backups/
 logs/
 output/
 docs/*.md
-!docs/UI-DESIGN.md
-!docs/UX-REVIEW-RUBRIC.md
 *.db
 *.db-wal
 *.db-shm

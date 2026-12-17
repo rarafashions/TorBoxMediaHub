@@ -118,6 +118,11 @@ TorBoxMediaHub/
 └── backups/                # Database backup archives [git-ignored]
 ```
 
+For the current module map, runtime flows, and operations, see the application
+guide in `docs/` (`TMH_APPLICATION_GUIDE.md`, with `TMH_API_REFERENCE.md` and
+`TMH_DATA_MODEL.md`). Those notes are kept local: `docs/*.md` is git-ignored.
+The tree above is a historical snapshot.
+
 ---
 
 ## 🛠️ Installation & Platform Guides

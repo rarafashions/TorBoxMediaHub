@@ -6,6 +6,16 @@ All notable changes to TorBox Media Hub. Format follows [Keep a Changelog](https
 
 Future development after `v1.9` will be recorded here.
 
+### Added
+
+- **Application documentation set.** `docs/TMH_APPLICATION_GUIDE.md` explains
+  how the app is put together and operated (installation, environment,
+  architecture, screens, pipelines, security boundaries, tests,
+  troubleshooting). `docs/TMH_API_REFERENCE.md` lists every HTTP route per
+  module, and `docs/TMH_DATA_MODEL.md` documents the SQLite tables. The three
+  files are kept **local only** (`docs/*.md` is git-ignored) and link to the
+  existing normative contracts instead of duplicating them.
+
 ### Changed
 
 - **Discovery tab is compact and hierarchical.** The duplicate "Discovery"
@@ -54,8 +64,45 @@ Future development after `v1.9` will be recorded here.
   Indonesia`, `Info pencarian · 5 catatan`), cutting the poster grid's top
   offset roughly in half. Endpoints and the Indo isolation from English Adult
   are unchanged.
+- **One card standard across the six Discovery surfaces (D-21).** Film &
+  Serial, Film Kurasi, English Adult 18+, Discovery Feeds 18+, Adults Media
+  Finder, and Smart Indo Finder now render the same card: at most two poster
+  badges (rating and the three-state Library verdict) and one fact line
+  `tahun | durasi | batas usia`, with missing fields omitted instead of padded
+  to `—`. The category pill no longer repeats the active type tab. Source
+  labels, WebDL, duration, date, id, quality, size, views, seeds/peers/leech/
+  ratio, Tomat, and ranker reasons moved into the detail sheets, and the
+  "Send to TorBox" button moved there too, so a card has one action (open the
+  detail) and the artwork is never buried. Film & Serial also drops the episode
+  count from the card and shows it in the sheet. The grids share
+  `.v6-grid--discovery`: 8 columns at >=1400px, then 6, 4, and 2, with equal
+  row heights; the first page requests 40 cards and "Muat lebih banyak" adds
+  40 (adult feed, feeds 18+, and indo keep their provider batches until those
+  server caps change). Endpoints and every fetch path are unchanged, and this
+  supersedes the earlier per-card badge trimming in this release. Measured by
+  `measure.py` rule D-21e and the discovery contract tests.
 
 ### Fixed
+
+- **Overflowing view tabs are discoverable and always reachable.** Twelve
+  view tabs are wider than the header's middle cell below ~1750px, and D-18
+  forbids a second header row. `.v6-nav` is now an explicit scroll rail: the
+  edge that still hides tabs fades (42px mask), `scroll-snap` keeps a label
+  from resting half-cut, and `scrollNavToActive()` brings the selected tab into
+  view, so "Statistik" and "Pengaturan" are never off-screen once chosen.
+  Fitting all twelve labels at 1440px would need shorter copy or a second row,
+  so it stays an open product decision.
+- **"WAS IN LIBRARY" no longer runs past the poster.** Card badges clip to the
+  card with an ellipsis (`inline-block` is what makes `text-overflow` apply),
+  and the badge date drops the clock time and the year ("· 13 Des"); the full
+  timestamp stays in the tooltip and aria text.
+- **The search capsule's clear button is a real target.** It is 28x28 on a
+  pointer device and 40x40 on touch (the capsule is already 42px there), instead
+  of a 23x16 glyph.
+- **The busy indicator sits out of the way.** It moved from under the header
+  (where it covered the Trakt `@me` link and page actions) to the bottom-left,
+  above the footer, and the screenshot set now waits for idle so the pill no
+  longer appears in every frame.
 
 - **Top navigation bar is balanced on wide screens.** `.v6-header` is now a
   three-cell CSS grid (`auto minmax(0, 1fr) auto`) instead of flex with an
@@ -84,7 +131,7 @@ Future development after `v1.9` will be recorded here.
   capsules are 42px outside so the field inside the 1px border is 40px; hero
   arrows and slide dots get a 40px target (the dot keeps its 4px bar); and the
   Your Videos drawer, filter pills, advanced inputs and grid/list switch do the
-  same. Checkboxes are hit through their 40px label. In the 45-screen set the
+  same. Checkboxes are hit through their 40px label. In the phone screens the
   only remaining small target is one inline text link in Settings; fold
   summaries stay 24px because D-16 requires it.
 - **The layout gate waits for the page it is measuring.** `measure.py` now
