@@ -9886,6 +9886,79 @@ function selectCuratedSub(subId) {
     return { renderRoxxy };
   }
 
+  /* A background load re-renders #v6-main from state. The Discovery search
+     fields are effectively uncontrolled until submit, so wiping the host used
+     to drop focus, the caret, and any text typed since the last state update
+     (the Film Kurasi wide search lost focus about a second after opening).
+     Capture the focused field, then put focus back on its equivalent in the
+     new DOM. */
+  const FOCUS_FIELDS = "input, textarea, select, [contenteditable='true']";
+
+  function fieldShape(node) {
+    return [
+      node.tagName,
+      String(node.type || ""),
+      node.id || "",
+      node.getAttribute("placeholder") || "",
+      node.getAttribute("aria-label") || "",
+      String(node.className || ""),
+    ].join("\u0001");
+  }
+
+  function captureFocus(host) {
+    const active = document.activeElement;
+    if (!active || !host.contains(active) || !active.matches(FOCUS_FIELDS)) return null;
+    const shape = fieldShape(active);
+    const peers = Array.from(host.querySelectorAll(FOCUS_FIELDS))
+      .filter((node) => fieldShape(node) === shape);
+    const info = {
+      shape,
+      index: peers.indexOf(active),
+      value: "value" in active ? String(active.value || "") : "",
+      start: null,
+      end: null,
+    };
+    try {
+      info.start = active.selectionStart;
+      info.end = active.selectionEnd;
+    } catch (err) {
+      // Selects and contenteditable do not expose a text selection; focus is
+      // still restored, the caret is not.
+    }
+    return info;
+  }
+
+  function restoreFocus(host, info) {
+    if (!info) return;
+    const peers = Array.from(host.querySelectorAll(FOCUS_FIELDS))
+      .filter((node) => fieldShape(node) === info.shape);
+    const target = peers[info.index] || peers[0];
+    if (target) {
+      // Only text entry keeps uncommitted input. A select or a checkbox is
+      // rebuilt from state and must show the value the user just chose.
+      const textEntry = target.tagName === "TEXTAREA"
+        || target.isContentEditable
+        || (target.tagName === "INPUT" && !["checkbox", "radio", "file"].includes(target.type));
+      if (textEntry && "value" in target && String(target.value || "") !== info.value) {
+        target.value = info.value;
+      }
+      target.focus({ preventScroll: true });
+    }
+    // The guard from render() made this repaint paint at the focused width
+    // without replaying the 200px transition; settle it now and release the
+    // guard so normal interactions still animate.
+    void host.offsetWidth;
+    host.classList.remove("v6-focus-restored");
+    if (!target || info.start == null || typeof target.setSelectionRange !== "function") return;
+    try {
+      const max = String(target.value || "").length;
+      const end = info.end == null ? info.start : info.end;
+      target.setSelectionRange(Math.min(info.start, max), Math.min(end, max));
+    } catch (err) {
+      // Inputs without selection support keep focus only.
+    }
+  }
+
   function render() {
     // The home hero owns a requestAnimationFrame loop; tear it down before the
     // viewport is replaced so SPA navigation cannot leak an animation frame.
@@ -9904,6 +9977,10 @@ function selectCuratedSub(subId) {
     }
     if (state.view !== "trakt") cancelTraktRequests(state);
     if (state.view !== "home") cancelHomeRequests(state);
+    const focusInfo = captureFocus(host);
+    // Keep the rebuilt field from replaying the capsule's width transition;
+    // restoreFocus() releases the guard once the new width is settled.
+    if (focusInfo) host.classList.add("v6-focus-restored");
     host.replaceChildren();
 
     if (state.view === "home") renderHomeView(host, homeContext());
@@ -9918,6 +9995,7 @@ function selectCuratedSub(subId) {
     else if (state.view === "intelligence") renderIntelligence(host);
     else if (state.view === "stats") renderStats(host);
     else if (state.view === "settings") renderSettings(host);
+    restoreFocus(host, focusInfo);
     syncTaskChip();
   }
 

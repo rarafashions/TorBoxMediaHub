@@ -852,6 +852,12 @@ h1, h2, h3, h4 {
   box-shadow: 0 0 0 3px var(--v6-accent-a140);
 }
 
+/* A background repaint rebuilds the field; the focused width must land in one
+   frame instead of replaying the 200px expansion under the user's caret. */
+.v6-focus-restored .v6-discover-search {
+  transition: none;
+}
+
 .v6-discover-search__icon {
   flex: 0 0 auto;
   width: 16px;

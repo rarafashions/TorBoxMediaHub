@@ -1009,6 +1009,38 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(call, ui_js)
         self.assertNotIn("host.append(homeRail(", self.js)
 
+    def test_render_restores_focus_and_caret_in_a_field(self):
+        # A background load repaints #v6-main from state; without this a user
+        # typing in the Film Kurasi fold lost focus about a second after the
+        # fold opened (the wide capsule snapped back from 460px to 380px).
+        self.assertIn('const FOCUS_FIELDS = "input, textarea, select, [contenteditable=\'true\']";', self.js)
+        self.assertIn("function captureFocus(host) {", self.js)
+        self.assertIn("function restoreFocus(host, info) {", self.js)
+        self.assertIn("target.focus({ preventScroll: true });", self.js)
+        self.assertIn("target.setSelectionRange(", self.js)
+        self.assertIn("info.start = active.selectionStart;", self.js)
+        self.assertIn("host.classList.remove(\"v6-focus-restored\");", self.js)
+        self.assertIn(".v6-focus-restored .v6-discover-search", self.css)
+        render_body = self.js.split("  function render() {", 1)[1]
+        self.assertIn("const focusInfo = captureFocus(host);", render_body)
+        self.assertIn('if (focusInfo) host.classList.add("v6-focus-restored");', render_body)
+        self.assertIn("restoreFocus(host, focusInfo);", render_body)
+        self.assertLess(
+            render_body.index("const focusInfo = captureFocus(host);"),
+            render_body.index("host.replaceChildren();"),
+            "focus must be captured before the viewport is wiped",
+        )
+        self.assertLess(
+            render_body.index('if (focusInfo) host.classList.add("v6-focus-restored");'),
+            render_body.index("host.replaceChildren();"),
+            "the transition guard must cover the repaint that rebuilds the field",
+        )
+        self.assertLess(
+            render_body.index("host.replaceChildren();"),
+            render_body.index("restoreFocus(host, focusInfo);"),
+            "focus must be restored after the new view is painted",
+        )
+
     def test_web_player_progress_uses_throttle_delta_and_beacon_on_close(self):
         for needle in (
             "const PROGRESS_SAVE_INTERVAL_MS = 20000;",
