@@ -271,6 +271,18 @@ def _search_public_torrent_candidates(
     return candidates
 
 
+_CONFIGURED_PROVIDER_KEYS = frozenset({"prowlarr", "newznab", "nzbfinder", "nzbgeek"})
+
+
+def _filter_provider_jobs(
+    jobs: List[Tuple[str, str, Any]], configured_only: bool
+) -> List[Tuple[str, str, Any]]:
+    """Keep only the slow configured endpoints when a second stage asks for them."""
+    if not configured_only:
+        return jobs
+    return [job for job in jobs if job[0] in _CONFIGURED_PROVIDER_KEYS]
+
+
 def _search_universal_torrent_candidates(
     query: str,
     category: str = "general_movie",
@@ -280,11 +292,19 @@ def _search_universal_torrent_candidates(
     season: Optional[int] = None,
     episode: Optional[int] = None,
     diagnostics: Optional[List[Dict[str, Any]]] = None,
+    include_configured: bool = True,
+    configured_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Multi-indexer cache search for the four Discovery categories plus library labels.
     Runs public torrent providers in parallel and merges duplicate infohashes.
+
+    ``include_configured`` / ``configured_only`` let the manual Finder split the
+    work: public indexers first, then the slow configured endpoints
+    (Prowlarr/Newznab) as a second stage.
     """
+    include_configured = bool(include_configured)
+    configured_only = bool(configured_only)
     raw_candidates: List[Dict[str, Any]] = []
     settings = db.get_settings()
     tmdb_key = (settings.get("tmdb_api_key") or "").strip()
@@ -402,14 +422,15 @@ def _search_universal_torrent_candidates(
             jobs.append(("torrentscsv_movie", "TorrentsCSV", lambda: disc_idx.search_torrentscsv_torrents(q_search, limit=20)))
             jobs.append(("solidtorrents_movie", "SolidTorrents", lambda: disc_idx.search_solidtorrents_torrents(q_search, category="general_movie", limit=20)))
             jobs.append(("internet_archive_movie", "Internet Archive", lambda: disc_idx.search_internet_archive_torrents(q_search, limit=15)))
-            if newznab_key and newznab_url:
+            if include_configured and newznab_key and newznab_url:
                 jobs.append(("newznab", "Newznab", lambda: disc_idx.search_newznab(
                     q_search, category="general_movie", limit=20,
                     base_url=newznab_url, api_key=newznab_key, want="torrent")))
-            if prowlarr_key and prowlarr_url:
+            if include_configured and prowlarr_key and prowlarr_url:
                 jobs.append(("prowlarr", "Prowlarr", lambda: disc_idx.search_prowlarr(
-                    q_search, category="general_movie", limit=20,
-                    base_url=prowlarr_url, api_key=prowlarr_key, want="torrent")))
+                    clean_q or q_search, category="general_movie", limit=20,
+                    base_url=prowlarr_url, api_key=prowlarr_key, want="torrent",
+                    year=int(year) if year else None)))
             jobs.append(("x1337", "1337x", lambda: disc_idx.search_1337x_torrents(q_search, limit=15)))
             jobs.append(("btdigg", "BTDigg", lambda: disc_idx.search_btdigg_torrents(q_search, limit=15)))
 
@@ -468,7 +489,7 @@ def _search_universal_torrent_candidates(
 
             jobs.append(("yts_movie", "YTS", _job_yts))
 
-        job_items, job_diag = disc_idx.run_provider_jobs(jobs)
+        job_items, job_diag = disc_idx.run_provider_jobs(_filter_provider_jobs(jobs, configured_only))
         raw_candidates.extend(job_items)
         if diagnostics is not None:
             diagnostics.extend(job_diag)
@@ -478,11 +499,12 @@ def _search_universal_torrent_candidates(
         s_num = int(season or 1)
         ep_list = [int(episode)] if episode else [1]
         ep0 = ep_list[0]
-        series_cands = _search_public_torrent_candidates(
-            clean_q, s_num, ep_list, category, tmdb_id=int(tmdb_id) if tmdb_id else None,
-            diagnostics=diagnostics,
-        )
-        raw_candidates.extend(series_cands)
+        if not configured_only:
+            series_cands = _search_public_torrent_candidates(
+                clean_q, s_num, ep_list, category, tmdb_id=int(tmdb_id) if tmdb_id else None,
+                diagnostics=diagnostics,
+            )
+            raw_candidates.extend(series_cands)
 
         ep_q = f"{clean_q} S{s_num:02d}E{ep0:02d}" if (clean_q and episode) else (f"{clean_q} S{s_num:02d}" if (clean_q and season) else clean_q)
         extra_jobs: List[Tuple[str, str, Any]] = []
@@ -490,14 +512,15 @@ def _search_universal_torrent_candidates(
             extra_jobs.append(("knaben_tv", "Knaben", lambda: disc_idx.search_knaben_torrents(ep_q, category=category, limit=20)))
             extra_jobs.append(("torrentscsv_tv", "TorrentsCSV", lambda: disc_idx.search_torrentscsv_torrents(ep_q, limit=15)))
             extra_jobs.append(("solidtorrents_tv", "SolidTorrents", lambda: disc_idx.search_solidtorrents_torrents(ep_q, category=category, limit=15)))
-            if newznab_key and newznab_url:
+            if include_configured and newznab_key and newznab_url:
                 extra_jobs.append(("newznab", "Newznab", lambda: disc_idx.search_newznab(
                     ep_q, category=category, limit=20,
                     base_url=newznab_url, api_key=newznab_key, want="torrent")))
-            if prowlarr_key and prowlarr_url:
+            if include_configured and prowlarr_key and prowlarr_url:
                 extra_jobs.append(("prowlarr", "Prowlarr", lambda: disc_idx.search_prowlarr(
-                    ep_q, category=category, limit=20,
-                    base_url=prowlarr_url, api_key=prowlarr_key, want="torrent")))
+                    clean_q or ep_q, category=category, limit=20,
+                    base_url=prowlarr_url, api_key=prowlarr_key, want="torrent",
+                    season=s_num, episode=ep0 if episode else None)))
             extra_jobs.append(("x1337", "1337x", lambda: disc_idx.search_1337x_torrents(ep_q, limit=15)))
             extra_jobs.append(("btdigg", "BTDigg", lambda: disc_idx.search_btdigg_torrents(ep_q, limit=15)))
         if category == "tv_show" and clean_q:
@@ -520,7 +543,9 @@ def _search_universal_torrent_candidates(
             )))
 
         if extra_jobs:
-            extra_items, extra_diag = disc_idx.run_provider_jobs(extra_jobs)
+            extra_items, extra_diag = disc_idx.run_provider_jobs(
+                _filter_provider_jobs(extra_jobs, configured_only)
+            )
             raw_candidates.extend(extra_items)
             if diagnostics is not None:
                 diagnostics.extend(extra_diag)
@@ -535,8 +560,12 @@ def _search_public_nzb_candidates(
     diagnostics: Optional[List[Dict[str, Any]]] = None,
     category: str = "general_movie",
     nzbgeek_api_key: str = "",
+    include_configured: bool = True,
+    configured_only: bool = False,
 ) -> List[Dict[str, Any]]:
     """Search public free NZB indexers (NZBIndex, Binsearch, NZBKing, AnimeTosho) + optional NZBGeek."""
+    include_configured = bool(include_configured)
+    configured_only = bool(configured_only)
     clean_q = " ".join(str(series_title or "").split())[:160]
     if not clean_q:
         return []
@@ -588,18 +617,20 @@ def _search_public_nzb_candidates(
     if category in ("anime", "donghua"):
         anime_q = f"{clean_q} {missing_episodes[0]:02d}" if missing_episodes else clean_q
         jobs.append(("animetosho_nzb", "AnimeTosho NZB", lambda: _tag_ep(disc_idx.search_animetosho_feed(anime_q, only_nzb=True, limit=15))))
-    if newznab_key and newznab_url:
+    if include_configured and newznab_key and newznab_url:
         jobs.append(("newznab", "Newznab", lambda: _tag_ep(disc_idx.search_newznab(
             primary_q, category=category, limit=20,
             base_url=newznab_url, api_key=newznab_key, want="nzb"))))
-    if prowlarr_key and prowlarr_url:
+    if include_configured and prowlarr_key and prowlarr_url:
         jobs.append(("prowlarr", "Prowlarr", lambda: _tag_ep(disc_idx.search_prowlarr(
-            primary_q, category=category, limit=20,
-            base_url=prowlarr_url, api_key=prowlarr_key, want="nzb"))))
-    if nzbfinder_key:
+            clean_q, category=category, limit=20,
+            base_url=prowlarr_url, api_key=prowlarr_key, want="nzb",
+            season=season_num,
+            episode=missing_episodes[0] if missing_episodes else None))))
+    if include_configured and nzbfinder_key:
         jobs.append(("nzbfinder", "NZBFinder", lambda: _tag_ep(disc_idx.search_nzbfinder(
             primary_q, category=category, limit=20, api_key=nzbfinder_key, want="nzb"))))
-    if nzbgeek_api_key:
+    if include_configured and nzbgeek_api_key:
         def _job_nzbgeek() -> List[Dict[str, Any]]:
             resp = meta_eng.HTTP_SESSION.get(
                 "https://api.nzbgeek.info/api",
@@ -642,7 +673,9 @@ def _search_public_nzb_candidates(
 
         jobs.append(("nzbgeek", "NZBGeek", _job_nzbgeek))
 
-    raw_items, job_diag = disc_idx.run_provider_jobs(jobs, max_workers=5)
+    raw_items, job_diag = disc_idx.run_provider_jobs(
+        _filter_provider_jobs(jobs, configured_only), max_workers=5
+    )
     if diagnostics is not None:
         diagnostics.extend(job_diag)
 
@@ -1287,9 +1320,9 @@ def _prowlarr_episode_candidates(
     api_key: str,
     category: str = "tv_show",
 ) -> List[Dict[str, Any]]:
-    query = f"{query_title} S{int(season):02d}E{int(episode):02d}"
     rows = disc_idx.search_prowlarr(
-        query, category=category, limit=15, base_url=base_url, api_key=api_key, want="auto"
+        query_title, category=category, limit=15, base_url=base_url, api_key=api_key,
+        want="auto", season=int(season), episode=int(episode),
     )
     torrents = [row for row in rows if row.get("kind") == "torrent"]
     usenet = [row for row in rows if row.get("kind") == "usenet"]

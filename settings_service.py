@@ -343,6 +343,14 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                     details["categories_count"] = len(ids)
             else:
                 details.update(_prowlarr_summary(base, key))
+                # A successful connection test usually follows a URL/key or
+                # indexer change, so drop cached searches for the old state.
+                try:
+                    import discovery_indexers as disc_idx
+
+                    disc_idx.clear_prowlarr_cache()
+                except Exception:
+                    pass
             message = f"Key {label} valid. " + _category_notes(details)
             return {"valid": True, "message": message.strip(), **details}
         if resp.status_code in (401, 403):

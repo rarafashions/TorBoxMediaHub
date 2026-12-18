@@ -66,6 +66,7 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
     def setUp(self):
         disc_idx.reset_breakers()
         disc_idx.reset_subsplease_cache()
+        disc_idx.clear_prowlarr_cache()
 
     def test_subsplease_rss_parses_guid_hash_and_size(self):
         with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=SUBSPLEASE_RSS)) as get:
@@ -354,6 +355,74 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["hash"], HASH_1)
         self.assertNotIn("SECRET", str(rows[0]))
+
+    def test_prowlarr_cache_avoids_repeating_an_identical_search(self):
+        payload = [
+            {"title": "Film 2025 1080p", "protocol": "torrent", "infoHash": HASH_1, "seeders": 12},
+        ]
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            first = disc_idx.search_prowlarr(
+                "Film 2025", base_url="http://127.0.0.1:9696", api_key="pk", want="torrent"
+            )
+            second = disc_idx.search_prowlarr(
+                "film 2025", base_url="http://127.0.0.1:9696", api_key="pk", want="torrent"
+            )
+        self.assertEqual(get.call_count, 1)
+        self.assertFalse(first.stats["cached"])
+        self.assertTrue(second.stats["cached"])
+        self.assertEqual(second[0]["hash"], HASH_1)
+        # Callers decorate rows (cached flag, source card), so the cache must not
+        # leak a decorated dict back into the next response.
+        second[0]["cached"] = True
+        third = disc_idx.search_prowlarr(
+            "Film 2025", base_url="http://127.0.0.1:9696", api_key="pk", want="torrent"
+        )
+        self.assertNotIn("cached", third[0])
+
+    def test_prowlarr_sends_structured_newznab_search_params(self):
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=[])) as get:
+            disc_idx.search_prowlarr(
+                "Breaking Bad", category="tv_show", base_url="http://127.0.0.1:9696",
+                api_key="pk", want="torrent", season=1, episode=2,
+            )
+            tv_params = dict(get.call_args.kwargs["params"])
+            disc_idx.search_prowlarr(
+                "Big Buck Bunny", category="general_movie", base_url="http://127.0.0.1:9696",
+                api_key="pk", want="torrent", year=2008,
+            )
+            movie_params = dict(get.call_args.kwargs["params"])
+            disc_idx.search_prowlarr(
+                "Sousou no Frieren", category="anime", base_url="http://127.0.0.1:9696",
+                api_key="pk", want="torrent", season=1, episode=3,
+            )
+            anime_params = dict(get.call_args.kwargs["params"])
+        self.assertEqual(tv_params["type"], "tvsearch")
+        self.assertEqual(tv_params["season"], 1)
+        self.assertEqual(tv_params["ep"], 2)
+        self.assertEqual(tv_params["categories"], disc_idx._PROWLARR_CAT_MAP["tv_show"])
+        self.assertEqual(movie_params["type"], "movie")
+        self.assertEqual(movie_params["year"], 2008)
+        # Anime releases use "Show - 03" naming, so a seasonal filter would miss them.
+        self.assertEqual(anime_params["type"], "search")
+        self.assertNotIn("season", anime_params)
+
+    def test_prowlarr_ranks_torrents_by_seeders_and_reports_indexers(self):
+        payload = [
+            {"title": "Dead 1080p", "protocol": "torrent", "infoHash": HASH_1, "seeders": 0, "indexer": "Slow"},
+            {"title": "Healthy 1080p", "protocol": "torrent", "infoHash": HASH_2, "seeders": 240, "indexer": "Fast"},
+            {"title": "NZB release", "protocol": "usenet", "indexer": "Usenet",
+             "downloadUrl": "http://localhost:9696/api/v1/indexer/3/download?link=abc&file=x.nzb&apikey=SECRET"},
+        ]
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            rows = disc_idx.search_prowlarr(
+                "Dorm Party", category="english_adult", base_url="http://127.0.0.1:9696",
+                api_key="pk", want="auto",
+            )
+        self.assertEqual([row["hash"] for row in rows if row["kind"] == "torrent"], [HASH_2, HASH_1])
+        self.assertEqual(rows[-1]["kind"], "usenet")
+        self.assertEqual(rows.stats["raw_by_indexer"], {"Slow": 1, "Fast": 1, "Usenet": 1})
+        self.assertEqual(rows.stats["indexers"], {"Fast": 1, "Slow": 1, "Usenet": 1})
+        self.assertEqual(rows.stats["indexer_count"], 3)
 
     def test_newznab_scans_past_torrent_items_without_infohash(self):
         filler = [
@@ -688,6 +757,7 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
 class DiscoveryEndpointsIntegrationTests(unittest.TestCase):
     def setUp(self):
         disc_idx.reset_breakers()
+        disc_idx.clear_prowlarr_cache()
         self.client = app_module.app.test_client()
 
     def test_discover_search_cache_includes_expanded_torrent_and_nzb_sources(self):
@@ -1038,6 +1108,72 @@ class IndexerConnectionProbeTests(unittest.TestCase):
         self.assertTrue(body["xxx_categories"])
         self.assertEqual(body["categories_count"], 1)
         self.assertNotIn("k" * 32, json.dumps(body))
+
+
+class ManualFinderStageSplitTests(unittest.TestCase):
+    """The manual Finder shows public indexers first, then configured endpoints."""
+
+    SETTINGS = {
+        "torbox_api_key": "tb-key",
+        "tmdb_api_key": "",
+        "newznab_url": "http://127.0.0.1:9117/torznab",
+        "newznab_api_key": "nk",
+        "prowlarr_url": "http://127.0.0.1:9696",
+        "prowlarr_api_key": "pk",
+        "nzbfinder_api_key": "",
+        "nzbgeek_api_key": "",
+    }
+
+    def setUp(self):
+        disc_idx.reset_breakers()
+        disc_idx.clear_prowlarr_cache()
+
+    def _job_keys(self, **kwargs):
+        captured = []
+
+        def _fake_run(jobs, **_kw):
+            captured.extend(job[0] for job in list(jobs))
+            return [], []
+
+        with patch.object(search_providers.db, "get_settings", return_value=dict(self.SETTINGS)), \
+                patch.object(search_providers, "_search_public_torrent_candidates", return_value=[]), \
+                patch.object(search_providers.disc_idx, "run_provider_jobs", side_effect=_fake_run):
+            search_providers._search_universal_torrent_candidates(
+                "Film 2025", category="general_movie", year=2005, **kwargs
+            )
+        return captured
+
+    def test_public_stage_skips_the_slow_configured_endpoints(self):
+        keys = self._job_keys(include_configured=False)
+        self.assertIn("tpb_movie", keys)
+        self.assertNotIn("prowlarr", keys)
+        self.assertNotIn("newznab", keys)
+
+    def test_configured_stage_runs_only_the_configured_endpoints(self):
+        keys = self._job_keys(configured_only=True)
+        self.assertEqual(sorted(keys), ["newznab", "prowlarr"])
+
+    def test_full_search_still_runs_every_source(self):
+        keys = self._job_keys()
+        self.assertIn("prowlarr", keys)
+        self.assertIn("newznab", keys)
+        self.assertIn("tpb_movie", keys)
+
+    def test_search_cache_endpoint_forwards_the_stage_flag(self):
+        self.client = app_module.app.test_client()
+        settings = {"torbox_api_key": "tb-key", "tmdb_api_key": ""}
+        with patch.object(app_module.db, "get_settings", return_value=settings), \
+                patch.object(routes_discovery, "_get_torbox_user_info", return_value={"is_pro": False, "plan": 0}), \
+                patch.object(routes_discovery, "_search_universal_torrent_candidates", return_value=[]) as uni, \
+                patch.object(routes_discovery, "_search_public_nzb_candidates", return_value=[]):
+            resp = self.client.post(
+                "/api/discover/search-cache",
+                json={"query": "Film 2025", "category": "general_movie", "stage": "fast"},
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(uni.call_args.kwargs["include_configured"])
+        self.assertFalse(uni.call_args.kwargs["configured_only"])
+        self.assertEqual(resp.get_json()["stage"], "fast")
 
 
 if __name__ == "__main__":

@@ -987,6 +987,12 @@ def api_discover_search_cache():
     year = payload.get("year")
     season = payload.get("season")
     episode = payload.get("episode")
+    stage = (payload.get("stage") or "").strip().lower()
+    # The manual Finder renders public indexers first and asks for the slow
+    # configured endpoints (Prowlarr/Newznab) as a second request, because one
+    # cold Prowlarr search costs 8-28 s while the public providers answer in 2-4 s.
+    if stage not in ("fast", "configured"):
+        stage = ""
 
     if not query and not tmdb_id and not imdb_id:
         return jsonify({"ok": False, "error": "Search query or metadata ID is required."}), 400
@@ -1009,6 +1015,8 @@ def api_discover_search_cache():
         season=int(season) if season else None,
         episode=int(episode) if episode else None,
         diagnostics=provider_diagnostics,
+        include_configured=stage != "fast",
+        configured_only=stage == "configured",
     )
     nzbgeek_key = (settings.get("nzbgeek_api_key") or "").strip()
     nzb_cands = (
@@ -1019,6 +1027,8 @@ def api_discover_search_cache():
             diagnostics=provider_diagnostics,
             category=category,
             nzbgeek_api_key=nzbgeek_key,
+            include_configured=stage != "fast",
+            configured_only=stage == "configured",
         )
         if is_pro and query
         else []
@@ -1084,6 +1094,7 @@ def api_discover_search_cache():
     return jsonify(
         {
             "ok": True,
+            "stage": stage,
             "is_pro": is_pro,
             "plan": user_info.get("plan", 0),
             "cached_count": cached_count,

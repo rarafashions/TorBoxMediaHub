@@ -187,6 +187,36 @@ _PROWLARR_CAT_MAP = {
 _MAX_CONFIGURED_RESULTS = 40
 _MAX_NZB_ITEM_ID = 1024
 
+# A cold Prowlarr search costs 8–28 s because it waits for every enabled
+# indexer. Repeating the same query seconds later (open a film, close the
+# dialog, reopen it) should not pay that again, so identical searches share a
+# short-lived cache. Only normalized rows are stored: no API key, no URLs with
+# credentials.
+_PROWLARR_CACHE_LOCK = threading.Lock()
+_PROWLARR_CACHE: Dict[Tuple[Any, ...], Tuple[float, "ProviderRows"]] = {}
+_PROWLARR_CACHE_TTL = float(os.environ.get("TBH_PROWLARR_CACHE_TTL") or 180)
+_PROWLARR_CACHE_MAX = 64
+
+
+class ProviderRows(list):
+    """Normalized rows that also carry what the search learned about indexers.
+
+    ``run_provider_jobs`` records one diagnostic per provider; a list subclass
+    lets Prowlarr return its per-indexer breakdown without changing every
+    adapter signature.
+    """
+
+    def __init__(self, rows: Iterable[Dict[str, Any]] = (), stats: Optional[Dict[str, Any]] = None):
+        super().__init__(rows or ())
+        self.stats: Dict[str, Any] = dict(stats or {})
+
+
+def clear_prowlarr_cache() -> None:
+    """Drop cached Prowlarr searches (tests and Settings "Tes koneksi")."""
+    with _PROWLARR_CACHE_LOCK:
+        _PROWLARR_CACHE.clear()
+
+
 _1337X_MIRRORS = tuple(
     entry.strip().rstrip("/")
     for entry in (
@@ -632,12 +662,12 @@ def classify_provider_failure(http_status: Optional[int]) -> str:
 
 
 def record_provider_success(
-    provider_key: str, label: str, count: int, elapsed_ms: Optional[int] = None
+    provider_key: str, label: str, count: int, elapsed_ms: Optional[int] = None, **extra: Any
 ) -> Dict[str, Any]:
     _record_provider_ok(provider_key, elapsed_ms)
     return provider_diagnostic(
         label, provider_key, "results" if count else "no_results",
-        count=count, elapsed_ms=elapsed_ms,
+        count=count, elapsed_ms=elapsed_ms, **extra,
     )
 
 
@@ -1494,6 +1524,80 @@ def search_newznab(
     return out
 
 
+def _prowlarr_search_type(
+    category: str,
+    search_type: str,
+    season: Optional[int],
+    episode: Optional[int],
+    year: Optional[int],
+) -> str:
+    """Pick the Newznab/Prowlarr search type the query actually represents."""
+    explicit = str(search_type or "").strip().lower()
+    if explicit in ("search", "tvsearch", "movie", "music", "book"):
+        return explicit
+    if str(category or "").strip().lower() in ("anime", "donghua"):
+        # Anime releases follow "Show - 02" naming, so a seasonal filter loses hits.
+        return "search"
+    if season:
+        return "tvsearch"
+    if year and str(category or "").strip().lower() == "general_movie":
+        return "movie"
+    return "search"
+
+
+def _prowlarr_cache_key(
+    base: str, api_key: str, params: Dict[str, Any], category: str, want: str
+) -> Tuple[Any, ...]:
+    """Cache key that never stores the API key itself, only a digest."""
+    return (
+        base,
+        hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16],
+        str(params.get("query") or "").lower(),
+        str(category or "").strip().lower(),
+        str(want or "").strip().lower(),
+        params.get("type"),
+        params.get("season"),
+        params.get("ep"),
+        params.get("year"),
+        tuple(params.get("categories") or ()),
+        params.get("limit"),
+    )
+
+
+def _prowlarr_cache_get(key: Tuple[Any, ...]) -> Optional["ProviderRows"]:
+    if _PROWLARR_CACHE_TTL <= 0:
+        return None
+    now = time.monotonic()
+    with _PROWLARR_CACHE_LOCK:
+        hit = _PROWLARR_CACHE.get(key)
+        if not hit:
+            return None
+        expires_at, rows = hit
+        if expires_at <= now:
+            _PROWLARR_CACHE.pop(key, None)
+            return None
+    # Callers decorate rows (`cached`, `source_card`, `published`), so hand out
+    # copies instead of the cached dictionaries.
+    return ProviderRows([dict(row) for row in rows], dict(rows.stats))
+
+
+def _prowlarr_cache_put(key: Tuple[Any, ...], rows: "ProviderRows") -> None:
+    if _PROWLARR_CACHE_TTL <= 0:
+        return
+    now = time.monotonic()
+    with _PROWLARR_CACHE_LOCK:
+        expired = [k for k, (expires_at, _) in _PROWLARR_CACHE.items() if expires_at <= now]
+        for expired_key in expired:
+            _PROWLARR_CACHE.pop(expired_key, None)
+        if len(_PROWLARR_CACHE) >= _PROWLARR_CACHE_MAX:
+            oldest = min(_PROWLARR_CACHE, key=lambda k: _PROWLARR_CACHE[k][0])
+            _PROWLARR_CACHE.pop(oldest, None)
+        _PROWLARR_CACHE[key] = (
+            now + _PROWLARR_CACHE_TTL,
+            ProviderRows(list(rows), dict(rows.stats)),
+        )
+
+
 def search_prowlarr(
     query: str,
     *,
@@ -1502,26 +1606,45 @@ def search_prowlarr(
     base_url: str = "",
     api_key: str = "",
     want: str = "auto",
-) -> List[Dict[str, Any]]:
+    search_type: str = "",
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    year: Optional[int] = None,
+) -> "ProviderRows":
     """Query a configured Prowlarr instance for torrent and Usenet releases."""
     clean_q = " ".join(str(query or "").split())[:160]
     if len(clean_q) < 2:
-        return []
+        return ProviderRows()
     base, err = normalize_indexer_base_url(base_url)
     key = sanitize_api_key(api_key)
     if err or not base or not key:
-        return []
+        return ProviderRows()
     want = str(want or "auto").lower()
+    stype = _prowlarr_search_type(category, search_type, season, episode, year)
 
     params: Dict[str, Any] = {
         "query": clean_q,
-        "type": "search",
+        "type": stype,
         "limit": max(1, min(int(limit), _MAX_CONFIGURED_RESULTS)),
         "offset": 0,
     }
     cats = _PROWLARR_CAT_MAP.get(str(category or "").lower())
     if cats:
         params["categories"] = cats
+    if stype == "tvsearch":
+        if season:
+            params["season"] = int(season)
+        if episode:
+            params["ep"] = int(episode)
+    elif stype == "movie" and year:
+        params["year"] = int(year)
+
+    cache_key = _prowlarr_cache_key(base, key, params, category, want)
+    cached = _prowlarr_cache_get(cache_key)
+    if cached is not None:
+        cached.stats["cached"] = True
+        return cached
+
     resp = HTTP.get(
         f"{base}/api/v1/search",
         params=params,
@@ -1540,9 +1663,14 @@ def search_prowlarr(
     except Exception as exc:
         raise RuntimeError("Respons Prowlarr bukan JSON yang valid.") from exc
     if not isinstance(releases, list):
-        return []
+        return ProviderRows()
 
     out: List[Dict[str, Any]] = []
+    seen_hashes: set = set()
+    seen_nzbs: set = set()
+    raw_by_indexer: Dict[str, int] = {}
+    used_by_indexer: Dict[str, int] = {}
+    skipped_without_hash = 0
     # Prowlarr merges every enabled indexer, and some torrent indexers return
     # releases with only a download URL (no infohash). Those are skipped below,
     # so do not cap the input slice: keep scanning until enough usable rows are
@@ -1553,6 +1681,10 @@ def search_prowlarr(
             break
         if not isinstance(release, dict):
             continue
+        indexer_name = str(
+            release.get("indexer") or release.get("indexerName") or ""
+        ).strip() or _CONFIGURE_LABELS["prowlarr"]
+        raw_by_indexer[indexer_name] = raw_by_indexer.get(indexer_name, 0) + 1
         title = " ".join(str(release.get("title") or "").split())
         if not title:
             continue
@@ -1565,7 +1697,10 @@ def search_prowlarr(
         published = str(release.get("publishDate") or release.get("publish_date") or "").strip()
 
         if protocol == "torrent" or (protocol != "usenet" and info_hash):
-            if want == "nzb" or not info_hash:
+            if not info_hash:
+                skipped_without_hash += 1
+                continue
+            if want == "nzb" or info_hash in seen_hashes:
                 continue
             item_row = _torrent_candidate(
                 _CONFIGURE_LABELS["prowlarr"],
@@ -1578,14 +1713,17 @@ def search_prowlarr(
                 url=str(release.get("infoUrl") or release.get("guid") or ""),
             )
             if item_row:
+                seen_hashes.add(info_hash)
                 item_row["published"] = published
+                item_row["prowlarr_indexer"] = indexer_name
+                used_by_indexer[indexer_name] = used_by_indexer.get(indexer_name, 0) + 1
                 out.append(item_row)
             continue
 
         if want == "torrent":
             continue
         item_path = _prowlarr_item_path(release.get("downloadUrl") or release.get("download_url") or "")
-        if not _is_safe_nzb_item_id(item_path):
+        if not _is_safe_nzb_item_id(item_path) or item_path in seen_nzbs:
             continue
         nzb_row = _nzb_candidate(
             "prowlarr",
@@ -1596,8 +1734,37 @@ def search_prowlarr(
             published=published,
         )
         if nzb_row:
+            seen_nzbs.add(item_path)
+            nzb_row["prowlarr_indexer"] = indexer_name
+            used_by_indexer[indexer_name] = used_by_indexer.get(indexer_name, 0) + 1
             out.append(nzb_row)
-    return out
+
+    # Prowlarr returns releases in indexer order, which mixes a dead 0-seeder
+    # row in front of a healthy one. Torrents go by seeders, Usenet by date.
+    torrents = [row for row in out if row.get("kind") == "torrent"]
+    usenet = [row for row in out if row.get("kind") != "torrent"]
+    torrents.sort(
+        key=lambda row: (
+            row.get("seeders") if isinstance(row.get("seeders"), int) else -1,
+            row.get("size") or 0,
+        ),
+        reverse=True,
+    )
+    usenet.sort(key=lambda row: str(row.get("published") or ""), reverse=True)
+    ordered = torrents + usenet
+
+    stats = {
+        "type": stype,
+        "raw_releases": len(releases),
+        "raw_by_indexer": raw_by_indexer,
+        "indexers": used_by_indexer,
+        "indexer_count": len(used_by_indexer),
+        "skipped_without_hash": skipped_without_hash,
+        "cached": False,
+    }
+    rows = ProviderRows(ordered, stats)
+    _prowlarr_cache_put(cache_key, rows)
+    return rows
 
 
 def search_nzbfinder(
@@ -2357,8 +2524,11 @@ def run_provider_jobs(
             elapsed_ms = int((time.monotonic() - started) * 1000)
             try:
                 rows = future.result() or []
+                stats = getattr(rows, "stats", None)
                 diagnostics.append(
-                    record_provider_success(key, label, len(rows), elapsed_ms)
+                    record_provider_success(
+                        key, label, len(rows), elapsed_ms, **(stats or {})
+                    )
                 )
                 items.extend(rows)
             except Exception as exc:
