@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 import classification_engine as class_eng
 import database_manager as db
 import dual_subtitle_engine as dual_subs
+from genre_labels import normalize_genre_list
 import subtitle_engine as sub_eng
 from roxxy_module import ROXXY_ALL_SOURCES, source_category
 
@@ -147,7 +148,7 @@ def _import_hint_media_payload(metadata: Dict[str, Any]) -> Dict[str, Any]:
         payload["runtime"] = int(runtime_match.group(1))
     genres = metadata.get("genres")
     if isinstance(genres, list) and genres:
-        payload["genres"] = [str(g).strip()[:80] for g in genres if str(g).strip()][:20]
+        payload["genres"] = normalize_genre_list(genres, limit=20, max_length=80)
     try:
         rating = float(metadata.get("rating") or metadata.get("imdbRating") or 0)
         if 0 < rating <= 10:

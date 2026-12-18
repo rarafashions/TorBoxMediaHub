@@ -29,6 +29,7 @@ import job_registry
 import platform_support
 import subtitle_engine
 from download_service import DownloadRequestError, canonicalize_request
+from genre_labels import normalize_genre_list
 
 localdl_bp = Blueprint("roxxy_localdl", __name__)
 logger = logging.getLogger(__name__)
@@ -978,7 +979,7 @@ def _register_roxxy_media(task: Dict[str, Any]) -> Dict[str, Any]:
     genres = metadata.get("genres") or []
     if not isinstance(genres, list):
         genres = [str(genres)]
-    genres = [str(g).strip() for g in genres if str(g).strip()]
+    genres = normalize_genre_list([str(g) for g in genres if str(g).strip()])
     runtime = _roxxy_runtime_minutes(metadata.get("runtime"))
     try:
         rating = float(metadata.get("imdbRating") or 0) or None

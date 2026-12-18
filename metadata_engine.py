@@ -18,6 +18,7 @@ from urllib3.util.retry import Retry
 from bs4 import BeautifulSoup
 import dns_pin
 import indo_keyword_engine as indo_eng
+from genre_labels import normalize_genre_label
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # Keep poster storage aligned with database_manager.TBH_DATA_DIR / DATA_DIR.
@@ -1496,7 +1497,15 @@ def _fetch_tmdb_metadata(
             timeout=10,
         )
         det = det_resp.json() if det_resp.status_code == 200 else best_match
-        genres = [g.get("name") for g in (det.get("genres") or []) if g.get("name")]
+        genres = [
+            label
+            for label in (
+                normalize_genre_label(g.get("name"))
+                for g in (det.get("genres") or [])
+                if g.get("name")
+            )
+            if label
+        ]
         genre_ids = set(best_match.get("genre_ids") or [g.get("id") for g in (det.get("genres") or [])])
         origin_countries = [c.upper() for c in (det.get("origin_country") or best_match.get("origin_country") or [])]
         orig_lang = (det.get("original_language") or best_match.get("original_language") or "").lower()

@@ -44,6 +44,7 @@ from requests.exceptions import RequestException, SSLError, Timeout
 
 import dns_pin
 import adult_providers as providers
+from genre_labels import normalize_genre_label
 
 LOGGER = logging.getLogger(__name__)
 
@@ -783,10 +784,12 @@ def _normalise_tags(value: Any) -> List[str]:
     else:
         return []
     seen: List[str] = []
+    known = set()
     for item in raw_items:
-        text = " ".join(str(item or "").split())[:40]
-        if text and text.lower() not in {tag.lower() for tag in seen}:
+        text = normalize_genre_label(item, max_length=40)
+        if text and text.casefold() not in known:
             seen.append(text)
+            known.add(text.casefold())
         if len(seen) >= MAX_TAGS:
             break
     return seen

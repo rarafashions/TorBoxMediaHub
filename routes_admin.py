@@ -3,6 +3,7 @@
 from environment import get_environment_info as _get_environment_info
 from discovery_support import normalize_indexer_base_url, sanitize_api_key
 from flask import Blueprint, jsonify, request
+from genre_labels import normalize_genre_label
 from player_detection import detect_installed_players
 from typing import Any, Dict, List
 import re
@@ -21,14 +22,19 @@ def api_library_intelligence():
             genres = [genres]
         if not isinstance(genres, list):
             continue
+        # Rows written before the label normaliser still hold `fantasy` beside
+        # `Fantasy`, so the wall canonicalises once here as well (finding #29).
+        seen_in_item = set()
         for raw_tag in genres:
-            tag = " ".join(str(raw_tag or "").split())[:100]
+            tag = normalize_genre_label(raw_tag)
             if len(tag) < 2:
                 continue
             key = tag.casefold()
+            if key in seen_in_item:
+                continue
+            seen_in_item.add(key)
             row = tag_counts.setdefault(key, {"tag": tag, "count": 0})
-        for key in {" ".join(str(raw or "").split()).casefold() for raw in genres if str(raw or "").strip()}:
-            tag_counts[key]["count"] += 1
+            row["count"] += 1
     tags = sorted(tag_counts.values(), key=lambda row: (-row["count"], row["tag"].casefold()))
     return jsonify({
         "ok": True,

@@ -26,6 +26,7 @@ from requests.exceptions import RequestException
 
 import adult_discovery as discovery
 import adult_providers as providers
+from genre_labels import normalize_genre_label
 from indo_keyword_engine import DEFAULT_KEYWORDS, normalize_text
 
 MAX_QUERY_VARIANTS = 2
@@ -721,7 +722,9 @@ def _intent_details(item: Dict[str, Any], intent: Dict[str, Any]) -> Dict[str, A
         phrase = normalize_text(genre.get("id") or "")
         candidates = _GENRE_FAMILY.get(phrase, (phrase,)) if phrase else ()
         if any(_padded(text, candidate) for candidate in candidates):
-            details["genres"].append(genre.get("label") or phrase)
+            label = normalize_genre_label(genre.get("label") or phrase)
+            if label and label not in details["genres"]:
+                details["genres"].append(label)
     actress = intent.get("actress")
     if actress:
         name_tokens = normalize_text(actress.get("name") or "").split()

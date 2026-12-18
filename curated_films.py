@@ -38,6 +38,7 @@ import requests
 import adult_availability
 import database_manager as db
 import dns_pin
+from genre_labels import normalize_genre_list
 import movie_feeds
 
 CURATED_TTL_SECONDS = 12 * 60 * 60.0
@@ -576,11 +577,11 @@ def _parse_film_adult_detail(html_text: str) -> Dict[str, Any]:
 
     genre_match = re.search(r"<li><span>Genre:</span>(.*?)</li>", source, re.S)
     if genre_match:
-        patch["genres"] = [
+        patch["genres"] = normalize_genre_list([
             _plain(chunk)
             for chunk in re.findall(r">([^<>]+)</a>", genre_match.group(1))
             if _plain(chunk)
-        ][:8]
+        ], limit=8)
 
     duration_match = re.search(
         r"<li><span>Duration:</span>\s*([\d:]+)\s*</li>", source
