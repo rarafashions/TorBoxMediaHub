@@ -153,6 +153,85 @@ class PackGroupingTests(unittest.TestCase):
         self.assertEqual(rows[1]["season_num"], 1)
         self.assertEqual(rows[1]["series_title"], "Show")
 
+    def test_episode_word_pack_gets_episode_numbers(self):
+        # An adult reality show spells its numbering out instead of using
+        # SxxExx. The explicit word is the same evidence, and without it the
+        # five files stay unnumbered and never reach the Series view.
+        self._insert([
+            {
+                "id": 1,
+                "file_name": "Jenna Jameson's American Sex Star - 1x03 Special Edition.avi",
+                "content_category": "jav",
+            },
+            {
+                "id": 2,
+                "file_name": "Jenna Jameson's American Sex Star - Episode 1.avi",
+                "content_category": "jav",
+            },
+            {
+                "id": 3,
+                "file_name": "Jenna Jameson's American Sex Star - Episode 2.avi",
+                "content_category": "jav",
+            },
+            {
+                "id": 4,
+                "file_name": "Jenna Jameson's American Sex Star - Episode 3.avi",
+                "content_category": "jav",
+            },
+            {
+                "id": 5,
+                "file_name": "Jenna Jameson's American Sex Star - Episode 4.avi",
+                "content_category": "jav",
+            },
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?",
+            ("Jennas American Sex Star (Playboy TV) Adult Reality Show (DVDRip)",),
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3, 4, 5)], [3, 1, 2, 3, 4])
+        self.assertEqual({rows[i]["season_num"] for i in rows}, {1})
+        self.assertEqual(
+            {rows[i]["series_title"] for i in rows},
+            {"Jenna Jameson's American Sex Star"},
+        )
+        # The stored adult category must survive the numbering pass.
+        self.assertEqual({rows[i]["content_category"] for i in rows}, {"jav"})
+        self.assertEqual(db.consolidate_series_groups(self.conn), 0)
+
+    def test_episode_abbreviations_are_parsed(self):
+        self._insert([
+            {"id": 1, "file_name": "Show - Ep 2.mkv", "content_category": "tv_show"},
+            {"id": 2, "file_name": "Show - E03.mkv", "content_category": "tv_show"},
+            {"id": 3, "file_name": "Show - Episode 4.mkv", "content_category": "tv_show"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Show Season 1 DVD",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [2, 3, 4])
+        self.assertEqual({rows[i]["season_num"] for i in rows}, {1})
+
+    def test_scene_word_is_not_an_episode_number(self):
+        # A split-scene film is not a series; "Scene 3" must not be read as an
+        # episode even though it is numbered.
+        self._insert([
+            {"id": 1, "file_name": "Team Skeet - Daughter Swap 19 Scene 1 1080p.mp4"},
+            {"id": 2, "file_name": "Team Skeet - Daughter Swap 19 Scene 2 1080p.mp4"},
+            {"id": 3, "file_name": "Team Skeet - Daughter Swap 19 Scene 3 1080p.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?",
+            ("Daughter+Swap+19+[Team+Skeet+2026]+XXX+WEB-DL+1080p+SPLIT+SCENES+MP4-P2P+[XC]",),
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        for i in (1, 2, 3):
+            self.assertIsNone(rows[i]["episode_num"])
+            self.assertIsNone(rows[i]["season_num"])
+
     def test_two_files_are_below_the_pack_threshold(self):
         self._insert([
             {"id": 1, "file_name": "001.mp4"},
@@ -246,7 +325,7 @@ class PackGroupingTests(unittest.TestCase):
             self.assertEqual(rows[i]["episode_num"], i)
         self.assertEqual(db.consolidate_series_groups(self.conn), 0)
 
-    def test_split_scenes_parent_is_not_turned_into_episodes(self):
+    def test_split_scenes_pack_is_not_turned_into_episodes(self):
         self._insert([
             {"id": 1, "file_name": "scene1.mp4"},
             {"id": 2, "file_name": "scene2.mp4"},
@@ -259,6 +338,68 @@ class PackGroupingTests(unittest.TestCase):
         db.consolidate_series_groups(self.conn)
         rows = self._rows()
         self.assertIsNone(rows[1]["episode_num"])
+
+    def test_split_scenes_pack_groups_when_user_forces_a_mode(self):
+        # Ten scenes catch the lexical trap: "Scene 10" sorts before "Scene 2",
+        # so the explicit mark has to drive the numbering.
+        self._insert([
+            {"id": i, "file_name": f"Show - Scene {i} 1080p.mp4"}
+            for i in range(1, 11)
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?",
+            ("Show+2026+XXX+WEB-DL+1080p+SPLIT+SCENES+MP4-P2P",),
+        )
+        self._pack_setting("sequential")
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual([rows[i]["episode_num"] for i in range(1, 11)], list(range(1, 11)))
+        self.assertEqual({rows[i]["series_title"] for i in rows}, {"Show"})
+        self.assertEqual({rows[i]["content_category"] for i in rows}, {"english_adult"})
+        audit = {
+            row["pack_key"]: dict(row)
+            for row in self.conn.execute("SELECT * FROM pack_audit")
+        }
+        self.assertEqual(audit["torrent:9001"]["decision"], "grouped")
+        self.assertEqual(audit["torrent:9001"]["reason"], "sequential")
+
+    def test_split_scenes_manual_mode_offsets_scene_numbers(self):
+        self._insert([
+            {"id": 1, "file_name": "Film - Scene 1.mp4"},
+            {"id": 2, "file_name": "Film - Scene 2.mp4"},
+            {"id": 3, "file_name": "Film - Scene 3.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Film XXX SPLIT SCENES",)
+        )
+        self._pack_setting("manual", start=101)
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [101, 102, 103])
+        self.assertEqual(rows[1]["series_title"], "Film")
+
+    def test_split_scenes_group_is_undone_when_override_is_reset(self):
+        self._insert([
+            {"id": 1, "file_name": "Show - Scene 1.mp4"},
+            {"id": 2, "file_name": "Show - Scene 2.mp4"},
+            {"id": 3, "file_name": "Show - Scene 3.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Show XXX SPLIT SCENES",)
+        )
+        self._pack_setting("sequential")
+        db.consolidate_series_groups(self.conn)
+        self.assertIsNotNone(self._rows()[1]["episode_num"])
+
+        self.conn.execute("DELETE FROM pack_settings")
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        for i in (1, 2, 3):
+            self.assertIsNone(rows[i]["episode_num"])
+            self.assertIsNone(rows[i]["season_num"])
+            self.assertTrue(rows[i]["series_title"].endswith(f"Scene {i}"))
+        # A third pass must not keep clearing anything.
+        self.assertEqual(db.consolidate_series_groups(self.conn), 0)
 
     def test_plus_separated_split_scenes_is_not_grouped(self):
         # Parents pasted from a forum often use '+' instead of spaces. A split
@@ -430,6 +571,36 @@ class PackTitleTests(unittest.TestCase):
     def test_hash_and_short_names_are_rejected(self):
         self.assertEqual(db._pack_series_title("a" * 40), "")
         self.assertEqual(db._pack_series_title(""), "")
+
+
+class PackSceneTests(unittest.TestCase):
+    def test_scene_title_uses_the_shared_file_prefix(self):
+        items = [
+            {"id": 1, "file_name": "Team Skeet - Daughter Swap 19 Scene 1 1080p.mp4"},
+            {"id": 2, "file_name": "Team Skeet - Daughter Swap 19 Scene 2 1080p.mp4"},
+        ]
+        self.assertEqual(db._pack_scene_title(items), "Team Skeet - Daughter Swap 19")
+
+    def test_scene_title_is_empty_without_a_marker(self):
+        self.assertEqual(
+            db._pack_scene_title([{"id": 1, "file_name": "001.mp4"}]), ""
+        )
+
+    def test_scene_numbers_reject_mixed_names_and_duplicates(self):
+        self.assertEqual(
+            db._pack_scene_numbers([
+                {"id": 1, "file_name": "Film Scene 1.mp4"},
+                {"id": 2, "file_name": "Film.mp4"},
+            ]),
+            {},
+        )
+        self.assertEqual(
+            db._pack_scene_numbers([
+                {"id": 1, "file_name": "Film Scene 1.mp4"},
+                {"id": 2, "file_name": "Film Scene 1.mp4"},
+            ]),
+            {},
+        )
 
 
 class AdultSeriesLookupTests(unittest.TestCase):

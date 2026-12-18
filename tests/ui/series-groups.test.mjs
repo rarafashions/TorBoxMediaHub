@@ -105,6 +105,22 @@ function episode(overrides) {
   assert.equal(groups.length, 0);
 }
 
+// Once the repair pass numbers spelled-out episodes, the same adult pack clears
+// the three-episode threshold and appears as one group.
+{
+  const groups = groupSeriesItems([
+    episode({ id: 22, content_category: "jav", series_title: "Jenna Jameson's American Sex Star", episode_num: 1 }),
+    episode({ id: 23, content_category: "jav", series_title: "Jenna Jameson's American Sex Star", episode_num: 2 }),
+    episode({ id: 24, content_category: "jav", series_title: "Jenna Jameson's American Sex Star", episode_num: 3 }),
+    episode({ id: 25, content_category: "jav", series_title: "Jenna Jameson's American Sex Star", episode_num: 4 }),
+    episode({ id: 26, content_category: "jav", series_title: "Jenna Jameson's American Sex Star", episode_num: 3 }),
+  ], poster);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].total, 5);
+  assert.equal(groups[0].episodeCount, 4);
+  assert.equal(groups[0].missing, 0);
+}
+
 // Mainstream shows are not subject to the adult pack threshold.
 {
   const groups = groupSeriesItems([

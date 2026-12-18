@@ -185,6 +185,9 @@ _PACK_NXN_RE = re.compile(
     r"(?i)(?:^|[\s._\-\[\(])\d{1,2}x\d{1,3}(?:$|[\s._\-\]\)])"
 )
 _PACK_EPISODE_PREFIX_RE = re.compile(r"^\s*(\d{1,4})(?:\D|$)")
+_PACK_SCENE_RE = re.compile(
+    r"(?i)(?:^|[\s._\-\[\(])scene[\s._-]*(\d{1,4})(?=$|[\s._\-\]\)])"
+)
 _PACK_SITE_RIP_RE = re.compile(r"(?i)\bsite\s*[-_. ]?rip\b")
 _PACK_SPLIT_SCENES_RE = re.compile(r"(?i)\bsplit\s*[-_. ]*scenes?\b")
 _PACK_QUALITY_SPLIT_RE = re.compile(
@@ -258,6 +261,41 @@ def _pack_episode_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
     return {item["id"]: index for index, item in enumerate(ordered, start=1)}
 
 
+def _pack_scene_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
+    """Numbers from an explicit "Scene N" marker, or ``{}`` when not every row has one."""
+    numbers: Dict[int, int] = {}
+    seen = set()
+    for item in video_items:
+        stem = os.path.splitext(str(item.get("file_name") or ""))[0]
+        match = _PACK_SCENE_RE.search(stem)
+        if not match:
+            return {}
+        value = int(match.group(1))
+        if value <= 0 or value in seen:
+            return {}
+        seen.add(value)
+        numbers[item["id"]] = value
+    return numbers
+
+
+def _pack_scene_title(video_items: List[Dict[str, Any]]) -> str:
+    """Title shared by a split-scene pack, e.g. "Team Skeet - Daughter Swap 19".
+
+    The parent name of these releases is mostly tags (studio, year, quality,
+    SPLIT SCENES), so the common prefix of the file names is the readable part.
+    """
+    prefixes = []
+    for item in video_items:
+        stem = os.path.splitext(str(item.get("file_name") or ""))[0]
+        match = _PACK_SCENE_RE.search(stem)
+        if not match:
+            return ""
+        prefixes.append(stem[: match.start()])
+    title = re.sub(r"\s+", " ", os.path.commonprefix(prefixes)).strip(" -_.")
+    title = _PACK_QUALITY_SPLIT_RE.split(title)[0].strip(" -_.")
+    return title if len(title) >= 2 else ""
+
+
 _PACK_ELIGIBLE_CATEGORIES = {"english_adult", "general_movie", "uncategorized"}
 _PACK_MODES = {"auto", "sequential", "manual", "off"}
 
@@ -289,6 +327,10 @@ def _pack_numbers_for_mode(
         return _pack_episode_numbers(videos)
     ordered = sorted(videos, key=lambda it: str(it.get("file_name") or "").lower())
     start = 1 if mode == "sequential" else max(1, int(episode_start or 1))
+    scene = _pack_scene_numbers(videos)
+    if len(scene) == len(videos):
+        # "Scene 10" sorts before "Scene 2"; keep the explicit mark.
+        return {item_id: start + value - 1 for item_id, value in scene.items()}
     return {item["id"]: start + index for index, item in enumerate(ordered)}
 
 
@@ -324,17 +366,18 @@ def _apply_pack_series_grouping(
     catalogue (adult site rips, leftover movie rows) with at least
     ``_PACK_MIN_FILES`` video files qualify. A parent qualifies only when it is
     branded a site rip or its files are numbered 1..N, so a single film split
-    into scenes is never shown as a fake series. Mainstream ``tv_show``/
-    ``anime``/``donghua`` packs are left to their own SxxExx consolidation, and
-    JAV/Indo code packs are skipped because a code is one title, not a series.
-    Packs that already expose SxxExx/NxNN keep their parsed episode numbers;
-    manually titled rows are never renumbered. Category is left alone so adult
-    packs keep their adult category and gate.
+    into scenes is never shown as a fake series **unless the user forces a
+    numbering mode** for that parent. Mainstream ``tv_show``/``anime``/
+    ``donghua`` packs are left to their own SxxExx consolidation, and JAV/Indo
+    code packs are skipped because a code is one title, not a series. Packs that
+    already expose SxxExx/NxNN keep their parsed episode numbers; manually
+    titled rows are never renumbered. Category is left alone so adult packs keep
+    their adult category and gate.
 
     ``pack_settings`` can override a parent: ``auto`` (default), ``sequential``
-    (1..N by file name), ``manual`` (``episode_start``..N), or ``off`` (never
-    group). Every candidate decision is written to ``pack_audit`` for the
-    Settings panel.
+    (1..N, or the explicit "Scene N" mark when every file has one), ``manual``
+    (``episode_start``..N), or ``off`` (never group). Every candidate decision
+    is written to ``pack_audit`` for the Settings panel.
 
     Returns ``(updated_rows, touched_ids)`` so the caller can keep the assigned
     series title instead of re-deriving it from the file name.
@@ -355,6 +398,12 @@ def _apply_pack_series_grouping(
     updated = 0
     touched: set = set()
     audit_rows: List[Dict[str, Any]] = []
+    previous_decisions: Dict[str, str] = {}
+    if _pack_table_exists(conn, "pack_audit"):
+        previous_decisions = {
+            row["pack_key"]: row["decision"]
+            for row in conn.execute("SELECT pack_key, decision FROM pack_audit")
+        }
     for (kind, parent_id), group in parents.items():
         videos = [
             item for item in group
@@ -406,7 +455,29 @@ def _apply_pack_series_grouping(
             decision["reason"] = "manual_title"
             audit_rows.append(decision)
             continue
-        if _pack_is_split_scenes(parent_raw):
+        if mode == "auto" and _pack_is_split_scenes(parent_raw):
+            # A split film is not a series by default, but the user may force a
+            # numbering mode in Settings. When the override is removed again,
+            # undo the grouping this pass applied so Reset really resets.
+            if previous_decisions.get(key) == "grouped":
+                for item in videos:
+                    if int(item.get("title_is_manual") or 0):
+                        continue
+                    if (
+                        item.get("series_title") is None
+                        and item.get("season_num") is None
+                        and item.get("episode_num") is None
+                    ):
+                        continue
+                    conn.execute(
+                        "UPDATE media_items SET series_title = NULL,"
+                        " season_num = NULL, episode_num = NULL WHERE id = ?",
+                        (item["id"],),
+                    )
+                    item["series_title"] = None
+                    item["season_num"] = None
+                    item["episode_num"] = None
+                    updated += 1
             decision["reason"] = "split_scenes"
             audit_rows.append(decision)
             continue
@@ -437,7 +508,10 @@ def _apply_pack_series_grouping(
 
         title = str(settings_row.get("series_title") or "").strip()
         if not title:
-            title = _pack_series_title(parent_raw)
+            if _pack_is_split_scenes(parent_raw):
+                title = _pack_scene_title(videos) or _pack_series_title(parent_raw)
+            else:
+                title = _pack_series_title(parent_raw)
         if not title:
             decision["reason"] = "no_title"
             audit_rows.append(decision)
@@ -899,6 +973,14 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
             raw_name = f"{it.get('parent_name') or ''} {it.get('file_name') or ''}".strip()
             m_sxe = re.search(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*E(\d{1,3})(?:$|[\s._\-\]\)])", raw_name)
             m_nxn = re.search(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])", raw_name)
+            # "Episode 4" / "Ep. 4" / "E04" states the same thing as SxxExx and
+            # NxNN, just spelled out; adult reality packs use it almost
+            # exclusively. Without it every file stays unnumbered and the whole
+            # pack is hidden by the Series view's adult three-episode rule.
+            m_ep = re.search(
+                r"(?i)(?:^|[\s._\-\[\(])(?:Episode|Ep|E)[\s._-]*(\d{1,3})(?:$|[\s._\-\]\)])",
+                raw_name,
+            )
 
             new_s = it.get("season_num")
             new_e = it.get("episode_num")
@@ -908,6 +990,9 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
             elif m_nxn:
                 new_s = new_s if new_s is not None else int(m_nxn.group(1))
                 new_e = new_e if new_e is not None else int(m_nxn.group(2))
+            elif m_ep:
+                new_s = new_s if new_s is not None else 1
+                new_e = new_e if new_e is not None else int(m_ep.group(1))
 
             cur_st = (it.get("series_title") or "").strip()
             if it["id"] in pack_ids:

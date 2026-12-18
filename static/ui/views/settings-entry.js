@@ -627,6 +627,9 @@ function packPanel(ctx) {
       class: "v6-input", type: "number", min: "1", value: String(item.episode_start || 1),
     });
     const reason = PACK_REASON_LABELS[item.reason] || item.reason || "-";
+    const sceneHint = item.reason === "split_scenes" && !item.overridden
+      ? " · pilih sequential/manual untuk menggabungkan"
+      : "";
     return el("div", { class: "v6-field" },
       el("span", {
         class: "v6-field__label",
@@ -634,7 +637,7 @@ function packPanel(ctx) {
       }),
       el("span", {
         class: "v6-field__hint",
-        text: `${item.decision === "grouped" ? "Series" : "Tidak digabung"} · ${reason}${item.overridden ? " · override aktif" : ""}`,
+        text: `${item.decision === "grouped" ? "Series" : "Tidak digabung"} · ${reason}${sceneHint}${item.overridden ? " · override aktif" : ""}`,
       }),
       el("div", { class: "v6-chips" },
         modeInput, titleInput, startInput,
@@ -663,7 +666,7 @@ function packPanel(ctx) {
     ctx,
     "Paket series (site rip)",
     rows.length
-      ? `${numberLabel(grouped)} digabung · ${numberLabel(skipped)} dilewati. Mode sequential/manual memakai urutan nama file; off memisahkan kembali.`
+      ? `${numberLabel(grouped)} digabung · ${numberLabel(skipped)} dilewati. Mode sequential/manual memakai urutan nama file (atau "Scene N"); split-scene hanya digabung bila Anda memilih mode itu. Off memisahkan kembali.`
       : "Paket multi-file satu TorBox parent bisa digabung menjadi satu series. Nama induk dipakai sebagai judul; adult tetap di balik gate 18+.",
     [body],
     [el("button", {
