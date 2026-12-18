@@ -1920,6 +1920,26 @@ class GuiV6ContractTests(unittest.TestCase):
         )
         self.assertIn(".v6-serie__title {\n    display: -webkit-box;", self.css)
 
+    def test_stats_header_groups_actions_and_formats_the_database_size(self):
+        # UX-02 (#25): `space-between` spread Segarkan / Backup database /
+        # Klasifikasi ulang across the whole header. UX-09 (#26): the DB size
+        # printed raw `11832 KB` and the coverage panel mixed 48%, 585, 1.057.
+        stats_entry = (ROOT / "static" / "ui" / "views" / "stats-entry.js").read_text(encoding="utf-8")
+        self.assertIn('class: "v6-page-header__actions"', stats_entry)
+        self.assertIn(
+            'statTile(formatBytes(Number(stats.db_size_kb || 0) * 1024) || "0 B", "Ukuran DB"',
+            stats_entry,
+        )
+        self.assertNotIn(".toFixed(0)} KB", stats_entry)
+        self.assertIn("Cover tersedia \\u00B7 ${numberLabel(total - poster)} tanpa cover", stats_entry)
+        self.assertIn('text: "Item siap playlist"', stats_entry)
+        for rule in (
+            ".v6-page-header__actions {",
+            "  margin-left: auto;\n}",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+
     def test_series_view_is_gap_aware_and_prime_style(self):
         # The Series view must expose completeness, not just a poster grid:
         # per-season episode gaps feed a status badge, a hover resume chip and

@@ -9896,7 +9896,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, jsonBody, toast, render, row, panel, pill,
       statTile, progressBar, numberLabel, pct, posterUrl, runAsyncAction,
-      refreshBootstrap, runTask, SERIES_CATEGORIES, CAT_LABELS,
+      refreshBootstrap, runTask, SERIES_CATEGORIES, CAT_LABELS, formatBytes,
       catalogTotals, catalogCategoryCounts,
     };
   }

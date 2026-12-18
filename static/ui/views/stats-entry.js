@@ -9,7 +9,7 @@ export function renderStatsView(host, ctx) {
   const {
     state, el, row, panel, pill, statTile, progressBar,
     api, jsonBody, toast, render, refreshBootstrap, runTask, runAsyncAction,
-    numberLabel, pct, CAT_LABELS,
+    numberLabel, pct, CAT_LABELS, formatBytes,
     catalogTotals, catalogCategoryCounts,
   } = ctx;
 
@@ -45,25 +45,29 @@ export function renderStatsView(host, ctx) {
   host.append(
     el("div", { class: "v6-section-head v6-page-header" },
       el("h2", { class: "v6-section-title", text: "Statistik" }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: async (e) => {
-        await runAsyncAction(e.currentTarget, async () => {
-          await refreshBootstrap(true);
-          render();
-        }, { busyText: "Memuat..." });
-      } }),
-      el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Backup database",
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-           try {
-             await runAsyncAction(btn, async () => {
-               const data = await api("/api/db/backup", jsonBody({}));
-               toast(`Backup dibuat: ${data.backup_file || "ok"}`);
-             }, { busyText: "Membuat..." });
-           } catch (err) { toast(err.message); }
-        },
-      }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Klasifikasi ulang", onclick: () => runTask("classify") })
+      // #25: `space-between` spread the three actions across the full header,
+      // leaving ~300px of empty gaps. They belong in one group on the right.
+      el("div", { class: "v6-page-header__actions" },
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: async (e) => {
+          await runAsyncAction(e.currentTarget, async () => {
+            await refreshBootstrap(true);
+            render();
+          }, { busyText: "Memuat..." });
+        } }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Backup database",
+          onclick: async (e) => {
+            const btn = e.currentTarget;
+             try {
+               await runAsyncAction(btn, async () => {
+                 const data = await api("/api/db/backup", jsonBody({}));
+                 toast(`Backup dibuat: ${data.backup_file || "ok"}`);
+               }, { busyText: "Membuat..." });
+             } catch (err) { toast(err.message); }
+          },
+        }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Klasifikasi ulang", onclick: () => runTask("classify") })
+      )
     ),
     el("div", { class: "v6-stat-grid" },
       statTile(numberLabel(total), "Total item", `${numberLabel(seriesRows)} baris serial`),
@@ -71,14 +75,23 @@ export function renderStatsView(host, ctx) {
       statTile(numberLabel(local), "Lokal", `${Math.round(pct(local, total))}% katalog`),
       statTile(numberLabel(watched), "Ditonton", `${Math.round(pct(watched, total))}% katalog`),
       statTile(numberLabel(state.playlists.length), "Playlist", `${numberLabel(stats.assigned_to_playlist_count || 0)} item terdaftar`),
-      statTile(`${Number(stats.db_size_kb || 0).toFixed(0)} KB`, "Ukuran DB", "SQLite + WAL")
+      // #26: `11832 KB` left the size unformatted although `formatBytes` is the
+      // shared formatter everywhere else.
+      statTile(formatBytes(Number(stats.db_size_kb || 0) * 1024) || "0 B", "Ukuran DB", "SQLite + WAL")
     ),
     el("div", { class: "v6-stats-wrap" },
       panel("Distribusi kategori", [], bars.childElementCount ? bars : el("p", { class: "v6-panel__empty", text: "Belum ada data kategori." })),
+      // #26: 48%, 585, and 1.057 sat in one row, mixing coverage, a gap, and a
+      // readiness count. Each tile now carries one meaning.
       panel("Kelengkapan data", [], el("div", { class: "v6-coverage" },
-        el("span", { class: "v6-coverage__item" }, el("strong", { text: `${Math.round(pct(poster, Math.max(1, total)))}%` }), "Cover tersedia"),
-        el("span", { class: "v6-coverage__item" }, el("strong", { text: numberLabel(total - poster) }), "Tanpa cover"),
-        el("span", { class: "v6-coverage__item" }, el("strong", { text: numberLabel(stats.available_for_playlist_count || 0) }), "Siap playlist")
+        el("span", { class: "v6-coverage__item" },
+          el("strong", { text: `${Math.round(pct(poster, Math.max(1, total)))}%` }),
+          el("span", { text: `Cover tersedia \u00B7 ${numberLabel(total - poster)} tanpa cover` })
+        ),
+        el("span", { class: "v6-coverage__item" },
+          el("strong", { text: numberLabel(stats.available_for_playlist_count || 0) }),
+          el("span", { text: "Item siap playlist" })
+        )
       )),
       panel("Status klasifikasi", [], el("div", { class: "v6-rowlist" },
         ...classification.map(([label, value]) => row(label, "", pill(value)))

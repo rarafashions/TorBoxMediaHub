@@ -618,6 +618,16 @@ h1, h2, h3, h4 {
   font-size: var(--v6-text-2xl);
 }
 
+/* #25: page actions stay one group against the right edge instead of being
+   spaced evenly across the header (which left ~300px gaps at 1440). */
+.v6-page-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 /* Fase 11.7 — Settings groups. A real fieldset with a pill legend so each
    group reads as its own block instead of one even wall of inputs. */
 .v6-panel--fieldset {
