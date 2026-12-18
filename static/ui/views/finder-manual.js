@@ -462,6 +462,7 @@ export async function runManualAvailability(ctx, force) {
     return;
   }
   if (m.loading) return;
+  rememberQuery(q);
   const key = `${q}|${m.content}`;
   if (m.requestKey !== key) {
     m.sent = new Set();
@@ -526,7 +527,8 @@ export async function runManualAvailability(ctx, force) {
 }
 
 function finderManualGuide(ctx) {
-  const { el } = ctx;
+  const { el, state } = ctx;
+  const m = state.discover.finder.manual;
   const tips = [
     "JAV: ketik kode rilis seperti MIDV-123, MIDV_123, atau MIDV123. Bila tidak ada hasil, pencarian otomatis diulang tanpa tanda hubung.",
     "Judul yang diawali kode (mis. \"SIVR-544 Judul Panjang\") juga dicari memakai kodenya saja.",
@@ -537,10 +539,74 @@ function finderManualGuide(ctx) {
     "Pencarian berjalan dua tahap: indexer publik tampil lebih dulu, lalu Prowlarr/Jackett ditambahkan otomatis di tahap 2 bila URL dan API key-nya aktif.",
     "Indexer yang aktif: 1337x, BTDigg, TorrentsCSV, Knaben, APIBay, Sukebei, plus NZBGeek/NZBFinder/Newznab/Prowlarr jika API key diisi di Pengaturan.",
   ];
-  return el("details", { class: "v6-manual__guide" },
+  // #27: an empty panel above ~480px of dead space looked unfinished. The guide
+  // starts open while there is nothing to read yet and steps aside once a result
+  // exists; an explicit toggle wins from then on.
+  const open = m.guideOpen != null
+    ? Boolean(m.guideOpen)
+    : !(m.data || m.loading || m.error);
+  const details = el("details", { class: "v6-manual__guide", open: open ? true : null });
+  details.addEventListener("toggle", () => { m.guideOpen = details.open; });
+  details.append(
     el("summary", { class: "v6-manual__guide-summary", text: "Panduan kata kunci & indexer" }),
     el("ul", { class: "v6-manual__tips" },
       ...tips.map((text) => el("li", { text }))
+    )
+  );
+  return details;
+}
+
+const MANUAL_RECENT_KEY = "tbh_manual_recent_v1";
+const MANUAL_RECENT_MAX = 5;
+/* Shown until the user has searched once: three shapes of a valid query say
+ * more about the accepted format than repeating the rule in prose (#27). */
+const MANUAL_EXAMPLES = ["MIDV-123", "SIVR-544", "Brazzers coffee morning"];
+
+export function loadRecentQueries() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MANUAL_RECENT_KEY) || "[]");
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((query) => typeof query === "string" && query.trim().length >= 2)
+      .slice(0, MANUAL_RECENT_MAX);
+  } catch (_) {
+    return [];
+  }
+}
+
+function rememberQuery(query) {
+  const value = String(query || "").trim();
+  if (value.length < 2) return loadRecentQueries();
+  const next = [
+    value,
+    ...loadRecentQueries().filter((old) => old.toLowerCase() !== value.toLowerCase()),
+  ].slice(0, MANUAL_RECENT_MAX);
+  try {
+    localStorage.setItem(MANUAL_RECENT_KEY, JSON.stringify(next));
+  } catch (_) {
+    /* Mode privat: riwayat hanya berlaku selama sesi ini. */
+  }
+  return next;
+}
+
+function manualRecentRow(ctx, onPick) {
+  const { el } = ctx;
+  const recent = loadRecentQueries();
+  const examples = recent.length === 0;
+  const items = examples ? MANUAL_EXAMPLES : recent;
+  return el("div", { class: "v6-manual__recent" },
+    el("span", {
+      class: "v6-filter__label",
+      text: examples ? "Contoh kata kunci" : "Pencarian terakhir",
+    }),
+    el("div", { class: "v6-chips" },
+      ...items.map((query) => el("button", {
+        class: "v6-chip",
+        type: "button",
+        text: query,
+        title: examples ? `Isi kolom dengan "${query}"` : `Cari ulang "${query}"`,
+        onclick: () => onPick(query, examples),
+      }))
     )
   );
 }
@@ -609,13 +675,22 @@ export function finderManualNode(ctx) {
   body.append(
     el("p", {
       class: "v6-panel__note",
-      text: "Untuk judul atau kode yang tidak ada di katalog. Hanya teks pencarian; URL tidak diterima. Hasil cached/uncached/NZB bisa langsung dikirim ke TorBox. Bila hasil kosong, pencarian diulang otomatis dengan variasi kata kunci yang lebih longgar.",
+      text: "Masukkan judul atau kode rilis yang belum ada di katalog, misalnya MIDV-123 atau nama scene apa adanya. Hanya teks, bukan URL; hasil cached, uncached, dan NZB bisa langsung dikirim ke TorBox. Bila tidak ada hasil, pencarian diulang dengan variasi kata kunci yang lebih longgar.",
     }),
     form,
     el("div", { class: "v6-filter" },
       el("span", { class: "v6-filter__label", text: "Jenis konten" }),
       contentRow
     ),
+    manualRecentRow(ctx, (query, examplesOnly) => {
+      input.value = query;
+      m.q = query;
+      if (examplesOnly) {
+        input.focus();
+        return;
+      }
+      runManualAvailability(ctx, false);
+    }),
     finderManualGuide(ctx)
   );
   const av = {

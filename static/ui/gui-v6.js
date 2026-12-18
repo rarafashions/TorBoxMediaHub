@@ -2825,7 +2825,12 @@ import {
       const retry = Number(entry.retry_after_seconds || entry.cooldown_seconds || 0);
       const quota = entry.limit_note ? ` ${entry.limit_note}` : "";
       let label;
-      if (status === "results") label = `ada hasil (${numberLabel(entry.count || 0)})`;
+      if (status === "results") {
+        const indexers = entry.key === "prowlarr" && Number(entry.indexer_count) > 0
+          ? ` dari ${numberLabel(entry.indexer_count)} indexer`
+          : "";
+        label = `ada hasil (${numberLabel(entry.count || 0)}${indexers})`;
+      }
       else if (status === "no_results") label = "tidak ada hasil";
       else if (status === "cooldown") label = `dilewati, jeda ${numberLabel(retry)}d`;
       else if (status === "rate_limited") label = `limit tercapai${quota}${retry ? `, tunggu ${numberLabel(retry)}d` : ""}`;
@@ -2902,61 +2907,104 @@ import {
     const season = Number(opts.season) || 1;
     const episode = opts.episode != null && opts.episode !== "" ? Number(opts.episode) : null;
     const query = opts.query || item.search_query || item.series_title || item.title || "";
-    host.replaceChildren(el("p", {
-      class: "v6-panel__note",
-      text: "Mencari rilis di indexer dan memeriksa cache TorBox...",
-    }));
-    if (note) note.textContent = "Pemeriksaan cache sedang berjalan.";
-    try {
-      const data = await api("/api/discover/search-cache", {
-        ...jsonBody({
-        query,
-        category,
-        tmdb_id: item.tmdb_id || null,
-        imdb_id: item.imdb_id || null,
-        year: item.year || null,
-        season: SERIES_CATEGORIES.has(category) ? season : null,
-        episode: SERIES_CATEGORIES.has(category) ? episode : null,
-        }),
-        signal: opts.signal || undefined,
-        timeout: 0,
-        retry: false,
-      });
+    const body = {
+      query,
+      category,
+      tmdb_id: item.tmdb_id || null,
+      imdb_id: item.imdb_id || null,
+      year: item.year || null,
+      season: SERIES_CATEGORIES.has(category) ? season : null,
+      episode: SERIES_CATEGORIES.has(category) ? episode : null,
+    };
+    const collected = [];
+    const seen = new Set();
+    const statuses = [];
+    const notices = [];
+    let cacheCheckOk = null;
+    const providerErrors = [];
+    const rowKey = (row) => `${row.kind || "torrent"}|${row.hash || row.nzb_item_id || row.title || ""}`;
+    const mergeData = (data) => {
       const rows = Array.isArray(data.results) ? data.results : [];
-      const statusNote = providerStatusNote(data.provider_status);
-      const notices = (data.provider_notices || []).map((message) => el("p", { class: "v6-panel__note", text: message }));
+      rows.forEach((row) => {
+        const key = rowKey(row);
+        if (seen.has(key)) return;
+        seen.add(key);
+        collected.push(row);
+      });
+      (data.provider_status || []).forEach((entry) => statuses.push(entry));
+      (data.provider_notices || []).forEach((message) => {
+        if (!notices.includes(message)) notices.push(message);
+      });
+      (data.provider_errors || []).forEach((entry) => providerErrors.push(entry));
+      if (data.cache_check_ok === false) cacheCheckOk = false;
+      else if (data.cache_check_ok === true && cacheCheckOk !== false) cacheCheckOk = true;
+    };
+    const resolutionScore = (release) => {
+      const text = String(release.title || "").toLowerCase();
+      if (text.includes("2160p") || text.includes("4k")) return 0;
+      if (text.includes("1080p") || text.includes("fhd")) return 1;
+      if (text.includes("720p")) return 2;
+      return 3;
+    };
+    const rankedRows = () => collected.slice().sort((a, b) => (
+      (a.cached === true ? 0 : 1) - (b.cached === true ? 0 : 1)
+      || resolutionScore(a) - resolutionScore(b)
+      || (Number(b.seeders) || 0) - (Number(a.seeders) || 0)
+      || (a.kind === "torrent" ? 0 : 1) - (b.kind === "torrent" ? 0 : 1)
+    ));
+    const fetchStage = (stage) => api("/api/discover/search-cache", {
+      ...jsonBody({ ...body, stage }),
+      signal: opts.signal || undefined,
+      timeout: 0,
+      retry: false,
+    });
+    const render = (pendingSecondStage) => {
+      const rows = rankedRows();
+      const statusNote = providerStatusNote(statuses);
+      const noticeNodes = notices.map((message) => el("p", { class: "v6-panel__note", text: message }));
       if (!rows.length) {
-        const providerErrors = Array.isArray(data.provider_errors) ? data.provider_errors : [];
+        const names = Array.from(new Set(providerErrors.map((entry) => entry.provider).filter(Boolean)));
         host.replaceChildren(
           el("p", {
             class: "v6-panel__empty",
-            text: providerErrors.length
-              ? `Belum ada rilis. Sebagian sumber tidak merespons: ${providerErrors.map((entry) => entry.provider).filter(Boolean).join(", ")}.`
+            text: names.length
+              ? `Belum ada rilis. Sebagian sumber tidak merespons: ${names.join(", ")}.`
               : "Tidak ada rilis terkait dari indexer yang tersedia saat ini.",
           }),
+          ...(pendingSecondStage ? [el("p", { class: "v6-panel__note", text: "Masih mencari di Prowlarr/Newznab..." })] : []),
           ...(statusNote ? [statusNote] : []),
-          ...notices
+          ...noticeNodes
         );
-        if (note) note.textContent = "Tidak ada rilis untuk kombinasi judul/season/episode ini.";
         return;
       }
+      const cachedCount = rows.filter((release) => release.cached === true).length;
       const summary = el("p", {
         class: "v6-panel__note",
-        text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(rows.length)} rilis ditemukan${rows.some((release) => release.cached == null) ? " · sebagian status cache tidak diketahui" : ""}.`,
+        text: `${numberLabel(cachedCount)} cached / ${numberLabel(rows.length)} rilis ditemukan${rows.some((release) => release.cached == null) ? " · sebagian status cache tidak diketahui" : ""}${pendingSecondStage ? " · mencari Prowlarr/Newznab" : ""}.`,
       });
-      const cacheNotice = data.cache_check_ok === false
+      const cacheNotice = cacheCheckOk === false
         ? el("p", { class: "v6-panel__note", text: "Status cache TorBox tidak dapat diverifikasi; pilihan akan dikirim sebagai uncached." })
         : null;
       host.replaceChildren(
         summary,
         ...(statusNote ? [statusNote] : []),
-        ...notices,
+        ...noticeNodes,
         ...(cacheNotice ? [cacheNotice] : []),
-         ...groupedSourceNodes(rows.slice(0, 30), (release) => releaseRowNode(
-           release, item, { ...opts, category, season, episode }, modal
-         ))
+        ...groupedSourceNodes(rows.slice(0, 40), (release) => releaseRowNode(
+          release, item, { ...opts, category, season, episode }, modal
+        ))
       );
-      if (note) note.textContent = "Pilih rilis CACHED untuk impor instan, atau UNCACHED untuk unduh di TorBox lebih dulu.";
+    };
+
+    host.replaceChildren(el("p", {
+      class: "v6-panel__note",
+      text: "Mencari rilis di indexer publik dan memeriksa cache TorBox...",
+    }));
+    if (note) note.textContent = "Pemeriksaan cache sedang berjalan.";
+    try {
+      mergeData(await fetchStage("fast"));
+      render(true);
+      if (note) note.textContent = "Hasil indexer publik tampil. Prowlarr/Newznab menyusul.";
     } catch (err) {
       if (err && (err.cancelled || err.name === "AbortError")) {
         host.replaceChildren(el("p", { class: "v6-panel__note", text: "Pencarian dibatalkan." }));
@@ -2965,6 +3013,25 @@ import {
       }
       host.replaceChildren(el("p", { class: "v6-panel__empty", text: `Gagal mencari rilis: ${err.message}` }));
       if (note) note.textContent = "Pencarian rilis gagal. Coba lagi.";
+      return;
+    }
+
+    // Second stage: one cold Prowlarr search costs 8-28 s, so it never blocks
+    // the first screen. Cancelling the dialog keeps the public results.
+    try {
+      mergeData(await fetchStage("configured"));
+      render(false);
+      if (note) note.textContent = collected.length
+        ? "Pilih rilis CACHED untuk impor instan, atau UNCACHED untuk unduh di TorBox lebih dulu."
+        : "Tidak ada rilis untuk kombinasi judul/season/episode ini.";
+    } catch (err) {
+      if (err && (err.cancelled || err.name === "AbortError")) return;
+      render(false);
+      host.prepend(el("p", {
+        class: "v6-panel__note",
+        text: `Prowlarr/Newznab tidak dapat dihubungi (${err.message}). Hasil indexer publik tetap ditampilkan.`,
+      }));
+      if (note) note.textContent = "Hasil indexer publik tampil; Prowlarr/Newznab gagal dihubungi.";
     }
   }
 
@@ -5089,17 +5156,9 @@ import {
     host.append(
       el("div", { class: "v6-section-head" },
         el("h2", { class: "v6-section-title", text: "Finder Manual" }),
-        el("span", {
-          class: "v6-panel__note",
-          text: "Cek langsung ketersediaan judul atau kode di indexer publik dan TorBox.",
-        }),
         el("span", { style: "flex:1 1 auto" }),
         adultGateExitButton()
       ),
-      el("p", {
-        class: "v6-panel__note",
-        text: "Gunakan tab ini untuk judul atau kode yang belum ada di katalog. Hanya teks pencarian yang diterima; hasil Cached, Uncached, dan NZB dapat dikirim langsung ke TorBox.",
-      }),
       finderManualNode()
     );
   }
@@ -8988,7 +9047,7 @@ function selectCuratedSub(subId) {
       if (status) status.textContent = "Sumber ini bukan URL pemutar langsung.";
       return;
     }
-    const title = (downloadMeta && downloadMeta.name) || (stream && stream.name) || "Video Feeds";
+    const title = (downloadMeta && downloadMeta.name) || (stream && stream.name) || "Feed Video";
     if (status) status.textContent = `Menyiapkan pemutar ${String(mode).toUpperCase()}...`;
     // Indo-site CDNs send no CORS headers, so the inline player must read the
     // same-origin proxy. VLC/MPV fetch the CDN directly and need no proxy.
@@ -9495,7 +9554,7 @@ function selectCuratedSub(subId) {
   function openRoxxySettings() {
     const box = el("div", { class: "v6-settings" });
     const modal = openModal("Pengaturan Roxxy", box);
-    box.append(el("p", { class: "v6-panel__note", text: "Memuat konfigurasi Video Feeds..." }));
+    box.append(el("p", { class: "v6-panel__note", text: "Memuat konfigurasi Feed Video..." }));
 
     const renderForm = (data) => {
       const inputs = {};
@@ -9575,7 +9634,7 @@ function selectCuratedSub(subId) {
     host.append(el("div", { class: "v6-section-head v6-page-header" },
       el("div", null,
         el("h2", { class: "v6-section-title", text: "Roxxy" }),
-        el("p", { class: "v6-panel__note", text: "Video Feeds, katalog, dan sumber unduhan dalam satu tampilan native." })
+        el("p", { class: "v6-panel__note", text: "Feed Video, katalog, dan sumber unduhan dalam satu tampilan native." })
       ),
       el("span", { style: "flex:1 1 auto" }),
       el("button", {
@@ -9596,13 +9655,13 @@ function selectCuratedSub(subId) {
     ));
 
     if (r.loading && !r.sources.length) {
-      host.append(el("p", { class: "v6-panel__empty", text: "Memuat manifest Video Feeds..." }));
+      host.append(el("p", { class: "v6-panel__empty", text: "Memuat manifest Feed Video..." }));
       return;
     }
     if (!r.loading && !r.sources.some((source) => source.configured)) {
       host.append(emptyState(
         "Roxxy belum dikonfigurasi",
-        "Tambahkan minimal satu Manifest URL addon Video Feeds, lalu segarkan katalog.",
+        "Tambahkan minimal satu Manifest URL addon Feed Video, lalu segarkan katalog.",
         [el("button", {
           class: "v6-btn v6-btn--primary", type: "button", text: "Buka Pengaturan Roxxy",
           onclick: openRoxxySettings,
@@ -9700,7 +9759,7 @@ function selectCuratedSub(subId) {
     host.append(toolbar);
 
     if (roxxySourceNeedsGate(r.source)) {
-      host.append(adultGateNode("Video Feeds 18+"));
+      host.append(adultGateNode("Feed Video 18+"));
       return;
     }
 

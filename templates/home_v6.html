@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>TorBox Media Hub {{ app_version }} · GUI v6</title>
   <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
-  <link rel="preload" href="{{ url_for('static', filename='fonts/inter-variable-latin.woff2') }}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{ url_for('static', filename='fonts/inter-variable-latin.woff2') }}?v=1" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='ui/gui-v6.css') }}?v={{ asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='your-videos/your-videos.css') }}?v={{ asset_version }}">
 </head>
@@ -23,11 +23,11 @@
       <nav class="v6-nav" aria-label="Navigasi GUI v6">
         <button type="button" class="v6-nav__btn is-active" data-v6-view="home">Beranda</button>
         <button type="button" class="v6-nav__btn" data-v6-view="library">Katalog</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="yourvideos">Your Videos</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="series">Series</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="discover">Discovery</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="yourvideos">Video Saya</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="series">Serial</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="discover">Jelajahi</button>
         <button type="button" class="v6-nav__btn" data-v6-view="trakt">Trakt</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="roxxy">Video Feeds</button>
+        <button type="button" class="v6-nav__btn" data-v6-view="roxxy">Feed Video</button>
         <button type="button" class="v6-nav__btn" data-v6-view="playlists">Playlist</button>
         <button type="button" class="v6-nav__btn" data-v6-view="downloads">Unduhan</button>
         <button type="button" class="v6-nav__btn" data-v6-view="intelligence">Intelligence</button>
@@ -43,8 +43,8 @@
 
         <div class="v6-actions">
           <button type="button" class="v6-task-chip" id="v6-task-chip" hidden role="status" aria-live="polite" aria-atomic="true">Memuat tugas...</button>
-          <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sinkronkan TorBox Cloud">Sync Cloud</button>
-          <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Pindai folder lokal">Scan Lokal</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sinkronkan TorBox Cloud">Sinkronkan Cloud</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Pindai folder lokal">Pindai Lokal</button>
         </div>
       </div>
     </header>

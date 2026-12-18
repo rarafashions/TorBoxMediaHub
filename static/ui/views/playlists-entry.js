@@ -250,43 +250,62 @@ export function renderPlaylistsView(host, ctx) {
   const list = el("div", { class: "v6-rowlist" });
   state.playlists.forEach((pl) => {
     const count = Array.isArray(pl.items) ? pl.items.length : Number(pl.item_count) || 0;
-    list.append(row(
-      pl.name || "Tanpa Nama",
-      `${numberLabel(count)} item · ${pl.file_name || "M3U belum dibuat"}`,
-      [
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Kelola",
-          onclick: () => openPlaylistManager(ctx, pl),
+    const name = pl.name || "Tanpa Nama";
+    const fileLabel = pl.file_name || "M3U belum dibuat";
+    // #28: four stacked buttons made a phone row ~190px tall and the technical
+    // file name filled the subtitle. Keep the two frequent actions inline, fold
+    // the rest into a menu, and move the file name into the subtitle tooltip.
+    const node = row(name, `${numberLabel(count)} item`, [
+      el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Kelola",
+        onclick: () => openPlaylistManager(ctx, pl),
+      }),
+      el("button", {
+        class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Putar",
+        disabled: count === 0,
+        onclick: async () => {
+          try {
+            const res = await api(`/api/playlists/${pl.id}/play`, jsonBody({}));
+            toast(res.message || "Memutar playlist");
+          } catch (err) { toast(err.message); }
+        },
+      }),
+      el("details", { class: "v6-row__more" },
+        el("summary", {
+          title: `Aksi lain untuk ${name}`,
+          "aria-label": `Aksi lain untuk ${name}`,
+          text: "\u22EF",
         }),
-        el("button", {
-          class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Putar",
-          disabled: count === 0,
-          onclick: async () => {
-            try {
-              const res = await api(`/api/playlists/${pl.id}/play`, jsonBody({}));
-              toast(res.message || "Memutar playlist");
-            } catch (err) { toast(err.message); }
-          },
-        }),
-        el("a", { class: "v6-btn v6-btn--sm", href: `/api/playlists/${pl.id}/download`, text: "M3U" }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Hapus",
-          onclick: async () => {
-            if (!await confirmDialog({
-              title: "Hapus playlist",
-              message: `Hapus playlist "${pl.name}"?`,
-              confirmLabel: "Hapus playlist",
-            })) return;
-            try {
-              await api(`/api/playlists/${pl.id}`, { method: "DELETE" });
-              toast("Playlist dihapus");
-              await refreshBootstrap(false);
-              render();
-            } catch (err) { toast(err.message); }
-          },
-        }),
-      ]
-    ));
+        el("div", { class: "v6-row__more-menu" },
+          el("a", {
+            class: "v6-btn v6-btn--sm",
+            href: `/api/playlists/${pl.id}/download`,
+            text: "Unduh M3U",
+            title: fileLabel,
+          }),
+          el("button", {
+            class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Hapus playlist",
+            onclick: async () => {
+              if (!await confirmDialog({
+                title: "Hapus playlist",
+                message: `Hapus playlist "${pl.name}"?`,
+                confirmLabel: "Hapus playlist",
+              })) return;
+              try {
+                await api(`/api/playlists/${pl.id}`, { method: "DELETE" });
+                toast("Playlist dihapus");
+                await refreshBootstrap(false);
+                render();
+              } catch (err) { toast(err.message); }
+            },
+          })
+        )
+      ),
+    ]);
+    const sub = node.querySelector(".v6-row__sub");
+    if (sub) sub.title = fileLabel;
+    node.classList.add("v6-row--playlist");
+    list.append(node);
   });
   host.append(list);
 }

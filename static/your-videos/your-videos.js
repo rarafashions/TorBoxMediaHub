@@ -30,13 +30,34 @@
     yearFrom: "", yearTo: "", ratingMin: "", genre: "", genreMode: "or",
     director: "", cast: "", durationMin: "", durationMax: "", metadata: "all",
   };
+  /* D-21f: one screenful is 40 cards and "Muat lebih banyak" adds 40. The grid
+     used to render a hard 200 of up to 1.120 items while the label claimed
+     everything was on screen, so most of the library had no way in. */
+  const GRID_PAGE_SIZE = 40;
   const WATCH_LABELS = {
-    watched: "Watched", unwatched: "Unwatched", in_progress: "In Progress",
+    watched: "Sudah ditonton", unwatched: "Belum ditonton", in_progress: "Sedang ditonton",
   };
   const METADATA_LABELS = {
     complete: "Metadata lengkap", incomplete: "Metadata belum lengkap",
     poster: "Ada cover", no_poster: "Tanpa cover",
   };
+  /* #20/#21: card meta used to print the raw `content_category` enum and the
+     on-disk file name. These labels keep the internal keys out of the UI, and
+     `displayTitle` prefers the parsed title over a file name. */
+  const CATEGORY_LABELS = {
+    general_movie: "Film umum",
+    tv_show: "Serial TV",
+    anime: "Anime",
+    donghua: "Donghua",
+    indo: "Film Indonesia",
+    indo_movie: "Film Indonesia",
+    english_adult: "English Adult",
+    jav: "JAV",
+  };
+  const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|wmv|flv|webm|ts|mpg|mpeg|m2ts|rmvb|vob|ogv)$/i;
+  const EXT_WORD_RE = /\s+(mkv|mp4|avi|mov|m4v|wmv|flv|webm|m2ts|rmvb|vob|ogv)$/i;
+  const SITE_PREFIX_RE = /^[a-z0-9][a-z0-9._-]*\.(com|net|org|cc|xyz|tv|me|info|club|vip|io|co|site|link|top)@/i;
+  const FILE_NOISE_RE = /\b(2160p|1080p|720p|480p|4k|uhd|hdr10?|10bit|8bit|web[- ]?dl|webrip|bluray|blu[- ]?ray|brrip|bdrip|dvdrip|hdtv|x264|x265|h264|h265|hevc|avc|aac(\d(\.\d)?)?|ac3|dts|ddp?5\.1|proper|repack|uncensored)\b/gi;
 
   const state = {
     items: [],
@@ -49,6 +70,7 @@
     sort: "recent",
     layout: "grid",
     ...ADV_DEFAULTS,
+    visibleCount: GRID_PAGE_SIZE,
     total: 0,
     facets: { total: 0, categories: {} },
     fetchError: "",
@@ -121,6 +143,76 @@
     if (!b) return "";
     const gb = b / (1024 ** 3);
     return gb >= 1 ? `${gb.toFixed(2)} GB` : `${(b / (1024 ** 2)).toFixed(0)} MB`;
+  }
+
+  function categoryLabel(value) {
+    const key = String(value || "").trim().toLowerCase();
+    if (!key) return "";
+    return CATEGORY_LABELS[key] || key.replace(/_/g, " ");
+  }
+
+  function stripMediaSuffix(text) {
+    let out = String(text || "").split(/[\\/]/).pop() || "";
+    while (VIDEO_EXT_RE.test(out)) out = out.replace(VIDEO_EXT_RE, "");
+    return out.replace(EXT_WORD_RE, "");
+  }
+
+  function cleanFileTitle(name) {
+    let text = stripMediaSuffix(name).replace(SITE_PREFIX_RE, "");
+    text = text.replace(/\.(?=\S)/g, " ").replace(/_+/g, " ");
+    text = text.replace(FILE_NOISE_RE, " ");
+    text = text.replace(/[[(]\s*[\])]/g, " ");
+    text = text.replace(/\s*[-–—]\s*$/, "").replace(/\s{2,}/g, " ").trim();
+    return text;
+  }
+
+  /* A stored title can be a bare file name (`Amelie Loren.avi`, `…_720p.mp4`).
+     Prefer the parsed title; only fall back to a cleaned file stem, and never
+     show the extension or a site prefix as the headline. */
+  function displayTitle(item) {
+    const parsed = stripMediaSuffix(item.title).trim();
+    const file = String(item.file_name || "").trim();
+    const base = stripMediaSuffix(file).trim().toLowerCase();
+    const sameAsFile = !!parsed && parsed.toLowerCase() === base;
+    if (parsed && !sameAsFile) return parsed;
+    const cleaned = cleanFileTitle(file);
+    return cleaned || parsed || "Tanpa judul";
+  }
+
+  /* The raw file name is only a useful sub-line when it says something the
+     headline does not: a site prefix, a release tag, a different base name.
+     When the title was simply parsed out of the file, repeating it adds noise. */
+  function fileHint(item) {
+    const file = String(item.file_name || "").trim();
+    if (!file) return "";
+    const title = displayTitle(item).toLowerCase();
+    const cleaned = cleanFileTitle(file).toLowerCase();
+    if (!cleaned || cleaned === title) return "";
+    return file;
+  }
+
+  function episodeLabel(item) {
+    const season = Number(item.season_num || item.season || 0);
+    const episode = Number(item.episode_num || item.episode || 0);
+    if (season > 0 && episode > 0) return `S${season} E${episode}`;
+    if (episode > 0) return `E${episode}`;
+    if (season > 0) return `S${season}`;
+    return "";
+  }
+
+  function cardMeta(item, rating) {
+    const parts = [
+      episodeLabel(item),
+      item.year,
+      formatRuntime(item),
+      formatBytes(item.file_size || item.size_bytes),
+      rating > 0 ? `★ ${rating.toFixed(1)}` : "",
+    ].filter(Boolean);
+    const label = categoryLabel(item.content_category);
+    // Rows with sparse metadata (two copies of the same JAV code) still need a
+    // readable meta line, and the friendly label replaces the raw enum there.
+    if (label && parts.length < 2) parts.unshift(label);
+    return parts.join(" • ");
   }
 
   function getProgressPercent(item) {
@@ -216,6 +308,9 @@
       if (ctx && typeof ctx.isActive === "function" && !ctx.isActive()) return;
       state.items = Array.isArray(data.items) ? data.items : [];
       state.total = Number.isFinite(Number(data.total)) ? Number(data.total) : state.items.length;
+      // A new result set starts at the first page again, otherwise a narrow
+      // filter would open already scrolled to its very end.
+      state.visibleCount = GRID_PAGE_SIZE;
       state.loading = false;
       renderAll();
     } catch (error) {
@@ -291,12 +386,12 @@
   function chipLabel(key) {
     if (key === "category") {
       const labels = {
-        all: "All", general_movie: "Movies", tv_show: "TV Shows", anime: "Anime",
-        donghua: "Donghua", indo: "Indonesian", english_adult: "Specialized / 18+", jav: "JAV",
+        all: "Semua", general_movie: "Film", tv_show: "Serial TV", anime: "Anime",
+        donghua: "Donghua", indo: "Indonesia", english_adult: "English Adult", jav: "JAV",
       };
-      return labels[state.category] || state.category;
+      return labels[state.category] || CATEGORY_LABELS[state.category] || state.category;
     }
-    if (key === "source") return state.source === "cloud" ? "Cloud" : "Local";
+    if (key === "source") return state.source === "cloud" ? "Cloud" : "Lokal";
     if (key === "quality") return state.quality;
     if (key === "watchStatus") return WATCH_LABELS[state.watchStatus] || state.watchStatus.replace("_", " ");
     if (key === "ratingMin") return `Rating ≥ ${state.ratingMin}`;
@@ -304,7 +399,7 @@
     if (key === "yearTo") return `Tahun ≤ ${state.yearTo}`;
     if (key === "genre") return `Genre: ${state.genre} (${state.genreMode === "and" ? "semua" : "salah satu"})`;
     if (key === "director") return `Sutradara: ${state.director}`;
-    if (key === "cast") return `Cast: ${state.cast}`;
+    if (key === "cast") return `Pemain: ${state.cast}`;
     if (key === "durationMin") return `Durasi ≥ ${state.durationMin}m`;
     if (key === "durationMax") return `Durasi ≤ ${state.durationMax}m`;
     if (key === "metadata") return METADATA_LABELS[state.metadata] || state.metadata;
@@ -314,11 +409,11 @@
   function renderActiveChips() {
     if (!dom.activeChips) return;
     const chips = [];
-    if (state.category !== "all") chips.push({ key: "category", label: `Category: ${chipLabel("category")}` });
-    if (state.source !== "all") chips.push({ key: "source", label: `Source: ${chipLabel("source")}` });
-    if (state.quality !== "all") chips.push({ key: "quality", label: `Resolution: ${state.quality}` });
+    if (state.category !== "all") chips.push({ key: "category", label: `Kategori: ${chipLabel("category")}` });
+    if (state.source !== "all") chips.push({ key: "source", label: `Sumber: ${chipLabel("source")}` });
+    if (state.quality !== "all") chips.push({ key: "quality", label: `Resolusi: ${state.quality}` });
     if (state.watchStatus !== "all") chips.push({ key: "watchStatus", label: `Status: ${chipLabel("watchStatus")}` });
-    if (state.search.trim()) chips.push({ key: "search", label: `Search: "${state.search.trim()}"` });
+    if (state.search.trim()) chips.push({ key: "search", label: `Pencarian: "${state.search.trim()}"` });
     ["ratingMin", "yearFrom", "yearTo", "genre", "director", "cast", "durationMin", "durationMax"].forEach((key) => {
       if (state[key]) chips.push({ key, label: chipLabel(key) });
     });
@@ -337,31 +432,35 @@
           <button type="button" data-clear-filter="${chip.key}" aria-label="Hapus filter ${escapeHtml(chip.label)}">×</button>
         </span>
       `).join("")}
-      <button type="button" class="yv-btn yv-btn--ghost" data-action="reset-filters">Reset All</button>
+      <button type="button" class="yv-btn yv-btn--ghost" data-action="reset-filters">Hapus semua</button>
     `;
   }
 
   function heroCardHtml(item) {
     const progress = getProgressPercent(item);
     const poster = posterFor(item);
-    const title = item.title || item.file_name || "Tanpa judul";
+    const rating = Number(item.rating) || Number(item.rating_star) || 0;
+    const title = displayTitle(item);
+    const hint = fileHint(item);
+    const meta = [
+      cardMeta(item, rating),
+      progress > 0 ? `${progress}% ditonton` : "Siap diputar",
+    ].filter(Boolean).join(" • ");
     return `
       <article class="yv-hero-card" role="listitem">
         ${poster ? `<img class="yv-hero-card__bg" src="${escapeHtml(poster)}" alt="" loading="lazy">` : ""}
         <div class="yv-hero-card__scrim"></div>
         <div class="yv-hero-card__content">
           <div class="yv-hero-card__pills">
-            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Local"}</span>
+            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Lokal"}</span>
             ${extractQuality(item) ? `<span class="yv-badge">${escapeHtml(extractQuality(item))}</span>` : ""}
             ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
           </div>
-          <h3 class="yv-hero-card__title">${escapeHtml(title)}</h3>
-          <p class="yv-hero-card__meta">${escapeHtml(
-            [item.year, formatRuntime(item), progress > 0 ? `${progress}% ditonton` : "Siap diputar"]
-              .filter(Boolean).join(" • ")
-          )}</p>
+          <h3 class="yv-hero-card__title" title="${escapeHtml(title)}">${escapeHtml(title)}</h3>
+          <p class="yv-hero-card__meta">${escapeHtml(meta)}</p>
+          ${hint ? `<p class="yv-hero-card__file">${escapeHtml(hint)}</p>` : ""}
           <div class="yv-hero-card__actions">
-            <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Play</button>
+            <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Putar</button>
             <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Putar dengan VLC">VLC</button>
             <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Putar dengan MPV">MPV</button>
             <button type="button" class="yv-btn yv-btn--glass" data-action="detail" data-id="${item.id}" title="Detail" aria-label="Detail">ⓘ</button>
@@ -382,13 +481,12 @@
     }
     dom.spotlightSection.hidden = false;
     const heading = root.querySelector("#yv-spotlight-heading");
-    if (heading) heading.textContent = inProgress.length ? "Lanjutkan Menonton" : "Sorotan Terbaru";
+    if (heading) heading.textContent = inProgress.length ? "Lanjutkan menonton" : "Sorotan terbaru";
     dom.spotlightTrack.innerHTML = featured.map(heroCardHtml).join("");
   }
 
   function cardHtml(item) {
     const quality = extractQuality(item);
-    const runtime = formatRuntime(item);
     const rating = Number(item.rating) || Number(item.rating_star) || 0;
     const sub = subtitleBadge(item);
     const watched = isWatched(item);
@@ -396,9 +494,9 @@
     const selected = state.selectedIds.has(Number(item.id));
     const blur = HOVER_BLUR_CATEGORIES.has(String(item.content_category || "").toLowerCase());
     const poster = posterFor(item);
-    const title = item.title || item.file_name || "Tanpa judul";
-    const meta = [item.year, runtime, rating > 0 ? `★ ${rating.toFixed(1)}` : ""]
-      .filter(Boolean).join(" • ") || (item.content_category || "");
+    const title = displayTitle(item);
+    const hint = fileHint(item);
+    const meta = cardMeta(item, rating) || categoryLabel(item.content_category);
 
     return `
       <article class="yv-card${blur ? " yv-card--adult-blur" : ""}" role="listitem" tabindex="0"
@@ -409,7 +507,7 @@
             ? `<img class="yv-card__poster" src="${escapeHtml(poster)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" data-title="${escapeHtml(title)}">`
             : `<div class="yv-card__monogram">${escapeHtml(title)}</div>`}
           <div class="yv-card__tl">
-            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Local"}</span>
+            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Lokal"}</span>
             ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           </div>
           <div class="yv-card__tr">
@@ -417,11 +515,11 @@
             ${watched ? '<span class="yv-badge yv-badge--emerald">✓</span>' : ""}
           </div>
           ${needsReview
-            ? '<div class="yv-card__bl"><span class="yv-badge yv-badge--amber">NEEDS REVIEW</span></div>'
+            ? '<div class="yv-card__bl"><span class="yv-badge yv-badge--amber">Perlu tinjauan</span></div>'
             : ""}
           <div class="yv-card__overlay">
             <div class="yv-card__quick-row">
-              <button type="button" class="yv-card__play-cta" data-action="play" data-id="${item.id}">▶ Play Now</button>
+              <button type="button" class="yv-card__play-cta" data-action="play" data-id="${item.id}">▶ Putar sekarang</button>
               <button type="button" class="yv-card__mini-btn" data-action="vlc" data-id="${item.id}" title="Putar dengan VLC" aria-label="Putar dengan VLC">V</button>
               <button type="button" class="yv-card__mini-btn" data-action="mpv" data-id="${item.id}" title="Putar dengan MPV" aria-label="Putar dengan MPV">M</button>
               <button type="button" class="yv-card__mini-btn" data-action="detail" data-id="${item.id}" title="Detail" aria-label="Detail">ⓘ</button>
@@ -429,11 +527,12 @@
           </div>
         </div>
         <div class="yv-card__footer">
-          <h3 class="yv-card__title">${escapeHtml(title)}</h3>
+          <h3 class="yv-card__title" title="${escapeHtml(title)}">${escapeHtml(title)}</h3>
           <p class="yv-card__meta">${escapeHtml(meta)}</p>
+          ${hint ? `<p class="yv-card__file" title="${escapeHtml(hint)}">${escapeHtml(hint)}</p>` : ""}
         </div>
         <div class="yv-card__list-actions">
-          <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Play</button>
+          <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Putar</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}">VLC</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}">MPV</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="detail" data-id="${item.id}">ⓘ Detail</button>
@@ -454,7 +553,7 @@
       dom.posterGrid.innerHTML = `
         <div style="grid-column:1/-1;padding:56px 20px;text-align:center;color:var(--yv-text-secondary);">
           <p style="margin:0 0 14px;">Pustaka gagal dimuat (${escapeHtml(state.fetchError)}).</p>
-          <button type="button" class="yv-btn yv-btn--primary" data-action="reload-items">Coba Lagi</button>
+          <button type="button" class="yv-btn yv-btn--primary" data-action="reload-items">Coba lagi</button>
         </div>
       `;
       return;
@@ -464,9 +563,10 @@
     renderSpotlight(filtered);
 
     const serverTotal = Number(state.total) || state.items.length;
+    const shown = Math.min(filtered.length, state.visibleCount);
     dom.gridStatus.textContent = filtered.length === state.items.length
-      ? `Menampilkan ${filtered.length} dari ${serverTotal} video`
-      : `Menampilkan ${filtered.length} dari ${state.items.length} hasil (total ${serverTotal} video)`;
+      ? `Menampilkan ${shown} dari ${serverTotal} video`
+      : `Menampilkan ${shown} dari ${filtered.length} hasil (total ${serverTotal} video)`;
     dom.posterGrid.classList.toggle("is-list-view", state.layout === "list");
 
     if (!filtered.length) {
@@ -485,16 +585,25 @@
       return;
     }
 
-    dom.posterGrid.innerHTML = filtered.slice(0, 200).map(cardHtml).join("");
+    const remaining = filtered.length - shown;
+    const moreHtml = remaining > 0
+      ? `<div class="yv-grid-more"><button type="button" class="yv-btn yv-btn--glass" data-action="load-more">Muat lebih banyak (${remaining} lagi)</button></div>`
+      : "";
+    dom.posterGrid.innerHTML = filtered.slice(0, shown).map(cardHtml).join("") + moreHtml;
   }
 
   function syncBulkBar() {
     if (!dom.bulkBar) return;
     dom.bulkBar.hidden = !state.bulkMode;
-    if (dom.bulkCount) dom.bulkCount.textContent = `${state.selectedIds.size} dipilih`;
+    const count = state.selectedIds.size;
+    if (dom.bulkCount) dom.bulkCount.textContent = `${count} dipilih`;
+    // Nothing selected means nothing to act on: a dead click that still looks
+    // enabled is the fastest way to lose trust in the bulk flow.
+    if (dom.bulkWatch) dom.bulkWatch.disabled = count === 0;
+    if (dom.bulkPlaylist) dom.bulkPlaylist.disabled = count === 0;
     if (dom.bulkToggle) dom.bulkToggle.setAttribute("aria-pressed", String(state.bulkMode));
     const toggleLabel = dom.bulkToggle ? dom.bulkToggle.querySelector("span") : null;
-    if (toggleLabel) toggleLabel.textContent = state.bulkMode ? "Selesai" : "Pilih Beberapa";
+    if (toggleLabel) toggleLabel.textContent = state.bulkMode ? "Selesai" : "Pilih beberapa";
   }
 
   function renderAll() {
@@ -514,6 +623,8 @@
     const poster = posterFor(item);
     const playlists = memberPlaylists(item);
     const progress = getProgressPercent(item);
+    const title = displayTitle(item);
+    const category = categoryLabel(item.content_category) || "—";
 
     return `
       <div class="yv-drawer__hero">
@@ -523,10 +634,10 @@
       <div class="yv-drawer__content">
         <div class="yv-drawer__header">
           ${poster
-            ? `<img class="yv-drawer__thumb" src="${escapeHtml(poster)}" alt="${escapeHtml(item.title || item.file_name || "")}">`
-            : `<div class="yv-drawer__thumb yv-card__monogram">${escapeHtml(item.title || item.file_name || "Video")}</div>`}
+            ? `<img class="yv-drawer__thumb" src="${escapeHtml(poster)}" alt="${escapeHtml(title)}">`
+            : `<div class="yv-drawer__thumb yv-card__monogram">${escapeHtml(title)}</div>`}
           <div>
-            <h2 id="yv-drawer-title" class="yv-drawer__title">${escapeHtml(item.title || item.file_name || "Tanpa judul")}</h2>
+            <h2 id="yv-drawer-title" class="yv-drawer__title">${escapeHtml(title)}</h2>
             <p class="yv-card__meta">${escapeHtml([item.year, runtime, item.studio].filter(Boolean).join(" • "))}</p>
           </div>
         </div>
@@ -535,7 +646,7 @@
           ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           ${formatBytes(item.file_size) ? `<span class="yv-badge">${formatBytes(item.file_size)}</span>` : ""}
           ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
-           ${item.classification_status === "needs_review" ? '<span class="yv-badge yv-badge--amber">NEEDS REVIEW</span>' : ""}
+           ${item.classification_status === "needs_review" ? '<span class="yv-badge yv-badge--amber">Perlu tinjauan</span>' : ""}
           ${progress > 0 ? `<span class="yv-badge">${progress}% ditonton</span>` : ""}
         </div>
         <p class="yv-drawer__synopsis">${escapeHtml(item.plot || "Belum ada sinopsis untuk item ini.")}</p>
@@ -543,12 +654,12 @@
           <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Putar di Browser</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Putar dengan VLC">VLC</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Putar dengan MPV">MPV</button>
-          <button type="button" class="yv-btn yv-btn--glass" data-action="watched" data-id="${item.id}">${watched ? "✓ Belum Ditonton" : "✓ Tandai Ditonton"}</button>
+          <button type="button" class="yv-btn yv-btn--glass" data-action="watched" data-id="${item.id}">${watched ? "✓ Tandai belum ditonton" : "✓ Tandai ditonton"}</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="playlist" data-id="${item.id}">+ Playlist</button>
           <a class="yv-btn yv-btn--glass" href="${escapeHtml(ctx && ctx.remoteM3u ? ctx.remoteM3u(item) : "")}" download>Remote M3U</a>
         </div>
         <div class="yv-drawer__meta-grid">
-          <div class="yv-drawer__meta-item"><span>Kategori</span>${escapeHtml(item.content_category || "—")}</div>
+          <div class="yv-drawer__meta-item"><span>Kategori</span>${escapeHtml(category)}</div>
           <div class="yv-drawer__meta-item"><span>Pemeran</span>${escapeHtml(cast)}</div>
           <div class="yv-drawer__meta-item" style="grid-column:1/-1;"><span>Playlist</span>${
             playlists.length
@@ -658,6 +769,15 @@
       }
       return;
     }
+    if (action === "load-more") {
+      state.visibleCount += GRID_PAGE_SIZE;
+      renderGrid();
+      // Keep the keyboard in the same place: the button is re-rendered, so the
+      // focused node would otherwise vanish and drop focus to <body>.
+      const next = dom.posterGrid ? dom.posterGrid.querySelector('[data-action="load-more"]') : null;
+      if (next) next.focus();
+      return;
+    }
     if (action === "reset-filters") {
       state.category = "all";
       state.source = "all";
@@ -747,8 +867,10 @@
         } else {
           state[key] = "all";
           syncFilterUI();
-          if (key === "quality" || key === "watchStatus") renderGrid();
-          else loadItems();
+          if (key === "quality" || key === "watchStatus") {
+            state.visibleCount = GRID_PAGE_SIZE;
+            renderGrid();
+          } else loadItems();
         }
         return;
       }
@@ -768,8 +890,10 @@
         const key = group.getAttribute("data-filter");
         state[key] = pill.getAttribute("data-value");
         syncFilterUI();
-        if (key === "quality" || key === "watchStatus") renderGrid();
-        else loadItems();
+        if (key === "quality" || key === "watchStatus") {
+          state.visibleCount = GRID_PAGE_SIZE;
+          renderGrid();
+        } else loadItems();
         return;
       }
 
@@ -887,7 +1011,7 @@
           .filter((item) => state.selectedIds.has(Number(item.id)))
           .map((item) => Number(item.id));
         if (!ids.length) return;
-        const name = window.prompt("Nama playlist baru:", "My Videos");
+        const name = window.prompt("Nama playlist baru:", "Video Saya");
         if (!name || !name.trim()) return;
         const operation = async () => {
           await ctx.createPlaylist(name.trim(), ids);
@@ -1015,8 +1139,8 @@
   function errorNode(message) {
     return `
       <div style="grid-column:1/-1;padding:56px 20px;text-align:center;color:var(--yv-text-secondary);">
-        <p style="margin:0 0 14px;">Tampilan Your Videos gagal dimuat (${escapeHtml(message)}).</p>
-        <button type="button" class="yv-btn yv-btn--primary" data-action="retry-mount">Coba Lagi</button>
+        <p style="margin:0 0 14px;">Tampilan Video Saya gagal dimuat (${escapeHtml(message)}).</p>
+        <button type="button" class="yv-btn yv-btn--primary" data-action="retry-mount">Coba lagi</button>
       </div>
     `;
   }

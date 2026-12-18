@@ -90,6 +90,7 @@ export function subRow(values) {
  *
  * spec:
  *  title, fallbackText, initials
+ *  fallback         replaces the monogram node (series uses a titled tile)
  *  cover            attrs from coverAttrs(); omit for no cover
  *  onCoverError(img, media)
  *  mediaClass       default "v6-card__media"
@@ -113,7 +114,10 @@ export function videoCard(item, spec = {}) {
   const aria = s.ariaLabel || title;
 
   const media = el("div", { class: s.mediaClass || "v6-card__media" });
-  media.append(fallbackNode(s.fallbackText != null ? s.fallbackText : title, s.initials));
+  media.append(s.fallback || fallbackNode(
+    s.fallbackText != null ? s.fallbackText : title,
+    s.initials,
+  ));
   const img = coverImage(s.cover, { onError: s.onCoverError });
   if (img) media.append(img);
   for (const node of s.mediaPre || []) {
@@ -135,7 +139,9 @@ export function videoCard(item, spec = {}) {
   } : null);
 
   const body = el("div", { class: s.bodyClass || "v6-card__body" },
-    s.titleNode || el("h3", { class: s.titleClass || "v6-card__title", text: title }),
+    // The title is clamped in several grids; the attribute keeps the full text
+    // reachable on hover without adding a visible second line.
+    s.titleNode || el("h3", { class: s.titleClass || "v6-card__title", text: title, title }),
     ...(s.bodyNodes || []).filter(Boolean)
   );
 

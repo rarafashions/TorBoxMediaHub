@@ -524,6 +524,15 @@ function seriesCard(ctx, group) {
   const status = seriesGroupStatus(group);
   const isAdult = ADULT_SERIES_CATEGORIES.has(String(group.category || "").toLowerCase());
   const pUrl = group.posterItem ? posterUrl(group.posterItem) : "";
+  // A group without any episode cover still deserves a readable tile: a
+  // category-tinted panel with the series title instead of two stray initials.
+  const fallback = pUrl ? null : el("div", {
+    class: "v6-serie__fallback v6-serie__fallback--" + String(group.category || "tv_show"),
+    "aria-hidden": "true",
+  },
+    el("span", { class: "v6-serie__fallback-cat", text: CAT_LABELS[group.category] || "Serial" }),
+    el("span", { class: "v6-serie__fallback-title", text: group.title })
+  );
   const progress = pct(group.watched, Math.max(1, group.total));
   const resumeItem = seriesProgressItem(ctx, group);
 
@@ -549,6 +558,7 @@ function seriesCard(ctx, group) {
   return videoCard(group, {
     title: group.title,
     fallbackText: group.title,
+    fallback,
     initials,
     cover: pUrl ? { src: pUrl } : null,
     mediaClass: "v6-serie__media",
@@ -615,7 +625,18 @@ export function renderSeriesView(host, ctx) {
 
   const scoped = all.filter((g) => state.seriesCat === "all" || g.category === state.seriesCat);
   const totalSeasons = scoped.reduce((sum, g) => sum + g.seasonCount, 0);
-  const totalEpisodes = scoped.reduce((sum, g) => sum + g.total, 0);
+  // `g.total` counts files, while `g.episodeCount` is the episode universe the
+  // seasons imply (highest episode number per season). "472 episode terdeteksi"
+  // next to "798 episode hilang" read as 1.270 + 798 (#32), so the header states
+  // the ratio instead: available out of the universe.
+  const totalEpisodes = scoped.reduce(
+    (sum, g) => sum + Math.max(g.episodeCount || 0, g.total || 0),
+    0
+  );
+  const availableEpisodes = scoped.reduce(
+    (sum, g) => sum + Math.max(0, Math.max(g.episodeCount || 0, g.total || 0) - g.missing),
+    0
+  );
   const totalMissing = scoped.reduce((sum, g) => sum + g.missing, 0);
   const completeCount = scoped.filter((g) => g.missing === 0).length;
 
@@ -625,7 +646,7 @@ export function renderSeriesView(host, ctx) {
       el("h1", { class: "v6-serie-head__title", text: "Serial" }),
       el("p", {
         class: "v6-serie-head__note",
-        text: `${numberLabel(scoped.length)} serial \u00B7 ${numberLabel(totalSeasons)} season \u00B7 ${numberLabel(totalEpisodes)} episode terdeteksi`,
+        text: `${numberLabel(scoped.length)} serial \u00B7 ${numberLabel(totalSeasons)} season \u00B7 ${numberLabel(availableEpisodes)} dari ${numberLabel(totalEpisodes)} episode tersedia`,
       })
     ),
     el("div", { class: "v6-serie-head__stats" },
@@ -633,7 +654,10 @@ export function renderSeriesView(host, ctx) {
         el("em", { text: numberLabel(completeCount) }),
         el("span", { text: "Lengkap" })
       ),
-      el("span", { class: "v6-serie-stat v6-serie-stat--warn" },
+      el("span", {
+        class: "v6-serie-stat v6-serie-stat--warn",
+        title: "Nomor episode di dalam rentang season yang belum punya file.",
+      },
         el("em", { text: numberLabel(totalMissing) }),
         el("span", { text: "Episode hilang" })
       )

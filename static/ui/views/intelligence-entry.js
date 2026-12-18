@@ -62,11 +62,37 @@ export function renderIntelligenceView(host, ctx) {
   }
 
   const tags = (data.tags || []).slice(0, 80);
-  const tagChips = el("div", { class: "v6-chips" });
+  const clampTags = tags.length > 12;
+  const tagChips = el("div", {
+    class: clampTags ? "v6-chips v6-chips--clamp" : "v6-chips",
+    id: "intel-tag-chips",
+  });
   tags.forEach((entry) => tagChips.append(el("button", {
     class: "v6-chip", type: "button", title: `Tampilkan ${entry.count} video dengan tag ${entry.tag}`,
     onclick: () => openLibrarySearch(ctx, entry.tag),
   }, `${entry.tag} (${numberLabel(entry.count)})`)));
+
+  // On a phone the chip wall is taller than the panel it lives in, and a
+  // sideways scroll with a hidden scrollbar hides 76 of 80 tags. Two rows plus
+  // an explicit "Lihat semua" keeps every tag one tap away.
+  const tagPanelBody = el("div", { class: "v6-chips-wrap" }, tagChips);
+  if (clampTags) {
+    const expandLabel = `Lihat semua (${numberLabel(tags.length)})`;
+    const tagExpand = el("button", {
+      class: "v6-chip v6-chip--more",
+      type: "button",
+      "aria-controls": "intel-tag-chips",
+      "aria-expanded": "false",
+      text: expandLabel,
+    });
+    tagExpand.addEventListener("click", () => {
+      const expanded = tagChips.classList.toggle("is-expanded");
+      tagExpand.setAttribute("aria-expanded", String(expanded));
+      tagExpand.textContent = expanded ? "Lebih sedikit" : expandLabel;
+      if (!expanded) tagExpand.scrollIntoView({ block: "nearest" });
+    });
+    tagPanelBody.append(tagExpand);
+  }
 
   const searches = (data.searches || []).slice(0, 25);
   const searchRows = searches.map((entry, index) => {
@@ -181,7 +207,7 @@ export function renderIntelligenceView(host, ctx) {
     dashGrid(
       dashCol(
         panel("Tag genre", [], tagChips.childElementCount
-          ? tagChips
+          ? tagPanelBody
           : el("p", { class: "v6-panel__empty", text: "Belum ada tag genre pada metadata library." }), `${numberLabel(tags.length)} tag`),
         panel("Terkait di Library", [], relatedRows.length
           ? el("div", { class: "v6-rowlist" }, ...relatedRows)

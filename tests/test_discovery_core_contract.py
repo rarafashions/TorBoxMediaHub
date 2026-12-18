@@ -42,7 +42,7 @@ class VideoCardContractTests(unittest.TestCase):
     def test_builder_owns_slot_order_and_accessibility(self):
         # media (fallback -> cover -> badges -> extras) then title then body.
         order = [
-            "media.append(fallbackNode(",
+            "media.append(s.fallback || fallbackNode(",
             "const img = coverImage(",
             "for (const node of s.mediaPre || []) {",
             "if (badges) media.append(badges);",
@@ -58,6 +58,11 @@ class VideoCardContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.card)
+
+    def test_card_title_is_reachable_when_clamped(self):
+        # #31: several grids clamp the title to two lines, so the full text has
+        # to stay reachable through the `title` attribute.
+        self.assertIn('text: title, title })', self.card)
 
     def test_failed_cover_becomes_a_labelled_placeholder(self):
         # UX-15: a 404 cover reads as "no artwork yet", not an empty tile.

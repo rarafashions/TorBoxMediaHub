@@ -677,6 +677,29 @@ h1, h2, h3, h4 {
   box-shadow: none;
 }
 
+/* Clamped chip wall (Intelligence tag panel). On a phone the panel keeps two
+   rows and offers an explicit expand control, instead of a silent sideways
+   scroll that hides most of the tags. */
+.v6-chips-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.v6-chip--more {
+  background: transparent;
+  border-color: var(--v6-accent-a320);
+  color: var(--v6-accent-strong);
+}
+
+.v6-chip--more:hover,
+.v6-chip--more[aria-expanded="true"] {
+  background: var(--v6-accent-soft);
+  border-color: var(--v6-accent-a450);
+  color: var(--v6-accent-strong);
+}
+
 /* --------------------- Discovery channel tabs & toolbar ------------------ */
 
 /* Channel tabs are underlined text, not pills, so the primary navigation is
@@ -2440,6 +2463,45 @@ h1, h2, h3, h4 {
 }
 
 .v6-row__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; }
+
+/* #28: secondary row actions live in a menu so a phone row keeps one action
+   line instead of stacking four buttons. */
+.v6-row__more { position: relative; }
+.v6-row__more > summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--v6-border);
+  background: var(--v6-white-a050);
+  color: var(--v6-text-muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  list-style: none;
+}
+.v6-row__more > summary::-webkit-details-marker { display: none; }
+.v6-row__more > summary:hover { color: var(--v6-text); background: var(--v6-white-a080); }
+.v6-row__more[open] > summary { color: var(--v6-text); border-color: var(--v6-accent); }
+.v6-row__more > summary:focus-visible { outline: 2px solid var(--v6-accent); outline-offset: 2px; }
+.v6-row__more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 176px;
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid var(--v6-border);
+  background: var(--v6-bg-card);
+  box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.85);
+}
+.v6-row__more-menu .v6-btn { justify-content: flex-start; white-space: nowrap; }
 .v6-row__meter { display: flex; align-items: center; gap: 8px; min-width: 120px; flex-wrap: wrap; }
 
 .v6-meter {
@@ -3330,6 +3392,23 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* #27: the recent/examples row keeps the panel from being a single input on an
+   otherwise empty page, and shows accepted query shapes without another
+   paragraph of rules. */
+.v6-manual__recent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.v6-manual__recent .v6-chips { flex: 1 1 auto; }
+.v6-manual__recent .v6-chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .v6-manual .v6-availability {
   padding-top: 10px;
   border-top: 1px solid var(--v6-border);
@@ -4058,6 +4137,13 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   gap: 20px;
 }
 
+/* #30: one 358x632 card per row turned 25 series into a 16.7k px page on a
+   phone. Two columns keep each poster above the 160px legibility threshold. */
+@media (max-width: 719px) {
+  .v6-grid--series { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; }
+  .v6-serie__body { padding: 10px 10px 12px; }
+}
+
 .v6-card.v6-serie { overflow: visible; }
 
 .v6-serie__media {
@@ -4079,6 +4165,47 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .v6-serie__media .v6-card__fallback {
   background: linear-gradient(160deg, #1b2233, #0b0f18);
 }
+
+/* Series without artwork: a labelled, category-tinted tile with a two-line
+   title. The initials watermark is unreadable for CJK titles and says nothing
+   to someone scanning 20+ shows (findings #22). */
+.v6-serie__fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 14px 12px 18px;
+  background: linear-gradient(160deg, #1b2233, #0b0f18);
+}
+
+.v6-serie__fallback-cat {
+  font-size: var(--v6-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(226, 232, 240, 0.62);
+}
+
+.v6-serie__fallback-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #e6ebf5;
+  overflow-wrap: anywhere;
+}
+
+.v6-serie__fallback--tv_show { background: linear-gradient(160deg, #14314a, #0b111a); }
+.v6-serie__fallback--anime { background: linear-gradient(160deg, #33205a, #100b1a); }
+.v6-serie__fallback--donghua { background: linear-gradient(160deg, #123f3f, #0a1414); }
+.v6-serie__fallback--english_adult { background: linear-gradient(160deg, #4a2418, #170c08); }
+.v6-serie__fallback--jav { background: linear-gradient(160deg, #46203a, #150a12); }
+.v6-serie__fallback--indo { background: linear-gradient(160deg, #472f16, #150f08); }
 
 .v6-serie__scrim {
   position: absolute;
@@ -4543,6 +4670,22 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   }
 }
 
+@media (max-width: 700px) {
+  /* Two rows: 2 x (12px * 1.55 line + 8px padding + 2px border) + 6px gap.
+     66px leaves a little slack for sub-pixel rounding and still keeps the
+     third row (starting near 68px) out of view. */
+  .v6-chips--clamp {
+    flex-wrap: wrap;
+    overflow: hidden;
+    max-height: 66px;
+  }
+
+  .v6-chips--clamp.is-expanded {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
 @media (max-width: 780px) {
   .v6-main { padding: 16px; }
   .v6-trakt-search { max-width: none; }
@@ -4569,6 +4712,10 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-row { align-items: flex-start; }
   .v6-row__actions { flex-direction: column; align-items: flex-end; }
   .v6-row__title, .v6-row__sub { white-space: normal; }
+  /* #28: Playlist rows keep one action line on a phone; the menu holds the
+     secondary actions instead of a fourth stacked button. */
+  .v6-row--playlist { align-items: center; }
+  .v6-row--playlist .v6-row__actions { flex-direction: row; align-items: center; }
 }
 
 @media (max-width: 520px) {
@@ -5139,6 +5286,46 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 /* Liked lists use wide text cards instead of posters. */
 .v6-grid--lists {
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+}
+
+/* Trakt posters: seven columns on a 1440 desktop squeezed the title into
+   `The Hunger Games:.`, so two sequels read as the same card and rating was
+   the only difference (findings #31). Six columns (card >= 186px) plus a
+   two-line clamped title of fixed height keeps the distinguishing word and
+   keeps rows level. */
+.v6-grid--trakt {
+  grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
+  grid-auto-rows: 1fr;
+}
+
+.v6-grid--trakt .v6-card__title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow: hidden;
+  min-height: calc(2 * var(--v6-leading-snug) * 1em);
+}
+
+/* A phone still fits two posters; the 186px desktop minimum would collapse
+   the grid to one column and make the feed a list. */
+@media (max-width: 719px) {
+  .v6-grid--trakt { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* #30: a 173px series card cannot show a distinguishing word on one line and a
+   phone has no hover tooltip, so the title gets two clamped lines of fixed
+   height. Declared here, after the base `.v6-serie__title`, so it wins. */
+@media (max-width: 719px) {
+  .v6-serie__title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    line-height: var(--v6-leading-snug);
+    overflow: hidden;
+    min-height: calc(2 * var(--v6-leading-snug) * 1em);
+  }
 }
 
 .v6-card--list .v6-card__body { padding: 14px 16px; }

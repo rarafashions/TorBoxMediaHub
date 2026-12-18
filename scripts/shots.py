@@ -697,7 +697,7 @@ def write_manifest(out_dir: pathlib.Path, manifest: list[dict], base: str) -> No
         "",
         f"Captured {time.strftime('%Y-%m-%d %H:%M')} from `{base}`.",
         "Each row is one screen: open the PNG, then judge it against "
-        "`docs/UX-REVIEW-RUBRIC.md`. Overflow and small-target columns are "
+        "`docs/TMH_UI_CONTRACT.md`. Overflow and small-target columns are "
         "measured, not judged — treat them as facts, not opinions.",
         "",
         "| Scene | Size | File | Overflow | Small targets | Console errors |",

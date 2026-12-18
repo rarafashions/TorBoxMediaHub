@@ -1087,7 +1087,7 @@ export function renderSettingsView(host, ctx) {
           ), downloadHint),
         ]),
         settingsPanel(ctx, "Pemindaian lokal & subtitle", "Path folder yang dipindai dan preferensi subtitle dua bahasa.", [
-          settingsField("Folder pemindaian lokal", scanArea, "Satu path per baris. Dipakai tombol Scan Lokal."),
+          settingsField("Folder pemindaian lokal", scanArea, "Satu path per baris. Dipakai tombol Pindai Lokal."),
           el("div", { class: "v6-inline" },
             el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "+ Browse Folder", onclick: () => browseLocalFolder(ctx) }),
             el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Browser server", onclick: () => openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path)) })

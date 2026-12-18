@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Measure the GUI v6 Discovery hierarchy against docs/UI-DESIGN.md.
+"""Measure the GUI v6 Discovery hierarchy against docs/TMH_UI_CONTRACT.md.
 
 The script drives headless Chrome over the DevTools protocol, switches every
 Discovery tab, and reads real layout metrics (toolbar height and rows, capsule
 width before/after focus, meta strip style, grid offset, fold heights). Each
-metric is compared with the rule IDs in ``docs/UI-DESIGN.md`` so a regression is
-reported as a rule violation instead of "looks off".
+metric is compared with the rule IDs in ``docs/TMH_UI_CONTRACT.md`` so a
+regression is reported as a rule violation instead of "looks off".
 
 Usage
 -----
@@ -435,7 +435,7 @@ def start_app(base_url: str) -> subprocess.Popen:
 
 
 # --------------------------------------------------------------------------- #
-# Rule checks (IDs match docs/UI-DESIGN.md)
+# Rule checks (IDs match docs/TMH_UI_CONTRACT.md)
 # --------------------------------------------------------------------------- #
 
 REQUIRED_STYLE = {
@@ -826,7 +826,7 @@ def format_table(report: Report, limit: int = 400) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Measure GUI v6 against docs/UI-DESIGN.md")
+    parser = argparse.ArgumentParser(description="Measure GUI v6 against docs/TMH_UI_CONTRACT.md")
     parser.add_argument("--base-url", default="http://127.0.0.1:5050")
     parser.add_argument("--start-server", action="store_true", help="spawn app.py and stop it afterwards")
     parser.add_argument("--chrome", default=None, help="path to chrome.exe")

@@ -51,8 +51,8 @@ export function renderHomeContent(host, ctx) {
       "Katalog masih kosong",
       "Sinkronkan TorBox Cloud atau pindai folder lokal untuk mulai membangun katalog.",
       [
-        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync Cloud", onclick: () => runTask("sync") }),
-        el("button", { class: "v6-btn", type: "button", text: "Scan Lokal", onclick: () => runTask("scan") }),
+        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sinkronkan Cloud", onclick: () => runTask("sync") }),
+        el("button", { class: "v6-btn", type: "button", text: "Pindai Lokal", onclick: () => runTask("scan") }),
       ]
     ));
     appendAll(host, renderHomeTop10(ctx));
