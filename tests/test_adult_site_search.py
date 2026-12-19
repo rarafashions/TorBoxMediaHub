@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import patch
 
 import adult_availability
-import adult_local_sources
 import adult_site_search
 import app as app_module
 import routes_adult
@@ -385,43 +384,6 @@ class FinderEndpointTests(SiteSearchTestBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["counts"]["cached"], 1)
         self.assertEqual(mocked.call_count, 1)
-
-    def test_sources_endpoint_uses_registry_page_only(self):
-        with patch.object(
-            adult_site_search, "_fetch", return_value={"ok": True, "text": TEAMSKEEt_HTML}
-        ):
-            adult_site_search.search(query="massage", site_id="teamskeet")
-        fake = {
-            "ok": True,
-            "streams": [],
-            "warnings": [],
-            "capability": "page",
-            "page_allowed": True,
-        }
-        with patch.object(
-            routes_adult.adult_local_sources, "sources_for", return_value=dict(fake)
-        ) as mocked:
-            response = self.client.get(
-                "/api/adult/finder/sources",
-                query_string={
-                    "site": "teamskeet",
-                    "url": "https://www.teamskeet.com/movies/sample-massage-one/",
-                },
-            )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json()["capability"], "page")
-        self.assertEqual(mocked.call_count, 1)
-        release = mocked.call_args[0][0]
-        self.assertEqual(release["provider"], "teamskeet")
-        self.assertEqual(release["url"], "https://www.teamskeet.com/movies/sample-massage-one/")
-
-    def test_sources_endpoint_rejects_foreign_url(self):
-        response = self.client.get(
-            "/api/adult/finder/sources",
-            query_string={"site": "teamskeet", "url": "https://attacker.example/x"},
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertFalse(response.get_json()["ok"])
 
 
 if __name__ == "__main__":

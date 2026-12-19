@@ -32,6 +32,7 @@ from download_service import standardize_source
 from adult_service import annotate_title_library
 import movie_feeds
 import smart_engine
+import source_priority
 
 CACHE_TTL_SECONDS = 600.0
 MAX_FEED_ITEMS = 60
@@ -592,8 +593,18 @@ def _availability(
             "error": "TorBox API Key belum diatur di Settings.",
             "torrents": {"cached": [], "uncached": [], "unknown": []},
             "nzb": [],
-            "counts": {"cached": 0, "uncached": 0, "unknown": 0, "nzb": 0},
-            "recommended_order": [],
+            "nzb_groups": {"drunkenslug": [], "nzb_other": []},
+            "counts": {
+                "cached": 0,
+                "uncached": 0,
+                "unknown": 0,
+                "nzb": 0,
+                "drunkenslug": 0,
+                "nzb_other": 0,
+            },
+            "recommended_order": source_priority.recommended_order(),
+            "webdl": "unknown",
+            "webdl_supported": False,
             "message": "",
         }
     try:
@@ -611,8 +622,18 @@ def _availability(
             "error": str(exc),
             "torrents": {"cached": [], "uncached": [], "unknown": []},
             "nzb": [],
-            "counts": {"cached": 0, "uncached": 0, "unknown": 0, "nzb": 0},
-            "recommended_order": [],
+            "nzb_groups": {"drunkenslug": [], "nzb_other": []},
+            "counts": {
+                "cached": 0,
+                "uncached": 0,
+                "unknown": 0,
+                "nzb": 0,
+                "drunkenslug": 0,
+                "nzb_other": 0,
+            },
+            "recommended_order": source_priority.recommended_order(),
+            "webdl": "unknown",
+            "webdl_supported": False,
             "message": "",
         }
     except Exception as exc:  # defensive: stream extraction should still return
@@ -622,8 +643,18 @@ def _availability(
             "error": f"Pemeriksaan ketersediaan gagal ({type(exc).__name__}).",
             "torrents": {"cached": [], "uncached": [], "unknown": []},
             "nzb": [],
-            "counts": {"cached": 0, "uncached": 0, "unknown": 0, "nzb": 0},
-            "recommended_order": [],
+            "nzb_groups": {"drunkenslug": [], "nzb_other": []},
+            "counts": {
+                "cached": 0,
+                "uncached": 0,
+                "unknown": 0,
+                "nzb": 0,
+                "drunkenslug": 0,
+                "nzb_other": 0,
+            },
+            "recommended_order": source_priority.recommended_order(),
+            "webdl": "unknown",
+            "webdl_supported": False,
             "message": "",
         }
 

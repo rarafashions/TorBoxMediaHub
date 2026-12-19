@@ -355,14 +355,16 @@ class GuiV6ContractTests(unittest.TestCase):
             'api(`/api/adult/download-status?${params.toString()}`)',
             'api("/api/adult/local-status")',
             'api("/api/adult/registry")',
-            'api(`/api/adult/finder/search?${params.toString()}`)',
+            '`/api/adult/finder/search?${params.toString()}`',
+            '`/api/discovery/drunkenslug/browse?${dsParams.toString()}`',
+            'await api(url)',
             'params.set("sites", selectedSiteIds.join(","))',
             "v6-finder-site-picker",
             "siteIds",
             'api(`/api/adult/finder/release?${qs}`)',
             'api(`/api/adult/finder/related?site=${encodeURIComponent(item.provider)}&url=${encodeURIComponent(item.page_url)}&limit=${limit}`)',
             'api(`/api/adult/finder/availability?${qs}&force=${force ? "1" : "0"}`)',
-            'api(`/api/adult/finder/sources?${qs}&probe=${probe ? "1" : "0"}&force=${force ? "1" : "0"}`)',
+            'api(`/api/adult/drunkenslug/sources?guid=${encodeURIComponent(guid)}`)',
             'api(`/api/adult/availability/search?${stageParams.toString()}`)',
             'stageParams.set("stage", stage)',
             'await loadStage("local")',
@@ -417,9 +419,9 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("function finderManualNode(", self.js)
         self.assertIn("function runManualAvailability(", self.js)
         self.assertIn("function finderSendSource(", self.js)
-        self.assertIn("function finderDownloadMeta(", self.js)
-        self.assertIn("function finderSourcePanel(", self.js)
-        self.assertIn("Sumber lokal (yt-dlp/aria2c)", self.js)
+        self.assertNotIn("function finderSourcePanel(", self.js)
+        self.assertNotIn("function finderDownloadMeta(", self.js)
+        self.assertNotIn("Sumber lokal (yt-dlp/aria2c)", self.js)
         self.assertIn("v6-registry-card__media", self.js)
         self.assertIn("site.cover_url", self.js)
         self.assertIn("v6-finder-cover", self.js)
@@ -427,7 +429,7 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("site.source_label", self.js)
         self.assertIn("finderRegistryCard", self.js)
         self.assertIn("v6-registry-card__source", self.css)
-        self.assertIn("site_advice", self.js)
+        self.assertIn("site.source_capability", self.js)
         self.assertIn("recommended_order", adult_js)
         self.assertIn("v6-tag--ok", self.js)
         self.assertIn('if (force) params.set("force", "1");', adult_js)
@@ -466,6 +468,28 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("/api/discover?provider=adult", self.js)
         self.assertNotIn("/api/discover?category=english_adult", self.js)
 
+    def test_finder_panel_follows_the_source_priority(self):
+        # The availability panel reads one shared order: DrunkenSlug first, the
+        # other NZB indexers apart, and the release page always available.
+        for needle in (
+            "export const SOURCE_PRIORITY = [",
+            '["drunkenslug", "DrunkenSlug"]',
+            '["nzb_other", "NZB indexer lain"]',
+            "function priorityOrder(",
+            "function priorityRank(",
+            "function nzbBuckets(",
+            "nzb_groups",
+            "data.release_page_url",
+            "Buka halaman rilis",
+            "· DrunkenSlug",
+            "· NZB indexer lain",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.manual_module)
+        # The old three-bucket legend must not come back.
+        self.assertNotIn('{ id: "nzb", rank: 2, label: "NZB lengkap"', self.manual_module)
+        self.assertNotIn("2 · NZB lengkap", self.manual_module)
+
     def test_finder_order_controls_stay_wired(self):
         # Finder order chips map to the orders adult_site_search understands;
         # the request must carry the selected value, not a hard-coded default.
@@ -499,6 +523,120 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("f.siteReport = Array.isArray(data.sites) ? data.sites : [];", self.js)
         self.assertIn("${ok}/${f.siteReport.length}", self.js)
         self.assertNotIn("f.sites = Array.isArray(data.sites)", self.js)
+
+    def test_finder_registry_shows_tube_sites_and_dynamic_count(self):
+        # Every registry site is searched through DrunkenSlug, so its card
+        # carries that badge while the registry count comes from the payload,
+        # never a hard-coded "50".
+        for needle in (
+            "site.nzb_ready",
+            '"Pencarian DrunkenSlug"',
+            '"Pencarian publik"',
+            "pencarian lewat DrunkenSlug NZB",
+            "Registry studio, jaringan, platform, dan situs tube",
+            "f.sites.length",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertNotIn("Memuat registry 50 situs", self.js)
+
+    def test_finder_tube_site_uses_drunkenslug_browse(self):
+        # Fase 3: a tube site is resolved to its DrunkenSlug keyword server-side
+        # and rendered with the DS card/detail frame; the tube domain is never
+        # requested and a missing key points at Settings.
+        for needle in (
+            "/api/discovery/drunkenslug/browse?",
+            'dsParams.set("site", selectedSiteIds[0])',
+            'dsParams.set("sites", selectedSiteIds.join(","))',
+            "const useDs = selectedSiteIds.length === 0 ? true : allSelectedReady;",
+            "finderNzbCard",
+            "openDsFinderDetail",
+            '"Kirim NZB ke TorBox"',
+            '"Buka Pengaturan"',
+            "f.hint",
+            "dsOrder",
+            "Belum ada rilis DrunkenSlug",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+
+    def test_ds_finder_detail_has_only_nzb_and_cached_torbox(self):
+        # Fase 5: the DS sheet shows exactly the NZB row and cached TorBox, and
+        # a player bar only when the server has produced a playable URL.
+        for needle in (
+            "/api/adult/drunkenslug/sources?guid=",
+            '"1 · DrunkenSlug NZB"',
+            '"2 · Cached TorBox"',
+            "Torrent uncached tidak ditampilkan",
+            "roxxyPlayerBar({ url: playUrl }, { name: title }, [])",
+            "Tombol Web / VLC / MPV muncul otomatis",
+            "status.data.play_url",
+            "item.source_kind === \"drunkenslug\"",
+            "finderOnly: true",
+            "paintFinderDetail(box, item, ctx.detail, ctx.detailError, av, null, ctx)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # Fase 5 drops the local yt-dlp/aria2c section from the Finder detail.
+        self.assertNotIn("finderSourcePanel(sources, merged", self.js)
+        manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
+        for needle in (
+            "const finderOnly = Boolean(ctx.finderOnly);",
+            "finderOnly\n    ? [dsGroup, cachedGroup]",
+            "Tidak ada sumber DrunkenSlug atau cached TorBox",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, manual_module)
+
+    def test_finder_has_browse_drunkenslug_chip_after_jav(self):
+        # Fase 4: a fourth chip lists the XXX category 50 at a time with its own
+        # keyword, order, offset text, and a "Muat 50 lagi" button.
+        for needle in (
+            '"Browse DrunkenSlug"',
+            "FINDER_BROWSE_PER_PAGE = 50",
+            "finderBrowseNode",
+            "setFinderBrowse",
+            '"Terbaru"',
+            '"Terbesar"',
+            '"Paling banyak diambil"',
+            '"Muat 50 lagi"',
+            "Halaman ${numberLabel(b.page)} · offset",
+            "Browse DrunkenSlug · XXX 6000",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # The browse chip is appended to the content chips after JAV.
+        content = self.js.split("const contentRow = el(\"div\", { class: \"v6-chips\" });", 1)[1]
+        content = content.split("if (browseMode)", 1)[0]
+        self.assertGreater(content.index("Browse DrunkenSlug"), content.index("finderContentLabel(\"jav\")"))
+
+    def test_drunkenslug_discovery_tab_shares_browse_state(self):
+        # Fase 6: a DrunkenSlug tab after Adults Media Finder paints the same
+        # browse component as the Finder chip, adds the key/caps status box
+        # with the account link, and keeps the 18+ gate.
+        for needle in (
+            '["finder", "Adults Media Finder"], ["drunkenslug", "DrunkenSlug"]',
+            "function renderDrunkenSlug(",
+            'adultGateNode("DrunkenSlug")',
+            'api("/api/discovery/drunkenslug/status")',
+            "state.discover.drunkenslug",
+            '"Beli/kelola akun \\u2197"',
+            "Status API key DrunkenSlug",
+            "kategori XXX 6000 tersedia",
+            "batas ${numberLabel(limit)} hasil per permintaan",
+            "Caps DrunkenSlug tidak terbaca",
+            '"aria-label": "Urutan Browse DrunkenSlug"',
+            '"Rilis DrunkenSlug"',
+            "v6-finder-browse__status",
+            "const useDs = selectedSiteIds.length === 0 ? true : allSelectedReady;",
+            'dsParams.set("sites", selectedSiteIds.join(","))',
+            "DrunkenSlug · ${f.siteIds.length} situs",
+            "DrunkenSlug · pencarian bebas",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # The chip and the tab read the same state object (no second browse state).
+        self.assertNotIn("state.discover.finder.browse", self.js)
 
     def test_db_action_paths_have_routes(self):
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
@@ -1512,7 +1650,6 @@ class GuiV6ContractTests(unittest.TestCase):
             "function feedDownloadMeta(item)",
             "String(item.thumb || item.poster_url || \"\")",
             "detail.poster_url || detail.thumb",
-            "String(merged.poster_url || merged.thumb || \"\")",
             "meta.poster = resolvedPoster",
         ):
             with self.subTest(needle=needle):
@@ -2772,12 +2909,31 @@ class PagePrimitiveTests(unittest.TestCase):
         self.assertNotIn('text: "Discovery"', discover)
         self.assertIn('class: "v6-section-head v6-page-header"', self.js)
 
+    def test_network_panel_separates_dns_from_the_egress_ip(self):
+        # A host resolver (Cloudflare/Quad9) fixes DNS-level blocking but never
+        # changes the egress IP, so the panel must not read as "DNS = VPN". The
+        # DoH-pin and the picture/media proxies keep their own jobs.
+        self.assertIn("Resolver DNS lokal seperti Cloudflare", self.settings)
+        self.assertIn("bukan IP keluar", self.settings)
+        self.assertIn("blokir IP/SNI tetap butuh VPN atau proxy full-tunnel", self.settings)
+        self.assertIn("Tanpa tunnel, IP keluar ini sama dengan IP ISP Anda.", self.settings)
+        self.assertNotIn("Pakai VPN full-tunnel, lalu bandingkan", self.settings)
+
     def test_settings_groups_are_fieldsets_with_pill_legends(self):
         self.assertIn('el("fieldset", { class: "v6-panel v6-panel--fieldset" }', self.settings)
         self.assertIn('el("legend", { class: "v6-legend", text: title })', self.settings)
         for needle in (".v6-panel--fieldset {", ".v6-legend {", ".v6-panel--fieldset > .v6-legend {"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.css)
+
+    def test_drunkenslug_key_precedes_nzbgeek(self):
+        # DrunkenSlug is the primary adult indexer, so its key field must come
+        # right before NZBGeek and keep its own draft slot.
+        index = self.js.index("setting: \"drunkenslug_api_key\"")
+        geek = self.js.index("setting: \"nzbgeek_api_key\"")
+        self.assertLess(index, geek)
+        self.assertIn('drunkenslug: ""', self.settings)
+        self.assertIn("has_drunkenslug_api_key", self.js)
 
     def test_settings_field_names_are_untouched(self):
         # Grouping must be presentational only: every settings input keeps its

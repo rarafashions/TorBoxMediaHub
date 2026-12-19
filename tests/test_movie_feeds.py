@@ -246,6 +246,52 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(data["play_modes"], [])
         self.assertEqual(data["poster_url"], self.item["thumb"])
 
+    def test_payload_always_carries_the_release_page_and_priority_legend(self):
+        with patch.object(movie_feeds, "_tmdb_metadata", return_value=None), \
+                patch.object(movie_feeds.db, "get_settings", return_value={"tmdb_api_key": ""}):
+            data = movie_feeds.resolve_item_sources(self.item, "")
+        self.assertEqual(data["release_page_url"], self.item["page_url"])
+        self.assertEqual(data["release_page_label"], "Buka halaman rilis")
+        self.assertEqual(data["webdl"], "unsupported")
+        self.assertFalse(data["webdl_supported"])
+        availability = data["availability"]
+        self.assertEqual(
+            [row["id"] for row in availability["recommended_order"]],
+            [
+                "drunkenslug",
+                "torbox_cached",
+                "torrent_uncached",
+                "nzb_other",
+                "prowlarr",
+                "ytdlp",
+                "aria2c",
+            ],
+        )
+        self.assertEqual(availability["nzb_groups"], {"drunkenslug": [], "nzb_other": []})
+        self.assertEqual(availability["counts"]["drunkenslug"], 0)
+
+    def test_drunkenslug_nzb_rows_use_their_own_count(self):
+        rows = [
+            {"indexer": "drunkenslug", "indexer_label": "DrunkenSlug",
+             "nzb_item_id": "a" * 40, "title": "Hit", "size": 10, "published": ""},
+            {"indexer": "nzbgeek", "indexer_label": "NZBGeek",
+             "nzb_item_id": "b" * 40, "title": "Hit", "size": 10, "published": ""},
+        ]
+        with patch.object(movie_feeds, "_tmdb_metadata", return_value=None), \
+                patch.object(movie_feeds.db, "get_settings", return_value={"tmdb_api_key": ""}), \
+                patch.object(movie_feeds.torbox_api, "_get_torbox_user_info", return_value={"is_pro": True}), \
+                patch.object(movie_feeds, "_torrent_sources",
+                             return_value={"rows": [], "cache_diag": {"ok": True}, "verified": True}), \
+                patch.object(movie_feeds, "_nzb_sources", return_value=rows):
+            data = movie_feeds.resolve_item_sources(self.item, "torbox-key")
+        availability = data["availability"]
+        self.assertEqual(availability["counts"]["nzb"], 2)
+        self.assertEqual(availability["counts"]["drunkenslug"], 1)
+        self.assertEqual(availability["counts"]["nzb_other"], 1)
+        order = {row["id"]: row for row in availability["recommended_order"]}
+        self.assertEqual(order["drunkenslug"]["count"], 1)
+        self.assertEqual(order["nzb_other"]["count"], 1)
+
     def test_search_sources_refetches_numeric_tmdb_id(self):
         detail = {
             "tmdb_id": 14412, "title": "Wild Things", "year": 1998,

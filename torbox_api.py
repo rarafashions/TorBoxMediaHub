@@ -1,5 +1,6 @@
 """Small TorBox API helpers shared by imports, discovery, and player surfaces."""
 
+import re
 from typing import Any, Dict, List, Optional
 
 import metadata_engine as meta_eng
@@ -30,6 +31,169 @@ def _request_torbox_stream_url(api_key: str, kind: str, item_id: str, file_id: s
     except Exception:
         pass
     return None
+
+
+def _normalize_release_name(value: Any) -> str:
+    """Basename without extension, casefolded, punctuation collapsed to spaces."""
+    raw = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
+    raw = re.sub(r"\.[A-Za-z0-9]{2,5}$", " ", raw)
+    return re.sub(r"[^a-z0-9]+", " ", raw.casefold()).strip()
+
+
+def match_usenet_row(rows: Any, title: Any) -> Optional[Dict[str, Any]]:
+    """Pick the TorBox Usenet row whose name matches one release title.
+
+    TorBox has no NZB hash index, so the Usenet list is matched by release
+    name: exact normalized equality or one name containing the other when both
+    are long enough to avoid a short-title false positive. Completed rows win
+    over active ones.
+    """
+    wanted = _normalize_release_name(title)
+    if len(wanted) < 4 or not isinstance(rows, list):
+        return None
+    best = None
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        names = [
+            _normalize_release_name(row.get(field))
+            for field in ("name", "title", "short_name")
+            if row.get(field)
+        ]
+        matched = False
+        for candidate in names:
+            if not candidate:
+                continue
+            if candidate == wanted:
+                matched = True
+                break
+            if len(candidate) >= 8 and len(wanted) >= 8 and (
+                wanted in candidate or candidate in wanted
+            ):
+                matched = True
+                break
+        if not matched:
+            continue
+        state = str(row.get("download_state") or row.get("state") or "").lower()
+        rank = 0 if state == "completed" else 1
+        if best is None or rank < best[0]:
+            best = (rank, row)
+    return best[1] if best else None
+
+
+def find_usenet_by_title(
+    api_key: str,
+    title: Any,
+    diagnostics: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Find an existing TorBox Usenet item for a release title.
+
+    The DrunkenSlug detail sheet calls this before fetching and hashing the NZB
+    to ask /usenet/checkcached: a title already in the account is cached
+    without spending one NZB download just to compute its MD5.
+    """
+    wanted = _normalize_release_name(title)
+    if not api_key or len(wanted) < 4:
+        if diagnostics is not None:
+            diagnostics.update({"ok": False, "reason": "missing_api_key_or_title"})
+        return None
+    try:
+        response = meta_eng.HTTP_SESSION.get(
+            f"{TORBOX_API_BASE}/usenet/mylist",
+            headers={"Authorization": f"Bearer {api_key.strip()}"},
+            params={"bypass_cache": "true"},
+            timeout=12,
+        )
+        if response.status_code != 200:
+            if diagnostics is not None:
+                diagnostics.update({"ok": False, "http_status": int(response.status_code)})
+            return None
+        payload = response.json()
+        data = payload.get("data") if isinstance(payload, dict) else payload
+        if isinstance(data, dict):
+            data = [data]
+        if diagnostics is not None:
+            diagnostics.update({"ok": True, "http_status": 200})
+    except Exception:
+        if diagnostics is not None:
+            diagnostics.update({"ok": False, "reason": "request_error"})
+        return None
+    row = match_usenet_row(data if isinstance(data, list) else [], title)
+    if not row:
+        return None
+    files = row.get("files")
+    return {
+        "id": str(row.get("id") or ""),
+        "name": str(row.get("name") or row.get("title") or ""),
+        "download_state": str(row.get("download_state") or row.get("state") or ""),
+        "download_progress": row.get("download_progress"),
+        "files": files if isinstance(files, list) else [],
+    }
+
+
+_VIDEO_EXTENSIONS = (
+    ".mp4", ".mkv", ".avi", ".mov", ".m4v", ".ts", ".webm", ".wmv", ".flv",
+)
+
+
+def _pick_usenet_stream_file(files: Any) -> Optional[str]:
+    """Largest video file in a TorBox Usenet entry, or ``""``.
+
+    An empty ``files`` list means the NZB had one payload, which TorBox exposes
+    as file id 0. When files exist but none is a video, the caller gets ``""``
+    so the UI never offers a player for an archive or subtitle file.
+    """
+    if not isinstance(files, list) or not files:
+        return "0"
+    best: Optional[tuple] = None
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        file_id = entry.get("id")
+        if file_id in (None, ""):
+            continue
+        name = str(entry.get("name") or entry.get("short_name") or "").lower()
+        if not name.endswith(_VIDEO_EXTENSIONS):
+            continue
+        try:
+            size = int(entry.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if best is None or size > best[0]:
+            best = (size, str(file_id))
+    return best[1] if best else ""
+
+
+def usenet_stream_url(api_key: str, usenet_id: str) -> str:
+    """Playable URL for a finished TorBox Usenet download, else ``""``.
+
+    Only a server-side item id from the download monitor is accepted; the
+    browser never supplies a TorBox id of its own.
+    """
+    if not api_key or not str(usenet_id or "").strip():
+        return ""
+    try:
+        resp = meta_eng.HTTP_SESSION.get(
+            f"{TORBOX_API_BASE}/usenet/mylist",
+            headers={"Authorization": f"Bearer {api_key.strip()}"},
+            params={"id": str(usenet_id), "bypass_cache": "true"},
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            return ""
+        data = resp.json().get("data")
+        row = data[0] if isinstance(data, list) and data else data
+        if not isinstance(row, dict):
+            return ""
+        state = str(row.get("download_state") or row.get("state") or "").lower()
+        if state != "completed":
+            return ""
+        file_id = _pick_usenet_stream_file(row.get("files"))
+        if not file_id:
+            return ""
+        return _request_torbox_stream_url(api_key, "usenet", str(usenet_id), file_id) or ""
+    except Exception:
+        return ""
 
 
 def _attach_cloud_stream_for_probe(item: Dict[str, Any], settings: Dict[str, str]) -> Dict[str, Any]:

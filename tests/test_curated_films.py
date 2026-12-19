@@ -283,6 +283,23 @@ class AdultSourceResolutionTests(unittest.TestCase):
         self.assertEqual(data["category"], "english_adult")
         self.assertFalse(data["availability"]["ok"])
         self.assertIn("TorBox API Key", data["availability"]["error"])
+        # The release page and the priority legend survive a missing key.
+        self.assertEqual(data["release_page_url"], item["page_url"])
+        self.assertEqual(
+            [row["id"] for row in data["availability"]["recommended_order"]],
+            [
+                "drunkenslug",
+                "torbox_cached",
+                "torrent_uncached",
+                "nzb_other",
+                "prowlarr",
+                "ytdlp",
+                "aria2c",
+            ],
+        )
+        self.assertEqual(
+            data["availability"]["nzb_groups"], {"drunkenslug": [], "nzb_other": []}
+        )
 
     def test_film_adult_item_enriched_from_detail_page_once(self):
         def fake_fetch(url, timeout=25):

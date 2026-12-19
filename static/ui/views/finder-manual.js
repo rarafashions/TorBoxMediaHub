@@ -102,6 +102,46 @@ export function finderAvailabilitySubgroup(ctx, title, note, rows, mode, av) {
 const AVAILABILITY_BUCKETS = ["cached", "uncached", "unknown"];
 const BUCKET_RANK = { cached: 0, uncached: 1, unknown: 2 };
 
+// Same order as `source_priority.PRIORITY` on the server; the GUI contract test
+// fails when the two drift apart. DrunkenSlug is the primary adult indexer, then
+// TorBox, then the other NZB indexers and the local engines.
+export const SOURCE_PRIORITY = [
+  ["drunkenslug", "DrunkenSlug"],
+  ["torbox_cached", "Cached TorBox"],
+  ["torrent_uncached", "Torrent uncached"],
+  ["nzb_other", "NZB indexer lain"],
+  ["prowlarr", "Prowlarr / Jackett"],
+  ["ytdlp", "Stream lokal yt-dlp"],
+  ["aria2c", "Unduhan lokal aria2"],
+];
+
+function priorityOrder(counts) {
+  const source = counts || {};
+  return SOURCE_PRIORITY.map(([id, label], index) => ({
+    id,
+    rank: index + 1,
+    label,
+    count: Number(source[id] || 0),
+  }));
+}
+
+function priorityRank(order, id) {
+  const row = (Array.isArray(order) ? order : []).find((entry) => entry && entry.id === id);
+  return row ? Number(row.rank || 0) : 0;
+}
+
+function nzbBuckets(rows) {
+  const groups = { drunkenslug: [], nzb_other: [], prowlarr: [] };
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row) continue;
+    const indexer = String(row.indexer || "").toLowerCase();
+    if (indexer === "drunkenslug") groups.drunkenslug.push(row);
+    else if (indexer === "prowlarr" || indexer === "jackett") groups.prowlarr.push(row);
+    else groups.nzb_other.push(row);
+  }
+  return groups;
+}
+
 function mergeSearchStates(base, extra) {
   const seen = { torrent: new Set(), nzb: new Set() };
   const merge = (name) => {
@@ -182,12 +222,15 @@ export function mergeAvailability(base, extra) {
     }
   }
   const nzb = [...nzbByKey.values()];
+  const nzbGroups = nzbBuckets(nzb);
 
   const counts = {
     cached: torrents.cached.length,
     uncached: torrents.uncached.length,
     unknown: torrents.unknown.length,
     nzb: nzb.length,
+    drunkenslug: nzbGroups.drunkenslug.length,
+    nzb_other: nzbGroups.nzb_other.length + nzbGroups.prowlarr.length,
     filtered: Number(((base.counts || {}).filtered) || 0)
       + Number(((extra.counts || {}).filtered) || 0),
   };
@@ -213,13 +256,20 @@ export function mergeAvailability(base, extra) {
     stage: "merged",
     torrents,
     nzb,
+    nzb_groups: nzbGroups,
     counts,
     cache,
-    recommended_order: [
-      { id: "torbox_cached", rank: 1, label: "Cached TorBox", count: counts.cached },
-      { id: "nzb", rank: 2, label: "NZB lengkap", count: counts.nzb },
-      { id: "torrent_uncached", rank: 3, label: "Torrent uncached", count: counts.uncached },
-    ],
+    release_page_url: base.release_page_url || extra.release_page_url || "",
+    release_page_label: base.release_page_label || "Buka halaman rilis",
+    webdl: base.webdl || extra.webdl || "unknown",
+    webdl_supported: Boolean(base.webdl_supported || extra.webdl_supported),
+    recommended_order: priorityOrder({
+      drunkenslug: counts.drunkenslug,
+      torbox_cached: counts.cached,
+      torrent_uncached: counts.uncached,
+      nzb_other: counts.nzb_other,
+      prowlarr: nzbGroups.prowlarr.length,
+    }),
     matched_query: hasResults
       ? (base.matched_query || extra.matched_query || base.matched_query)
       : (extra.matched_query || base.matched_query),
@@ -231,7 +281,7 @@ export function mergeAvailability(base, extra) {
   };
 }
 
-function finderAvailabilityUncachedGroup(ctx, rows, av) {
+function finderAvailabilityUncachedGroup(ctx, rows, av, rank) {
   const { el, numberLabel } = ctx;
   if (!Array.isArray(rows) || !rows.length) return null;
   const indexerRows = rows.filter((row) => !isConfiguredOnlyRow(row));
@@ -240,7 +290,7 @@ function finderAvailabilityUncachedGroup(ctx, rows, av) {
     el("div", { class: "v6-availability__group-head" },
       el("h4", {
         class: "v6-availability__group-title",
-        text: `3 · Torrent uncached (${numberLabel(rows.length)})`,
+        text: `${rank || 3} · Torrent uncached (${numberLabel(rows.length)})`,
       }),
       el("span", { class: "v6-panel__note", text: "TorBox akan mengunduh dari swarm." })
     ),
@@ -286,6 +336,9 @@ function finderStage2Note(ctx, av) {
 
 export function finderAvailabilityPanel(ctx, av) {
   const { el, numberLabel } = ctx;
+  // The Adults Media Finder is a two-source surface: DrunkenSlug NZB and
+  // cached TorBox. The manual Finder keeps the wider indexer list.
+  const finderOnly = Boolean(ctx.finderOnly);
   const box = el("section", { class: "v6-availability" },
     el("div", { class: "v6-section-head" },
       el("h3", { class: "v6-section-title", text: av.label || "Ketersediaan TorBox" }),
@@ -318,7 +371,9 @@ export function finderAvailabilityPanel(ctx, av) {
     box.append(
       el("p", {
         class: "v6-panel__note",
-        text: "Cari sumber di indexer torrent/NZB publik dan cek cache TorBox. Metadata dan cover dibaca dari halaman rilis; tidak ada media yang diunduh dari sini.",
+        text: finderOnly
+          ? "Periksa DrunkenSlug NZB dan status cache TorBox untuk rilis ini. Sumber di Finder hanya DrunkenSlug NZB dan cached TorBox."
+          : "Cari sumber di indexer torrent/NZB publik dan cek cache TorBox. Metadata dan cover dibaca dari halaman rilis; tidak ada media yang diunduh dari sini.",
       }),
       el("button", {
         class: "v6-btn v6-btn--primary", type: "button",
@@ -330,19 +385,51 @@ export function finderAvailabilityPanel(ctx, av) {
 
   const data = av.data;
   const counts = data.counts || {};
-  const chips = [
-    ["Cached", counts.cached || 0],
-    ["Uncached", counts.uncached || 0],
-    ...(counts.unknown ? [["Unknown", counts.unknown]] : []),
-    ["NZB", counts.nzb || 0],
-  ];
+  const order = Array.isArray(data.recommended_order) ? data.recommended_order : [];
+  const nzbGroups = data.nzb_groups && typeof data.nzb_groups === "object"
+    ? {
+      drunkenslug: Array.isArray(data.nzb_groups.drunkenslug) ? data.nzb_groups.drunkenslug : [],
+      nzb_other: Array.isArray(data.nzb_groups.nzb_other) ? data.nzb_groups.nzb_other : [],
+    }
+    : nzbBuckets(data.nzb);
+  const chips = finderOnly
+    ? [
+      ["DrunkenSlug", counts.drunkenslug || 0],
+      ["Cached", counts.cached || 0],
+    ]
+    : [
+      ["DrunkenSlug", counts.drunkenslug || 0],
+      ["Cached", counts.cached || 0],
+      ["Uncached", counts.uncached || 0],
+      ...(counts.unknown ? [["Unknown", counts.unknown]] : []),
+      ["NZB lain", counts.nzb_other != null ? counts.nzb_other : counts.nzb || 0],
+    ];
   box.append(el("div", { class: "v6-tagrow" },
     ...chips.map(([label, value]) => el("span", {
       class: "v6-tag", text: `${label}: ${numberLabel(value)}`,
     }))
   ));
-  const order = Array.isArray(data.recommended_order) ? data.recommended_order : [];
-  if (order.length) {
+  if (data.release_page_url) {
+    box.append(el("div", { class: "v6-tagrow" },
+      el("a", {
+        class: "v6-btn v6-btn--sm",
+        href: data.release_page_url,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        text: data.release_page_label || "Buka halaman rilis",
+      })
+    ));
+  }
+  // WebDL is an action for a supported host, not a ranked download row, so it
+  // never appears in the order above. The send button lives in the release
+  // detail panel; here the panel only states the capability honestly.
+  if (data.webdl_supported) {
+    box.append(el("p", {
+      class: "v6-panel__note",
+      text: "Host halaman rilis ini didukung TorBox WebDL. Tombol kirim WebDL ada di panel detail rilis.",
+    }));
+  }
+  if (order.length && !finderOnly) {
     box.append(el("p", {
       class: "v6-panel__note",
       text: "Urutan rekomendasi sumber: "
@@ -350,7 +437,7 @@ export function finderAvailabilityPanel(ctx, av) {
           .slice()
           .sort((a, b) => (a.rank || 0) - (b.rank || 0))
           .map((row) => `${numberLabel(row.rank || 0)}. ${row.label || row.id}`
-            + (typeof row.count === "number" ? ` (${numberLabel(row.count)})` : ""))
+            + (row.count ? ` (${numberLabel(row.count)})` : ""))
           .join(" → ")
         + ". Trailer/sampel tidak dihitung sebagai video penuh.",
     }));
@@ -358,7 +445,9 @@ export function finderAvailabilityPanel(ctx, av) {
   if (data.cache && data.cache.ok === false) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: `Status cache TorBox tidak dapat diverifikasi${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}. Torrent tetap bisa dikirim sebagai uncached.`,
+      text: finderOnly
+        ? `Status cache TorBox tidak dapat diverifikasi${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}.`
+        : `Status cache TorBox tidak dapat diverifikasi${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}. Torrent tetap bisa dikirim sebagai uncached.`,
     }));
   } else if (data.cache && data.cache.checked) {
     box.append(el("p", {
@@ -387,14 +476,49 @@ export function finderAvailabilityPanel(ctx, av) {
     }));
   }
 
-  const groups = [
-    finderAvailabilityGroup(ctx, "1 · Cached di TorBox", "Paling cepat: langsung tersedia di akun TorBox.", data.torrents.cached, "cached", av),
-    finderAvailabilityGroup(ctx, "2 · NZB lengkap", "Usenet lewat TorBox; file NZB diambil dari indexer.", data.nzb, "nzb", av),
-    finderAvailabilityUncachedGroup(ctx, data.torrents.uncached, av),
-    finderAvailabilityGroup(ctx, "Status cache tidak diketahui", "Kirim sebagai uncached bila ingin tetap mencoba.", data.torrents.unknown, "uncached", av),
-  ].filter(Boolean);
+  const dsRank = priorityRank(order, "drunkenslug") || 1;
+  const cachedRank = priorityRank(order, "torbox_cached") || 2;
+  const uncachedRank = priorityRank(order, "torrent_uncached") || 3;
+  const otherRank = priorityRank(order, "nzb_other") || 4;
+  const dsGroup = finderAvailabilityGroup(
+    ctx,
+    `${dsRank} · DrunkenSlug`,
+    "Indexer NZB utama: satu tembakan langsung ke file NZB.",
+    nzbGroups.drunkenslug,
+    "nzb",
+    av
+  );
+  const cachedGroup = finderAvailabilityGroup(
+    ctx,
+    `${cachedRank} · Cached di TorBox`,
+    "Paling cepat: langsung tersedia di akun TorBox.",
+    data.torrents.cached,
+    "cached",
+    av
+  );
+  const groups = (finderOnly
+    ? [dsGroup, cachedGroup]
+    : [
+      dsGroup,
+      cachedGroup,
+      finderAvailabilityUncachedGroup(ctx, data.torrents.uncached, av, uncachedRank),
+      finderAvailabilityGroup(
+        ctx,
+        `${otherRank} · NZB indexer lain`,
+        "NZBGeek, NZBFinder, Newznab, NZBIndex, dan sejenisnya.",
+        nzbGroups.nzb_other,
+        "nzb",
+        av
+      ),
+      finderAvailabilityGroup(ctx, "Status cache tidak diketahui", "Kirim sebagai uncached bila ingin tetap mencoba.", data.torrents.unknown, "uncached", av),
+    ]).filter(Boolean);
   if (groups.length) box.append(...groups);
-  else {
+  else if (finderOnly) {
+    box.append(el("p", {
+      class: "v6-panel__note",
+      text: "Tidak ada sumber DrunkenSlug atau cached TorBox yang cocok untuk rilis ini.",
+    }));
+  } else {
     const stage2Running = Boolean(av.stage2 && av.stage2.state === "running");
     box.append(el("p", {
       class: "v6-panel__note",

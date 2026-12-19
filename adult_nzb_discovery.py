@@ -1,12 +1,14 @@
 """Search public NZB indexers for the English Adult Discovery view."""
 from __future__ import annotations
 
+import json
+import os
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus, urlparse
 
 import requests
@@ -194,6 +196,7 @@ _INDEXER_LABELS = {
     "nzbking": "NZBKing",
     "nzbfinder": "NZBFinder",
     "nzbgeek": "NZBGeek",
+    "drunkenslug": "DrunkenSlug",
     "newznab": "Newznab",
     "prowlarr": "Prowlarr",
 }
@@ -235,6 +238,20 @@ def _configured_searchers() -> Dict[str, Any]:
     except Exception:
         return {}
     out: Dict[str, Any] = {}
+
+    # DrunkenSlug is the primary adult NZB indexer, so it is listed first.
+    drunkenslug_key = sanitize_api_key(settings.get("drunkenslug_api_key"))
+    if drunkenslug_key:
+        def _drunkenslug(query: str, sort: str, api_key: str = drunkenslug_key) -> Dict[str, Any]:
+            import discovery_indexers as disc_idx
+
+            items = disc_idx.search_drunkenslug(
+                query, category="english_adult",
+                limit=MAX_RESULTS_PER_INDEXER, api_key=api_key,
+            )
+            return {"items": _normalize_configured_rows(items), "status": "ok"}
+
+        out["drunkenslug"] = _drunkenslug
 
     nzbfinder_key = str(settings.get("nzbfinder_api_key") or "").strip()
     if nzbfinder_key:
@@ -373,6 +390,570 @@ def search(query: Any, sort: Any = "newest", stage: str = "all") -> Dict[str, An
     return payload
 
 
+_DS_ORDER_SORT = {"relevance": "", "newest": "age", "size": "size", "grabs": "grabs"}
+_DS_PER_PAGE = 50
+_DS_MAX_PER_PAGE = 100
+
+# The browser only ever sends the opaque DrunkenSlug item id back, so the last
+# cards the user saw are kept to rebuild one release without another indexer
+# search. The newest cards are also written to a small JSON cache file under
+# cache/ so a card that is still open in the browser survives a server restart;
+# bounded by age and count and expired entries are dropped on read.
+_DS_ITEMS: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_DS_ITEM_TTL = 6 * 3600
+_DS_ITEM_LIMIT = 500
+_DS_ITEMS_FILE = "drunkenslug_items.json"
+_DS_DISK_LOCK = threading.Lock()
+_DS_DISK_LOADED = False
+_DS_NZB_HASHES: Dict[str, Tuple[float, str]] = {}
+_DS_NZB_HASH_TTL = 30 * 60
+_DS_MAX_SITES = 8
+
+
+def _ds_items_path() -> str:
+    import database_manager as db
+
+    return os.path.join(db.CACHE_DIR, _DS_ITEMS_FILE)
+
+
+def _trim_ds_items_locked(now: float) -> None:
+    for key in [k for k, (stamp, _) in _DS_ITEMS.items() if now - stamp > _DS_ITEM_TTL]:
+        _DS_ITEMS.pop(key, None)
+    while len(_DS_ITEMS) > _DS_ITEM_LIMIT:
+        oldest = min(_DS_ITEMS, key=lambda entry: _DS_ITEMS[entry][0])
+        _DS_ITEMS.pop(oldest, None)
+
+
+def _read_ds_items_file() -> Dict[str, Tuple[float, Dict[str, Any]]]:
+    try:
+        with open(_ds_items_path(), "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except Exception:
+        return {}
+    rows = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(rows, dict):
+        return {}
+    now = time.time()
+    loaded: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+    for key, entry in rows.items():
+        if not isinstance(entry, dict) or not isinstance(entry.get("item"), dict):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9._~-]{1,200}", str(key)):
+            continue
+        try:
+            stamp = float(entry.get("seen_at"))
+        except (TypeError, ValueError):
+            continue
+        if now - stamp > _DS_ITEM_TTL:
+            continue
+        loaded[str(key)] = (stamp, dict(entry["item"]))
+    return loaded
+
+
+def _merge_disk_ds_items() -> None:
+    global _DS_DISK_LOADED
+    if _DS_DISK_LOADED:
+        return
+    loaded = _read_ds_items_file()
+    with _LOCK:
+        for key, (stamp, item) in loaded.items():
+            existing = _DS_ITEMS.get(key)
+            if not existing or existing[0] < stamp:
+                _DS_ITEMS[key] = (stamp, item)
+        _trim_ds_items_locked(time.time())
+    _DS_DISK_LOADED = True
+
+
+def _write_ds_items_file() -> None:
+    with _LOCK:
+        payload = {
+            "version": 1,
+            "items": {
+                key: {"seen_at": stamp, "item": item}
+                for key, (stamp, item) in _DS_ITEMS.items()
+            },
+        }
+    path = ""
+    try:
+        path = _ds_items_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        temp_path = f"{path}.tmp"
+        with _DS_DISK_LOCK:
+            with open(temp_path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+            os.replace(temp_path, path)
+    except Exception:
+        # The item cache is best-effort; a read-only data dir must never break
+        # search or the detail sheet.
+        if path:
+            try:
+                os.remove(f"{path}.tmp")
+            except OSError:
+                pass
+
+
+def reset_drunkenslug_item_cache(*, disk: bool = False) -> None:
+    """Clear the in-memory card cache (tests); optionally delete the file."""
+    global _DS_DISK_LOADED
+    with _LOCK:
+        _DS_ITEMS.clear()
+    _DS_DISK_LOADED = False
+    if disk:
+        try:
+            os.remove(_ds_items_path())
+        except OSError:
+            pass
+
+
+def _remember_ds_items(items: List[Dict[str, Any]]) -> None:
+    now = time.time()
+    _merge_disk_ds_items()
+    with _LOCK:
+        for item in items:
+            guid = str(item.get("nzb_item_id") or "")
+            if guid:
+                _DS_ITEMS[guid] = (now, dict(item))
+        _trim_ds_items_locked(now)
+    _write_ds_items_file()
+
+
+def drunkenslug_item(guid: Any) -> Optional[Dict[str, Any]]:
+    """Return one DS card seen earlier by id, or ``None`` when unknown.
+
+    Only opaque item ids are accepted, so a browser cannot ask the server to
+    rebuild an arbitrary indexer row. A memory miss also checks the small
+    persisted cache file so an open detail sheet survives a server restart.
+    """
+    key = str(guid or "").strip()
+    if not key or not re.fullmatch(r"[A-Za-z0-9._~-]{1,200}", key):
+        return None
+    with _LOCK:
+        entry = _DS_ITEMS.get(key)
+    if entry and time.time() - entry[0] <= _DS_ITEM_TTL:
+        return dict(entry[1])
+    loaded = _read_ds_items_file()
+    if key not in loaded:
+        return None
+    with _LOCK:
+        for item_key, (stamp, item) in loaded.items():
+            existing = _DS_ITEMS.get(item_key)
+            if not existing or existing[0] < stamp:
+                _DS_ITEMS[item_key] = (stamp, item)
+        _trim_ds_items_locked(time.time())
+        entry = _DS_ITEMS.get(key)
+    if not entry or time.time() - entry[0] > _DS_ITEM_TTL:
+        return None
+    return dict(entry[1])
+
+
+def drunkenslug_nzb_hash(item: Dict[str, Any], api_key: str) -> Dict[str, Any]:
+    """MD5 of the NZB file, the identity TorBox uses for Usenet cache checks.
+
+    DrunkenSlug publishes no file hash, so the NZB itself is fetched once (a
+    small XML file, not media) and hashed. The result is cached briefly because
+    the detail panel polls it while a download runs.
+    """
+    import hashlib
+
+    import discovery_indexers as disc_idx
+
+    guid = str((item or {}).get("nzb_item_id") or "").strip()
+    if not guid:
+        return {"ok": False, "hash": "", "reason": "missing_item_id"}
+    if not api_key:
+        return {"ok": False, "hash": "", "reason": "missing_api_key"}
+    now = time.time()
+    with _LOCK:
+        cached = _DS_NZB_HASHES.get(guid)
+    if cached and now - cached[0] <= _DS_NZB_HASH_TTL:
+        return {"ok": True, "hash": cached[1], "reason": ""}
+    try:
+        _name, body = disc_idx._download_configured_nzb("drunkenslug", guid)
+    except Exception as exc:
+        return {"ok": False, "hash": "", "reason": str(exc)[:160]}
+    digest = hashlib.md5(body).hexdigest().lower()
+    with _LOCK:
+        _DS_NZB_HASHES[guid] = (now, digest)
+        if len(_DS_NZB_HASHES) > 1000:
+            oldest = min(_DS_NZB_HASHES, key=lambda entry: _DS_NZB_HASHES[entry][0])
+            _DS_NZB_HASHES.pop(oldest, None)
+    return {"ok": True, "hash": digest, "reason": ""}
+
+
+def drunkenslug_cache_state(item: Dict[str, Any], api_key: str) -> Dict[str, Any]:
+    """Ask TorBox whether this release is already available for Usenet.
+
+    A release that already exists in the TorBox Usenet list is found by title
+    first, so the common cached case costs no DrunkenSlug NZB download. Only
+    when no title matches is the NZB fetched once and hashed for
+    /usenet/checkcached, because DrunkenSlug publishes no file hash.
+    """
+    from torbox_api import _check_torbox_cached_hashes, find_usenet_by_title
+
+    state: Dict[str, Any] = {
+        "ok": False,
+        "checked": False,
+        "cached": False,
+        "hash": "",
+        "reason": "",
+        "usenet_id": "",
+        "download_state": "",
+        "matched_by": "",
+    }
+    if not api_key:
+        state["reason"] = "missing_api_key"
+        return state
+    title_diagnostics: Dict[str, Any] = {}
+    title_row = find_usenet_by_title(
+        api_key, item.get("title") or "", diagnostics=title_diagnostics
+    )
+    if title_row and title_row.get("id"):
+        state["checked"] = True
+        state["ok"] = True
+        state["cached"] = True
+        state["matched_by"] = "title"
+        state["usenet_id"] = str(title_row.get("id") or "")
+        state["download_state"] = str(title_row.get("download_state") or "")
+        state["hash"] = ""
+        return state
+    digest = drunkenslug_nzb_hash(item, api_key)
+    state["hash"] = digest.get("hash") or ""
+    if not digest.get("ok"):
+        state["reason"] = digest.get("reason") or ""
+        return state
+    diagnostics: Dict[str, Any] = {}
+    found = _check_torbox_cached_hashes(
+        api_key, "usenet", [state["hash"]], diagnostics=diagnostics
+    )
+    state["checked"] = bool(diagnostics.get("ok"))
+    state["ok"] = bool(diagnostics.get("ok"))
+    state["cached"] = state["hash"] in {str(value).lower() for value in found}
+    if state["cached"]:
+        state["matched_by"] = "hash"
+    if not state["ok"]:
+        state["reason"] = str(diagnostics.get("reason") or "cache_check_failed")
+    return state
+
+
+def _drunkenslug_catalog_item(
+    row: Dict[str, Any],
+    *,
+    site: Any = None,
+    cover: str = "",
+) -> Dict[str, Any]:
+    """Shape one DrunkenSlug NZB row as a Discovery catalog card.
+
+    The row keeps the opaque item id only; the key-bearing download URL never
+    leaves the indexer row, and the release page is rebuilt from the safe id.
+    DrunkenSlug sends no artwork, so the registry cover of the matched studio
+    (or the selected site) is attached as the card cover.
+    """
+    from urllib.parse import urljoin
+
+    import adult_registry
+
+    item_id = str(row.get("nzb_item_id") or "").strip()
+    title = str(row.get("title") or "").strip()[:400]
+    label = str((site or {}).get("label") or "").strip()
+    query = adult_registry.ds_keyword(site) if site is not None else ""
+    if not cover:
+        cover = adult_registry.cover_for_title(title)
+    published_raw = str(row.get("published") or "").strip()
+    published = _published(published_raw) if published_raw else ""
+    date = published[:10] if re.match(r"^\d{4}-\d{2}-\d{2}", published) else ""
+    size = int(row.get("file_size") or row.get("size") or 0)
+    release_url = ""
+    if item_id and re.fullmatch(r"[A-Za-z0-9._~-]{1,200}", item_id):
+        release_url = urljoin("https://drunkenslug.com/", f"details/{item_id}")
+    return {
+        "id": f"drunkenslug:{item_id}",
+        "title": title,
+        "kind": "usenet",
+        "source_kind": "drunkenslug",
+        "media_type": "adult",
+        "content": "english_adult",
+        "provider": label or "DrunkenSlug",
+        "site": label or "DrunkenSlug",
+        "site_id": str((site or {}).get("id") or ""),
+        "source": "DrunkenSlug",
+        "indexer": "drunkenslug",
+        "indexer_label": "DrunkenSlug",
+        "nzb_indexer": "drunkenslug",
+        "nzb_item_id": item_id,
+        "hash": str(row.get("hash") or ""),
+        "file_size": size,
+        "size": size,
+        "size_bytes": size,
+        "published": published,
+        "date": date,
+        "category": str(row.get("category") or "XXX")[:80],
+        "grabs": row.get("grabs"),
+        "release_url": release_url,
+        "query": query,
+        "cover_url": cover,
+        "poster_url": cover,
+        "poster": (
+            {"url": cover, "source": "site", "status": "found"}
+            if cover
+            else {"url": "", "source": "none", "status": "missing"}
+        ),
+    }
+
+
+def drunkenslug_status() -> Dict[str, Any]:
+    """Key state and public caps for the DrunkenSlug Discovery tab.
+
+    The key itself never leaves the server: the payload carries only whether it
+    is stored and its length. Caps come from the public Newznab endpoint.
+    """
+    import database_manager as db
+    import discovery_indexers as disc_idx
+    from discovery_support import sanitize_api_key
+
+    try:
+        settings = db.get_settings() or {}
+    except Exception:
+        settings = {}
+    api_key = sanitize_api_key(settings.get("drunkenslug_api_key"))
+    caps = disc_idx.drunkenslug_caps()
+    return {
+        "ok": True,
+        "configured": bool(api_key),
+        "key_length": len(api_key),
+        "server": str(caps.get("server") or ""),
+        "version": str(caps.get("version") or ""),
+        "limit": caps.get("limit"),
+        "xxx_categories": caps.get("xxx"),
+        "caps_ok": bool(caps.get("ok")),
+        "caps_error": str(caps.get("error") or ""),
+        "max_results": _DS_MAX_PER_PAGE,
+        "account_url": "https://drunkenslug.com",
+        "note": (
+            "Caps publik Newznab DrunkenSlug: kategori 6000 (XXX) dan batas "
+            f"{_DS_MAX_PER_PAGE} hasil per permintaan."
+        ),
+    }
+
+
+def browse_drunkenslug(
+    *,
+    site_id: Any = "",
+    sites: Any = None,
+    query: Any = "",
+    page: Any = 1,
+    per_page: Any = _DS_PER_PAGE,
+    order: Any = "newest",
+) -> Dict[str, Any]:
+    """Browse/search DrunkenSlug for the Adults Media Finder and the DS chip.
+
+    ``site_id``/``sites`` are resolved against the registry so the browser never
+    chooses the keyword for a known site; a free ``query`` is used only when no
+    site is given (the Browse DrunkenSlug chip). Several sites are searched one
+    keyword each on the same page and interleaved, so multi-site Finder results
+    never read the sites' own pages and never need the per-card availability
+    endpoint. A missing key returns a normal ``configured: false`` payload so
+    the UI can point at Settings instead of showing an error.
+    """
+    import adult_registry
+    import database_manager as db
+    from discovery_support import sanitize_api_key
+
+    def _failure(message: str) -> Dict[str, Any]:
+        return {
+            "ok": False,
+            "configured": True,
+            "items": [],
+            "error": message,
+            "page": 1,
+            "per_page": _DS_PER_PAGE,
+            "offset": 0,
+            "has_more": False,
+        }
+
+    raw_ids: List[str] = []
+    if isinstance(sites, str):
+        raw_ids = [part.strip().lower() for part in sites.split(",") if part.strip()]
+    elif isinstance(sites, (list, tuple, set)):
+        raw_ids = [str(part).strip().lower() for part in sites if str(part).strip()]
+    clean_site = str(site_id or "").strip().lower()
+    if clean_site:
+        raw_ids = [clean_site] + [key for key in raw_ids if key != clean_site]
+    requested_ids = list(dict.fromkeys(raw_ids))
+    if len(requested_ids) > _DS_MAX_SITES:
+        return _failure(
+            f"Maksimal {_DS_MAX_SITES} situs per pencarian DrunkenSlug. "
+            "Pilih lebih sedikit situs atau gunakan kata kunci."
+        )
+
+    selected: List[Tuple[Dict[str, Any], str]] = []
+    for key in requested_ids:
+        site = adult_registry.get_site(key)
+        if site is None:
+            return _failure("Situs tidak ada di registry Adults Media Finder.")
+        keyword = adult_registry.ds_keyword(site)
+        if not keyword:
+            return _failure("Situs ini tidak punya kata kunci DrunkenSlug.")
+        selected.append((site, keyword))
+
+    extra = " ".join(str(query or "").split())[:80]
+    if not selected:
+        keyword = " ".join(str(query or "").split())[:160]
+        # An empty keyword is the Browse DrunkenSlug chip: it lists the XXX
+        # category by age. A single character is still rejected as too broad.
+        if keyword and len(keyword) < 2:
+            return _failure("Masukkan kata kunci minimal 2 karakter.")
+        display_query = keyword
+    else:
+        if extra and len(extra) < 2:
+            # A typed keyword narrows the site search instead of escaping the
+            # registry scope, so "Evil Angel" + "anal" stays on-brand.
+            extra = ""
+        # A single site reports the keyword actually sent to DrunkenSlug so the
+        # UI and tests keep the "Pornhub" / "Evil Angel anal" label; several
+        # sites report only the typed narrowing text.
+        display_query = (
+            f"{selected[0][1]} {extra}".strip()
+            if len(selected) == 1
+            else extra
+        )
+
+    try:
+        current_page = max(1, int(page))
+    except (TypeError, ValueError):
+        current_page = 1
+    try:
+        page_size = max(1, min(int(per_page), _DS_MAX_PER_PAGE))
+    except (TypeError, ValueError):
+        page_size = _DS_PER_PAGE
+    offset = (current_page - 1) * page_size
+    order_key = str(order or "newest").strip().lower()
+    if order_key not in _DS_ORDER_SORT:
+        order_key = "newest"
+
+    try:
+        settings = db.get_settings() or {}
+    except Exception:
+        settings = {}
+    api_key = sanitize_api_key(settings.get("drunkenslug_api_key"))
+    site_public_rows = [
+        adult_registry.site_public(site) for site, _ in selected
+    ]
+    single_site = selected[0][0] if len(selected) == 1 else None
+    site_public = site_public_rows[0] if single_site is not None else None
+    site_label = ", ".join(
+        str((row or {}).get("label") or "") for row in site_public_rows
+    ).strip(", ")
+    base = {
+        "configurable": True,
+        "page": current_page,
+        "per_page": page_size,
+        "offset": offset,
+        "page_offset": offset,
+        "order": order_key,
+        "query": display_query,
+        "site": site_public,
+        "site_label": site_label,
+        "sites": site_public_rows,
+    }
+    if not api_key:
+        return {
+            "ok": True,
+            "configured": False,
+            "items": [],
+            "has_more": False,
+            "message": "Isi API key DrunkenSlug di Pengaturan untuk mencari rilis situs ini.",
+            **base,
+        }
+
+    import discovery_indexers as disc_idx
+
+    def _search(keyword_text: str) -> List[Dict[str, Any]]:
+        return disc_idx.search_drunkenslug(
+            keyword_text,
+            category="english_adult",
+            limit=page_size,
+            offset=offset,
+            sort=_DS_ORDER_SORT[order_key],
+            api_key=api_key,
+        )
+
+    try:
+        if not selected:
+            groups: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = [
+                (None, _search(keyword))
+            ]
+        else:
+            groups = [
+                (site, _search(f"{site_keyword} {extra}".strip()[:160]))
+                for site, site_keyword in selected
+            ]
+    except ValueError as exc:
+        return {**base, "ok": False, "items": [], "has_more": False, "error": str(exc)}
+    except Exception as exc:
+        return {
+            **base,
+            "ok": False,
+            "items": [],
+            "has_more": False,
+            "error": str(exc)[:240],
+        }
+
+    items: List[Dict[str, Any]] = []
+    seen = set()
+
+    def _cards(site: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        cover = adult_registry.cover_url(site) if site is not None else ""
+        cards = []
+        for row in rows:
+            item = _drunkenslug_catalog_item(row, site=site, cover=cover)
+            if not item["title"] or not item["nzb_item_id"] or item["id"] in seen:
+                continue
+            seen.add(item["id"])
+            cards.append(item)
+        return cards
+
+    if len(groups) == 1:
+        rows = groups[0][1]
+        items = _cards(groups[0][0], rows)[:page_size]
+        has_more = len(rows) >= page_size and bool(items)
+    else:
+        buckets = [_cards(site, rows) for site, rows in groups]
+        cursor = 0
+        while len(items) < page_size and any(cursor < len(bucket) for bucket in buckets):
+            for bucket in buckets:
+                if cursor >= len(bucket) or len(items) >= page_size:
+                    continue
+                items.append(bucket[cursor])
+            cursor += 1
+        has_more = any(len(bucket) >= page_size for bucket in buckets) and bool(items)
+
+    _remember_ds_items(items)
+    message = ""
+    hint = ""
+    if not items:
+        if len(selected) == 1:
+            hint = (
+                f'Tidak ada rilis "{display_query}" di DrunkenSlug. '
+                "Coba kata kunci yang lebih pendek, misalnya nama merek tanpa kata tambahan."
+            )
+        elif selected:
+            hint = (
+                f"Tidak ada rilis DrunkenSlug untuk {len(selected)} situs terpilih. "
+                "Coba kata kunci yang lebih pendek atau pilih lebih sedikit situs."
+            )
+        else:
+            hint = "Tidak ada rilis untuk kata kunci itu. Coba kata kunci lain yang lebih pendek."
+    return {
+        "ok": True,
+        "configured": True,
+        "items": items,
+        "has_more": has_more,
+        "message": message,
+        "hint": hint,
+        **base,
+    }
+
+
 def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
     """Download an NZB only from the indexers returned by ``search``.
 
@@ -381,7 +962,7 @@ def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
     """
     source = str(indexer or "").strip().lower()
     ref = str(item_id or "").strip()
-    if source in {"newznab", "prowlarr", "nzbfinder", "nzbgeek"}:
+    if source in {"newznab", "prowlarr", "nzbfinder", "nzbgeek", "drunkenslug"}:
         import discovery_indexers as disc_idx
 
         return disc_idx.download_public_nzb(source, ref)

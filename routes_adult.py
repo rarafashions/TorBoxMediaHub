@@ -26,6 +26,7 @@ import indo_sites
 import link_resolver
 import roxxy_download_engine as local_engine
 import smart_engine
+import torbox_api
 import webdl_service
 
 bp = Blueprint("adult", __name__)
@@ -44,6 +45,13 @@ LOCAL_SOURCE_RATE_LIMIT = 10
 LOCAL_SOURCE_RATE_WINDOW = 60.0
 _local_source_rate: Dict[str, List[float]] = {}
 _local_source_rate_lock = threading.Lock()
+
+# The DrunkenSlug detail check may fetch one NZB and call TorBox, and the panel
+# polls it while a download runs, so it keeps a separate, roomier quota.
+DS_SOURCE_RATE_LIMIT = 20
+DS_SOURCE_RATE_WINDOW = 60.0
+_ds_source_rate: Dict[str, List[float]] = {}
+_ds_source_rate_lock = threading.Lock()
 
 
 def _reset_manual_rate_limit() -> None:
@@ -104,6 +112,35 @@ def _local_source_rate_allowed(client_id: str) -> bool:
         return True
 
 
+def _reset_ds_source_rate_limit() -> None:
+    with _ds_source_rate_lock:
+        _ds_source_rate.clear()
+
+
+def _ds_source_rate_allowed(client_id: str) -> bool:
+    now = time.monotonic()
+    with _ds_source_rate_lock:
+        hits = [
+            stamp
+            for stamp in _ds_source_rate.get(client_id, [])
+            if now - stamp < DS_SOURCE_RATE_WINDOW
+        ]
+        if len(hits) >= DS_SOURCE_RATE_LIMIT:
+            _ds_source_rate[client_id] = hits
+            return False
+        hits.append(now)
+        _ds_source_rate[client_id] = hits
+        if len(_ds_source_rate) > 128:
+            stale = [
+                key
+                for key, stamps in _ds_source_rate.items()
+                if not stamps or now - stamps[-1] >= DS_SOURCE_RATE_WINDOW
+            ]
+            for key in stale:
+                _ds_source_rate.pop(key, None)
+        return True
+
+
 @bp.route("/api/adult/providers", methods=["GET"])
 def api_adult_providers():
     return jsonify(adult_disc.providers_payload())
@@ -156,7 +193,7 @@ def api_adult_provider_toggle(provider):
 
 @bp.route("/api/adult/registry", methods=["GET"])
 def api_adult_registry():
-    """The 50-site metadata registry; independent of any upstream call."""
+    """The adults metadata registry; independent of any upstream call."""
     content = (request.args.get("content") or "").strip()
     if content and content not in adult_registry.CONTENT_LABELS:
         return jsonify({"ok": False, "error": "Jenis konten tidak dikenal."}), 400
@@ -169,6 +206,178 @@ def api_adult_registry():
             content=content,
             kind=kind,
         )
+    )
+
+
+@bp.route("/api/discovery/drunkenslug/status", methods=["GET"])
+def api_discovery_drunkenslug_status():
+    """Key state + public caps for the DrunkenSlug Discovery tab.
+
+    The response never contains the key, so the tab can show whether it is
+    stored, the caps server/version, XXX support, and the 100-result limit.
+    """
+    return jsonify(adult_nzb.drunkenslug_status())
+
+
+@bp.route("/api/discovery/drunkenslug/browse", methods=["GET"])
+def api_discovery_drunkenslug_browse():
+    """Browse DrunkenSlug for one or more registry sites or a free keyword.
+
+    A registry site's keyword comes from the server (``ds_query``, then its
+    verified ThePornDB name); the browser only names the sites, and a typed
+    ``q`` narrows that site scope. Several sites send one keyword each and are
+    merged server-side. The response never includes the API key or the
+    key-bearing download URL, and no site domain is ever contacted.
+    """
+    payload = adult_nzb.browse_drunkenslug(
+        site_id=request.args.get("site") or "",
+        sites=request.args.get("sites") or None,
+        query=request.args.get("q") or "",
+        page=request.args.get("page") or 1,
+        per_page=request.args.get("per_page") or adult_nzb._DS_PER_PAGE,
+        order=request.args.get("order") or "newest",
+    )
+    if payload.get("items"):
+        payload["items"] = annotate_adult_library(payload["items"])
+    return _catalog_response(payload, source_key=_provider_key)
+
+
+_DS_PUBLIC_FIELDS = (
+    "id",
+    "title",
+    "nzb_item_id",
+    "file_size",
+    "size_bytes",
+    "published",
+    "date",
+    "category",
+    "grabs",
+    "release_url",
+    "cover_url",
+    "poster_url",
+    "poster",
+    "site",
+    "site_id",
+    "provider",
+    "content",
+    "kind",
+    "source_kind",
+)
+
+
+def _ds_public_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Fields the DS detail panel needs; the key-bearing NZB URL never leaves."""
+    return {
+        field: item.get(field)
+        for field in _DS_PUBLIC_FIELDS
+        if item.get(field) not in (None, "")
+    }
+
+
+@bp.route("/api/adult/drunkenslug/sources", methods=["GET"])
+def api_adult_drunkenslug_sources():
+    """Sources for one DrunkenSlug card: the NZB itself plus cached TorBox.
+
+    Fase 5 limits the Adults Media Finder to two sources: the DrunkenSlug NZB
+    row and TorBox's Usenet cache state for the same file. Torrent rows are not
+    rendered here. The browser sends only the opaque release id; the NZB is
+    fetched server-side with the stored key, and only a playable TorBox URL (no
+    credentials) can leave the server.
+    """
+    item = adult_nzb.drunkenslug_item(request.args.get("guid") or "")
+    if not item:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Rilis DrunkenSlug tidak dikenal. Buka ulang hasil pencarian.",
+                }
+            ),
+            404,
+        )
+    # Each check may fetch the NZB once and call TorBox, so it has its own
+    # quota; the panel polls well under it.
+    if not _ds_source_rate_allowed(request.remote_addr or "local"):
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Terlalu banyak pemeriksaan sumber. Coba lagi sebentar.",
+                }
+            ),
+            429,
+        )
+    api_key = str(db.get_settings().get("torbox_api_key") or "").strip()
+    cache = (
+        adult_nzb.drunkenslug_cache_state(item, api_key)
+        if api_key
+        else {
+            "ok": False,
+            "checked": False,
+            "cached": False,
+            "hash": "",
+            "reason": "missing_api_key",
+        }
+    )
+    snapshot = TORBOX_MONITOR.status(consume_imported=False)
+    entries = _adult_download_entries(
+        (snapshot.get("active") or [])
+        + (snapshot.get("syncing") or [])
+        + (snapshot.get("newly_imported") or []),
+        item.get("title") or "",
+    )
+    download = next(
+        (entry for entry in entries if str(entry.get("kind") or "") == "usenet"),
+        None,
+    )
+    if not download and cache.get("usenet_id"):
+        # A release already in the TorBox Usenet list (matched by title) is
+        # shown even when this process has no monitor entry for it.
+        download = {
+            "item_id": cache["usenet_id"],
+            "kind": "usenet",
+            "title": item.get("title") or "",
+            "progress": None,
+            "download_state": cache.get("download_state") or "",
+            "finished": str(cache.get("download_state") or "").lower() == "completed",
+            "category": "english_adult",
+            "library_stage": "",
+            "library_message": "",
+            "matched": "title",
+        }
+    play_url = ""
+    if download and api_key and str(download.get("item_id") or ""):
+        play_url = torbox_api.usenet_stream_url(
+            api_key, str(download.get("item_id") or "")
+        )
+    return jsonify(
+        {
+            "ok": True,
+            "configured": bool(api_key),
+            "item": _ds_public_item(item),
+            "cache": cache,
+            "download": download or None,
+            "play_url": play_url,
+            "sources": [
+                {
+                    "id": "drunkenslug",
+                    "label": "DrunkenSlug NZB",
+                    "kind": "usenet",
+                    "nzb_item_id": item.get("nzb_item_id") or "",
+                    "release_url": item.get("release_url") or "",
+                },
+                {
+                    "id": "torbox_cached",
+                    "label": "Cached TorBox",
+                    "available": bool(cache.get("cached")),
+                    "play_ready": bool(play_url),
+                },
+            ],
+            "note": (
+                "Sumber Finder hanya DrunkenSlug NZB dan cached TorBox. "
+                "Torrent uncached tidak ditampilkan di sini."
+            ),
+        }
     )
 
 
@@ -878,44 +1087,6 @@ def api_adult_finder_availability():
         )
     return jsonify(payload)
 
-
-@bp.route("/api/adult/finder/sources", methods=["GET"])
-def api_adult_finder_sources():
-    """Local-engine sources for one registry-site card.
-
-    The page URL is always the cached card URL and must belong to the registry
-    site, so this cannot be turned into a generic fetcher.  ``probe=1`` is rate
-    limited because it spawns yt-dlp on the official page.
-    """
-    try:
-        item = _finder_release_payload()
-    except adult_site_search.SiteSearchError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), exc.status
-    if not item or not item.get("url"):
-        return jsonify({"ok": False, "error": "Rilis tidak ditemukan."}), 404
-
-    probe_requested = request.args.get("probe") == "1"
-    if probe_requested and not _local_source_rate_allowed(
-        request.remote_addr or "local"
-    ):
-        return (
-            jsonify(
-                {
-                    "ok": False,
-                    "error": "Terlalu banyak analisis sumber lokal. Coba lagi sebentar.",
-                }
-            ),
-            429,
-        )
-    try:
-        payload = adult_local_sources.sources_for(
-            item,
-            probe_page=probe_requested,
-            force=request.args.get("force") == "1",
-        )
-    except adult_local_sources.SourceError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), exc.status
-    return jsonify(payload)
 
 
 @bp.route("/api/adult/indo-site/category", methods=["GET"])

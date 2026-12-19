@@ -160,6 +160,7 @@ def api_settings():
         "newznab_api_key": "Newznab",
         "prowlarr_api_key": "Prowlarr",
         "nzbgeek_api_key": "NZBGeek",
+        "drunkenslug_api_key": "DrunkenSlug",
     }
     for key_name, label in indexer_labels.items():
         if key_name not in payload:

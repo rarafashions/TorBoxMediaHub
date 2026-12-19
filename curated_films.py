@@ -40,6 +40,7 @@ import database_manager as db
 import dns_pin
 from genre_labels import normalize_genre_list
 import movie_feeds
+import source_priority
 
 CURATED_TTL_SECONDS = 12 * 60 * 60.0
 
@@ -1359,11 +1360,41 @@ def _mainstream_sources(item: Dict[str, Any], api_key: str, tmdb_key: str, inclu
     payload["feed"] = item["feed"]
     payload["category"] = "general_movie"
     payload["site_label"] = item.get("site_label") or "Kurasi"
+    if not payload.get("release_page_url"):
+        payload["release_page_url"] = item.get("page_url") or ""
+    payload["release_page_label"] = "Buka halaman rilis"
     if not payload.get("overview"):
         payload["overview"] = item.get("overview") or ""
     if not payload.get("poster_url"):
         payload["poster_url"] = item.get("thumb") or ""
     return payload
+
+
+def _empty_adult_availability(error: str, *, configured: bool) -> Dict[str, Any]:
+    """Availability shape used when the adult resolver cannot run.
+
+    The panel still receives the priority legend and the release-page link, so a
+    missing key degrades to "no sources yet" instead of an orderless payload.
+    """
+    return {
+        "ok": False,
+        "configured": configured,
+        "error": error,
+        "torrents": {"cached": [], "uncached": [], "unknown": []},
+        "nzb": [],
+        "nzb_groups": {"drunkenslug": [], "nzb_other": []},
+        "counts": {
+            "cached": 0,
+            "uncached": 0,
+            "unknown": 0,
+            "nzb": 0,
+            "drunkenslug": 0,
+            "nzb_other": 0,
+        },
+        "recommended_order": source_priority.recommended_order(),
+        "webdl": "unknown",
+        "webdl_supported": False,
+    }
 
 
 def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dict[str, Any]:
@@ -1377,6 +1408,7 @@ def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dic
         "poster_url": item.get("thumb") or "",
         "url": item.get("page_url") or "",
         "metadata_endpoint": "scenes",
+        "webdl": item.get("webdl") or "unsupported",
     }
     if str(api_key or "").strip():
         try:
@@ -1384,32 +1416,16 @@ def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dic
                 release, api_key, include_nzb=include_nzb, scope="feed"
             )
         except adult_availability.AvailabilityError as exc:
-            availability = {
-                "ok": False,
-                "configured": True,
-                "error": str(exc),
-                "torrents": {"cached": [], "uncached": [], "unknown": []},
-                "nzb": [],
-                "counts": {"cached": 0, "uncached": 0, "unknown": 0, "nzb": 0},
-            }
+            availability = _empty_adult_availability(str(exc), configured=True)
         except Exception as exc:  # defensive
-            availability = {
-                "ok": False,
-                "configured": True,
-                "error": f"Pemeriksaan ketersediaan gagal ({type(exc).__name__}).",
-                "torrents": {"cached": [], "uncached": [], "unknown": []},
-                "nzb": [],
-                "counts": {"cached": 0, "uncached": 0, "unknown": 0, "nzb": 0},
-            }
+            availability = _empty_adult_availability(
+                f"Pemeriksaan ketersediaan gagal ({type(exc).__name__}).",
+                configured=True,
+            )
     else:
-        availability = {
-            "ok": False,
-            "configured": False,
-            "error": "TorBox API Key belum diatur di Settings.",
-            "torrents": {"cached": [], "uncached": [], "unknown": []},
-            "nzb": [],
-            "counts": {"cached": 0, "uncached": 0, "unknown": 0, "nzb": 0},
-        }
+        availability = _empty_adult_availability(
+            "TorBox API Key belum diatur di Settings.", configured=False
+        )
     links: List[Dict[str, str]] = []
     if item.get("page_url"):
         links.append({"label": item.get("site_label") or "Sumber kurasi", "url": item["page_url"]})
@@ -1417,6 +1433,8 @@ def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dic
         **item,
         "ok": True,
         "original_url": item.get("page_url") or "",
+        "release_page_url": item.get("page_url") or "",
+        "release_page_label": "Buka halaman rilis",
         "availability": availability,
         "streams": [],
         "stream_warnings": [

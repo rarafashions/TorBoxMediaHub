@@ -36,6 +36,7 @@ KIND_LABELS: Dict[str, str] = {
     "network": "Jaringan",
     "studio": "Studio",
     "platform": "Platform",
+    "tube": "Situs tube",
 }
 
 _CONTENT_KEYS = frozenset(CONTENT_LABELS)
@@ -573,6 +574,232 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "tags": ("paysite", "anal"),
         "note": "",
     },
+    # --- English Adult: public tube sites -----------------------------------
+    # A tube site has no ThePornDB site row, so it never claims metadata
+    # readiness.  Selecting one searches DrunkenSlug with ``ds_query`` (the
+    # brand word that appears in release names) instead of the site itself;
+    # ``site_public`` only exposes the resulting boolean as ``nzb_ready``.
+    {
+        "id": "eporner",
+        "label": "Eporner",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("eporner.com",),
+        "aliases": ("EPORNER",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "Eporner",
+        "note": "",
+    },
+    {
+        "id": "pornhub",
+        "label": "Pornhub",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("pornhub.com",),
+        "aliases": ("PornHub", "Porn Hub"),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "Pornhub",
+        "note": "",
+    },
+    {
+        "id": "xhamster",
+        "label": "XHamster",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("xhamster.com",),
+        "aliases": ("xHamster",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "XHamster",
+        "note": "",
+    },
+    {
+        "id": "xvideos",
+        "label": "XVideos",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("xvideos.com",),
+        "aliases": ("xVideos",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "XVideos",
+        "note": "",
+    },
+    {
+        "id": "xnxx",
+        "label": "XNXX",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("xnxx.com",),
+        "aliases": ("XNNX",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "XNXX",
+        "note": "",
+    },
+    {
+        "id": "youporn",
+        "label": "YouPorn",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("youporn.com",),
+        "aliases": ("You Porn",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "YouPorn",
+        "note": "",
+    },
+    {
+        "id": "youjizz",
+        "label": "YouJizz",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("youjizz.com",),
+        "aliases": ("You Jizz",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "YouJizz",
+        "note": "",
+    },
+    {
+        "id": "xxxymovies",
+        "label": "XXXyMovies",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("xxxymovies.com",),
+        "aliases": ("XXXY Movies",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "XXXymovies",
+        "note": "",
+    },
+    {
+        "id": "sunporno",
+        "label": "SunPorno",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("sunporno.com",),
+        "aliases": ("Sun Porno",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "SunPorno",
+        "note": "",
+    },
+    {
+        "id": "beeg",
+        "label": "Beeg",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("beeg.com",),
+        "aliases": ("BEEG",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "Beeg",
+        "note": "",
+    },
+    {
+        "id": "spankbang",
+        "label": "SpankBang",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("spankbang.com",),
+        "aliases": ("Spank Bang",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "SpankBang",
+        "note": "",
+    },
+    {
+        "id": "redtube",
+        "label": "RedTube",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("redtube.com",),
+        "aliases": ("Red Tube",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "RedTube",
+        "note": "",
+    },
+    {
+        "id": "dr_tuber",
+        "label": "DrTuber",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("drtuber.com",),
+        "aliases": ("Dr. Tuber", "Dr Tuber"),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "DrTuber",
+        "note": "",
+    },
+    {
+        "id": "porntrex",
+        "label": "Porntrex",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("porntrex.com",),
+        "aliases": ("Porn Trex",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "Porntrex",
+        "note": "",
+    },
+    {
+        "id": "hdzog",
+        "label": "HDZog",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("hdzog.com",),
+        "aliases": ("HD Zog",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "HDZog",
+        "note": "",
+    },
+    {
+        "id": "pornhat",
+        "label": "PornHat",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("pornhat.com",),
+        "aliases": ("Porn Hat",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "PornHat",
+        "note": "",
+    },
+    {
+        "id": "hqporner",
+        "label": "HQPorner",
+        "content": "english_adult",
+        "kind": "tube",
+        "domains": ("hqporner.com",),
+        "aliases": ("HQ Porner",),
+        "tpdb_name": "",
+        "tpdb_endpoint": "scenes",
+        "tags": ("tube",),
+        "ds_query": "HQPorner",
+        "note": "",
+    },
     # --- JAV: studios and label sites ---------------------------------------
     {
         "id": "s1",
@@ -815,6 +1042,26 @@ _SITE_COVERS: Dict[str, str] = {
     "ideapocket": "https://cdn.up-timely.com/image/4/site_design/base/logo_image/g3mwbZSWpdR7apWDpXfPjTVw9zaHJ575QRPXd6AS.png",
     "muku": "https://cdn.up-timely.com/image/14/site_design/base/logo_image/QlobBxxWmNgonUex0ZWgzSwPjCHlfT0F0UjSeSue.jpg",
     "ebod": "https://cdn.up-timely.com/image/6/site_design/base/logo_image/411Drwym11l7sTHwe22Vn70WQcM1aQapfRDsGL7F.png",
+    # Tube brands publish no ThePornDB site row; their public brand mark is
+    # served by the favicon endpoint (verified live, 128 px) so the card shows
+    # the brand instead of an initial.
+    "eporner": "https://www.google.com/s2/favicons?domain=eporner.com&sz=128",
+    "pornhub": "https://www.google.com/s2/favicons?domain=pornhub.com&sz=128",
+    "xhamster": "https://www.google.com/s2/favicons?domain=xhamster.com&sz=128",
+    "xvideos": "https://www.google.com/s2/favicons?domain=xvideos.com&sz=128",
+    "xnxx": "https://www.google.com/s2/favicons?domain=xnxx.com&sz=128",
+    "youporn": "https://www.google.com/s2/favicons?domain=youporn.com&sz=128",
+    "youjizz": "https://www.google.com/s2/favicons?domain=youjizz.com&sz=128",
+    "xxxymovies": "https://www.google.com/s2/favicons?domain=xxxymovies.com&sz=128",
+    "sunporno": "https://www.google.com/s2/favicons?domain=sunporno.com&sz=128",
+    "beeg": "https://www.google.com/s2/favicons?domain=beeg.com&sz=128",
+    "spankbang": "https://www.google.com/s2/favicons?domain=spankbang.com&sz=128",
+    "redtube": "https://www.google.com/s2/favicons?domain=redtube.com&sz=128",
+    "dr_tuber": "https://www.google.com/s2/favicons?domain=drtuber.com&sz=128",
+    "porntrex": "https://www.google.com/s2/favicons?domain=porntrex.com&sz=128",
+    "hdzog": "https://www.google.com/s2/favicons?domain=hdzog.com&sz=128",
+    "pornhat": "https://www.google.com/s2/favicons?domain=pornhat.com&sz=128",
+    "hqporner": "https://www.google.com/s2/favicons?domain=hqporner.com&sz=128",
 }
 
 # Only entries verified in real smoke runs are pinned; everything else stays
@@ -877,6 +1124,86 @@ def _validate_registry() -> None:
                 raise RuntimeError(
                     f"adult_registry: page_param tidak valid: {site_id}"
                 )
+        ds_query = site.get("ds_query")
+        if ds_query is not None:
+            if not isinstance(ds_query, str) or not ds_query.strip():
+                raise RuntimeError(
+                    f"adult_registry: ds_query kosong: {site_id}"
+                )
+            if len(ds_query) > 40 or not re.fullmatch(r"[A-Za-z0-9 ._'-]+", ds_query):
+                raise RuntimeError(
+                    f"adult_registry: ds_query tidak valid: {site_id}"
+                )
+        if site["kind"] == "tube" and not str(site.get("ds_query") or "").strip():
+            raise RuntimeError(
+                f"adult_registry: situs tube wajib punya ds_query: {site_id}"
+            )
+        keyword = ds_keyword(site)
+        if (
+            not keyword
+            or len(keyword) > 40
+            or not re.fullmatch(r"[A-Za-z0-9 ._'-]+", keyword)
+        ):
+            raise RuntimeError(
+                f"adult_registry: kata kunci DrunkenSlug tidak valid: {site_id}"
+            )
+
+
+def ds_keyword(site: Dict[str, Any]) -> str:
+    """Keyword DrunkenSlug uses for a registry site.
+
+    Tube brands curate ``ds_query`` (a short brand string that matches how
+    releases are named). Every other entry falls back to its verified
+    ThePornDB name, then its label, so selecting any registry site can search
+    DrunkenSlug instead of stopping at a manual link.
+    """
+    for field in ("ds_query", "tpdb_name"):
+        value = str(site.get(field) or "").strip()
+        if value:
+            return value
+    return str(site.get("label") or "").strip()
+
+
+def cover_url(site: Dict[str, Any]) -> str:
+    """Registry cover for a site, or "" when none is pinned."""
+    return str(_SITE_COVERS.get(str(site.get("id") or ""), "")).strip()
+
+
+def _title_needle(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+def cover_for_title(title: Any) -> str:
+    """Best-effort registry cover for an indexer release title.
+
+    DrunkenSlug sends no artwork, so a release named after its studio can reuse
+    that studio's registry cover. Only brand strings of five or more
+    alphanumeric characters are matched, and the longest match wins, so short
+    aliases ("IP", "S1") never tag an unrelated release.
+    """
+    haystack = _title_needle(title)
+    if len(haystack) < 5:
+        return ""
+    best_length = 0
+    best_cover = ""
+    for site in SITES:
+        candidates = {
+            site.get("ds_query"),
+            site.get("tpdb_name"),
+            site.get("label"),
+            site.get("network"),
+            *site.get("aliases", ()),
+        }
+        for candidate in candidates:
+            needle = _title_needle(candidate)
+            if len(needle) < 5 or needle not in haystack or len(needle) <= best_length:
+                continue
+            cover = cover_url(site)
+            if not cover:
+                continue
+            best_length = len(needle)
+            best_cover = cover
+    return best_cover
 
 
 _validate_registry()
@@ -906,6 +1233,7 @@ def site_public(site: Dict[str, Any]) -> Dict[str, Any]:
         "site_url": site_url,
         "search_ready": bool(spec),
         "search_manual_only": not bool(spec),
+        "nzb_ready": bool(ds_keyword(site)),
         "metadata_source": "website",
         "metadata_ready": bool(str(site.get("tpdb_name") or "").strip()),
         "note": str(site.get("note") or ""),
@@ -940,6 +1268,7 @@ def _matches(site: Dict[str, Any], query: str) -> bool:
             site["id"],
             site["label"],
             str(site.get("network") or ""),
+            str(site.get("ds_query") or ""),
             *site.get("domains", ()),
             *site.get("aliases", ()),
             *site.get("tags", ()),
@@ -980,8 +1309,10 @@ def payload(query: str = "", content: str = "", kind: str = "") -> Dict[str, Any
         "content_labels": dict(CONTENT_LABELS),
         "kind_labels": dict(KIND_LABELS),
         "search_ready": sum(1 for row in rows if row["search_ready"]),
+        "nzb_ready": sum(1 for row in rows if row["nzb_ready"]),
         "note": (
-            "Registry 50 situs. Pencarian dibaca dari halaman resmi situs yang "
-            "menyediakan hasil publik; sisanya tampil sebagai panduan buka situs."
+            f"Registry {len(SITES)} situs: studio, jaringan, platform, dan situs "
+            "tube. Memilih situs mencari rilisnya lewat DrunkenSlug NZB dengan "
+            "kata kunci merek situs; ketersediaan TorBox dicek lewat indexer."
         ),
     }

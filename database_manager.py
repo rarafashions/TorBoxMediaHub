@@ -119,6 +119,7 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "torbox_api_key": "",
     "tmdb_api_key": "",
     "tpdb_api_key": "",
+    "drunkenslug_api_key": "",
     "nzbgeek_api_key": "",
     "newznab_url": "",
     "newznab_api_key": "",
@@ -2457,6 +2458,8 @@ def get_settings() -> Dict[str, str]:
         result["tmdb_api_key"] = os.environ["TMDB_API_KEY"].strip()
     if os.environ.get("TPDB_API_KEY") and not result.get("tpdb_api_key"):
         result["tpdb_api_key"] = os.environ["TPDB_API_KEY"].strip()
+    if os.environ.get("DRUNKENSLUG_API_KEY") and not result.get("drunkenslug_api_key"):
+        result["drunkenslug_api_key"] = os.environ["DRUNKENSLUG_API_KEY"].strip()
     if os.environ.get("NZBGEEK_API_KEY") and not result.get("nzbgeek_api_key"):
         result["nzbgeek_api_key"] = os.environ["NZBGEEK_API_KEY"].strip()
     if os.environ.get("NEWZNAB_API_KEY") and not result.get("newznab_api_key"):
@@ -2495,6 +2498,7 @@ SECRET_SETTING_KEYS = (
     "torbox_api_key",
     "tmdb_api_key",
     "tpdb_api_key",
+    "drunkenslug_api_key",
     "nzbgeek_api_key",
     "newznab_api_key",
     "prowlarr_api_key",

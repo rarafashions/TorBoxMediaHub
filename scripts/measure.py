@@ -57,6 +57,7 @@ TABS = [
     ("indo", "Smart Indo Finder", True),
     ("feeds", "Discovery Feeds 18+", False),
     ("finder", "Adults Media Finder", False),
+    ("drunkenslug", "DrunkenSlug", False),
     ("manual", "Finder Manual", False),
 ]
 
@@ -373,7 +374,7 @@ def wait_ready(cdp: CDP, timeout: float = 30.0) -> None:
 
 
 def activate_tab(cdp: CDP, label: str, wait_for_meta: bool, wait_for_grid: bool = False,
-                 timeout: float = 30.0) -> bool:
+                 timeout: float = 30.0, standard: bool = True) -> bool:
     clicked = cdp.eval(
         "(() => {"
         " const t = [...document.querySelectorAll("
@@ -393,18 +394,32 @@ def activate_tab(cdp: CDP, label: str, wait_for_meta: bool, wait_for_grid: bool 
             " const tab = main.querySelector("
             "   '.v6-channel-tabs:not(.v6-channel-tabs--sub) .v6-channel-tab.is-active');"
             " const meta = main.querySelector('.v6-discover-meta');"
+            " const empties = [...main.querySelectorAll('.v6-panel__empty')];"
+            " const loading = empties.some((e) => /^Memuat\\b/.test(e.textContent.trim()));"
             " return {"
             "   label: tab ? tab.textContent.trim() : '',"
             "   toolbar: !!main.querySelector('.v6-discover-toolbar'),"
             "   meta: meta ? meta.textContent.trim() : '',"
             "   grid: !!main.querySelector('.v6-grid'),"
+            "   empty: empties.some((e) => !/^Memuat\\b/.test(e.textContent.trim())),"
+            "   loading,"
+            "   content: main.children.length > 0,"
             " };"
             "})()"
         )
-        if state and state.get("label") == label and state.get("toolbar"):
-            ready = (not wait_for_meta or state.get("meta")) and (
-                not wait_for_grid or state.get("grid")
-            )
+        if state and state.get("label") == label:
+            if standard:
+                ready = (
+                    state.get("toolbar")
+                    and (not wait_for_meta or state.get("meta"))
+                    and (not wait_for_grid or state.get("grid"))
+                )
+            else:
+                ready = (
+                    state.get("content")
+                    and not state.get("loading")
+                    and (not wait_for_grid or state.get("grid") or state.get("empty"))
+                )
             if ready:
                 time.sleep(0.4)  # let the last render settle
                 return True
@@ -467,6 +482,73 @@ class Report:
             self.failures.append(self.rows[-1])
 
 
+def check_common(data: dict, tab_key: str, label: str, width: int, report: Report) -> None:
+    """Rules that apply to every Discovery surface, toolbar or not."""
+    def add(rule, actual, limit, ok, note="", skip=False):
+        report.add(label, width, rule, actual, limit, ok, note, skip)
+
+    desktop = width >= 1100
+
+    # D-02b the channel tabs stay one row on desktop.
+    if desktop:
+        add("D-02b", data["tabRows"], "1 row", data["tabRows"] == 1)
+
+    # D-16 fold rows stay one short line.
+    heights = [f["height"] for f in data["folds"]]
+    add("D-16", max(heights) if heights else "no folds", "<= 24px per summary", all(h <= 24 for h in heights))
+
+    # D-17 meta strip typography and copy.
+    meta = data["meta"]
+    if meta:
+        mstyle = meta["style"]
+        add("D-17a", mstyle["color"], META_COLOR, mstyle["color"] == META_COLOR)
+        add("D-17b", mstyle["fontSize"], "12px", mstyle["fontSize"] == "12px")
+        text = meta["text"]
+        dirty = any(token in text.lower() for token in ("null", "undefined", "[object"))
+        add("D-17c", text[:70], "no null/undefined", not dirty)
+        multi = " \u00b7 " in text
+        add("D-17d", text[:70], "parts joined by ' · '", multi or len(text) < 30)
+
+    # D-18 the poster grid stays above the fold. A tab that carries a sub-tab
+    # row plus its folded secondary tool (Film Kurasi) gets the documented
+    # +20px allowance. Below 860px the toolbar legitimately wraps to three rows
+    # on a phone, so the rule is not enforced there.
+    limit_top = (440 if tab_key == "movies" else 420) if desktop else 480
+    if width < 860:
+        add("D-18", data["gridTop"], "not enforced below 860px", True,
+            note="phone layout wraps the toolbar", skip=True)
+    elif data["gridTop"] is None:
+        add("D-18", "no grid", "grid rendered (loading/empty state)", True,
+            note="grid missing", skip=True)
+    else:
+        add("D-18", data["gridTop"], f"<= {limit_top}px", data["gridTop"] <= limit_top)
+
+    # D-20 no legacy chip rows and no global Reset button.
+    add("D-20a", data["chips"], "0 chips", data["chips"] == 0)
+    add("D-20b", data["resetButtons"], "0 reset buttons", data["resetButtons"] == 0)
+
+    # D-21e one Discovery column ladder: 8 / 6 / 4 / 2. The card count is
+    # reported but not gated, because three surfaces page in provider batches
+    # (adult feed 60, feeds 60, indo 80) rather than the UI's 40.
+    if data["gridCols"]:
+        if width >= 1400:
+            expected_cols = 8
+        elif width >= 1100:
+            expected_cols = 6
+        elif width >= 700:
+            expected_cols = 4
+        else:
+            expected_cols = 2
+        add("D-21e", data["gridCols"], f"{expected_cols} columns", data["gridCols"] == expected_cols)
+        add(
+            "D-21f",
+            data["gridCards"],
+            "40 cards on the first page (provider batches may differ)",
+            True,
+            skip=True,
+        )
+
+
 def check(data: dict, tab_key: str, label: str, standard: bool, width: int, report: Report) -> None:
     def add(rule, actual, limit, ok, note="", skip=False):
         report.add(label, width, rule, actual, limit, ok, note, skip)
@@ -497,11 +579,15 @@ def check(data: dict, tab_key: str, label: str, standard: bool, width: int, repo
         )
 
     # D-03 exactly one primary toolbar on the standard tabs.
+    toolbar = data["toolbar"]
     if standard:
         add("D-03", data["toolbarCount"], "1", data["toolbarCount"] == 1)
-    toolbar = data["toolbar"]
     if not toolbar:
-        add("D-05", "no toolbar", "toolbar present", False)
+        if standard:
+            add("D-05", "no toolbar", "toolbar present", False)
+        else:
+            add("D-03", 0, "standard toolbar not required on this surface", True, skip=True)
+            check_common(data, tab_key, label, width, report)
         return
 
     # D-04 one meta strip, directly under the toolbar.
@@ -636,64 +722,7 @@ def check(data: dict, tab_key: str, label: str, standard: bool, width: int, repo
             note=f"toggle {index}",
         )
 
-    # D-02b the channel tabs stay one row on desktop.
-    if desktop:
-        add("D-02b", data["tabRows"], "1 row", data["tabRows"] == 1)
-
-    # D-16 fold rows stay one short line.
-    heights = [f["height"] for f in data["folds"]]
-    add("D-16", max(heights) if heights else "no folds", "<= 24px per summary", all(h <= 24 for h in heights))
-
-    # D-17 meta strip typography and copy.
-    meta = data["meta"]
-    if meta:
-        mstyle = meta["style"]
-        add("D-17a", mstyle["color"], META_COLOR, mstyle["color"] == META_COLOR)
-        add("D-17b", mstyle["fontSize"], "12px", mstyle["fontSize"] == "12px")
-        text = meta["text"]
-        dirty = any(token in text.lower() for token in ("null", "undefined", "[object"))
-        add("D-17c", text[:70], "no null/undefined", not dirty)
-        multi = " \u00b7 " in text
-        add("D-17d", text[:70], "parts joined by ' · '", multi or len(text) < 30)
-
-    # D-18 the poster grid stays above the fold. A tab that carries a sub-tab
-    # row plus its folded secondary tool (Film Kurasi) gets the documented
-    # +20px allowance. Below 860px the toolbar legitimately wraps to three rows
-    # on a phone, so the rule is not enforced there.
-    limit_top = (440 if tab_key == "movies" else 420) if desktop else 480
-    if width < 860:
-        add("D-18", data["gridTop"], "not enforced below 860px", True,
-            note="phone layout wraps the toolbar", skip=True)
-    elif data["gridTop"] is None:
-        add("D-18", "no grid", "grid rendered (loading/empty state)", True,
-            note="grid missing", skip=True)
-    else:
-        add("D-18", data["gridTop"], f"<= {limit_top}px", data["gridTop"] <= limit_top)
-
-    # D-20 no legacy chip rows and no global Reset button.
-    add("D-20a", data["chips"], "0 chips", data["chips"] == 0)
-    add("D-20b", data["resetButtons"], "0 reset buttons", data["resetButtons"] == 0)
-
-    # D-21e one Discovery column ladder: 8 / 6 / 4 / 2. The card count is
-    # reported but not gated, because three surfaces page in provider batches
-    # (adult feed 60, feeds 60, indo 80) rather than the UI's 40.
-    if data["gridCols"]:
-        if width >= 1400:
-            expected_cols = 8
-        elif width >= 1100:
-            expected_cols = 6
-        elif width >= 700:
-            expected_cols = 4
-        else:
-            expected_cols = 2
-        add("D-21e", data["gridCols"], f"{expected_cols} columns", data["gridCols"] == expected_cols)
-        add(
-            "D-21f",
-            data["gridCards"],
-            "40 cards on the first page (provider batches may differ)",
-            True,
-            skip=True,
-        )
+    check_common(data, tab_key, label, width, report)
 
 
 # --------------------------------------------------------------------------- #
@@ -764,7 +793,7 @@ def measure_tab(cdp: CDP, tab_key: str, label: str, standard: bool, width: int, 
     # Every tab renders the same meta strip and poster grid. Waiting for both
     # keeps a slow feed from being measured as "D-04 meta missing" (a flake
     # that used to cost 5 checks without saying why).
-    if not activate_tab(cdp, label, True, True, timeout=45):
+    if not activate_tab(cdp, label, True, True, timeout=45, standard=standard):
         raise RuntimeError(f"tab did not render: {label}")
 
     cdp.eval("window.scrollTo(0, 0); document.activeElement && document.activeElement.blur(); 'ok'")

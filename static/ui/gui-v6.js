@@ -165,6 +165,7 @@ import {
   const SECRET_FIELDS = [
     { draft: "torbox", setting: "torbox_api_key", flag: "has_torbox_api_key", label: "TorBox API Key", hint: "Wajib untuk Sync Cloud, cache check, dan streaming.", docs: "https://torbox.app/settings?section=account", docsLabel: "TorBox Settings" },
     { draft: "tpdb", setting: "tpdb_api_key", flag: "has_tpdb_api_key", label: "ThePornDB API Key", hint: "Opsional untuk metadata English Adult dan JAV.", docs: "https://theporndb.net/user/api-tokens", docsLabel: "ThePornDB API Tokens" },
+    { draft: "drunkenslug", setting: "drunkenslug_api_key", flag: "has_drunkenslug_api_key", label: "DrunkenSlug API Key", hint: "Indexer NZB utama untuk Adults Media Finder. Uji memanggil pencarian nyata, lalu membaca caps untuk kategori XXX (6000).", docs: "https://drunkenslug.com/apihelp", docsLabel: "DrunkenSlug API Help" },
     { draft: "nzbgeek", setting: "nzbgeek_api_key", flag: "has_nzbgeek_api_key", label: "NZBGeek API Key", hint: "Opsional, indexer NZB premium untuk episode baru. Uji dengan tombol Uji untuk membaca caps dan kategori XXX.", docs: "https://nzbgeek.info", docsLabel: "NZBGeek" },
     { draft: "nzbfinder", setting: "nzbfinder_api_key", flag: "has_nzbfinder_api_key", label: "NZBFinder API Key", hint: "Opsional. Hanya berfungsi pada akun NZBFinder premium; key akun gratis akan ditolak.", docs: "https://nzbfinder.ws", docsLabel: "NZBFinder" },
     { draft: "newznab", setting: "newznab_api_key", flag: "has_newznab_api_key", label: "Newznab API Key", hint: "Opsional. Dipasangkan dengan URL Newznab/Jackett di panel Indexer; Tes koneksi juga melaporkan kategori XXX.", urlDraft: "newznabUrl", docs: "https://github.com/Jackett/Jackett", docsLabel: "Jackett" },
@@ -214,6 +215,14 @@ import {
         items: [], warnings: [], loading: false, loaded: false, error: "",
         page: 1, hasMore: false, loadedKey: "", pending: false,
         healthOpen: false, healthBusy: "",
+      },
+      drunkenslug: {
+        approved: false,
+        active: false,
+        q: "", order: "newest",
+        items: [], page: 1, hasMore: false, loading: false, pending: false,
+        error: "", hint: "", message: "", configured: null, loadedKey: "",
+        status: null, statusLoading: false, statusLoaded: false, statusError: "",
       },
       finder: {
         approved: false,
@@ -3158,7 +3167,7 @@ import {
     // No page-head here: the top nav already names this view, so the channel
     // tabs double as the view header and keep the poster grid above the fold.
     const tabs = el("div", { class: "v6-channel-tabs", role: "tablist", "aria-label": "Sumber Discovery" });
-    [["mainstream", "Film & Serial"], ["movies", "Film Kurasi"], ["adult", "English Adult 18+"], ["feeds", "Discovery Feeds 18+"], ["finder", "Adults Media Finder"], ["indo", "Smart Indo Finder"], ["manual", "Finder Manual"]].forEach(([key, label]) => {
+    [["mainstream", "Film & Serial"], ["movies", "Film Kurasi"], ["adult", "English Adult 18+"], ["feeds", "Discovery Feeds 18+"], ["finder", "Adults Media Finder"], ["drunkenslug", "DrunkenSlug"], ["indo", "Smart Indo Finder"], ["manual", "Finder Manual"]].forEach(([key, label]) => {
       const active = d.tab === key;
       tabs.append(el("button", {
         class: "v6-channel-tab" + (active ? " is-active" : ""),
@@ -3184,6 +3193,10 @@ import {
       renderFinder(host);
       return;
     }
+    if (d.tab === "drunkenslug") {
+      renderDrunkenSlug(host);
+      return;
+    }
     if (d.tab === "indo") {
       renderIndoFinder(host);
       return;
@@ -3198,7 +3211,7 @@ import {
   function switchDiscoverTab(tab) {
     const d = state.discover;
     if (d.tab === tab) return;
-    d.tab = ["adult", "feeds", "movies", "finder", "indo", "manual"].includes(tab) ? tab : "mainstream";
+    d.tab = ["adult", "feeds", "movies", "finder", "drunkenslug", "indo", "manual"].includes(tab) ? tab : "mainstream";
     render();
     if (d.tab === "mainstream") return;
     if (d.tab === "movies") {
@@ -3222,6 +3235,7 @@ import {
       return;
     }
     if (d.tab === "manual") return;
+    if (d.tab === "drunkenslug") return;
     if (!a.loaded && !a.loading && !a.providersLoading) ensureAdultDiscover(false);
   }
 
@@ -4114,6 +4128,7 @@ import {
 
   function setFinderContent(value) {
     const f = state.discover.finder;
+    state.discover.drunkenslug.active = false;
     f.content = ["all", "english_adult", "jav"].includes(value) ? value : "all";
     if (f.siteId) {
       const site = f.sites.find((row) => row.id === f.siteId);
@@ -4130,6 +4145,9 @@ import {
     f.manualSites = [];
     f.warnings = [];
     f.siteReport = [];
+    f.dsMode = false;
+    f.dsQuery = "";
+    f.hint = "";
     f.page = 1;
     f.hasMore = false;
     f.loaded = false;
@@ -4140,6 +4158,7 @@ import {
 
   function selectFinderSite(site) {
     const f = state.discover.finder;
+    state.discover.drunkenslug.active = false;
     f.siteId = site.id;
     f.siteIds = [site.id];
     f.q = "";
@@ -4149,6 +4168,9 @@ import {
     f.manualSites = [];
     f.warnings = [];
     f.siteReport = [];
+    f.dsMode = false;
+    f.dsQuery = "";
+    f.hint = "";
     f.page = 1;
     f.hasMore = false;
     f.loaded = false;
@@ -4158,6 +4180,7 @@ import {
 
   function resetFinder() {
     const f = state.discover.finder;
+    state.discover.drunkenslug.active = false;
     f.siteId = "";
     f.siteIds = [];
     f.q = "";
@@ -4167,6 +4190,9 @@ import {
     f.manualSites = [];
     f.warnings = [];
     f.siteReport = [];
+    f.dsMode = false;
+    f.dsQuery = "";
+    f.hint = "";
     f.page = 1;
     f.hasMore = false;
     f.loaded = false;
@@ -4213,6 +4239,8 @@ import {
       f.items = [];
       f.error = "";
       f.message = "";
+      f.dsMode = false;
+      f.hint = "";
       f.loaded = true;
       f.hasMore = false;
       render();
@@ -4229,38 +4257,95 @@ import {
       render();
       return;
     }
+    // Every registry site is backed by DrunkenSlug, never by its own page.
+    // A single site uses its server-side keyword; several sites are sent as a
+    // list and merged by the server; a free keyword with no site selected is a
+    // DrunkenSlug category search as well. The legacy site-domain path remains
+    // only for a site whose registry entry is not nzb_ready.
+    const selectedSites = selectedSiteIds
+      .map((id) => (f.sites || []).find((site) => site.id === id))
+      .filter(Boolean);
+    const allSelectedReady = selectedSiteIds.length > 0
+      && selectedSites.length === selectedSiteIds.length
+      && selectedSites.every((site) => site.nzb_ready);
+    const useDs = selectedSiteIds.length === 0 ? true : allSelectedReady;
+    const keyNow = () => `${selectedSiteIds.join(",")}|${f.content}|${f.order}|${f.smart && smartAdultFavorites() ? "1" : "0"}|${f.q.trim()}|${page}`;
     f.loading = true;
     f.error = "";
     f.page = page;
     render();
     try {
-      const params = new URLSearchParams({
-        page: String(page),
-        per_page: "40",
-        order: f.order,
-      });
-      if (query) params.set("q", query);
-      if (selectedSiteIds.length > 1) params.set("sites", selectedSiteIds.join(","));
-      else if (selectedSiteIds.length === 1) params.set("site", selectedSiteIds[0]);
-      else if (f.content !== "all") params.set("content", f.content);
-      if (smartFlag === "1") params.set("smart", "1");
-      const data = await api(`/api/adult/finder/search?${params.toString()}`);
-      if (key !== `${selectedSiteIds.join(",")}|${f.content}|${f.order}|${f.smart && smartAdultFavorites() ? "1" : "0"}|${f.q.trim()}|${page}`) return;
+      let url;
+      if (useDs) {
+        const dsOrder = f.order === "recent" ? "newest" : f.order === "popular" ? "grabs" : "relevance";
+        const dsParams = new URLSearchParams({
+          page: String(page),
+          per_page: "40",
+          order: dsOrder,
+        });
+        if (selectedSiteIds.length === 1) dsParams.set("site", selectedSiteIds[0]);
+        else if (selectedSiteIds.length > 1) dsParams.set("sites", selectedSiteIds.join(","));
+        if (query) dsParams.set("q", query);
+        url = `/api/discovery/drunkenslug/browse?${dsParams.toString()}`;
+      } else {
+        const params = new URLSearchParams({
+          page: String(page),
+          per_page: "40",
+          order: f.order,
+        });
+        if (query) params.set("q", query);
+        if (selectedSiteIds.length > 1) params.set("sites", selectedSiteIds.join(","));
+        else if (selectedSiteIds.length === 1) params.set("site", selectedSiteIds[0]);
+        else if (f.content !== "all") params.set("content", f.content);
+        if (smartFlag === "1") params.set("smart", "1");
+        url = `/api/adult/finder/search?${params.toString()}`;
+      }
+      const data = await api(url);
+      if (key !== keyNow()) return;
+      if (data.ok === false) {
+        if (append) f.page = page - 1;
+        else f.items = [];
+        f.dsMode = useDs;
+        f.hint = String(data.hint || "");
+        f.error = String(data.error || data.message || "Pencarian DrunkenSlug gagal.");
+        return;
+      }
       const rows = Array.isArray(data.items) ? data.items : [];
-      f.items = append ? f.items.concat(rows) : rows;
+      if (useDs) {
+        // DrunkenSlug pages can overlap; dedupe by item id when appending so
+        // "Muat lebih banyak" never repeats a release.
+        const merged = append ? f.items.concat(rows) : rows;
+        const seen = new Set();
+        f.items = merged.filter((row) => {
+          const id = row.id || row.nzb_item_id || row.title;
+          if (!id || seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        });
+        f.manualSites = [];
+        f.warnings = [];
+        f.siteReport = [];
+        f.smartApplied = false;
+      } else {
+        f.items = append ? f.items.concat(rows) : rows;
+        f.smartApplied = Boolean(data.smart_applied);
+        f.manualSites = Array.isArray(data.manual_sites) ? data.manual_sites : [];
+        f.warnings = Array.isArray(data.warnings) ? data.warnings : [];
+        f.siteReport = Array.isArray(data.sites) ? data.sites : [];
+      }
+      f.dsMode = useDs;
+      f.dsQuery = useDs ? String(data.query || "") : "";
+      f.hint = String(data.hint || "");
       f.hasMore = Boolean(data.has_more);
       f.configured = data.configured !== false;
-      f.smartApplied = Boolean(data.smart_applied);
-      f.manualSites = Array.isArray(data.manual_sites) ? data.manual_sites : [];
-      f.warnings = Array.isArray(data.warnings) ? data.warnings : [];
-      f.siteReport = Array.isArray(data.sites) ? data.sites : [];
       f.message = String(data.message || data.note || "");
       f.loadedKey = key;
       f.loaded = true;
     } catch (err) {
-      if (key !== `${selectedSiteIds.join(",")}|${f.content}|${f.order}|${f.smart && smartAdultFavorites() ? "1" : "0"}|${f.q.trim()}|${page}`) return;
+      if (key !== keyNow()) return;
       if (append) f.page = page - 1;
       else f.items = [];
+      f.dsMode = useDs;
       f.error = err.message;
     } finally {
       f.loading = false;
@@ -4271,6 +4356,303 @@ import {
       }
       render();
     }
+  }
+
+  // Fase 4: the Browse DrunkenSlug chip is a free category browse, separate
+  // from the registry-site search. It pages 50 at a time and keeps its own
+  // state so switching Discovery tabs and coming back restores the results.
+  const FINDER_BROWSE_PER_PAGE = 50;
+  const FINDER_BROWSE_ORDERS = [
+    ["newest", "Terbaru"],
+    ["size", "Terbesar"],
+    ["grabs", "Paling banyak diambil"],
+  ];
+
+  function setFinderBrowse(active) {
+    const ds = state.discover.drunkenslug;
+    ds.active = Boolean(active);
+    if (!ds.active) {
+      render();
+      return;
+    }
+    if (!ds.items.length && !ds.loading && !ds.error) loadFinderBrowse(true);
+    else render();
+  }
+
+  function setFinderBrowseOrder(value) {
+    const b = state.discover.drunkenslug;
+    if (!FINDER_BROWSE_ORDERS.some((entry) => entry[0] === value) || b.order === value) return;
+    b.order = value;
+    b.page = 1;
+    b.loadedKey = "";
+    b.items = [];
+    loadFinderBrowse(true);
+  }
+
+  async function loadFinderBrowse(force, append) {
+    const b = state.discover.drunkenslug;
+    if (b.loading) {
+      b.pending = true;
+      return;
+    }
+    const page = append ? b.page + 1 : 1;
+    const query = b.q.trim();
+    const key = `${query}|${b.order}|${page}`;
+    if (!force && !append && b.loadedKey === key && b.items.length) {
+      render();
+      return;
+    }
+    b.loading = true;
+    b.error = "";
+    b.page = page;
+    render();
+    try {
+      const params = new URLSearchParams({
+        page: String(page),
+        per_page: String(FINDER_BROWSE_PER_PAGE),
+        order: b.order,
+      });
+      if (query) params.set("q", query);
+      const data = await api(`/api/discovery/drunkenslug/browse?${params.toString()}`);
+      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
+      if (data.ok === false) {
+        if (append) b.page = page - 1;
+        else b.items = [];
+        b.error = String(data.error || data.message || "Browse DrunkenSlug gagal.");
+        return;
+      }
+      const rows = Array.isArray(data.items) ? data.items : [];
+      const merged = append ? b.items.concat(rows) : rows;
+      const seen = new Set();
+      b.items = merged.filter((row) => {
+        const id = row.id || row.nzb_item_id || row.title;
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+      b.hasMore = Boolean(data.has_more);
+      b.configured = data.configured !== false;
+      b.hint = String(data.hint || "");
+      b.message = String(data.message || "");
+      b.loadedKey = key;
+    } catch (err) {
+      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
+      if (append) b.page = page - 1;
+      else b.items = [];
+      b.error = err.message;
+    } finally {
+      b.loading = false;
+      if (b.pending) {
+        b.pending = false;
+        loadFinderBrowse(true);
+        return;
+      }
+      render();
+    }
+  }
+
+  function finderBrowseNode() {
+    const b = state.discover.drunkenslug;
+    const wrap = el("section", { class: "v6-finder-browse" });
+    const input = el("input", {
+      class: "v6-input", type: "search", value: b.q,
+      placeholder: "Kata kunci (opsional): studio, performer, atau judul...",
+      "aria-label": "Kata kunci Browse DrunkenSlug",
+    });
+    input.addEventListener("input", () => { b.q = input.value; });
+    const form = el("form", {
+      class: "v6-searchbar",
+      onsubmit: (event) => {
+        event.preventDefault();
+        b.q = input.value;
+        b.page = 1;
+        b.loadedKey = "";
+        b.items = [];
+        loadFinderBrowse(true);
+      },
+    },
+      input,
+      el("button", {
+        class: "v6-btn v6-btn--primary", type: "submit",
+        text: b.loading ? "Mencari..." : "Cari di DrunkenSlug",
+        disabled: b.loading,
+      })
+    );
+    const orderSelect = el("select", {
+      class: "v6-sort__select", "aria-label": "Urutan Browse DrunkenSlug",
+      onchange: (event) => setFinderBrowseOrder(event.target.value),
+    }, ...FINDER_BROWSE_ORDERS.map(([id, label]) => el("option", {
+      value: id, selected: b.order === id, text: label,
+    })));
+    const orderRow = el("label", { class: "v6-sort" },
+      el("span", { class: "v6-sort__label", text: "Urut" }),
+      orderSelect,
+      el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
+    );
+    const offset = Math.max(0, (b.page - 1) * FINDER_BROWSE_PER_PAGE);
+    wrap.append(
+      el("div", { class: "v6-finder-browse__controls" },
+        form,
+        orderRow
+      ),
+      el("p", { class: "v6-panel__note v6-finder-browse__status" },
+        el("span", { text: "Browse DrunkenSlug · XXX 6000" }),
+        el("span", { text: " · " }),
+        el("span", {
+          text: `Halaman ${numberLabel(b.page)} · offset ${numberLabel(offset)}`,
+        }),
+        el("span", { text: " · " }),
+        el("span", { text: "Sumber: API kategori 6000 (XXX), 50 per halaman." })
+      )
+    );
+    if (b.message) wrap.append(el("p", { class: "v6-panel__note", text: b.message }));
+    if (b.configured === false) {
+      wrap.append(el("div", { class: "v6-inline" },
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Buka Pengaturan",
+          onclick: () => showView("settings"),
+        })
+      ));
+    }
+    if (b.error) {
+      wrap.append(emptyState("Browse DrunkenSlug gagal", b.error, [
+        el("button", { class: "v6-btn", type: "button", text: "Coba lagi", onclick: () => loadFinderBrowse(true) }),
+      ]));
+      return wrap;
+    }
+    if (b.loading && !b.items.length) {
+      wrap.append(el("p", { class: "v6-panel__empty", text: "Memuat rilis DrunkenSlug..." }));
+      return wrap;
+    }
+    if (!b.items.length) {
+      wrap.append(emptyState(
+        "Belum ada rilis DrunkenSlug",
+        b.hint || "Coba kata kunci lain atau urutan berbeda."
+      ));
+      return wrap;
+    }
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
+    b.items.forEach((item) => grid.append(finderNzbCard(item)));
+    wrap.append(grid);
+    if (b.hasMore) {
+      wrap.append(el("div", { class: "v6-pagination" },
+        el("button", {
+          class: "v6-btn", type: "button",
+          text: b.loading ? "Memuat..." : "Muat 50 lagi",
+          disabled: b.loading,
+          onclick: () => loadFinderBrowse(false, true),
+        })
+      ));
+    }
+    return wrap;
+  }
+
+  // Fase 6: the DrunkenSlug Discovery tab and the Finder's Browse DrunkenSlug
+  // chip share one state object, so a search started in one surface is intact
+  // when the other paints. The tab adds only the key status box and account
+  // link; the results grid, paging, and order controls stay identical.
+  const DS_ACCOUNT_URL = "https://drunkenslug.com";
+
+  async function loadDsStatus(force) {
+    const ds = state.discover.drunkenslug;
+    if (ds.statusLoading) return;
+    if (!force && ds.statusLoaded) return;
+    ds.statusLoading = true;
+    ds.statusError = "";
+    render();
+    try {
+      const data = await api("/api/discovery/drunkenslug/status");
+      ds.status = data && typeof data === "object" ? data : {};
+      ds.statusLoaded = true;
+    } catch (err) {
+      ds.statusError = err.message;
+    } finally {
+      ds.statusLoading = false;
+      render();
+    }
+  }
+
+  function dsStatusNode() {
+    const ds = state.discover.drunkenslug;
+    const status = ds.status || {};
+    const configured = status.configured === true;
+    const keyText = configured
+      ? `Tersimpan · ${numberLabel(Number(status.key_length) || 0)} karakter`
+      : "Belum tersimpan";
+    const facts = [];
+    if (status.server) facts.push(`Server ${status.server}`);
+    if (status.version) facts.push(`versi ${status.version}`);
+    if (status.xxx_categories === true) facts.push("kategori XXX 6000 tersedia");
+    else if (status.xxx_categories === false) facts.push("kategori XXX 6000 tidak terdeteksi");
+    const limit = Number(status.limit) > 0 ? Number(status.limit) : Number(status.max_results) || 0;
+    if (limit) facts.push(`batas ${numberLabel(limit)} hasil per permintaan`);
+    const actions = [
+      el("a", {
+        class: "v6-key-link", href: DS_ACCOUNT_URL, target: "_blank",
+        rel: "noopener noreferrer", text: "Beli/kelola akun \u2197",
+      }),
+    ];
+    const capsError = ds.statusError || status.caps_error;
+    return el("section", { class: "v6-smart-prefs v6-ds-status" },
+      el("div", { class: "v6-key-field__top" },
+        el("h3", { class: "v6-panel__title", text: "Status API key DrunkenSlug" }),
+        el("span", { class: "v6-tag" + (configured ? " v6-tag--ok" : ""), text: keyText }),
+        el("span", { style: "flex:1 1 auto" }),
+        ...actions
+      ),
+      ds.statusLoading && !ds.status
+        ? el("p", { class: "v6-panel__note", text: "Membaca caps DrunkenSlug..." })
+        : null,
+      facts.length
+        ? el("p", { class: "v6-panel__note", text: facts.join(" · ") })
+        : null,
+      capsError
+        ? el("div", { class: "v6-inline" },
+          el("span", { class: "v6-panel__note", text: `Caps DrunkenSlug tidak terbaca: ${capsError}` }),
+          el("button", {
+            class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
+            disabled: ds.statusLoading,
+            onclick: () => loadDsStatus(true),
+          })
+        )
+        : null,
+      el("p", {
+        class: "v6-panel__note v6-ds-status__note",
+        text: "Dibaca lewat API DrunkenSlug kategori 6000 (XXX); tidak ada request ke domain situs.",
+      })
+    );
+  }
+
+  function renderDrunkenSlug(host) {
+    const ds = state.discover.drunkenslug;
+    if (!ds.approved) ds.approved = adultGateApproved();
+    if (!ds.approved) {
+      host.append(adultGateNode("DrunkenSlug"));
+      return;
+    }
+    // A load paints the next frame itself, so this pass returns instead of
+    // appending twice when render() is re-entered from the loader.
+    if (!ds.statusLoaded && !ds.statusLoading && !ds.statusError) {
+      loadDsStatus(false);
+      return;
+    }
+    if (!ds.loadedKey && !ds.items.length && !ds.loading && !ds.error) {
+      loadFinderBrowse(true);
+      return;
+    }
+    host.append(
+      el("div", { class: "v6-section-head v6-ds-head" },
+        el("h2", { class: "v6-section-title", text: "Rilis DrunkenSlug" }),
+        el("span", {
+          class: "v6-panel__note",
+          text: "Indexer NZB utama · kategori 6000 (XXX) · 50 per halaman",
+        }),
+        el("span", { style: "flex:1 1 auto" }),
+        adultGateExitButton()
+      ),
+      dsStatusNode(),
+      finderBrowseNode()
+    );
   }
 
   function finderRegistryCard(site, active) {
@@ -4304,9 +4686,11 @@ import {
         class: "v6-registry-card__domain",
         text: Array.isArray(site.domains) && site.domains.length ? site.domains[0] : "",
       }),
-      site.search_ready
-        ? el("span", { class: "v6-tag v6-tag--ok", text: "Pencarian publik" })
-        : el("span", { class: "v6-tag", text: "Buka manual" }),
+      site.nzb_ready
+        ? el("span", { class: "v6-tag v6-tag--ok", text: "Pencarian DrunkenSlug" })
+        : site.search_ready
+          ? el("span", { class: "v6-tag v6-tag--ok", text: "Pencarian publik" })
+          : el("span", { class: "v6-tag", text: "Buka manual" }),
       site.source_label
         ? el("span", {
           class: "v6-registry-card__source"
@@ -4370,8 +4754,256 @@ import {
     };
   }
 
+  function finderNzbFacts(item) {
+    const parts = [];
+    if (item.size_bytes) parts.push(formatBytes(item.size_bytes));
+    if (item.date) parts.push(discoveryDateLabel(item.date));
+    if (item.category) parts.push(item.category);
+    parts.push(item.indexer_label || "DrunkenSlug");
+    return parts.filter(Boolean);
+  }
+
+  function finderNzbCard(item) {
+    const title = item.title || "Tanpa judul";
+    return videoCard(item, {
+      title,
+      fallbackText: title,
+      initials,
+      cover: coverAttrs(coverUrlFrom(item)),
+      badges: [
+        el("span", { class: "v6-badge", text: "DS" }),
+        ...discoveryCardBadges(item),
+      ],
+      badgesClass: "v6-card__badges v6-card__badges--adult",
+      cardClass: "v6-card v6-card--adult v6-card--hover-cover",
+      ariaLabel: `Buka rilis DrunkenSlug ${title}`,
+      titleAttr: `Buka rilis DrunkenSlug ${title}`,
+      onOpen: () => openDsFinderDetail(item),
+      bodyNodes: [
+        discoveryFactLine(finderNzbFacts(item)),
+      ],
+    });
+  }
+
+  function openDsFinderDetail(item) {
+    const title = item.title || "Rilis DrunkenSlug";
+    const guid = String(item.nzb_item_id || "").trim();
+    const box = el("div", { class: "v6-detail" });
+    const av = { sending: "", sent: new Set(), repaint: null };
+    const status = { loading: true, error: "", data: null };
+    let alive = true;
+    let timer = null;
+    let polls = 0;
+
+    const stopPolling = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    // A sent NZB only becomes playable once TorBox finishes; the panel re-reads
+    // its own status every 15 s (max 20 tries) and stops as soon as a URL
+    // exists or the sheet is closed. No player button is ever invented.
+    const schedule = () => {
+      stopPolling();
+      if (!alive || !status.data || status.data.play_url) return;
+      const pending = Boolean(status.data.download) || av.sent.size > 0;
+      if (!pending || polls >= 20) return;
+      polls += 1;
+      timer = setTimeout(() => {
+        timer = null;
+        if (alive) load();
+      }, 15000);
+    };
+    const load = async () => {
+      if (!guid) {
+        status.loading = false;
+        status.error = "Rilis ini tidak membawa ID DrunkenSlug yang bisa dipakai.";
+        paint();
+        return;
+      }
+      try {
+        const data = await api(`/api/adult/drunkenslug/sources?guid=${encodeURIComponent(guid)}`);
+        if (!alive) return;
+        status.data = data;
+        status.error = "";
+      } catch (err) {
+        if (!alive) return;
+        status.error = err.message;
+      } finally {
+        if (!alive) return;
+        status.loading = false;
+        paint();
+        schedule();
+      }
+    };
+    const sendNzb = async () => {
+      await finderSendSource(item, "", av, item, paint);
+      if (!alive || !av.sent.size) return;
+      polls = 0;
+      status.loading = true;
+      paint();
+      load();
+    };
+    const paint = () => {
+      if (!alive) return;
+      const data = status.data;
+      const cache = (data && data.cache) || {};
+      const download = (data && data.download) || null;
+      const playUrl = String((data && data.play_url) || "");
+      const poster = detailPoster({ url: coverUrlFrom(item), title, initials });
+      const info = detailInfo([
+        el("h2", { class: "v6-detail__title", style: "margin:0", text: title }),
+        detailTagRow([
+          finderLibraryBadge(item),
+          el("span", { class: "v6-tag", text: "DrunkenSlug" }),
+          item.date ? el("span", { class: "v6-tag", text: discoveryDateLabel(item.date) }) : null,
+          item.size_bytes ? el("span", { class: "v6-tag", text: formatBytes(item.size_bytes) }) : null,
+          item.category ? el("span", { class: "v6-tag", text: item.category }) : null,
+          item.grabs != null
+            ? el("span", { class: "v6-tag", text: `${numberLabel(item.grabs)} grab` })
+            : null,
+        ]),
+        el("p", {
+          class: "v6-panel__note",
+          text: "Metadata berasal dari nama rilis DrunkenSlug. Tidak ada sinopsis, poster, atau halaman yang diambil dari domain tube.",
+        }),
+      ]);
+      if (/^https:\/\//i.test(String(item.release_url || ""))) {
+        info.append(el("a", {
+          class: "v6-btn v6-btn--sm",
+          href: item.release_url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          text: "Buka halaman rilis DrunkenSlug",
+        }));
+      }
+
+      const sent = av.sent.size > 0;
+      const send = el("button", {
+        class: "v6-btn v6-btn--primary",
+        type: "button",
+        text: sent ? "Terkirim ke TorBox" : av.sending ? "Mengirim..." : "Kirim NZB ke TorBox",
+        disabled: sent || Boolean(av.sending),
+        onclick: sendNzb,
+      });
+      const facts = [
+        item.published ? `Diterbitkan ${discoveryDateLabel(item.published)}` : "",
+        item.size_bytes ? formatBytes(item.size_bytes) : "",
+        "Usenet",
+      ].filter(Boolean).join(" · ");
+      const dsRow = el("div", { class: "v6-availability__row" },
+        el("div", { class: "v6-availability__copy" },
+          el("strong", { class: "v6-availability__title", text: item.title || "Rilis DrunkenSlug" }),
+          el("span", { class: "v6-panel__note", text: facts })
+        ),
+        el("div", { class: "v6-inline" }, send)
+      );
+      const dsGroup = el("section", { class: "v6-availability__group" },
+        el("div", { class: "v6-availability__group-head" },
+          el("h4", { class: "v6-availability__group-title", text: "1 · DrunkenSlug NZB" }),
+          el("span", { class: "v6-panel__note", text: "File NZB dari akun DrunkenSlug Anda, dikirim sebagai Usenet ke TorBox." })
+        ),
+        dsRow
+      );
+
+      let cacheNote = "Memeriksa cache TorBox...";
+      if (data && data.configured === false) {
+        cacheNote = "TorBox API Key belum diatur di Settings, jadi status cache belum bisa diperiksa.";
+      } else if (data && cache.checked) {
+        cacheNote = cache.cached
+          ? "NZB yang sama sudah ada di cache Usenet TorBox; pengiriman biasanya selesai hampir instan."
+          : "NZB ini belum ada di cache TorBox. TorBox akan mengunduh dari Usenet setelah NZB dikirim.";
+      } else if (data && cache.reason) {
+        cacheNote = `Status cache TorBox belum bisa diverifikasi (${cache.reason}).`;
+      } else if (status.error && !data) {
+        cacheNote = status.error;
+      }
+      const downloadParts = download
+        ? [
+          download.download_state || download.library_stage || "diproses",
+          Number.isFinite(Number(download.progress)) && Number(download.progress) >= 0
+            ? `${Math.round(normalizeProgress(Number(download.progress)))}%`
+            : "",
+          download.finished ? "selesai" : "",
+        ].filter(Boolean)
+        : [];
+      const check = el("button", {
+        class: "v6-btn v6-btn--sm",
+        type: "button",
+        text: status.loading ? "Memeriksa..." : "Cek status",
+        disabled: status.loading,
+        onclick: () => {
+          polls = 0;
+          status.loading = true;
+          paint();
+          load();
+        },
+      });
+      const cachedSend = cache.cached && !sent
+        ? el("button", {
+          class: "v6-btn v6-btn--sm v6-btn--primary",
+          type: "button",
+          text: "Kirim cached",
+          disabled: Boolean(av.sending),
+          onclick: sendNzb,
+        })
+        : null;
+      const cachedGroup = el("section", { class: "v6-availability__group" },
+        el("div", { class: "v6-availability__group-head" },
+          el("h4", { class: "v6-availability__group-title", text: "2 · Cached TorBox" }),
+          el("span", { class: "v6-panel__note", text: cache.cached ? "Tersedia di cache Usenet TorBox." : "Belum tersedia di cache TorBox." })
+        ),
+        el("div", { class: "v6-availability__row" },
+          el("div", { class: "v6-availability__copy" },
+            el("strong", {
+              class: "v6-availability__title",
+              text: download
+                ? (download.title || title)
+                : (cache.cached ? "Siap dikirim dari cache" : "Menunggu TorBox"),
+            }),
+            el("span", { class: "v6-panel__note", text: cacheNote }),
+            downloadParts.length
+              ? el("span", { class: "v6-panel__note", text: `TorBox: ${downloadParts.join(" · ")}` })
+              : null
+          ),
+          el("div", { class: "v6-inline" }, cachedSend, check)
+        ),
+        playUrl
+          ? roxxyPlayerBar({ url: playUrl }, { name: title }, [])
+          : el("p", {
+            class: "v6-panel__note",
+            text: download
+              ? "Tombol Web / VLC / MPV muncul otomatis setelah TorBox menyelesaikan unduhan ini."
+              : "Tombol Web / VLC / MPV aktif setelah rilis dikirim ke TorBox dan selesai diproses.",
+          })
+      );
+
+      box.replaceChildren(
+        detailHead(poster, info),
+        el("p", {
+          class: "v6-panel__note",
+          text: "Sumber Finder hanya DrunkenSlug NZB dan cached TorBox. Torrent uncached tidak ditampilkan di sini, dan tidak ada request ke domain situs tube.",
+        }),
+        detailSection("Sumber unduhan", [dsGroup, cachedGroup])
+      );
+    };
+    av.repaint = paint;
+    paint();
+    load();
+    openModal(title, box, () => {
+      alive = false;
+      stopPolling();
+    });
+  }
+
   function finderAvailabilityPanel(av) {
-    return renderFinderAvailabilityPanel(finderManualContext(), av);
+    // The Adults Media Finder is a two-source surface (DrunkenSlug NZB and
+    // cached TorBox); the manual Finder keeps its wider indexer panel.
+    return renderFinderAvailabilityPanel(
+      { ...finderManualContext(), finderOnly: true },
+      av
+    );
   }
 
   function finderSendSource(row, mode, av, release, repaint) {
@@ -4384,133 +5016,6 @@ import {
 
   function finderManualNode() {
     return renderFinderManual(finderManualContext());
-  }
-
-  function finderDownloadMeta(merged) {
-    const category = String(merged.metadata_endpoint || "").toLowerCase() === "jav"
-      ? "jav"
-      : "english_adult";
-    return {
-      name: merged.title || "Adults Media Finder",
-      description: String(merged.description || "").trim(),
-      studio: merged.site || merged.network || "",
-      year: Number(merged.year || 0) || 0,
-      poster: /^https:\/\//i.test(String(merged.poster_url || merged.thumb || ""))
-        ? String(merged.poster_url || merged.thumb)
-        : "",
-      genres: Array.isArray(merged.tags) ? merged.tags : [],
-      cast: Array.isArray(merged.performers) ? merged.performers : [],
-      jav_code: category === "jav" ? String(merged.external_id || "") : "",
-      _roxxySource: category,
-      _metadataSource: "adult_registry",
-    };
-  }
-
-  function finderSourcePanel(src, merged, ctx, onLoad) {
-    const data = src.data;
-    const streams = data && Array.isArray(data.streams) ? data.streams : [];
-    const capability = data ? String(data.capability || "metadata") : "";
-    const capabilityLabel = {
-      "trailer+page": "Trailer + halaman resmi",
-      "trailer": "Trailer/sampel",
-      "page": "Halaman resmi",
-      "metadata": "Tanpa sumber langsung",
-      "full+page": "Video penuh + trailer",
-      "full": "Video penuh",
-      "sample+page": "Halaman hanya sampel",
-    }[capability] || "";
-
-    const head = el("div", { class: "v6-section-head" },
-      el("h3", { class: "v6-tool__title", text: "Sumber lokal (yt-dlp/aria2c)" }),
-      capabilityLabel ? el("span", { class: "v6-tag", text: capabilityLabel }) : null,
-      data && data.verified_full
-        ? el("span", { class: "v6-tag v6-tag--ok", text: "Video penuh terverifikasi" })
-        : data
-          ? el("span", {
-            class: "v6-tag",
-            text: data.sample_count && !data.full_count
-              ? "Hanya trailer/sampel"
-              : "Video penuh belum terverifikasi",
-          })
-          : null,
-      el("span", { style: "flex:1 1 auto" }),
-      data
-        ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Periksa ulang",
-          disabled: src.loading || src.pageLoading,
-          onclick: () => onLoad(Boolean(src.pageLoaded), true),
-        })
-        : null
-    );
-
-    const body = el("div", { style: "display:grid;gap:8px" },
-      el("p", {
-        class: "v6-panel__note",
-        text: "Urutan sumber penuh: TorBox cached, NZB lengkap, torrent uncached, lalu video penuh dari halaman resmi. Trailer/sampel tidak dihitung sebagai rilisan penuh. Tidak login dan tidak membuka paywall.",
-      })
-    );
-    if (data && data.site_advice && data.site_advice.note) {
-      body.append(el("p", {
-        class: "v6-panel__note",
-        text: `${data.site_advice.label}: ${data.site_advice.note}`,
-      }));
-    }
-
-    if (src.loading && !data) {
-      body.append(el("p", { class: "v6-panel__note", text: "Membaca trailer/sampel resmi..." }));
-    }
-    if (src.error) {
-      body.append(el("p", { class: "v6-panel__note", text: `Sumber lokal belum lengkap: ${src.error}` }));
-    }
-    if (data) {
-      if (data.cache_state && data.cache_state.hit) {
-        body.append(el("p", {
-          class: "v6-panel__note",
-          text: `Hasil dari cache lokal (${numberLabel(data.cache_state.age_seconds || 0)} detik).`,
-        }));
-      }
-      const warnings = Array.isArray(data.warnings) ? data.warnings : [];
-      warnings.slice(0, 3).forEach((warning) => {
-        if (warning && warning.message) {
-          body.append(el("p", { class: "v6-panel__note", text: warning.message }));
-        }
-      });
-      if (streams.length) {
-        body.append(adultStreamSection(streams, [], "", finderDownloadMeta(merged), ctx));
-      } else if (!warnings.length) {
-        body.append(el("p", {
-          class: "v6-panel__note",
-          text: data.page_allowed
-            ? "Belum ada trailer/sampel. Analisis halaman resmi untuk mencari stream via yt-dlp."
-            : "Situs ini tidak menyediakan trailer/sampel langsung di metadata.",
-        }));
-      }
-      if (data.page_allowed && data.probe && data.probe.ytdlp_available === false) {
-        body.append(el("p", {
-          class: "v6-panel__note",
-          text: "yt-dlp tidak ditemukan di server; trailer/sampel tetap bisa diunduh dengan aria2c.",
-        }));
-      }
-    }
-
-    const actions = el("div", { class: "v6-source__actions" });
-    if (!data && !src.loading) {
-      actions.append(el("button", {
-        class: "v6-btn v6-btn--primary", type: "button", text: "Muat sumber lokal",
-        onclick: () => onLoad(false, false),
-      }));
-    }
-    if (data && data.page_allowed && !src.pageLoaded) {
-      actions.append(el("button", {
-        class: "v6-btn v6-btn--primary", type: "button",
-        text: src.pageLoading ? "Menganalisis halaman..." : "Analisis halaman (yt-dlp)",
-        disabled: src.pageLoading || src.loading,
-        onclick: () => onLoad(true, false),
-      }));
-    }
-    if (actions.childNodes.length) body.append(actions);
-
-    return el("section", { class: "v6-tool v6-source" }, head, body);
   }
 
   function finderRelatedPanel(merged, ctx) {
@@ -4630,14 +5135,17 @@ import {
       detailHead(poster, info),
       notes,
       finderRelatedPanel(merged, ctx),
-      finderAvailabilityPanel(availability),
-      finderSourcePanel(sources, merged, ctx, (probe, force) => {
-        if (sources.onLoad) sources.onLoad(probe, force);
-      })
+      finderAvailabilityPanel(availability)
     );
   }
 
   function openFinderDetail(item) {
+    // A DrunkenSlug card has no site release page at all; its two sources are
+    // the NZB itself and TorBox's cache, so it opens its own sheet.
+    if (item && item.source_kind === "drunkenslug") {
+      openDsFinderDetail(item);
+      return;
+    }
     if (!item || item.source_kind !== "registry_site" || !item.page_url) {
       toast("Rilis ini tidak punya halaman situs yang bisa dibuka.");
       return;
@@ -4668,37 +5176,11 @@ import {
       sent: new Set(), onCheck: null, onSend: null,
       label: `Ketersediaan TorBox · ${item.title || "rilis"}`,
     };
-    const src = {
-      loading: false, pageLoading: false, error: "", data: null,
-      baseLoaded: false, pageLoaded: false, onLoad: null,
-    };
-    const loadFinderSources = async (probe, force) => {
-      const modeKey = probe ? "pageLoading" : "loading";
-      if (src[modeKey]) return;
-      src[modeKey] = true;
-      src.error = "";
-      paint();
-      try {
-        const data = await api(`/api/adult/finder/sources?${qs}&probe=${probe ? "1" : "0"}&force=${force ? "1" : "0"}`);
-        if (!ctx.alive) return;
-        src.data = data;
-        src.error = "";
-        if (probe) src.pageLoaded = true;
-        else src.baseLoaded = true;
-      } catch (err) {
-        if (!ctx.alive) return;
-        src.error = err.message;
-      } finally {
-        if (ctx.alive) {
-          src[modeKey] = false;
-          paint();
-        }
-      }
-    };
-    src.onLoad = loadFinderSources;
     const paint = () => {
       if (!ctx.alive) return;
-      paintFinderDetail(box, item, ctx.detail, ctx.detailError, av, src, ctx);
+      // Fase 5: the Finder shows the DrunkenSlug NZB rows and cached TorBox
+      // only; the local yt-dlp/aria2c panel is not part of this surface.
+      paintFinderDetail(box, item, ctx.detail, ctx.detailError, av, null, ctx);
     };
     ctx.paint = paint;
     av.onCheck = async (force = false) => {
@@ -4722,7 +5204,6 @@ import {
     };
     av.onSend = (row, mode) => finderSendSource(row, mode, av, ctx.detail || item, paint);
     paint();
-    loadFinderSources(false, false);
     ctx.modal = openModal(item.title || "Metadata rilis", box, () => { ctx.alive = false; });
     (async () => {
       try {
@@ -4832,6 +5313,7 @@ import {
 
   function renderFinder(host) {
     const f = state.discover.finder;
+    const browseMode = Boolean(state.discover.drunkenslug.active);
     if (!f.approved) f.approved = adultGateApproved();
     if (!f.approved) {
       host.append(adultGateNode("Adults Media Finder"));
@@ -4849,7 +5331,7 @@ import {
         return;
       }
       if (f.sitesLoading) {
-        host.append(el("p", { class: "v6-panel__empty", text: "Memuat registry 50 situs..." }));
+        host.append(el("p", { class: "v6-panel__empty", text: "Memuat registry situs..." }));
         return;
       }
       loadFinderRegistry(false);
@@ -4861,14 +5343,14 @@ import {
         el("h2", { class: "v6-section-title", text: "Adults Media Finder" }),
         el("span", {
           class: "v6-panel__note",
-          text: `${numberLabel(f.sites.length)} situs · pencarian dari halaman resmi`,
+          text: `${numberLabel(f.sites.length)} situs · pencarian lewat DrunkenSlug NZB`,
         }),
         el("span", { style: "flex:1 1 auto" }),
         adultGateExitButton()
       ),
       el("p", {
         class: "v6-panel__note",
-        text: "Registry studio dan jaringan untuk mencari judul, kode, atau performer. Hasil dibaca langsung dari halaman pencarian situs resmi; ketersediaan TorBox dicek lewat indexer publik tanpa mengunduh media.",
+        text: "Registry studio, jaringan, platform, dan situs tube untuk mencari judul, kode, atau performer. Memilih situs mencari rilisnya di DrunkenSlug dengan nama merek situs; halaman situs tidak dihubungi. Ketersediaan TorBox dicek lewat indexer publik tanpa mengunduh media.",
       })
     );
 
@@ -4889,7 +5371,7 @@ import {
       },
     },
       finderQueryInput,
-      el("button", { class: "v6-btn v6-btn--primary", type: "submit", text: "Cari di situs" }),
+      el("button", { class: "v6-btn v6-btn--primary", type: "submit", text: "Cari di DrunkenSlug" }),
       (f.q || f.siteId || (f.siteIds || []).length)
         ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Reset",
@@ -4897,18 +5379,35 @@ import {
         })
         : null
     );
-    host.append(form);
+    if (!browseMode) host.append(form);
 
     const contentRow = el("div", { class: "v6-chips" });
     [["all", "Semua"], ["english_adult", finderContentLabel("english_adult")], ["jav", finderContentLabel("jav")]]
       .forEach(([key, label]) => {
         contentRow.append(el("button", {
-          class: "v6-chip" + (f.content === key ? " is-active" : ""),
+          class: "v6-chip" + (!browseMode && f.content === key ? " is-active" : ""),
           type: "button", text: label,
-          "aria-pressed": f.content === key ? "true" : "false",
+          "aria-pressed": !browseMode && f.content === key ? "true" : "false",
           onclick: () => setFinderContent(key),
         }));
       });
+    contentRow.append(el("button", {
+      class: "v6-chip" + (browseMode ? " is-active" : ""),
+      type: "button", text: "Browse DrunkenSlug",
+      "aria-pressed": browseMode ? "true" : "false",
+      onclick: () => setFinderBrowse(true),
+    }));
+
+    if (browseMode) {
+      host.append(
+        el("div", { class: "v6-filter", style: "margin-bottom:14px" },
+          el("span", { class: "v6-filter__label", text: "Jenis konten" }),
+          contentRow
+        ),
+        finderBrowseNode()
+      );
+      return;
+    }
 
     const visibleSites = finderVisibleSites();
     f.siteIds = (f.siteIds || []).filter((siteId) => visibleSites.some((site) => site.id === siteId));
@@ -4939,8 +5438,12 @@ import {
             f.loadedKey = "";
             f.loaded = false;
             f.error = "";
-            // One site browses its public page with no keyword; more than one
-            // still needs a query (the server rejects a multi-site browse).
+            f.dsMode = false;
+            f.dsQuery = "";
+            f.hint = "";
+            // One site browses DrunkenSlug with its registry keyword; more
+            // than one still needs a query so a multi-site search stays one
+            // page of DrunkenSlug calls.
             if (f.q.trim() || f.siteIds.length === 1) loadFinderSearch(true);
             else render();
           });
@@ -5016,7 +5519,13 @@ import {
       el("div", { class: "v6-section-head" },
         el("h3", {
           class: "v6-section-title",
-          text: activeSite ? activeSite.label : "Hasil pencarian situs",
+          text: activeSite
+            ? (f.dsMode ? `${activeSite.label} · DrunkenSlug` : activeSite.label)
+            : f.dsMode
+              ? ((f.siteIds || []).length > 1
+                ? `DrunkenSlug · ${f.siteIds.length} situs`
+                : "DrunkenSlug · pencarian bebas")
+              : "Hasil pencarian situs",
         }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Kembali ke registry",
@@ -5051,19 +5560,42 @@ import {
         text: [activeSite.network, activeSite.content_label, (activeSite.domains || [])[0]]
           .filter(Boolean).join(" · "),
       }));
-      if (activeSite.source_label) {
+      if (f.dsMode) {
         host.append(el("p", {
-          class: "v6-panel__note v6-finder-advice"
-            + (activeSite.source_capability === "direct_full" ? " is-direct" : ""),
-          text: `Sumber yang mungkin: ${activeSite.source_label}. ${activeSite.source_note || ""}`.trim(),
+          class: "v6-panel__note",
+          text: `Rilis dicari lewat DrunkenSlug NZB (kategori XXX 6000)${f.dsQuery ? `, kata kunci "${f.dsQuery}"` : ""}. Tidak ada request ke domain situs.`,
         }));
+      } else {
+        if (activeSite.source_label) {
+          host.append(el("p", {
+            class: "v6-panel__note v6-finder-advice"
+              + (activeSite.source_capability === "direct_full" ? " is-direct" : ""),
+            text: `Sumber yang mungkin: ${activeSite.source_label}. ${activeSite.source_note || ""}`.trim(),
+          }));
+        }
+        if (activeSite.note) {
+          host.append(el("p", { class: "v6-panel__note", text: activeSite.note }));
+        }
       }
-      if (activeSite.note) {
-        host.append(el("p", { class: "v6-panel__note", text: activeSite.note }));
-      }
+    } else if (f.dsMode) {
+      const labels = (f.siteIds || [])
+        .map((id) => ((f.sites || []).find((site) => site.id === id) || {}).label || id)
+        .filter(Boolean);
+      host.append(el("p", {
+        class: "v6-panel__note",
+        text: `Rilis dicari lewat DrunkenSlug NZB (kategori XXX 6000)${labels.length > 1 ? ` untuk ${labels.join(", ")}` : ""}${f.dsQuery ? `, kata kunci "${f.dsQuery}"` : ""}. Tidak ada request ke domain situs.`,
+      }));
     }
     if (f.message) {
       host.append(el("p", { class: "v6-panel__note", text: f.message }));
+    }
+    if (f.dsMode && f.configured === false) {
+      host.append(el("div", { class: "v6-inline" },
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Buka Pengaturan",
+          onclick: () => showView("settings"),
+        })
+      ));
     }
     if (Array.isArray(f.warnings) && f.warnings.length) {
       f.warnings.slice(0, 3).forEach((warning) => {
@@ -5117,10 +5649,22 @@ import {
       return;
     }
     if (f.loading && !f.items.length) {
-      host.append(el("p", { class: "v6-panel__empty", text: "Mencari di situs resmi..." }));
+      host.append(el("p", {
+        class: "v6-panel__empty",
+        text: f.dsMode ? "Mencari rilis di DrunkenSlug..." : "Mencari di situs resmi...",
+      }));
       return;
     }
     if (!f.items.length) {
+      if (f.dsMode) {
+        host.append(emptyState(
+          "Belum ada rilis DrunkenSlug",
+          f.hint || (f.configured === false
+            ? "Isi API key DrunkenSlug di Pengaturan untuk mencari rilis situs ini."
+            : "Coba kata kunci lain atau pilih situs berbeda.")
+        ));
+        return;
+      }
       host.append(emptyState(
         f.manualSites.length ? "Pencarian manual" : "Belum ada hasil",
         f.manualSites.length
@@ -5131,7 +5675,7 @@ import {
     }
 
     const grid = el("div", { class: "v6-grid v6-grid--discovery" });
-    f.items.forEach((item) => grid.append(finderCard(item)));
+    f.items.forEach((item) => grid.append(f.dsMode ? finderNzbCard(item) : finderCard(item)));
     host.append(grid);
     if (f.hasMore) {
       host.append(el("div", { class: "v6-pagination" },
@@ -7662,9 +8206,14 @@ function selectCuratedSub(subId) {
     }
 
     if (availability.ok) {
+      const dsCount = Number(counts.drunkenslug || 0);
+      const otherCount = counts.nzb_other != null ? Number(counts.nzb_other || 0) : Number(counts.nzb || 0);
       sections.push(el("p", {
         class: "v6-panel__note",
-        text: `Torrent cached: ${numberLabel(counts.cached || 0)} | Uncached: ${numberLabel(counts.uncached || 0)} | NZB: ${numberLabel(counts.nzb || 0)}.`,
+        text: `Torrent cached: ${numberLabel(counts.cached || 0)} | Uncached: ${numberLabel(counts.uncached || 0)}`
+          + ` | NZB lain: ${numberLabel(otherCount)}`
+          + (dsCount ? ` | DrunkenSlug: ${numberLabel(dsCount)}` : "")
+          + ".",
       }));
     } else if (availability.error) {
       sections.push(el("p", {

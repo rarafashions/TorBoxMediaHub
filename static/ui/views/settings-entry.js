@@ -35,7 +35,7 @@ function applySettingsData(ctx, data) {
   s.indonesian = Boolean((data.subtitle_preferences || {}).indonesian_enabled);
   s.downloadDefault = data.default_download_path || "";
   s.downloadPath = cfg.local_download_path || cfg.roxxy_download_path || "";
-  s.keyDrafts = { torbox: "", tpdb: "", nzbgeek: "", nzbfinder: "", newznab: "", prowlarr: "", opensubtitles: "", trakt: "" };
+  s.keyDrafts = { torbox: "", tpdb: "", drunkenslug: "", nzbgeek: "", nzbfinder: "", newznab: "", prowlarr: "", opensubtitles: "", trakt: "" };
   s.indexerDrafts = {
     newznabUrl: cfg.newznab_url || "",
     prowlarrUrl: cfg.prowlarr_url || "",
@@ -332,6 +332,7 @@ function indexerGuideNode(ctx) {
     "Kategori standar XXX adalah 6000-6099 (Newznab 6000, Torznab 6000-6040). Indexer tanpa kategori itu tidak akan muncul di pencarian adult.",
     "Tombol Tes koneksi membaca caps Prowlarr/Jackett: bila kategori XXX tidak terdeteksi, hasil adult Finder Manual akan kosong meski koneksi berhasil.",
     "TorBox membutuhkan infohash. Jackett yang hanya memberi file .torrent tanpa infohash/magnet tidak menghasilkan baris torrent; Prowlarr biasanya lebih lengkap.",
+    "DrunkenSlug adalah indexer NZB utama untuk adult (kategori 6000). Field DrunkenSlug di API keys melakukan uji pencarian nyata sebelum membaca caps.",
     "NZBGeek dan NZBFinder butuh akun premium dan API key; keduanya diuji langsung ke endpoint caps/search masing-masing.",
   ];
   return el("details", { class: "v6-settings-guide" },
@@ -514,7 +515,7 @@ function egressPanel(ctx) {
     ? e.error
     : data && data.ip_error
       ? `IP keluar tidak terbaca: ${data.ip_error}`
-      : "Pakai VPN full-tunnel, lalu bandingkan IP keluar ini dengan IP ISP Anda. Bila berbeda, server, yt-dlp, dan aria2c ikut lewat tunnel.";
+      : "Tanpa tunnel, IP keluar ini sama dengan IP ISP Anda. Resolver DNS lokal seperti Cloudflare hanya mengubah cara nama domain dijawab, bukan IP keluar; blokir IP/SNI tetap butuh VPN atau proxy full-tunnel. Bila IP ini berbeda dari IP ISP, server, yt-dlp, dan aria2c ikut lewat tunnel.";
   return settingsPanel(
     ctx,
     "Jaringan & VPN",

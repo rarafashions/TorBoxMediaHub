@@ -67,15 +67,32 @@ _NZB_INDEXER_HOSTS = {
     "nzbking": {"nzbking.com", "www.nzbking.com"},
 }
 
+# Some Newznab indexers (DrunkenSlug included) answer a rejected key with HTTP
+# 200 and an XML <error> document, so the status code alone is misleading.
+_NEWZNAB_ERROR_RE = re.compile(
+    rb"<error\b[^>]*\bcode=\"(\d{3})\"[^>]*\bdescription=\"([^\"]*)\"", re.IGNORECASE
+)
+
+
+def _newznab_error(body: bytes) -> Tuple[int, str]:
+    """Return (code, description) from a Newznab XML error body, or (0, "")."""
+    match = _NEWZNAB_ERROR_RE.search(body[:4096] if body else b"")
+    if not match:
+        return 0, ""
+    description = match.group(2).decode("utf-8", "replace")
+    description = re.sub(r"(?i)\b(apikey|api_key|api-key|key)=([^&\s]+)", r"\1=***", description)
+    return int(match.group(1)), " ".join(description.split())[:160]
+
 # Indexers configured through Settings. Their base URL and API key come from the
 # database, never from the request payload, and their NZBs are downloaded with a
 # server-side credential so nothing sensitive is serialized to the browser.
-_CONFIGURED_INDEXERS = {"newznab", "prowlarr", "nzbfinder", "nzbgeek"}
+_CONFIGURED_INDEXERS = {"newznab", "prowlarr", "nzbfinder", "nzbgeek", "drunkenslug"}
 _CONFIGURE_LABELS = {
     "newznab": "Newznab",
     "prowlarr": "Prowlarr",
     "nzbfinder": "NZBFinder",
     "nzbgeek": "NZBGeek",
+    "drunkenslug": "DrunkenSlug",
 }
 
 # Health registry for the discovery surface. Each entry groups the internal job
@@ -83,6 +100,9 @@ _CONFIGURE_LABELS = {
 # real source instead of leaking the fan-out detail. ``needs`` lists the settings
 # a provider cannot run without; public indexers have no requirements.
 _PROVIDER_CATALOG: Tuple[Dict[str, Any], ...] = (
+    {"id": "drunkenslug", "label": "DrunkenSlug", "kind": "nzb", "needs": ("drunkenslug_api_key",),
+     "premium": True, "note": "Indexer NZB utama; API key dari drunkenslug.com/apihelp.",
+     "aliases": ("drunkenslug",)},
     {"id": "newznab", "label": "Newznab", "kind": "nzb", "needs": ("newznab_url", "newznab_api_key"),
      "premium": False, "note": "Butuh URL Newznab/Jackett dan API key.", "aliases": ("newznab",)},
     {"id": "prowlarr", "label": "Prowlarr", "kind": "nzb", "needs": ("prowlarr_url", "prowlarr_api_key"),
@@ -144,6 +164,7 @@ _SETTING_LABELS = {
     "prowlarr_api_key": "API key Prowlarr",
     "nzbfinder_api_key": "API key NZBFinder",
     "nzbgeek_api_key": "API key NZBGeek",
+    "drunkenslug_api_key": "API key DrunkenSlug",
 }
 
 _INDEXER_LABELS = {
@@ -151,6 +172,7 @@ _INDEXER_LABELS = {
     "prowlarr": "Prowlarr",
     "nzbfinder": "NZBFinder",
     "nzbgeek": "NZBGeek",
+    "drunkenslug": "DrunkenSlug",
     "nzbindex": "NZBIndex",
     "binsearch": "Binsearch",
     "nzbking": "NZBKing",
@@ -166,6 +188,15 @@ class NzbDownloadError(ValueError):
 
 _NZBFINDER_BASE = (os.environ.get("TBH_NZBFINDER_BASE") or "https://nzbfinder.ws").rstrip("/")
 _NZBGEEK_BASE = (os.environ.get("TBH_NZBGEEK_BASE") or "https://api.nzbgeek.info").rstrip("/")
+# DrunkenSlug exposes a standard Newznab API; its caps endpoint is public and
+# advertises category 6000 (XXX) with a 100-result page limit.
+_DRUNKENSLUG_BASE = (os.environ.get("TBH_DRUNKENSLUG_BASE") or "https://drunkenslug.com").rstrip("/")
+_MAX_DRUNKENSLUG_RESULTS = 100
+# Caps barely change; cache the parsed facts so opening the DrunkenSlug tab
+# does not hit the indexer on every render.
+_DRUNKENSLUG_CAPS_TTL = float(os.environ.get("TBH_DRUNKENSLUG_CAPS_TTL") or 600)
+_DRUNKENSLUG_CAPS_LOCK = threading.Lock()
+_DRUNKENSLUG_CAPS_CACHE: Dict[str, Any] = {"at": 0.0, "value": None}
 
 _NEWZNAB_CAT_MAP = {
     "general_movie": "2000",
@@ -767,6 +798,8 @@ def configured_credentials(indexer: str) -> Tuple[str, str]:
         return _NZBFINDER_BASE, sanitize_api_key(settings.get("nzbfinder_api_key"))
     if source == "nzbgeek":
         return _NZBGEEK_BASE, sanitize_api_key(settings.get("nzbgeek_api_key"))
+    if source == "drunkenslug":
+        return _DRUNKENSLUG_BASE, sanitize_api_key(settings.get("drunkenslug_api_key"))
     base, _err = normalize_indexer_base_url(settings.get(f"{source}_url") or "")
     key = sanitize_api_key(settings.get(f"{source}_api_key"))
     return base, key
@@ -886,6 +919,15 @@ def _same_nzbgeek_host(url: str) -> bool:
     except Exception:
         return False
     return host == "nzbgeek.info" or host.endswith(".nzbgeek.info")
+
+
+def _same_drunkenslug_host(url: str) -> bool:
+    """DrunkenSlug downloads may follow its own host, never a foreign domain."""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "drunkenslug.com" or host.endswith(".drunkenslug.com")
 
 
 def _same_origin(url: str, base_url: str) -> bool:
@@ -1929,9 +1971,382 @@ def search_nzbgeek(
     return out
 
 
-# --------------------------------------------------------------------------- #
-# Additional Public Torrent Indexers
-# --------------------------------------------------------------------------- #
+def _json_attr_value(entry: Dict[str, Any], names: Tuple[str, ...]) -> Any:
+    """Read the first Newznab attribute value from a JSON item, if present.
+
+    NZBGeek emits ``attr`` entries shaped ``{"@attributes": {"name", "value"}}``
+    while DrunkenSlug emits ``newznab:attr`` entries shaped ``{"_name", "_value"}``.
+    """
+    wanted = {name.lower() for name in names}
+    attrs = entry.get("attr") or entry.get("attributes") or entry.get("newznab:attr") or []
+    if isinstance(attrs, dict):
+        attrs = [attrs]
+    if not isinstance(attrs, list):
+        return None
+    for attr in attrs:
+        if not isinstance(attr, dict):
+            continue
+        inner = attr.get("@attributes") if isinstance(attr.get("@attributes"), dict) else attr
+        name = inner.get("name") if inner.get("name") is not None else inner.get("_name")
+        if str(name or "").strip().lower() in wanted:
+            value = inner.get("value")
+            if value in (None, ""):
+                value = inner.get("_value")
+            if value not in (None, ""):
+                return value
+    return None
+
+
+def _drunkenslug_item_id(entry: Dict[str, Any]) -> str:
+    """Extract DrunkenSlug's opaque release hash, never its token-bearing link.
+
+    DrunkenSlug's item id is the release hash in ``/details/<hash>`` or
+    ``/getnzb/<hash>.nzb``. The ``link`` field also carries an account token in
+    its query string, so it is never copied into a row.
+    """
+    guid = entry.get("guid")
+    guid_text = ""
+    if isinstance(guid, dict):
+        guid_text = str(guid.get("text") or guid.get("#text") or "").strip()
+    elif guid:
+        guid_text = str(guid).strip()
+    for raw in (guid_text, str(entry.get("link") or "").strip()):
+        if not raw:
+            continue
+        path = urlparse(raw).path or ""
+        for marker in ("/details/", "/getnzb/"):
+            if marker in path:
+                tail = path.split(marker, 1)[-1].split("/")[0]
+                if tail.lower().endswith(".nzb"):
+                    tail = tail[:-4]
+                if _is_safe_nzb_item_id(tail):
+                    return tail
+    return _nzbgeek_item_id(entry)
+
+
+def _drunkenslug_json_rows(payload: Any, limit: int) -> List[Dict[str, Any]]:
+    channel = payload.get("channel") if isinstance(payload, dict) else None
+    items = channel.get("item") if isinstance(channel, dict) else None
+    if not items and isinstance(payload, dict):
+        items = payload.get("item")
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for entry in items[:limit]:
+        if not isinstance(entry, dict):
+            continue
+        title = " ".join(str(entry.get("title") or "").split())
+        item_id = _drunkenslug_item_id(entry)
+        if not title or not _is_safe_nzb_item_id(item_id):
+            continue
+        enclosure = entry.get("enclosure") if isinstance(entry.get("enclosure"), dict) else {}
+        size = entry.get("size") or enclosure.get("_length") or enclosure.get("length")
+        for name in ("size", "usenetrage", "filesize"):
+            value = _json_attr_value(entry, (name,))
+            if value is not None:
+                size = value
+                break
+        row = _nzb_candidate(
+            "drunkenslug",
+            _CONFIGURE_LABELS["drunkenslug"],
+            title,
+            nzb_item_id=item_id,
+            size_bytes=size,
+            published=str(entry.get("pubDate") or entry.get("publishdate") or "").strip(),
+        )
+        if not row:
+            continue
+        category = entry.get("category")
+        if isinstance(category, list):
+            category = category[0] if category else ""
+        if isinstance(category, dict):
+            category = category.get("name") or category.get("text") or ""
+        if category:
+            row["category"] = " ".join(str(category).split())[:80]
+        grabs = _json_attr_value(entry, ("grabs", "grabs_count"))
+        if grabs is None:
+            grabs = entry.get("grabs")
+        try:
+            if grabs not in (None, ""):
+                row["grabs"] = max(0, int(str(grabs).strip()))
+        except (TypeError, ValueError):
+            pass
+        out.append(row)
+    return out
+
+
+def _rss_link_text(item: Any) -> str:
+    """Read an RSS ``<link>`` value.
+
+    BeautifulSoup's XML builder treats ``link`` as an empty element, so the URL
+    that follows it becomes a tail string instead of the tag's text. Atom feeds
+    keep theirs in ``href``. Both shapes must resolve to the same value.
+    """
+    node = feed_tag(item, "link")
+    if node is None:
+        return ""
+    href = node.get("href")
+    if href:
+        return " ".join(str(href).split())
+    text = " ".join(node.get_text(" ", strip=True).split())
+    if text:
+        return text
+    sibling = getattr(node, "next_sibling", None)
+    if sibling is not None and getattr(sibling, "name", None) is None:
+        return " ".join(str(sibling).split())
+    return ""
+
+
+def _rss_nzb_item_id(item: Any) -> str:
+    """Read an opaque Newznab item id from an RSS item's link or guid."""
+    link = _rss_link_text(item)
+    if link:
+        try:
+            for name, value in parse_qsl(urlparse(link).query, keep_blank_values=True):
+                if name.lower() == "id" and value:
+                    return value
+        except Exception:
+            pass
+    guid = _feed_text(item, "guid")
+    if not guid:
+        return ""
+    parsed = urlparse(guid)
+    if parsed.scheme in ("http", "https"):
+        path = (parsed.path or "").rstrip("/")
+        if "/details/" in path:
+            return path.split("/details/", 1)[-1].split("/")[0]
+        return path.rsplit("/", 1)[-1] if path else ""
+    return guid
+
+
+def _drunkenslug_rss_rows(body: bytes, limit: int) -> List[Dict[str, Any]]:
+    soup = parse_feed(body)
+    out: List[Dict[str, Any]] = []
+    for item in soup.find_all("item")[:limit]:
+        title = " ".join(_feed_text(item, "title").split())
+        item_id = _rss_nzb_item_id(item)
+        if not title or not _is_safe_nzb_item_id(item_id):
+            continue
+        enclosure = item.find("enclosure")
+        size = enclosure.get("length") if enclosure else None
+        size = _rss_attr(item, "size") or _rss_attr(item, "usenetrage") or _rss_attr(item, "filesize") or size
+        row = _nzb_candidate(
+            "drunkenslug",
+            _CONFIGURE_LABELS["drunkenslug"],
+            title,
+            nzb_item_id=item_id,
+            size_bytes=size,
+            published=_feed_text(item, "pubDate", "pubdate"),
+        )
+        if row:
+            out.append(row)
+    return out
+
+
+def _caps_attr(tag: str, name: str) -> str:
+    """Read one double-quoted XML attribute from a tag snippet."""
+    match = re.search(rf'\b{re.escape(name)}\s*=\s*"([^"]*)"', tag or "", re.I)
+    return match.group(1).strip() if match else ""
+
+
+def _collect_caps_ids(node: Any, ids: set) -> None:
+    """Collect Newznab category ids from a JSON caps tree."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if str(key).lower() in ("id", "_id", "categoryid", "category_id"):
+                try:
+                    ids.add(int(str(value).strip()))
+                except (TypeError, ValueError):
+                    pass
+            else:
+                _collect_caps_ids(value, ids)
+    elif isinstance(node, list):
+        for entry in node:
+            _collect_caps_ids(entry, ids)
+
+
+def _drunkenslug_caps_facts(body: bytes) -> Dict[str, Any]:
+    """Parse server/version/page-limit/XXX from a Newznab caps response.
+
+    DrunkenSlug answers JSON when asked, but the parser also reads XML so a
+    proxy that ignores ``o=json`` still fills the status box.
+    """
+    facts: Dict[str, Any] = {"server": "", "version": "", "limit": None, "xxx": None}
+    text = (body or b"")[:65536].decode("utf-8", "replace")
+    server_tag = re.search(r"<server\b[^>]*>", text, re.I)
+    if server_tag:
+        facts["server"] = _caps_attr(server_tag.group(0), "title")
+        facts["version"] = _caps_attr(server_tag.group(0), "version")
+    limits_tag = re.search(r"<limits\b[^>]*>", text, re.I)
+    if limits_tag:
+        raw_max = _caps_attr(limits_tag.group(0), "max")
+        if raw_max.isdigit():
+            facts["limit"] = int(raw_max)
+    ids = {
+        int(match.group(1))
+        for match in re.finditer(r'<category\b[^>]*\bid="(\d{2,5})"', text, re.I)
+    }
+    if not facts["server"] or not ids or facts["limit"] is None:
+        try:
+            payload = json.loads(body or b"{}")
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            caps = payload.get("caps") if isinstance(payload.get("caps"), dict) else payload
+            server = caps.get("server") if isinstance(caps, dict) else None
+            if isinstance(server, dict):
+                # DrunkenSlug's JSON uses underscore-prefixed keys:
+                # _title "DS", _strapline "DrunkenSlug", _appversion "0.8.21.0".
+                if not facts["server"]:
+                    facts["server"] = str(
+                        server.get("_strapline") or server.get("strapline")
+                        or server.get("_title") or server.get("title") or ""
+                    ).strip()
+                if not facts["version"]:
+                    facts["version"] = str(
+                        server.get("_appversion") or server.get("appversion")
+                        or server.get("_version") or server.get("version") or ""
+                    ).strip()
+            limits = caps.get("limits") if isinstance(caps, dict) else None
+            if isinstance(limits, dict) and facts["limit"] is None:
+                try:
+                    facts["limit"] = int(str(limits.get("_max") or limits.get("max")).strip())
+                except (TypeError, ValueError):
+                    pass
+            _collect_caps_ids(payload, ids)
+    if ids:
+        facts["xxx"] = any(6000 <= cid <= 6099 for cid in ids)
+    facts["server"] = facts["server"][:80]
+    facts["version"] = facts["version"][:40]
+    return facts
+
+
+def reset_drunkenslug_caps() -> None:
+    """Drop the cached caps (tests and an explicit retry)."""
+    with _DRUNKENSLUG_CAPS_LOCK:
+        _DRUNKENSLUG_CAPS_CACHE["at"] = 0.0
+        _DRUNKENSLUG_CAPS_CACHE["value"] = None
+
+
+def drunkenslug_caps(force: bool = False) -> Dict[str, Any]:
+    """Public Newznab caps for the DrunkenSlug Discovery tab.
+
+    The caps endpoint needs no key, so the tab can describe the indexer even
+    before the user saves one. The API key is never sent or returned here.
+    """
+    now = time.monotonic()
+    with _DRUNKENSLUG_CAPS_LOCK:
+        cached = _DRUNKENSLUG_CAPS_CACHE.get("value")
+        if (
+            not force
+            and cached is not None
+            and now - float(_DRUNKENSLUG_CAPS_CACHE.get("at") or 0) < _DRUNKENSLUG_CAPS_TTL
+        ):
+            return dict(cached)
+    result: Dict[str, Any] = {
+        "ok": False, "server": "", "version": "", "limit": None, "xxx": None, "error": "",
+    }
+    try:
+        resp = HTTP.get(
+            f"{_DRUNKENSLUG_BASE}/api",
+            params={"t": "caps", "o": "json"},
+            timeout=TIMEOUT,
+        )
+        try:
+            if getattr(resp, "status_code", 0) != 200:
+                raise RuntimeError(f"HTTP {getattr(resp, 'status_code', 0)}")
+            body = getattr(resp, "content", b"") or b""
+        finally:
+            close = getattr(resp, "close", None)
+            if callable(close):
+                close()
+        result.update(_drunkenslug_caps_facts(body))
+        result["ok"] = True
+    except Exception:
+        result["error"] = "Caps DrunkenSlug tidak dapat dibaca."
+    with _DRUNKENSLUG_CAPS_LOCK:
+        _DRUNKENSLUG_CAPS_CACHE["at"] = now
+        _DRUNKENSLUG_CAPS_CACHE["value"] = dict(result)
+    return dict(result)
+
+
+def search_drunkenslug(
+    query: str,
+    *,
+    category: str = "english_adult",
+    limit: int = 50,
+    offset: int = 0,
+    sort: str = "",
+    api_key: str = "",
+) -> List[Dict[str, Any]]:
+    """Query DrunkenSlug's Newznab API and normalize rows.
+
+    DrunkenSlug publishes only an opaque item id; the key-bearing download URL
+    is never stored in the row, so the NZB is fetched server-side later. An
+    empty query browses the category (used by the Browse DrunkenSlug chip).
+    """
+    clean_q = " ".join(str(query or "").split())[:160]
+    key = sanitize_api_key(api_key)
+    if not key or (clean_q and len(clean_q) < 2):
+        return []
+    try:
+        start = max(0, int(offset))
+    except (TypeError, ValueError):
+        start = 0
+    page = max(1, min(int(limit), _MAX_DRUNKENSLUG_RESULTS))
+    params: Dict[str, Any] = {
+        "t": "search",
+        "apikey": key,
+        "o": "json",
+        "limit": page,
+        "extended": 1,
+    }
+    if clean_q:
+        params["q"] = clean_q
+    if start:
+        params["offset"] = start
+    # Newznab sorting is optional; an empty ``sort`` keeps DrunkenSlug's own
+    # relevance/age default so a keyword search behaves like the website.
+    sort_key = str(sort or "").strip().lower()
+    if sort_key in {"age", "size", "grabs"}:
+        params["sort"] = sort_key
+        params["order"] = "desc"
+    cat = _NEWZNAB_CAT_MAP.get(str(category or "").lower())
+    if cat:
+        params["cat"] = cat
+    resp = HTTP.get(f"{_DRUNKENSLUG_BASE}/api", params=params, timeout=TIMEOUT, stream=True)
+    try:
+        if resp.status_code in (401, 403):
+            raise ValueError(
+                "DrunkenSlug menolak API key (HTTP {0}). "
+                "Salin key dari drunkenslug.com/apihelp lalu simpan di Pengaturan.".format(resp.status_code)
+            )
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        body = _read_limited_bytes(resp)
+    finally:
+        resp.close()
+    code, description = _newznab_error(body)
+    if code:
+        if code in (401, 403):
+            raise ValueError(
+                "DrunkenSlug menolak API key (error {0}). "
+                "Salin key dari drunkenslug.com/apihelp lalu simpan di Pengaturan.".format(code)
+            )
+        detail = f": {description}" if description else "."
+        raise RuntimeError(f"DrunkenSlug membalas error {code}{detail}")
+    try:
+        payload = json.loads(body or b"{}")
+    except Exception:
+        payload = None
+    if isinstance(payload, dict):
+        return _drunkenslug_json_rows(payload, page)
+    try:
+        return _drunkenslug_rss_rows(body, page)
+    except Exception as exc:
+        raise RuntimeError("Respons DrunkenSlug tidak dapat dibaca.") from exc
 
 
 def _int_from_node(node: Any) -> Optional[int]:
@@ -2313,6 +2728,8 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
     if not base or not key:
         if source == "nzbfinder":
             raise ValueError("NZBFinder belum dikonfigurasi. Atur API key NZBFinder di Pengaturan.")
+        if source == "drunkenslug":
+            raise ValueError("DrunkenSlug belum dikonfigurasi. Atur API key DrunkenSlug di Pengaturan.")
         raise ValueError("Indexer belum dikonfigurasi. Atur URL dan API key di Pengaturan.")
     if not _is_safe_nzb_item_id(ref):
         raise ValueError("Referensi NZB tidak valid.")
@@ -2337,6 +2754,12 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
         headers = {}
         safe_ref = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:60] or "item"
         filename = f"nzbgeek-{safe_ref}.nzb"
+    elif source == "drunkenslug":
+        url = f"{_DRUNKENSLUG_BASE}/api"
+        params = [("t", "get"), ("id", ref), ("apikey", key)]
+        headers = {}
+        safe_ref = re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:60] or "item"
+        filename = f"drunkenslug-{safe_ref}.nzb"
     else:
         if not ref.startswith("/api/") or ".." in ref:
             raise ValueError("Referensi NZB Prowlarr tidak valid.")
@@ -2362,13 +2785,19 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
                 base_for_redirect = _NZBFINDER_BASE if source == "nzbfinder" else base
                 if source == "nzbgeek":
                     base_for_redirect = _NZBGEEK_BASE
-                same_site = _same_nzbgeek_host(url) if source == "nzbgeek" else _same_origin(url, base_for_redirect)
+                if source == "drunkenslug":
+                    base_for_redirect = _DRUNKENSLUG_BASE
+                same_site = (
+                    _same_nzbgeek_host(url) if source == "nzbgeek"
+                    else _same_drunkenslug_host(url) if source == "drunkenslug"
+                    else _same_origin(url, base_for_redirect)
+                )
                 if not same_site:
                     raise NzbDownloadError(
                         "Indexer mengalihkan unduhan NZB ke domain lain. Periksa URL indexer di Pengaturan."
                     )
                 params = None  # the redirect target already carries its query
-                if source in {"newznab", "nzbfinder", "nzbgeek"} and "apikey=" not in url.lower():
+                if source in {"newznab", "nzbfinder", "nzbgeek", "drunkenslug"} and "apikey=" not in url.lower():
                     separator = "&" if "?" in url else "?"
                     url = f"{url}{separator}apikey={quote(key)}"
                 continue

@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 import adult_nzb_discovery as adult_nzb
 import adult_torrent_discovery as adult_torrent
 import metadata_engine as meta_eng
+import source_priority
 from torbox_api import _check_torbox_cached_hashes
 from download_service import standardize_source
 
@@ -494,12 +495,20 @@ def _recommended_order(
     nzbs: Sequence[Dict[str, Any]],
     uncached: Sequence[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Product order: cached -> complete NZB -> uncached torrent."""
-    return [
-        {"id": "torbox_cached", "rank": 1, "label": "TorBox cached", "count": len(cached)},
-        {"id": "nzb", "rank": 2, "label": "NZB lengkap", "count": len(nzbs)},
-        {"id": "torrent_uncached", "rank": 3, "label": "Torrent uncached", "count": len(uncached)},
-    ]
+    """Product order from ``source_priority``: DrunkenSlug first, then TorBox.
+
+    DrunkenSlug rows are the primary adult indexer, so they are reported apart
+    from every other NZB indexer instead of sharing the old ``nzb`` bucket.
+    """
+    split = source_priority.split_nzb(nzbs)
+    return source_priority.recommended_order(
+        {
+            "drunkenslug": len(split["drunkenslug"]),
+            "torbox_cached": len(cached),
+            "torrent_uncached": len(uncached),
+            "nzb_other": len(split["nzb_other"]),
+        }
+    )
 
 
 def _provider_states(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -756,17 +765,28 @@ def resolve(
         cache_note = "Status cache TorBox tidak dapat diverifikasi; torrent ditampilkan sebagai unknown."
         message = f"{message} {cache_note}".strip()
 
+    release = release_public(item)
+    nzb_split = source_priority.split_nzb(nzbs)
+    webdl_state = source_priority.webdl_state(
+        item.get("webdl") if item.get("webdl") not in (None, "") else item.get("webdl_supported")
+    )
+
     return {
         "ok": True,
         "configured": True,
         "stage": stage,
         "stage2": configured_stage_summary(),
-        "release": release_public(item),
+        "release": release,
+        "release_page_url": release.get("url") or "",
+        "release_page_label": "Buka halaman rilis",
+        "webdl": webdl_state,
+        "webdl_supported": source_priority.webdl_supported(webdl_state),
         "query": query,
         "matched_query": matched_query,
         "query_attempts": query_attempts,
         "torrents": buckets,
         "nzb": nzbs,
+        "nzb_groups": nzb_split,
         "cache": cache_info,
         "recommended_order": _recommended_order(buckets["cached"], nzbs, buckets["uncached"]),
         "search": {
@@ -779,6 +799,8 @@ def resolve(
             "uncached": len(buckets["uncached"]),
             "unknown": len(buckets["unknown"]),
             "nzb": len(nzbs),
+            "drunkenslug": len(nzb_split["drunkenslug"]),
+            "nzb_other": len(nzb_split["nzb_other"]),
             "filtered": filtered_torrents + filtered_nzbs,
         },
         "message": message,

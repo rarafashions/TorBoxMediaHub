@@ -77,6 +77,7 @@ DISCOVER_TABS = [
     ("mainstream", "Film & Serial"),
     ("movies", "Film Kurasi"),
     ("adult", "English Adult 18+"),
+    ("drunkenslug", "DrunkenSlug"),
     ("indo", "Smart Indo Finder"),
 ]
 
@@ -151,6 +152,11 @@ TAB_READY = {
     "indo": (
         "!!document.querySelector('.v6-discover-toolbar')"
         " && document.querySelectorAll('.v6-grid .v6-card').length > 0"
+    ),
+    "drunkenslug": (
+        "!!document.querySelector('.v6-ds-status')"
+        " && (document.querySelectorAll('.v6-grid .v6-card').length > 0"
+        " || !!document.querySelector('.v6-panel__empty'))"
     ),
 }
 

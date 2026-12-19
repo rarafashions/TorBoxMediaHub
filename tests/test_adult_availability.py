@@ -382,9 +382,48 @@ class ResolveTests(unittest.TestCase):
         self.assertNotIn("secret-torbox-key", json.dumps(payload))
         self.assertEqual(
             [row["id"] for row in payload["recommended_order"]],
-            ["torbox_cached", "nzb", "torrent_uncached"],
+            [
+                "drunkenslug",
+                "torbox_cached",
+                "torrent_uncached",
+                "nzb_other",
+                "prowlarr",
+                "ytdlp",
+                "aria2c",
+            ],
         )
         self.assertEqual(payload["recommended_order"][1]["count"], 1)
+        self.assertEqual(payload["nzb_groups"]["drunkenslug"], [])
+        self.assertEqual(len(payload["nzb_groups"]["nzb_other"]), 1)
+        self.assertEqual(payload["release_page_url"], _english_release()["url"])
+        self.assertIn(payload["webdl"], {"ok", "conditional", "unsupported", "unknown"})
+
+    def test_drunkenslug_nzb_is_reported_apart_from_other_indexers(self):
+        torrent_payload = {"items": [], "providers": []}
+        ds_row = _nzb(
+            "This Is How I Bring Coffee In The Morning 1080p",
+            item_id="ds-" + "a" * 32,
+            indexer="drunkenslug",
+        )
+        other_row = _nzb(
+            "This Is How I Bring Coffee In The Morning 720p",
+            item_id="bs-2",
+            indexer="binsearch",
+        )
+        other_row["hash"] = "c" * 40
+        nzb_payload = {"items": [ds_row, other_row], "providers": []}
+        with patch.object(adult_availability.adult_torrent, "search", return_value=torrent_payload), \
+             patch.object(adult_availability.adult_nzb, "search", return_value=nzb_payload):
+            payload = adult_availability.resolve(_english_release(), "secret-torbox-key")
+
+        self.assertEqual(payload["counts"]["nzb"], 2)
+        self.assertEqual(payload["counts"]["drunkenslug"], 1)
+        self.assertEqual(payload["counts"]["nzb_other"], 1)
+        self.assertEqual(len(payload["nzb_groups"]["drunkenslug"]), 1)
+        order = {row["id"]: row for row in payload["recommended_order"]}
+        self.assertEqual(order["drunkenslug"]["rank"], 1)
+        self.assertEqual(order["drunkenslug"]["count"], 1)
+        self.assertTrue(order["drunkenslug"]["available"])
 
     def test_cache_failure_reports_unknown_instead_of_uncached(self):
         torrent_payload = {

@@ -48,6 +48,7 @@ import requests
 import dns_pin
 import adult_registry
 import platform_support
+import source_priority
 
 logger = logging.getLogger(__name__)
 
@@ -95,13 +96,15 @@ _PROBE_MESSAGES: Dict[str, str] = {
     "error": "Halaman tidak dapat dianalisis.",
 }
 
-# Recommended order is fixed by the product decision: TorBox cached first, then
-# a complete NZB, then an uncached torrent, and only then a local full-video
-# download.  Trailers/samples never count as the full release.
+# Recommended order comes from ``source_priority`` so the panel cannot drift
+# from the rest of the app: TorBox cached -> uncached torrent -> other NZB ->
+# a local full-video download.  DrunkenSlug is not listed here because this
+# panel never queries an NZB indexer.  Trailers/samples never count as the full
+# release.
 RECOMMENDED_ORDER: Tuple[Tuple[str, str], ...] = (
-    ("torbox_cached", "TorBox cached"),
-    ("nzb", "NZB lengkap"),
-    ("torrent_uncached", "Torrent uncached"),
+    ("torbox_cached", source_priority.label_for("torbox_cached")),
+    ("torrent_uncached", source_priority.label_for("torrent_uncached")),
+    ("nzb_other", source_priority.label_for("nzb_other")),
     ("local_full", "Video penuh yt-dlp/aria2c"),
 )
 
@@ -1111,28 +1114,21 @@ def sources_for(
             "note": adult_registry.SOURCE_NOTES["mixed"],
         }
     )
-    recommended = [
-        {
-            "id": "torbox_cached",
-            "rank": 1,
-            "label": "TorBox cached",
-            "note": "Langsung tersedia di akun TorBox; tidak perlu unduh dari swarm.",
-        },
-        {
-            "id": "nzb",
-            "rank": 2,
-            "label": "NZB lengkap",
-            "note": "Usenet lewat TorBox; ukuran NZB mengikuti indexer.",
-        },
-        {
-            "id": "torrent_uncached",
-            "rank": 3,
-            "label": "Torrent uncached",
-            "note": "TorBox mengunduh dari swarm lalu menyimpan ke cloud.",
-        },
+    _notes = {
+        "torbox_cached": "Langsung tersedia di akun TorBox; tidak perlu unduh dari swarm.",
+        "torrent_uncached": "TorBox mengunduh dari swarm lalu menyimpan ke cloud.",
+        "nzb_other": "Usenet lewat TorBox; ukuran NZB mengikuti indexer.",
+    }
+    recommended = source_priority.recommended_order(
+        {"torbox_cached": 0, "torrent_uncached": 0, "nzb_other": 0}
+    )
+    recommended = [row for row in recommended if row["id"] in _notes]
+    for row in recommended:
+        row["note"] = _notes[row["id"]]
+    recommended.append(
         {
             "id": "local_full",
-            "rank": 4,
+            "rank": source_priority.rank_of("ytdlp"),
             "label": "Video penuh yt-dlp/aria2c",
             "note": (
                 "Hanya stream halaman resmi yang durasinya cocok dengan metadata."
@@ -1140,14 +1136,16 @@ def sources_for(
                 else "Belum ada stream video penuh yang terverifikasi untuk rilis ini."
             ),
             "available": bool(full_count),
-        },
-    ]
+        }
+    )
 
     payload: Dict[str, Any] = {
         "ok": True,
         "release": _release_public(release),
         "site": site_label,
         "page_url": page_url,
+        "release_page_url": page_url,
+        "release_page_label": "Buka halaman rilis",
         "page_allowed": page_allowed,
         "capability": capability,
         "site_advice": site_advice,

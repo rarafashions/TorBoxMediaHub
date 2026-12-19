@@ -1,18 +1,25 @@
 """Tests for expanded free public Torrent & NZB Discovery indexers."""
 import base64
+import hashlib
 import json
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import adult_nzb_discovery as adult_nzb
+import adult_registry
 import adult_torrent_discovery as adult_torrent
 import app as app_module
+import database_manager as db
 import discovery_indexers as disc_idx
 import discovery_support
 import routes_admin
+import routes_adult
 import routes_discovery
 import search_providers
 import settings_service
+import torbox_api
 
 HASH_1 = "a" * 40
 HASH_2 = "b" * 40
@@ -1010,6 +1017,710 @@ class AdultProviderWiringTests(unittest.TestCase):
                 disc_idx.download_public_nzb("nzbgeek", "abc123")
 
 
+class DrunkenSlugIndexerTests(unittest.TestCase):
+    """DrunkenSlug is a standard Newznab indexer with an opaque item id."""
+
+    def setUp(self):
+        disc_idx.reset_breakers()
+
+    def test_search_parses_newznab_json_and_hides_api_key(self):
+        payload = {"channel": {"item": [{
+            "title": "Pornhub 2026 1080p WEB-DL",
+            "link": "https://drunkenslug.com/api?t=get&id=ds-abc123&apikey=SECRETVALUE",
+            "guid": "ds-abc123",
+            "pubDate": "Tue, 01 Dec 2026 12:00:00 +0000",
+            "size": "2147483648",
+            "category": "HD",
+            "attr": [
+                {"@attributes": {"name": "size", "value": "2147483648"}},
+                {"@attributes": {"name": "grabs", "value": "41"}},
+            ],
+        }]}}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            rows = disc_idx.search_drunkenslug(
+                "pornhub", api_key="server-key", limit=50, offset=50
+            )
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["indexer"], "drunkenslug")
+        self.assertEqual(row["indexer_label"], "DrunkenSlug")
+        self.assertEqual(row["nzb_item_id"], "ds-abc123")
+        self.assertEqual(row["nzb_url"], "")
+        self.assertEqual(row["file_size"], 2147483648)
+        self.assertEqual(row["grabs"], 41)
+        self.assertEqual(row["category"], "HD")
+        self.assertNotIn("SECRETVALUE", str(rows))
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["t"], "search")
+        self.assertEqual(params["q"], "pornhub")
+        self.assertEqual(params["cat"], "6000")
+        self.assertEqual(params["limit"], 50)
+        self.assertEqual(params["offset"], 50)
+        self.assertEqual(params["apikey"], "server-key")
+        self.assertTrue(get.call_args.args[0].endswith("/api"))
+
+    def test_search_without_query_browses_category(self):
+        payload = {"channel": {"item": []}}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            rows = disc_idx.search_drunkenslug("", api_key="server-key", limit=100)
+        self.assertEqual(rows, [])
+        params = get.call_args.kwargs["params"]
+        self.assertNotIn("q", params)
+        self.assertNotIn("offset", params)
+        self.assertEqual(params["cat"], "6000")
+
+    def test_search_falls_back_to_rss_and_limits_to_hundred(self):
+        rss = (
+            b'<?xml version="1.0" encoding="utf-8"?>'
+            b'<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">'
+            b"<channel><item>"
+            b"<title>Brazzers Scene 2026 1080p</title>"
+            b"<link>https://drunkenslug.com/api?t=get&amp;id=rss-1&amp;apikey=SECRET</link>"
+            b"<pubDate>Tue, 01 Dec 2026 12:00:00 +0000</pubDate>"
+            b'<newznab:attr name="size" value="1500"/>'
+            b"</item></channel></rss>"
+        )
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=rss)) as get:
+            rows = disc_idx.search_drunkenslug("brazzers", api_key="server-key", limit=500)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["nzb_item_id"], "rss-1")
+        self.assertNotIn("SECRET", str(rows))
+        self.assertEqual(get.call_args.kwargs["params"]["limit"], 100)
+
+    def test_search_without_key_returns_empty_and_rejection_explains_key(self):
+        self.assertEqual(disc_idx.search_drunkenslug("pornhub", api_key=""), [])
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(status_code=403)):
+            with self.assertRaises(ValueError) as ctx:
+                disc_idx.search_drunkenslug("pornhub", api_key="bad-key")
+        self.assertIn("apihelp", str(ctx.exception))
+
+    def test_search_reads_drunkenslug_real_json_shape(self):
+        # Live DrunkenSlug emits top-level ``item``, ``newznab:attr`` with
+        # ``_name``/``_value``, a ``guid`` object and a token-bearing getnzb link.
+        payload = {
+            "newznab:response": {"_offset": "0", "_total": "16706"},
+            "item": [{
+                "newznab:attr": [
+                    {"_name": "category", "_value": "6040"},
+                    {"_name": "size", "_value": "748474617"},
+                    {"_name": "grabs", "_value": "118"},
+                    {"_name": "group", "_value": "alt.binaries.erotica.erotica"},
+                ],
+                "title": "PornHub.Carla.Cute.1080p",
+                "guid": {
+                    "_isPermaLink": "true",
+                    "text": "https://drunkenslug.com/details/b07530215a12117e4d6f84c2a730e4770f16fa2a",
+                },
+                "link": "https://drunkenslug.com/getnzb/b07530215a12117e4d6f84c2a730e4770f16fa2a.nzb&i=154435&r=ACCOUNTTOKEN",
+                "pubDate": "Tue, 15 Dec 2026 02:02:02 +0000",
+                "category": "XXX > HD",
+                "enclosure": {
+                    "_url": "https://drunkenslug.com/getnzb/x.nzb&i=154435&r=ACCOUNTTOKEN",
+                    "_length": "748474617",
+                    "_type": "application/x-nzb",
+                },
+            }],
+        }
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            rows = disc_idx.search_drunkenslug("pornhub", api_key="server-key", limit=5)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["nzb_item_id"], "b07530215a12117e4d6f84c2a730e4770f16fa2a")
+        self.assertEqual(row["file_size"], 748474617)
+        self.assertEqual(row["grabs"], 118)
+        self.assertEqual(row["category"], "XXX > HD")
+        self.assertEqual(row["published"], "Tue, 15 Dec 2026 02:02:02 +0000")
+        self.assertEqual(row["nzb_indexer"], "drunkenslug")
+        self.assertNotIn("ACCOUNTTOKEN", str(rows))
+
+    def test_search_reads_xml_error_body_sent_with_http_200(self):
+        error_body = (
+            b'<?xml version="1.0" encoding="UTF-8"?>\n'
+            b'<error code="403" description="Incorrect user credentials (wrong API key)"/>\n'
+        )
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=error_body)):
+            with self.assertRaises(ValueError) as ctx:
+                disc_idx.search_drunkenslug("pornhub", api_key="deadbeef")
+        self.assertIn("apihelp", str(ctx.exception))
+        rate_body = b'<error code="429" description="Daily limit reached apikey=SECRET"/>'
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=rate_body)):
+            with self.assertRaises(RuntimeError) as ctx:
+                disc_idx.search_drunkenslug("pornhub", api_key="deadbeef")
+        self.assertIn("429", str(ctx.exception))
+        self.assertNotIn("SECRET", str(ctx.exception))
+
+    def test_configured_credentials_reads_drunkenslug_setting(self):
+        with patch.object(disc_idx, "_configured_settings", return_value={"drunkenslug_api_key": "  dsk-123  "}):
+            base, key = disc_idx.configured_credentials("drunkenslug")
+        self.assertEqual(base, disc_idx._DRUNKENSLUG_BASE)
+        self.assertEqual(key, "dsk-123")
+        with patch.object(disc_idx, "_configured_settings", return_value={}):
+            base, key = disc_idx.configured_credentials("drunkenslug")
+        self.assertTrue(base)
+        self.assertEqual(key, "")
+
+    def test_download_uses_get_and_blocks_foreign_redirect(self):
+        nzb_body = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+        with patch.object(disc_idx, "configured_credentials", return_value=(disc_idx._DRUNKENSLUG_BASE, "server-key")), \
+                patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=nzb_body)) as get:
+            filename, body = disc_idx.download_public_nzb("drunkenslug", "ds-abc123")
+        self.assertTrue(filename.startswith("drunkenslug-"))
+        self.assertIn(b"<nzb", body)
+        params = get.call_args.kwargs["params"]
+        self.assertIn(("t", "get"), params)
+        self.assertIn(("id", "ds-abc123"), params)
+        self.assertIn(("apikey", "server-key"), params)
+
+        redirect = _FakeResp(status_code=302, headers={"Location": "https://evil.example/leak.nzb"})
+        with patch.object(disc_idx, "configured_credentials", return_value=(disc_idx._DRUNKENSLUG_BASE, "server-key")), \
+                patch.object(disc_idx.HTTP, "get", return_value=redirect):
+            with self.assertRaises(disc_idx.NzbDownloadError):
+                disc_idx.download_public_nzb("drunkenslug", "ds-abc123")
+
+    def test_adult_nzb_searchers_prefer_drunkenslug(self):
+        settings = {"drunkenslug_api_key": "dsk-123"}
+        with patch("database_manager.get_settings", return_value=settings):
+            searchers = adult_nzb._configured_searchers()
+        self.assertEqual(list(searchers), ["drunkenslug"])
+        with patch.object(disc_idx, "search_drunkenslug", return_value=[]) as ds:
+            searchers["drunkenslug"]("pornhub", "newest")
+        self.assertEqual(ds.call_args.kwargs["api_key"], "dsk-123")
+        self.assertEqual(ds.call_args.kwargs["category"], "english_adult")
+        with patch.object(disc_idx, "download_public_nzb", return_value=("x.nzb", b"<nzb/>")) as dl:
+            adult_nzb.download_nzb("drunkenslug", "ds-abc123")
+        dl.assert_called_once_with("drunkenslug", "ds-abc123")
+
+
+class DrunkenSlugBrowseTests(unittest.TestCase):
+    """Fase 3/5: selecting any registry site searches DrunkenSlug, never the site."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._cache_tmp = tempfile.TemporaryDirectory()
+        cls._saved_cache_dir = db.CACHE_DIR
+        db.CACHE_DIR = cls._cache_tmp.name
+        adult_nzb.reset_drunkenslug_item_cache(disk=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        db.CACHE_DIR = cls._saved_cache_dir
+        adult_nzb.reset_drunkenslug_item_cache(disk=True)
+        cls._cache_tmp.cleanup()
+
+    _ROWS = [{
+        "kind": "usenet", "hash": "abc", "title": "Pornhub 23.01.01 Scene 1080p",
+        "source": "DrunkenSlug", "indexer": "drunkenslug",
+        "indexer_label": "DrunkenSlug", "nzb_indexer": "drunkenslug",
+        "nzb_item_id": "deadbeef", "file_size": 2048,
+        "published": "2023-01-01T00:00:00+00:00", "category": "XXX",
+    }]
+
+    def _browse(self, **kwargs):
+        with patch("database_manager.get_settings", return_value={"drunkenslug_api_key": "k" * 32}), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=list(self._ROWS)) as spy:
+            payload = adult_nzb.browse_drunkenslug(**kwargs)
+        return payload, spy
+
+    def test_site_keyword_comes_from_registry(self):
+        payload, spy = self._browse(site_id="pornhub", page=2, per_page=40, order="newest")
+        self.assertEqual(spy.call_args.args[0], "Pornhub")
+        self.assertEqual(spy.call_args.kwargs["offset"], 40)
+        self.assertEqual(spy.call_args.kwargs["sort"], "age")
+        self.assertEqual(payload["query"], "Pornhub")
+        item = payload["items"][0]
+        self.assertEqual(item["indexer"], "drunkenslug")
+        self.assertEqual(item["nzb_item_id"], "deadbeef")
+        self.assertEqual(item["release_url"], "https://drunkenslug.com/details/deadbeef")
+        self.assertNotIn("k" * 32, str(payload))
+
+    def test_free_query_is_used_only_without_a_site(self):
+        payload, spy = self._browse(query="brazzers", order="relevance")
+        self.assertEqual(spy.call_args.args[0], "brazzers")
+        self.assertEqual(spy.call_args.kwargs["sort"], "")
+
+    def test_studio_site_uses_its_verified_brand_keyword(self):
+        payload, spy = self._browse(site_id="brazzers")
+        self.assertEqual(spy.call_args.args[0], "Brazzers")
+        self.assertEqual(payload["query"], "Brazzers")
+        self.assertEqual(payload["site_label"], "Brazzers")
+
+    def test_typed_keyword_narrows_the_site_scope(self):
+        # A typed keyword stays inside the selected site instead of escaping
+        # to a category-wide search.
+        payload, spy = self._browse(site_id="evilangel", query="anal")
+        self.assertEqual(spy.call_args.args[0], "Evil Angel anal")
+        self.assertEqual(payload["query"], "Evil Angel anal")
+
+    def test_site_results_carry_the_registry_cover(self):
+        payload, _ = self._browse(site_id="pornhub")
+        item = payload["items"][0]
+        expected = adult_registry.site_public(
+            adult_registry.get_site("pornhub")
+        )["cover_url"]
+        self.assertTrue(expected.startswith("https://"))
+        self.assertEqual(item["cover_url"], expected)
+        self.assertEqual(item["poster_url"], expected)
+        self.assertEqual(item["poster"]["status"], "found")
+        self.assertEqual(item["poster"]["source"], "site")
+
+    def test_free_browse_cover_matches_the_studio_in_the_title(self):
+        title = "Evil.Angel.Bella.Rolland.1080p"
+        rows = [dict(self._ROWS[0], title=title)]
+        with patch(
+            "database_manager.get_settings",
+            return_value={"drunkenslug_api_key": "k" * 32},
+        ), patch.object(disc_idx, "search_drunkenslug", return_value=rows):
+            payload = adult_nzb.browse_drunkenslug(query="", per_page=50)
+        item = payload["items"][0]
+        expected = adult_registry.site_public(
+            adult_registry.get_site("evilangel")
+        )["cover_url"]
+        self.assertEqual(item["cover_url"], expected)
+        self.assertEqual(item["poster"]["status"], "found")
+
+    def test_free_browse_without_a_known_studio_keeps_the_initial(self):
+        rows = [dict(self._ROWS[0], title="Unknown Studio Scene 1080p")]
+        with patch(
+            "database_manager.get_settings",
+            return_value={"drunkenslug_api_key": "k" * 32},
+        ), patch.object(disc_idx, "search_drunkenslug", return_value=rows):
+            payload = adult_nzb.browse_drunkenslug(query="", per_page=50)
+        item = payload["items"][0]
+        self.assertEqual(item["cover_url"], "")
+        self.assertEqual(item["poster"]["status"], "missing")
+
+    def test_missing_key_returns_settings_call_to_action(self):
+        with patch("database_manager.get_settings", return_value={}):
+            payload = adult_nzb.browse_drunkenslug(site_id="pornhub")
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["configured"])
+        self.assertEqual(payload["items"], [])
+        self.assertIn("Pengaturan", payload["message"])
+
+    def test_unknown_site_and_single_character_are_rejected(self):
+        payload = adult_nzb.browse_drunkenslug(site_id="not-a-site")
+        self.assertFalse(payload["ok"])
+        self.assertIn("registry", payload["error"])
+        payload = adult_nzb.browse_drunkenslug(query="x")
+        self.assertFalse(payload["ok"])
+        self.assertIn("2 karakter", payload["error"])
+
+    def test_empty_query_browses_the_category(self):
+        payload, spy = self._browse(query="", page=1, per_page=50, order="newest")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(spy.call_args.args[0], "")
+        self.assertEqual(spy.call_args.kwargs["offset"], 0)
+        self.assertEqual(spy.call_args.kwargs["sort"], "age")
+
+    def test_page_three_uses_offset_100(self):
+        payload, spy = self._browse(query="", page=3, per_page=50, order="size")
+        self.assertEqual(spy.call_args.kwargs["offset"], 100)
+        self.assertEqual(spy.call_args.kwargs["sort"], "size")
+        self.assertEqual(payload["page"], 3)
+        self.assertEqual(payload["offset"], 100)
+        self.assertEqual(payload["per_page"], 50)
+
+    def test_route_pages_fifty_rows_and_reports_has_more(self):
+        rows = [
+            dict(self._ROWS[0], nzb_item_id=f"h{i}", hash=f"h{i}", title=f"Release {i}")
+            for i in range(50)
+        ]
+        client = app_module.app.test_client()
+        with patch("database_manager.get_settings", return_value={"drunkenslug_api_key": "k" * 32}), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=rows) as spy:
+            res = client.get("/api/discovery/drunkenslug/browse?page=3&per_page=50&order=size")
+        data = res.get_json()
+        self.assertEqual(spy.call_args.kwargs["offset"], 100)
+        self.assertEqual(spy.call_args.kwargs["limit"], 50)
+        self.assertEqual(len(data["items"]), 50)
+        self.assertTrue(data["has_more"])
+        self.assertEqual(data["page"], 3)
+        self.assertEqual(data["offset"], 100)
+
+    def test_route_returns_catalog_envelope_without_secret(self):
+        client = app_module.app.test_client()
+        with patch("database_manager.get_settings", return_value={"drunkenslug_api_key": "k" * 32}), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=list(self._ROWS)):
+            res = client.get("/api/discovery/drunkenslug/browse?site=pornhub&per_page=40")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(len(data["items"]), 1)
+        self.assertEqual(data["items"][0]["id"], "drunkenslug:deadbeef")
+        self.assertEqual(data["site_label"], "Pornhub")
+        self.assertNotIn("k" * 32, res.get_data(as_text=True))
+
+    def test_multiple_sites_merge_one_keyword_each(self):
+        rows = {
+            "Pornhub": [dict(self._ROWS[0], nzb_item_id="ph1", title="Pornhub scene 1080p")],
+            "Brazzers": [dict(self._ROWS[0], nzb_item_id="br1", title="Brazzers scene 1080p")],
+        }
+        calls = []
+
+        def fake_search(keyword, **kwargs):
+            calls.append(keyword)
+            return list(rows.get(keyword, []))
+
+        with patch(
+            "database_manager.get_settings",
+            return_value={"drunkenslug_api_key": "k" * 32},
+        ), patch.object(disc_idx, "search_drunkenslug", side_effect=fake_search):
+            payload = adult_nzb.browse_drunkenslug(
+                sites="pornhub,brazzers", per_page=10
+            )
+        self.assertTrue(payload["ok"])
+        self.assertEqual(calls, ["Pornhub", "Brazzers"])
+        self.assertEqual([item["nzb_item_id"] for item in payload["items"]], ["ph1", "br1"])
+        self.assertEqual(payload["items"][1]["site"], "Brazzers")
+        expected_cover = adult_registry.site_public(
+            adult_registry.get_site("brazzers")
+        )["cover_url"]
+        self.assertEqual(payload["items"][1]["cover_url"], expected_cover)
+        self.assertEqual(payload["site_label"], "Pornhub, Brazzers")
+        self.assertEqual(len(payload["sites"]), 2)
+        self.assertIsNone(payload["site"])
+        self.assertNotIn("k" * 32, str(payload))
+
+    def test_multiple_sites_share_the_typed_keyword(self):
+        calls = []
+
+        def fake_search(keyword, **kwargs):
+            calls.append(keyword)
+            return []
+
+        with patch(
+            "database_manager.get_settings",
+            return_value={"drunkenslug_api_key": "k" * 32},
+        ), patch.object(disc_idx, "search_drunkenslug", side_effect=fake_search):
+            payload = adult_nzb.browse_drunkenslug(
+                sites="pornhub,brazzers", query="office", per_page=10
+            )
+        self.assertEqual(calls, ["Pornhub office", "Brazzers office"])
+        self.assertEqual(payload["query"], "office")
+        self.assertIn("2 situs", payload["hint"])
+
+    def test_multiple_sites_are_capped_and_validated(self):
+        too_many = ",".join(
+            str(site["id"]) for site in adult_registry.SITES[:9]
+        )
+        payload = adult_nzb.browse_drunkenslug(sites=too_many)
+        self.assertFalse(payload["ok"])
+        self.assertIn("Maksimal 8 situs", payload["error"])
+        payload = adult_nzb.browse_drunkenslug(sites="pornhub,not-a-site")
+        self.assertFalse(payload["ok"])
+        self.assertIn("registry", payload["error"])
+
+    def test_route_passes_multiple_sites_to_the_indexer(self):
+        client = app_module.app.test_client()
+        with patch(
+            "database_manager.get_settings",
+            return_value={"drunkenslug_api_key": "k" * 32},
+        ), patch.object(
+            disc_idx, "search_drunkenslug", return_value=list(self._ROWS)
+        ) as spy:
+            res = client.get(
+                "/api/discovery/drunkenslug/browse?sites=pornhub,brazzers&per_page=40"
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(spy.call_count, 2)
+        self.assertEqual(
+            [call.args[0] for call in spy.call_args_list], ["Pornhub", "Brazzers"]
+        )
+
+
+class DrunkenSlugSourceTests(unittest.TestCase):
+    """Fase 5: a DS release offers only the NZB row and cached TorBox."""
+
+    _ROW = {
+        "kind": "usenet", "hash": "abc", "title": "Release 1080p",
+        "source": "DrunkenSlug", "indexer": "drunkenslug",
+        "indexer_label": "DrunkenSlug", "nzb_indexer": "drunkenslug",
+        "nzb_item_id": "guidFase5", "file_size": 2048,
+        "published": "2023-01-01T00:00:00+00:00", "category": "XXX",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        cls._cache_tmp = tempfile.TemporaryDirectory()
+        cls._saved_cache_dir = db.CACHE_DIR
+        db.CACHE_DIR = cls._cache_tmp.name
+        adult_nzb.reset_drunkenslug_item_cache(disk=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        db.CACHE_DIR = cls._saved_cache_dir
+        adult_nzb.reset_drunkenslug_item_cache(disk=True)
+        cls._cache_tmp.cleanup()
+
+    def setUp(self):
+        routes_adult._reset_ds_source_rate_limit()
+
+    def _browse(self, guid="guidFase5", title="Release 1080p"):
+        row = dict(self._ROW, nzb_item_id=guid, title=title)
+        with patch("database_manager.get_settings", return_value={"drunkenslug_api_key": "k" * 32}), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=[row]):
+            return adult_nzb.browse_drunkenslug(query="", per_page=50)["items"][0]
+
+    def test_browse_remembers_cards_for_the_detail_sheet(self):
+        self._browse()
+        item = adult_nzb.drunkenslug_item("guidFase5")
+        self.assertIsNotNone(item)
+        self.assertEqual(item["title"], "Release 1080p")
+        self.assertIsNone(adult_nzb.drunkenslug_item("tidak-pernah-dibrowse"))
+        # Only opaque ids are accepted; a path or token is never looked up.
+        self.assertIsNone(adult_nzb.drunkenslug_item("../../etc/passwd"))
+
+    def test_cards_survive_a_restart_through_the_cache_file(self):
+        self._browse(guid="guidRestart", title="Still open 1080p")
+        cache_file = os.path.join(db.CACHE_DIR, adult_nzb._DS_ITEMS_FILE)
+        self.assertTrue(os.path.exists(cache_file))
+        adult_nzb.reset_drunkenslug_item_cache(disk=False)
+        item = adult_nzb.drunkenslug_item("guidRestart")
+        self.assertIsNotNone(item)
+        self.assertEqual(item["title"], "Still open 1080p")
+
+    def test_corrupt_cache_file_is_ignored(self):
+        self._browse(guid="guidCorrupt", title="Safe 1080p")
+        adult_nzb.reset_drunkenslug_item_cache(disk=False)
+        with open(os.path.join(db.CACHE_DIR, adult_nzb._DS_ITEMS_FILE), "w", encoding="utf-8") as handle:
+            handle.write("{not json")
+        self.assertIsNone(adult_nzb.drunkenslug_item("guidCorrupt"))
+
+    def test_cache_state_hashes_the_nzb_file(self):
+        item = self._browse(guid="guidHash", title="Hash me 1080p")
+        body = b"<nzb><file/></nzb>"
+        digest = hashlib.md5(body).hexdigest()
+        calls = []
+
+        def fake_check(api_key, kind, hashes, diagnostics=None):
+            calls.append((api_key, kind, hashes))
+            if diagnostics is not None:
+                diagnostics.update({"ok": True, "http_status": 200})
+            return {digest}
+
+        with patch.object(
+            torbox_api, "find_usenet_by_title", return_value=None
+        ), patch.object(
+            disc_idx, "_download_configured_nzb", return_value=("x.nzb", body)
+        ), patch("torbox_api._check_torbox_cached_hashes", side_effect=fake_check):
+            state = adult_nzb.drunkenslug_cache_state(item, "t" * 36)
+        self.assertTrue(state["checked"])
+        self.assertTrue(state["cached"])
+        self.assertEqual(state["hash"], digest)
+        self.assertEqual(state["matched_by"], "hash")
+        self.assertEqual(calls[0][1], "usenet")
+
+    def test_title_match_finds_cache_without_an_nzb_download(self):
+        item = self._browse(guid="guidTitle", title="Title match 1080p")
+        with patch.object(
+            torbox_api,
+            "find_usenet_by_title",
+            return_value={"id": "usenet-9", "name": "Title match 1080p", "download_state": "completed"},
+        ) as lookup, patch.object(
+            disc_idx, "_download_configured_nzb", side_effect=AssertionError("NZB fetched")
+        ), patch(
+            "torbox_api._check_torbox_cached_hashes", side_effect=AssertionError("Hash checked")
+        ):
+            state = adult_nzb.drunkenslug_cache_state(item, "t" * 36)
+        self.assertEqual(lookup.call_args.args[1], "Title match 1080p")
+        self.assertTrue(state["checked"])
+        self.assertTrue(state["cached"])
+        self.assertEqual(state["matched_by"], "title")
+        self.assertEqual(state["usenet_id"], "usenet-9")
+        self.assertEqual(state["hash"], "")
+
+    def test_unknown_cache_state_is_not_reported_as_uncached(self):
+        item = self._browse(guid="guidNoKey", title="No key 1080p")
+        state = adult_nzb.drunkenslug_cache_state(item, "")
+        self.assertFalse(state["cached"])
+        self.assertFalse(state["checked"])
+        self.assertEqual(state["reason"], "missing_api_key")
+
+    def test_route_returns_two_sources_and_a_play_url(self):
+        self._browse(guid="guidRoute", title="Route release 1080p")
+        client = app_module.app.test_client()
+        monitor = {
+            "active": [{
+                "kind": "usenet", "item_id": "42", "title": "Route release 1080p",
+                "progress": 1.0, "download_state": "completed", "finished": True,
+                "category": "english_adult",
+            }],
+            "syncing": [], "newly_imported": [],
+        }
+        with patch(
+            "database_manager.get_settings",
+            return_value={"torbox_api_key": "t" * 36},
+        ), patch.object(
+            torbox_api, "find_usenet_by_title", return_value=None
+        ), patch.object(
+            disc_idx, "_download_configured_nzb",
+            return_value=("x.nzb", b"<nzb/>"),
+        ), patch(
+            "torbox_api._check_torbox_cached_hashes",
+            side_effect=lambda key, kind, hashes, diagnostics=None: (
+                diagnostics.update({"ok": True, "http_status": 200}) if diagnostics is not None else None
+            ) or set(),
+        ), patch.object(
+            routes_adult.TORBOX_MONITOR, "status", return_value=monitor
+        ), patch.object(
+            routes_adult.torbox_api, "usenet_stream_url",
+            return_value="https://cdn.example/stream.mp4",
+        ):
+            res = client.get("/api/adult/drunkenslug/sources?guid=guidRoute")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertTrue(data["ok"])
+        self.assertEqual([src["id"] for src in data["sources"]], ["drunkenslug", "torbox_cached"])
+        self.assertEqual(data["item"]["nzb_item_id"], "guidRoute")
+        self.assertFalse(data["cache"]["cached"])
+        self.assertTrue(data["cache"]["checked"])
+        self.assertEqual(data["play_url"], "https://cdn.example/stream.mp4")
+        self.assertEqual(data["download"]["item_id"], "42")
+        self.assertNotIn("t" * 36, res.get_data(as_text=True))
+
+    def test_route_exposes_a_title_matched_torbox_item(self):
+        self._browse(guid="guidTitleRoute", title="Cached release 1080p")
+        client = app_module.app.test_client()
+        monitor = {"active": [], "syncing": [], "newly_imported": []}
+        with patch(
+            "database_manager.get_settings",
+            return_value={"torbox_api_key": "t" * 36},
+        ), patch.object(
+            torbox_api,
+            "find_usenet_by_title",
+            return_value={
+                "id": "77",
+                "name": "Cached release 1080p",
+                "download_state": "completed",
+            },
+        ), patch.object(
+            routes_adult.TORBOX_MONITOR, "status", return_value=monitor
+        ), patch.object(
+            routes_adult.torbox_api,
+            "usenet_stream_url",
+            return_value="https://cdn.example/title.mp4",
+        ) as stream:
+            res = client.get("/api/adult/drunkenslug/sources?guid=guidTitleRoute")
+        data = res.get_json()
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(data["cache"]["cached"])
+        self.assertEqual(data["cache"]["matched_by"], "title")
+        self.assertEqual(data["download"]["item_id"], "77")
+        self.assertEqual(data["download"]["matched"], "title")
+        self.assertEqual(data["play_url"], "https://cdn.example/title.mp4")
+        self.assertEqual(stream.call_args.args[1], "77")
+
+    def test_route_rejects_an_unknown_release(self):
+        client = app_module.app.test_client()
+        res = client.get("/api/adult/drunkenslug/sources?guid=missing")
+        self.assertEqual(res.status_code, 404)
+        self.assertFalse(res.get_json()["ok"])
+
+    def test_repeated_checks_are_rate_limited(self):
+        self._browse(guid="guidRate", title="Rate release 1080p")
+        client = app_module.app.test_client()
+        with patch.object(routes_adult, "DS_SOURCE_RATE_LIMIT", 1), patch(
+            "database_manager.get_settings", return_value={}
+        ):
+            first = client.get("/api/adult/drunkenslug/sources?guid=guidRate")
+            second = client.get("/api/adult/drunkenslug/sources?guid=guidRate")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(second.status_code, 429)
+        self.assertFalse(second.get_json()["ok"])
+
+
+class UsenetPlayUrlTests(unittest.TestCase):
+    """Fase 5: no player button without a completed TorBox file."""
+
+    def test_largest_video_file_wins(self):
+        files = [
+            {"id": 1, "name": "sample.nfo", "size": 100},
+            {"id": 2, "name": "movie.mkv", "size": 900},
+            {"id": 3, "name": "extra.mp4", "size": 300},
+        ]
+        self.assertEqual(torbox_api._pick_usenet_stream_file(files), "2")
+
+    def test_non_video_files_get_no_player(self):
+        self.assertEqual(
+            torbox_api._pick_usenet_stream_file([{"id": 4, "name": "readme.txt"}]), ""
+        )
+        # A single-payload NZB is exposed as file id 0 by TorBox.
+        self.assertEqual(torbox_api._pick_usenet_stream_file([]), "0")
+
+    def test_stream_url_waits_for_the_completed_state(self):
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "data": {
+                        "download_state": "downloading",
+                        "files": [{"id": 7, "name": "a.mp4", "size": 5}],
+                    }
+                }
+
+        with patch.object(
+            torbox_api.meta_eng.HTTP_SESSION, "get", return_value=_Resp()
+        ):
+            self.assertEqual(torbox_api.usenet_stream_url("k" * 36, "42"), "")
+
+    def test_completed_download_resolves_the_video_file(self):
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "data": {
+                        "download_state": "completed",
+                        "files": [{"id": 7, "name": "a.mp4", "size": 5}],
+                    }
+                }
+
+        with patch.object(
+            torbox_api.meta_eng.HTTP_SESSION, "get", return_value=_Resp()
+        ), patch.object(
+            torbox_api,
+            "_request_torbox_stream_url",
+            return_value="https://cdn.example/a.mp4",
+        ) as request:
+            url = torbox_api.usenet_stream_url("k" * 36, "42")
+        self.assertEqual(url, "https://cdn.example/a.mp4")
+        self.assertEqual(request.call_args.args[3], "7")
+
+    def test_title_match_prefers_completed_rows(self):
+        rows = [
+            {"id": 1, "name": "Some.Release.1080p.x265-GRP.mkv", "download_state": "downloading"},
+            {"id": 2, "name": "Some.Release.1080p.x265-GRP", "download_state": "completed"},
+            {"id": 3, "name": "Completely.Other.mkv", "download_state": "completed"},
+        ]
+        row = torbox_api.match_usenet_row(rows, "Some.Release.1080p.x265-GRP")
+        self.assertEqual(row["id"], 2)
+        self.assertIsNone(torbox_api.match_usenet_row(rows, "ab"))
+
+    def test_find_usenet_by_title_queries_mylist(self):
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return {
+                    "data": [
+                        {"id": 5, "name": "Cached.Release.1080p.mkv", "download_state": "completed", "files": []}
+                    ]
+                }
+
+        diagnostics = {}
+        with patch.object(
+            torbox_api.meta_eng.HTTP_SESSION, "get", return_value=_Resp()
+        ) as request:
+            row = torbox_api.find_usenet_by_title(
+                "k" * 36, "Cached.Release.1080p", diagnostics=diagnostics
+            )
+        self.assertEqual(row["id"], "5")
+        self.assertEqual(row["download_state"], "completed")
+        self.assertTrue(diagnostics["ok"])
+        self.assertIn("usenet/mylist", request.call_args.args[0])
+
+
 class IndexerConnectionProbeTests(unittest.TestCase):
     """The Settings test button must separate "connected" from "has XXX"."""
 
@@ -1049,6 +1760,37 @@ class IndexerConnectionProbeTests(unittest.TestCase):
         result = self._probe("nzbgeek_api_key", [self._Resp(status_code=401)])
         self.assertFalse(result["valid"])
         self.assertIn("premium", result["message"])
+
+    def test_drunkenslug_caps_reports_xxx_categories(self):
+        payload = {"categories": {"category": [{"_id": "6000"}, {"_id": "6040"}]}}
+        result = self._probe(
+            "drunkenslug_api_key",
+            [self._Resp(payload={}), self._Resp(payload=payload)],
+        )
+        self.assertTrue(result["valid"])
+        self.assertTrue(result["xxx_categories"])
+        self.assertEqual(result["categories_count"], 2)
+        self.assertIn("Kategori XXX terdeteksi", result["message"])
+
+    def test_drunkenslug_rejected_key_points_to_apihelp(self):
+        body = '<error code="403" description="Incorrect user credentials"/>'
+        result = self._probe("drunkenslug_api_key", [self._Resp(text=body)])
+        self.assertFalse(result["valid"])
+        self.assertIn("apihelp", result["message"])
+
+    def test_drunkenslug_probe_searches_before_trusting_caps(self):
+        # caps alone is public and accepts any key, so the probe must search.
+        calls = []
+
+        def _get(url, params=None, **kwargs):
+            calls.append(dict(params or {}))
+            return self._Resp(payload={"channel": {"item": []}})
+
+        with patch.object(settings_service.meta_eng.HTTP_SESSION, "get", side_effect=_get):
+            result = settings_service._probe_api_key("drunkenslug_api_key", "production-key")
+        self.assertTrue(result["valid"])
+        self.assertEqual(calls[0]["t"], "search")
+        self.assertIn("uji pencarian", result["message"])
 
     def test_newznab_probe_reads_xxx_from_caps_xml(self):
         caps = (
@@ -1174,6 +1916,122 @@ class ManualFinderStageSplitTests(unittest.TestCase):
         self.assertFalse(uni.call_args.kwargs["include_configured"])
         self.assertFalse(uni.call_args.kwargs["configured_only"])
         self.assertEqual(resp.get_json()["stage"], "fast")
+
+
+class DrunkenSlugStatusTests(unittest.TestCase):
+    """Fase 6: the DrunkenSlug tab describes caps without leaking the key."""
+
+    CAPS_XML = (
+        "<caps>"
+        '<server title="DrunkenSlug" version="0.8.21" strapline="example"/>'
+        '<limits max="100" default="50"/>'
+        "<categories>"
+        '<category id="2000" name="Movies"/>'
+        '<category id="6000" name="XXX"/>'
+        "</categories>"
+        "</caps>"
+    )
+
+    def setUp(self):
+        disc_idx.reset_drunkenslug_caps()
+
+    def tearDown(self):
+        disc_idx.reset_drunkenslug_caps()
+
+    def test_caps_xml_reports_server_version_limit_and_xxx(self):
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(content=self.CAPS_XML.encode("utf-8"))):
+            caps = disc_idx.drunkenslug_caps()
+        self.assertTrue(caps["ok"])
+        self.assertEqual(caps["server"], "DrunkenSlug")
+        self.assertEqual(caps["version"], "0.8.21")
+        self.assertEqual(caps["limit"], 100)
+        self.assertTrue(caps["xxx"])
+
+    def test_caps_json_is_parsed_too(self):
+        payload = {
+            "caps": {
+                "server": {"title": "DrunkenSlug", "version": "0.8.22"},
+                "limits": {"max": 100},
+                "categories": {"category": [{"id": "6000"}, {"id": "2000"}]},
+            }
+        }
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            caps = disc_idx.drunkenslug_caps(force=True)
+        self.assertEqual(caps["version"], "0.8.22")
+        self.assertEqual(caps["limit"], 100)
+        self.assertTrue(caps["xxx"])
+
+    def test_caps_reads_the_live_drunkenslug_underscore_shape(self):
+        # DrunkenSlug answers JSON with underscore-prefixed attributes:
+        # _strapline/_title, _appversion, _max.
+        payload = {
+            "caps": {
+                "server": {
+                    "_appversion": "0.8.21.0",
+                    "_version": "0.1",
+                    "_title": "DS",
+                    "_strapline": "DrunkenSlug",
+                },
+                "limits": {"_max": "100", "_default": "100"},
+                "categories": {"category": [{"_id": "6000"}, {"_id": "2000"}]},
+            }
+        }
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)):
+            caps = disc_idx.drunkenslug_caps(force=True)
+        self.assertTrue(caps["ok"])
+        self.assertEqual(caps["server"], "DrunkenSlug")
+        self.assertEqual(caps["version"], "0.8.21.0")
+        self.assertEqual(caps["limit"], 100)
+        self.assertTrue(caps["xxx"])
+
+    def test_caps_are_cached_between_renders(self):
+        with patch.object(
+            disc_idx.HTTP, "get", return_value=_FakeResp(content=self.CAPS_XML.encode("utf-8"))
+        ) as get:
+            disc_idx.drunkenslug_caps()
+            disc_idx.drunkenslug_caps()
+        self.assertEqual(get.call_count, 1)
+
+    def test_caps_failure_is_graceful(self):
+        with patch.object(disc_idx.HTTP, "get", side_effect=OSError("offline")):
+            caps = disc_idx.drunkenslug_caps()
+        self.assertFalse(caps["ok"])
+        self.assertEqual(caps["server"], "")
+        self.assertIn("Caps DrunkenSlug", caps["error"])
+
+    def test_status_reports_stored_key_and_caps_without_the_key(self):
+        client = app_module.app.test_client()
+        key = "k" * 32
+        with patch("database_manager.get_settings", return_value={"drunkenslug_api_key": key}), \
+                patch.object(
+                    disc_idx.HTTP, "get",
+                    return_value=_FakeResp(content=self.CAPS_XML.encode("utf-8")),
+                ):
+            res = client.get("/api/discovery/drunkenslug/status")
+        self.assertEqual(res.status_code, 200)
+        body = res.get_json()
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["configured"])
+        self.assertEqual(body["key_length"], len(key))
+        self.assertEqual(body["server"], "DrunkenSlug")
+        self.assertEqual(body["version"], "0.8.21")
+        self.assertEqual(body["limit"], 100)
+        self.assertTrue(body["xxx_categories"])
+        self.assertEqual(body["max_results"], 100)
+        self.assertEqual(body["account_url"], "https://drunkenslug.com")
+        self.assertNotIn(key, res.get_data(as_text=True))
+
+    def test_status_still_shows_caps_without_a_key(self):
+        client = app_module.app.test_client()
+        with patch("database_manager.get_settings", return_value={}), \
+                patch.object(
+                    disc_idx.HTTP, "get",
+                    return_value=_FakeResp(content=self.CAPS_XML.encode("utf-8")),
+                ):
+            body = client.get("/api/discovery/drunkenslug/status").get_json()
+        self.assertFalse(body["configured"])
+        self.assertEqual(body["server"], "DrunkenSlug")
+        self.assertTrue(body["xxx_categories"])
 
 
 if __name__ == "__main__":

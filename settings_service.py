@@ -15,6 +15,22 @@ from torbox_api import TORBOX_API_BASE
 XXX_CATEGORY_MIN = 6000
 XXX_CATEGORY_MAX = 6099
 _CAPS_CATEGORY_RE = re.compile(r"<category\b[^>]*\bid=\"(\d{2,5})\"", re.IGNORECASE)
+# DrunkenSlug answers a bad key with HTTP 200 plus an XML ``<error>`` body, so
+# the probe must read the body instead of trusting the status code alone.
+_ERROR_BODY_RE = re.compile(
+    r"<error\b[^>]*\bcode=\"(\d{3})\"[^>]*\bdescription=\"([^\"]*)\"", re.IGNORECASE
+)
+
+
+def _newznab_error(text: Any) -> int:
+    """Return the Newznab error code carried in the body, or 0 when absent."""
+    match = _ERROR_BODY_RE.search(str(text or "")[:4096])
+    if not match:
+        return 0
+    try:
+        return int(match.group(1))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _stored_indexer_url(source: str) -> str:
@@ -40,7 +56,7 @@ def _payload_node(node: Any) -> Any:
 def _walk_category_ids(node: Any, ids: set) -> None:
     if isinstance(node, dict):
         for key, value in node.items():
-            if str(key).lower() in ("id", "categoryid", "category_id"):
+            if str(key).lower() in ("id", "_id", "categoryid", "category_id"):
                 try:
                     ids.add(int(str(value).strip()))
                 except (TypeError, ValueError):
@@ -307,6 +323,64 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
             "valid": None,
             "message": f"NZBGeek membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
         }
+    if setting == "drunkenslug_api_key":
+        base = (os.environ.get("TBH_DRUNKENSLUG_BASE") or "https://drunkenslug.com").rstrip("/")
+        try:
+            resp = meta_eng.HTTP_SESSION.get(
+                f"{base}/api",
+                params={
+                    "t": "search",
+                    "q": "torboxmediahub-key-check",
+                    "apikey": key,
+                    "o": "json",
+                    "limit": 1,
+                },
+                timeout=12,
+            )
+        except Exception:
+            return {"valid": None, "message": "Tidak dapat menghubungi DrunkenSlug."}
+        body_code = _newznab_error(getattr(resp, "text", ""))
+        if resp.status_code in (401, 403) or body_code in (401, 403):
+            return {
+                "valid": False,
+                "message": (
+                    f"DrunkenSlug menolak API key (HTTP {body_code or resp.status_code}). "
+                    "Salin key dari halaman drunkenslug.com/apihelp saat sudah login."
+                ),
+            }
+        if resp.status_code == 429 or body_code == 429:
+            return {
+                "valid": None,
+                "message": "Kuota/rate limit DrunkenSlug tercapai; key belum dapat dipastikan.",
+            }
+        if resp.status_code != 200:
+            return {
+                "valid": None,
+                "message": f"DrunkenSlug membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+            }
+        if body_code:
+            return {
+                "valid": False,
+                "message": f"DrunkenSlug membalas error {body_code}; key belum dapat dipastikan.",
+            }
+        details: Dict[str, Any] = {}
+        try:
+            caps = meta_eng.HTTP_SESSION.get(
+                f"{base}/api",
+                params={"t": "caps", "o": "json", "apikey": key},
+                timeout=12,
+            )
+            if getattr(caps, "status_code", None) == 200:
+                ids = _caps_category_ids(caps)
+                flag = _has_xxx_category(ids)
+                if flag is not None:
+                    details["xxx_categories"] = flag
+                if ids:
+                    details["categories_count"] = len(ids)
+        except Exception:
+            pass
+        message = "Key DrunkenSlug valid (uji pencarian). " + _category_notes(details)
+        return {"valid": True, "message": message.strip(), **details}
     if setting in ("newznab_api_key", "prowlarr_api_key"):
         source = "newznab" if setting == "newznab_api_key" else "prowlarr"
         base, _err = normalize_indexer_base_url(url or _stored_indexer_url(source))

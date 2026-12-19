@@ -32,6 +32,7 @@ import database_manager as db
 import discovery_indexers as disc_idx
 import metadata_engine as meta_eng
 import search_providers
+import source_priority
 from download_service import standardize_source
 import torbox_api
 
@@ -809,11 +810,14 @@ def resolve_item_sources(
     notices, errors = _notices(diagnostics)
     cache_diag = torrent_data.get("cache_diag") or {}
     cache_ok = cache_diag.get("ok")
+    nzb_split = source_priority.split_nzb(nzb_rows)
     counts = {
         "cached": len(buckets["cached"]),
         "uncached": len(buckets["uncached"]),
         "unknown": len(buckets["unknown"]),
         "nzb": len(nzb_rows),
+        "drunkenslug": len(nzb_split["drunkenslug"]),
+        "nzb_other": len(nzb_split["nzb_other"]),
     }
 
     if not valid_key:
@@ -834,7 +838,16 @@ def resolve_item_sources(
         {
             "torrents": buckets,
             "nzb": nzb_rows,
+            "nzb_groups": nzb_split,
             "counts": counts,
+            "recommended_order": source_priority.recommended_order(
+                {
+                    "drunkenslug": counts["drunkenslug"],
+                    "torbox_cached": counts["cached"],
+                    "torrent_uncached": counts["uncached"],
+                    "nzb_other": counts["nzb_other"],
+                }
+            ),
             "cache_check_ok": cache_ok,
             "cache_check_http_status": cache_diag.get("http_status"),
             "is_pro": is_pro,
@@ -862,6 +875,12 @@ def resolve_item_sources(
         **public,
         "ok": True,
         "original_url": public.get("page_url") or (links[0]["url"] if links else ""),
+        # The web/release page always travels with the payload; it is a reading
+        # affordance, never a substitute for a real download source.
+        "release_page_url": public.get("page_url") or "",
+        "release_page_label": "Buka halaman rilis",
+        "webdl": source_priority.webdl_state(public.get("webdl")),
+        "webdl_supported": source_priority.webdl_supported(public.get("webdl")),
         "year": _as_int((tmdb or {}).get("year")) or year,
         "overview": _text(overview, 900),
         "poster_url": poster,

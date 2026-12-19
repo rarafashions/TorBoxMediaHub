@@ -33,8 +33,8 @@ def _scene(scene_id="e265ca40-3ed9-4307-b583-e1a50f2346d0", site="Brazzers"):
 
 
 class RegistryContractTests(unittest.TestCase):
-    def test_registry_has_exactly_fifty_unique_sites(self):
-        self.assertEqual(len(adult_registry.SITES), 50)
+    def test_registry_has_exactly_sixty_seven_unique_sites(self):
+        self.assertEqual(len(adult_registry.SITES), 67)
         ids = [site["id"] for site in adult_registry.SITES]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(
@@ -52,15 +52,32 @@ class RegistryContractTests(unittest.TestCase):
                 self.assertTrue(site["domains"])
                 self.assertTrue(all(isinstance(domain, str) and domain for domain in site["domains"]))
                 self.assertIn(site["tpdb_endpoint"], ("scenes", "jav"))
-                self.assertTrue(site["tpdb_name"].strip())
                 operation = site.get("tpdb_site_operation")
                 if operation:
                     self.assertIn(operation, adult_registry.TPDB_SITE_OPERATIONS)
                 public = adult_registry.site_public(site)
-                self.assertTrue(public["metadata_ready"])
+                if site["kind"] == "tube":
+                    # A tube site has no ThePornDB row; its releases are found
+                    # through DrunkenSlug, so metadata stays honestly off.
+                    self.assertEqual(site["tpdb_name"], "")
+                    self.assertFalse(public["metadata_ready"])
+                    self.assertTrue(str(site.get("ds_query") or "").strip())
+                    self.assertTrue(public["nzb_ready"])
+                    self.assertFalse(public["search_ready"])
+                else:
+                    self.assertTrue(site["tpdb_name"].strip())
+                    self.assertTrue(public["metadata_ready"])
+                    self.assertNotIn("ds_query", site)
+                    # Every registry site is searchable on DrunkenSlug, using
+                    # its verified ThePornDB brand name when no keyword is set.
+                    self.assertTrue(public["nzb_ready"])
+                    self.assertEqual(
+                        adult_registry.ds_keyword(site), site["tpdb_name"]
+                    )
                 self.assertNotIn("tpdb_name", public)
                 self.assertNotIn("tpdb_endpoint", public)
                 self.assertNotIn("tpdb_site_operation", public)
+                self.assertNotIn("ds_query", public)
 
     def test_container_brands_use_network_operation(self):
         expected = {
@@ -92,8 +109,26 @@ class RegistryContractTests(unittest.TestCase):
     def test_registry_splits_english_and_jav(self):
         english = [site for site in adult_registry.SITES if site["content"] == "english_adult"]
         jav = [site for site in adult_registry.SITES if site["content"] == "jav"]
-        self.assertEqual(len(english), 38)
+        self.assertEqual(len(english), 55)
         self.assertEqual(len(jav), 12)
+
+    def test_tube_sites_are_registered_with_a_drunken_slug_query(self):
+        expected = {
+            "eporner", "pornhub", "xhamster", "xvideos", "xnxx", "youporn",
+            "youjizz", "xxxymovies", "sunporno", "beeg", "spankbang",
+            "redtube", "dr_tuber", "porntrex", "hdzog", "pornhat", "hqporner",
+        }
+        tube = {site["id"]: site for site in adult_registry.SITES if site["kind"] == "tube"}
+        self.assertEqual(set(tube), expected)
+        self.assertEqual(adult_registry.KIND_LABELS["tube"], "Situs tube")
+        for site_id, site in tube.items():
+            with self.subTest(site=site_id):
+                self.assertEqual(site["content"], "english_adult")
+                query = site["ds_query"]
+                self.assertTrue(query)
+                self.assertEqual(len(query), len(query.strip()))
+                self.assertNotIn("/", query)
+                self.assertNotIn("://", query)
 
     def test_registry_endpoint_filters_and_lookup(self):
         client = tbh.app.test_client()
@@ -101,10 +136,18 @@ class RegistryContractTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.get_json()
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["total"], 50)
-        self.assertEqual(payload["count"], 50)
-        self.assertEqual(len(payload["items"]), 50)
+        self.assertEqual(payload["total"], 67)
+        self.assertEqual(payload["count"], 67)
+        self.assertEqual(len(payload["items"]), 67)
         self.assertEqual(payload["content_labels"]["jav"], "JAV")
+        self.assertEqual(payload["kind_labels"]["tube"], "Situs tube")
+        self.assertEqual(payload["nzb_ready"], 67)
+        self.assertIn("67 situs", payload["note"])
+
+        tube = client.get("/api/adult/registry?kind=tube").get_json()
+        self.assertEqual(tube["count"], 17)
+        self.assertTrue(all(item["kind"] == "tube" for item in tube["items"]))
+        self.assertTrue(all(item["nzb_ready"] for item in tube["items"]))
 
         jav = client.get("/api/adult/registry?content=jav").get_json()
         self.assertEqual(jav["count"], 12)
@@ -113,6 +156,11 @@ class RegistryContractTests(unittest.TestCase):
         found = client.get("/api/adult/registry?q=brazzers").get_json()
         self.assertEqual(found["count"], 1)
         self.assertEqual(found["items"][0]["id"], "brazzers")
+
+        tube_found = client.get("/api/adult/registry?q=pornhub").get_json()
+        self.assertEqual(
+            [item["id"] for item in tube_found["items"]], ["pornhub"]
+        )
 
         bad = client.get("/api/adult/registry?content=unknown")
         self.assertEqual(bad.status_code, 400)
@@ -159,6 +207,18 @@ class RegistryCoverAndCapabilityTests(unittest.TestCase):
         self.assertTrue(brazzers["cover_url"].startswith("https://"))
         self.assertEqual(brazzers["source_capability"], "trailer")
         self.assertNotIn("tpdb_name", brazzers)
+
+    def test_cover_for_title_matches_the_longest_registry_brand(self):
+        evil = adult_registry.site_public(
+            adult_registry.get_site("evilangel")
+        )["cover_url"]
+        self.assertEqual(
+            adult_registry.cover_for_title("Evil.Angel.Bella.Rolland.1080p"), evil
+        )
+        # No brand in the title means no cover, never a random studio's poster.
+        self.assertEqual(adult_registry.cover_for_title("Unknown.Scene.1080p"), "")
+        # Two-letter aliases ("IP") never tag a release on their own.
+        self.assertEqual(adult_registry.cover_for_title("IP.Man.1080p"), "")
 
 
 class CatalogSearchTests(unittest.TestCase):
