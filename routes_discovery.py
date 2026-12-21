@@ -108,8 +108,8 @@ def api_discover():
         return jsonify({
             "ok": False,
             "error": (
-                "Discovery hanya mendukung General Movie, TV Show, Anime, dan Donghua. "
-                "Gunakan Video Feeds untuk JAV, English Adult, dan Indo."
+                "Discovery only supports General Movie, TV Show, Anime, and Donghua. "
+                "Use Video Feeds for JAV, English Adult, and Indo."
             ),
         }), 400
     feed = (request.args.get("feed") or "trending").strip().lower()
@@ -158,8 +158,8 @@ def api_discover():
                 return jsonify({
                     "ok": False,
                     "error": (
-                        "TMDb API Key belum diatur. Buka Pengaturan > TMDb API Key (v3), "
-                        "lalu simpan key dari akun TMDb Anda."
+                        "TMDb API Key is not configured. Open Settings > TMDb API Key (v3), "
+                        "then save the key from your TMDb account."
                     ),
                 }), 400
 
@@ -361,7 +361,7 @@ def api_discover():
             limit=limit,
         ))
     except Exception as exc:
-        return jsonify(catalog.failure(f"Tidak dapat menghubungi sumber Discovery: {exc}")), 500
+        return jsonify(catalog.failure(f"Could not reach the Discovery source: {exc}")), 500
 
 
 # --------------------------- TMDb Top 10 home rails ------------------------
@@ -452,7 +452,7 @@ def _top10_fetch(
             "provider": "tmdb",
             "http_status": int(response.status_code),
             "endpoint": f"discover/{mtype}",
-            "message": "JSON tidak valid",
+            "message": "Invalid JSON",
         }]
     return [_top10_item(row, mtype, provider_key) for row in rows], []
 
@@ -492,10 +492,10 @@ def _build_top10_payload(api_key: str, region: str) -> Dict[str, Any]:
         "prime_video": lambda: _top10_provider(api_key, "prime_video", region),
     }
     section_order = [
-        ("general_movies", "Top 10 General Movies", "TMDb · film terpopuler", None),
-        ("tv_shows", "Top 10 TV Show", "TMDb · serial terpopuler", None),
-        ("netflix", "Top 10 Netflix", f"Film & serial · region {region}", "netflix"),
-        ("prime_video", "Top 10 Prime Video", f"Film & serial · region {region}", "prime_video"),
+        ("general_movies", "Top 10 General Movies", "TMDb · most popular movies", None),
+        ("tv_shows", "Top 10 TV Show", "TMDb · most popular series", None),
+        ("netflix", "Top 10 Netflix", f"Movies & series · region {region}", "netflix"),
+        ("prime_video", "Top 10 Prime Video", f"Movies & series · region {region}", "prime_video"),
     ]
 
     results: Dict[str, List[Dict[str, Any]]] = {}
@@ -542,7 +542,7 @@ def api_discover_top10():
     if not re.fullmatch(r"[A-Z]{2}", region):
         return jsonify({
             "ok": False,
-            "error": "Region harus berupa kode negara dua huruf, misalnya US.",
+            "error": "Region must be a two-letter country code, such as US.",
         }), 400
 
     cache_key = f"top10:{region}"
@@ -560,8 +560,8 @@ def api_discover_top10():
         return jsonify({
             "ok": False,
             "error": (
-                "TMDb API Key belum diatur. Buka Pengaturan > TMDb API Key (v3), "
-                "lalu simpan key dari akun TMDb Anda."
+                "TMDb API Key is not configured. Open Settings > TMDb API Key (v3), "
+                "then save the key from your TMDb account."
             ),
         }), 400
 
@@ -570,7 +570,7 @@ def api_discover_top10():
     except Exception as exc:
         return jsonify({
             "ok": False,
-            "error": f"Tidak dapat menghubungi TMDb: {exc}",
+            "error": f"Could not reach TMDb: {exc}",
         }), 500
 
     failures = payload.get("errors") or []
@@ -578,7 +578,7 @@ def api_discover_top10():
         message = (
             _discover_failure_message(failures[0])
             if failures
-            else "TMDb tidak mengembalikan judul untuk region ini."
+            else "TMDb returned no titles for this region."
         )
         return jsonify({
             "ok": False,
@@ -1000,7 +1000,7 @@ def api_discover_search_cache():
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
     if not api_key:
-        return jsonify({"ok": False, "error": "TorBox API Key belum diatur di Settings."}), 400
+        return jsonify({"ok": False, "error": "TorBox API Key is not configured in Settings."}), 400
 
     user_info = _get_torbox_user_info(api_key)
     is_pro = bool(user_info.get("is_pro"))
@@ -1034,7 +1034,7 @@ def api_discover_search_cache():
         else []
     )
     if query and not is_pro:
-        provider_diagnostics.append({"provider": "NZB (Gratis & Pro)", "status": "unavailable_requires_pro"})
+        provider_diagnostics.append({"provider": "NZB (Free & Pro)", "status": "unavailable_requires_pro"})
 
     cache_diagnostics: Dict[str, Any] = {}
     cached_torrent_hashes = _check_torbox_cached_hashes(
@@ -1079,15 +1079,15 @@ def api_discover_search_cache():
     cached_count = sum(1 for r in results if r["cached"])
     provider_notices: List[str] = []
     if query and not is_pro:
-        provider_notices.append("Pencarian NZB (NZBIndex, Binsearch, NZBKing, AnimeTosho) hanya tersedia untuk akun TorBox Pro.")
+        provider_notices.append("NZB search (NZBIndex, Binsearch, NZBKing, AnimeTosho) is only available to TorBox Pro accounts.")
     for diag in provider_diagnostics:
         notice = disc_idx.provider_notice_text(diag)
         if notice and notice not in provider_notices:
             provider_notices.append(notice)
         if diag.get("key") == "nzbfinder" and diag.get("http_status") in (401, 403):
             notice = (
-                "NZBFinder menolak API key. Key NZBFinder hanya berfungsi pada akun premium; "
-                "hasil indexer NZB gratis lain tetap ditampilkan."
+                "NZBFinder rejected the API key. NZBFinder keys only work on premium accounts; "
+                "free NZB indexer results are still shown."
             )
             if notice not in provider_notices:
                 provider_notices.append(notice)
@@ -1199,13 +1199,13 @@ def api_series_episodes_status():
 
     is_complete = bool(expected_total > 0 and len(missing_episodes) == 0 and len(present_ep_nums) >= expected_total)
     status_message = (
-        f"Season {active_season}: Episode lengkap ({len(present_ep_nums)}/{expected_total})"
+        f"Season {active_season}: All episodes available ({len(present_ep_nums)}/{expected_total})"
         if is_complete
         else (
-            f"Season {active_season}: {len(present_ep_nums)}/{expected_total} episode tersedia · "
-            f"{len(missing_episodes)} belum ada"
+            f"Season {active_season}: {len(present_ep_nums)}/{expected_total} episodes available · "
+            f"{len(missing_episodes)} missing"
             if expected_total > 0
-            else f"Season {active_season}: {len(season_items)} video tersedia di library"
+            else f"Season {active_season}: {len(season_items)} videos available in the library"
         )
     )
 
@@ -1248,7 +1248,7 @@ def api_series_check_torbox_cache():
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
     if not api_key:
-        return jsonify({"ok": False, "error": "TorBox API Key belum diatur di Settings."}), 400
+        return jsonify({"ok": False, "error": "TorBox API Key is not configured in Settings."}), 400
 
     user_info = _get_torbox_user_info(api_key)
     is_pro = bool(user_info.get("is_pro"))
@@ -1314,23 +1314,23 @@ def api_series_episode_search():
     if not series_title:
         return jsonify({"ok": False, "error": "series_title is required."}), 400
     if category not in ("tv_show", "anime", "donghua"):
-        return jsonify({"ok": False, "error": "Kategori pencarian hanya untuk Serial TV, Anime, atau Donghua."}), 400
+        return jsonify({"ok": False, "error": "Episode search only supports TV Show, Anime, or Donghua."}), 400
     try:
         season_num = int(season or 1)
     except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "Season tidak valid."}), 400
+        return jsonify({"ok": False, "error": "Invalid season."}), 400
     if season_num < 1:
-        return jsonify({"ok": False, "error": "Season tidak valid."}), 400
+        return jsonify({"ok": False, "error": "Invalid season."}), 400
     if not isinstance(raw_episodes, list) or not raw_episodes:
-        return jsonify({"ok": False, "error": "Daftar episode yang dicari kosong."}), 400
+        return jsonify({"ok": False, "error": "The episode list to search is empty."}), 400
     episodes: List[int] = []
     for value in raw_episodes:
         try:
             number = int(value)
         except (TypeError, ValueError):
-            return jsonify({"ok": False, "error": "Nomor episode tidak valid."}), 400
+            return jsonify({"ok": False, "error": "Invalid episode number."}), 400
         if number < 1:
-            return jsonify({"ok": False, "error": "Nomor episode tidak valid."}), 400
+            return jsonify({"ok": False, "error": "Invalid episode number."}), 400
         if number not in episodes:
             episodes.append(number)
 
@@ -1420,7 +1420,7 @@ def _add_cached_payload(payload: Dict[str, Any]) -> Any:
     try:
         if kind == "usenet":
             if cache_mode == "cached":
-                return jsonify({"ok": False, "error": "Status cache NZB tidak dapat dipastikan dari hasil indexer; kirim sebagai NZB ke TorBox."}), 409
+                return jsonify({"ok": False, "error": "NZB cache status cannot be confirmed from indexer results; submit it as NZB to TorBox."}), 409
             if payload.get("nzb_indexer") or payload.get("nzb_item_id"):
                 import discovery_indexers as disc_idx
                 try:
@@ -1439,7 +1439,7 @@ def _add_cached_payload(payload: Dict[str, Any]) -> Any:
                     }
                     if getattr(exc, "premium", False):
                         failure["premium"] = True
-                        failure["hint"] = "API key NZBFinder hanya berfungsi pada akun premium."
+                        failure["hint"] = "NZBFinder API keys only work on premium accounts."
                     return jsonify(failure), 502
                 except ValueError as exc:
                     return jsonify({"ok": False, "error": str(exc)}), 400
@@ -1447,7 +1447,7 @@ def _add_cached_payload(payload: Dict[str, Any]) -> Any:
                     logger.warning("NZB fetch failed for %s: %s", payload.get("nzb_indexer"), type(exc).__name__)
                     return jsonify({
                         "ok": False,
-                        "error": "File NZB tidak dapat diambil dari indexer. Coba indexer lain atau ulangi beberapa saat lagi.",
+                        "error": "The NZB file could not be fetched from the indexer. Try another indexer or retry in a moment.",
                         "indexer": payload.get("nzb_indexer"),
                         "retryable": True,
                     }), 502
@@ -1475,16 +1475,16 @@ def _add_cached_payload(payload: Dict[str, Any]) -> Any:
             if cache_mode == "cached":
                 hash_match = re.search(r"urn:btih:([A-Fa-f0-9]{40}|[A-Za-z2-7]{32})", magnet, re.I)
                 if not hash_match:
-                    return jsonify({"ok": False, "error": "Hash magnet tidak valid; status cache tidak bisa diverifikasi."}), 400
+                    return jsonify({"ok": False, "error": "Invalid magnet hash; cache status cannot be verified."}), 400
                 cache_status: Dict[str, Any] = {}
                 known_cached = _check_torbox_cached_hashes(
                     api_key, "torrent", [hash_match.group(1).lower()], diagnostics=cache_status
                 )
                 if not cache_status.get("ok"):
                     logger.warning("Cached torrent submission blocked: cache_check=%s", cache_status.get("reason") or cache_status.get("http_status"))
-                    return jsonify({"ok": False, "error": "Status cache TorBox tidak dapat diverifikasi. Coba lagi atau pilih Torrent uncached."}), 503
+                    return jsonify({"ok": False, "error": "TorBox cache status could not be verified. Try again or choose Torrent uncached."}), 503
                 if hash_match.group(1).lower() not in known_cached:
-                    return jsonify({"ok": False, "error": "Torrent belum tercache di TorBox. Pilih opsi Torrent uncached."}), 409
+                    return jsonify({"ok": False, "error": "Torrent is not cached in TorBox yet. Choose the Torrent uncached option."}), 409
             if name and "&dn=" not in magnet.lower():
                 magnet = f"{magnet}&dn={quote_plus(name)}"
             multipart_fields = {
@@ -1514,10 +1514,22 @@ def _add_cached_payload(payload: Dict[str, Any]) -> Any:
             data_obj = body.get("data") or {}
             created_id = str(
                 data_obj.get("torrent_id")
+                or data_obj.get("usenetdownload_id")
                 or data_obj.get("usenet_id")
                 or data_obj.get("id")
                 or ""
             )
+            if not created_id and kind == "usenet" and name:
+                # TorBox has returned both `usenetdownload_id` and older
+                # `usenet_id` keys; when neither is present, resolve the row it
+                # just created by release name so the monitor still imports it.
+                try:
+                    import torbox_api
+                    found = torbox_api.find_usenet_by_title(api_key, name)
+                except Exception:
+                    found = None
+                if isinstance(found, dict):
+                    created_id = str(found.get("id") or "")
             if created_id:
                 TORBOX_MONITOR.track(
                     kind=kind,
@@ -1538,12 +1550,12 @@ def _add_cached_payload(payload: Dict[str, Any]) -> Any:
                 )
 
             detail_msg = body.get("detail") or f"Added '{name or kind}' to TorBox Cloud!"
-            upgrade_note = " (Quality Upgrade: versi lama akan dihapus setelah import selesai)" if replace_media_id else ""
+            upgrade_note = " (Quality Upgrade: the old version will be deleted after the import finishes)" if replace_media_id else ""
             return jsonify(
                 {
                     "ok": True,
                     "tracked_id": created_id,
-                    "message": f"{detail_msg}{upgrade_note} — Auto-monitoring aktif.",
+                    "message": f"{detail_msg}{upgrade_note} — Auto-monitoring enabled.",
                 }
             )
 
@@ -1575,7 +1587,7 @@ def api_series_download_status():
     """
     series_title = (request.args.get("series_title") or "").strip()
     if not series_title:
-        return jsonify({"ok": False, "error": "series_title wajib diisi."}), 400
+        return jsonify({"ok": False, "error": "series_title is required."}), 400
     season_raw = (request.args.get("season") or "").strip()
     season = int(season_raw) if season_raw.isdigit() else None
 
