@@ -386,6 +386,71 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
         )
         self.assertNotIn("cached", third[0])
 
+    def test_prowlarr_cache_shares_one_response_between_torrent_and_nzb_wants(self):
+        payload = [
+            {"title": "Film 2025 1080p", "protocol": "torrent", "infoHash": HASH_1, "seeders": 12},
+            {
+                "title": "Film 2025 1080p NZB",
+                "protocol": "usenet",
+                "downloadUrl": "http://localhost:9696/api/v1/indexer/3/download?link=abc&file=x.nzb&apikey=SECRET",
+            },
+        ]
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            torrents = disc_idx.search_prowlarr(
+                "Film 2025", base_url="http://127.0.0.1:9696", api_key="pk", want="torrent"
+            )
+            nzb = disc_idx.search_prowlarr(
+                "Film 2025", base_url="http://127.0.0.1:9696", api_key="pk", want="nzb"
+            )
+            torrents_again = disc_idx.search_prowlarr(
+                "Film 2025", base_url="http://127.0.0.1:9696", api_key="pk", want="torrent"
+            )
+        # Both wants read the same upstream response; filtering happens locally.
+        self.assertEqual(get.call_count, 1)
+        self.assertFalse(torrents.stats["cached"])
+        self.assertTrue(nzb.stats["cached"])
+        self.assertTrue(torrents_again.stats["cached"])
+        self.assertEqual([row["kind"] for row in torrents], ["torrent"])
+        self.assertEqual([row["kind"] for row in nzb], ["usenet"])
+        self.assertEqual([row["kind"] for row in torrents_again], ["torrent"])
+        self.assertEqual(torrents[0]["hash"], HASH_1)
+        self.assertTrue(nzb[0]["nzb_item_id"].startswith("/api/v1/indexer/3/download?"))
+
+    def test_prowlarr_cache_coalesces_concurrent_torrent_and_nzb_wants(self):
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        payload = [
+            {"title": "Film 2025 1080p", "protocol": "torrent", "infoHash": HASH_1, "seeders": 12},
+            {
+                "title": "Film 2025 1080p NZB",
+                "protocol": "usenet",
+                "downloadUrl": "http://localhost:9696/api/v1/indexer/3/download?link=abc&file=x.nzb&apikey=SECRET",
+            },
+        ]
+
+        def slow_get(*_args, **_kwargs):
+            # Hold the first caller inside the HTTP step long enough for the
+            # second want to arrive while it is still in flight.
+            time.sleep(0.15)
+            return _FakeResp(json_data=payload)
+
+        with patch.object(disc_idx.HTTP, "get", side_effect=slow_get) as get:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                torrent_future = pool.submit(
+                    disc_idx.search_prowlarr, "Film 2025",
+                    base_url="http://127.0.0.1:9696", api_key="pk", want="torrent",
+                )
+                nzb_future = pool.submit(
+                    disc_idx.search_prowlarr, "Film 2025",
+                    base_url="http://127.0.0.1:9696", api_key="pk", want="nzb",
+                )
+                torrents = torrent_future.result()
+                nzb = nzb_future.result()
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual([row["kind"] for row in torrents], ["torrent"])
+        self.assertEqual([row["kind"] for row in nzb], ["usenet"])
+
     def test_prowlarr_sends_structured_newznab_search_params(self):
         with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=[])) as get:
             disc_idx.search_prowlarr(

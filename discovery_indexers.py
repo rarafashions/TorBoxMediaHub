@@ -224,7 +224,12 @@ _MAX_NZB_ITEM_ID = 1024
 # short-lived cache. Only normalized rows are stored: no API key, no URLs with
 # credentials.
 _PROWLARR_CACHE_LOCK = threading.Lock()
-_PROWLARR_CACHE: Dict[Tuple[Any, ...], Tuple[float, "ProviderRows"]] = {}
+_PROWLARR_CACHE: Dict[Tuple[Any, ...], Tuple[float, List[Dict[str, Any]]]] = {}
+# One Prowlarr response carries both torrent and Usenet releases; the cache
+# stores the raw release list per HTTP request so the torrent and NZB wants
+# share a single upstream call instead of querying Prowlarr twice.
+_PROWLARR_INFLIGHT_LOCK = threading.Lock()
+_PROWLARR_INFLIGHT: Dict[Tuple[Any, ...], threading.Lock] = {}
 _PROWLARR_CACHE_TTL = float(os.environ.get("TBH_PROWLARR_CACHE_TTL") or 180)
 _PROWLARR_CACHE_MAX = 64
 
@@ -1588,15 +1593,18 @@ def _prowlarr_search_type(
 
 
 def _prowlarr_cache_key(
-    base: str, api_key: str, params: Dict[str, Any], category: str, want: str
+    base: str, api_key: str, params: Dict[str, Any]
 ) -> Tuple[Any, ...]:
-    """Cache key that never stores the API key itself, only a digest."""
+    """Cache key that never stores the API key itself, only a digest.
+
+    The key describes the upstream request (query, search type, categories,
+    limit); ``want`` is not part of it because filtering torrents/Usenet rows
+    happens locally on the cached release list.
+    """
     return (
         base,
         hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16],
         str(params.get("query") or "").lower(),
-        str(category or "").strip().lower(),
-        str(want or "").strip().lower(),
         params.get("type"),
         params.get("season"),
         params.get("ep"),
@@ -1606,7 +1614,19 @@ def _prowlarr_cache_key(
     )
 
 
-def _prowlarr_cache_get(key: Tuple[Any, ...]) -> Optional["ProviderRows"]:
+def _prowlarr_inflight(key: Tuple[Any, ...]) -> threading.Lock:
+    """Per-request lock so concurrent identical searches make one HTTP call."""
+    with _PROWLARR_INFLIGHT_LOCK:
+        lock = _PROWLARR_INFLIGHT.get(key)
+        if lock is None:
+            if len(_PROWLARR_INFLIGHT) >= _PROWLARR_CACHE_MAX * 2:
+                _PROWLARR_INFLIGHT.clear()
+            lock = threading.Lock()
+            _PROWLARR_INFLIGHT[key] = lock
+        return lock
+
+
+def _prowlarr_cache_get(key: Tuple[Any, ...]) -> Optional[List[Dict[str, Any]]]:
     if _PROWLARR_CACHE_TTL <= 0:
         return None
     now = time.monotonic()
@@ -1614,16 +1634,16 @@ def _prowlarr_cache_get(key: Tuple[Any, ...]) -> Optional["ProviderRows"]:
         hit = _PROWLARR_CACHE.get(key)
         if not hit:
             return None
-        expires_at, rows = hit
+        expires_at, releases = hit
         if expires_at <= now:
             _PROWLARR_CACHE.pop(key, None)
             return None
-    # Callers decorate rows (`cached`, `source_card`, `published`), so hand out
-    # copies instead of the cached dictionaries.
-    return ProviderRows([dict(row) for row in rows], dict(rows.stats))
+    # Each caller builds fresh normalized rows from the raw releases, so
+    # decorating a row (`cached`, `source_card`) cannot leak into the cache.
+    return list(releases)
 
 
-def _prowlarr_cache_put(key: Tuple[Any, ...], rows: "ProviderRows") -> None:
+def _prowlarr_cache_put(key: Tuple[Any, ...], releases: List[Dict[str, Any]]) -> None:
     if _PROWLARR_CACHE_TTL <= 0:
         return
     now = time.monotonic()
@@ -1634,10 +1654,7 @@ def _prowlarr_cache_put(key: Tuple[Any, ...], rows: "ProviderRows") -> None:
         if len(_PROWLARR_CACHE) >= _PROWLARR_CACHE_MAX:
             oldest = min(_PROWLARR_CACHE, key=lambda k: _PROWLARR_CACHE[k][0])
             _PROWLARR_CACHE.pop(oldest, None)
-        _PROWLARR_CACHE[key] = (
-            now + _PROWLARR_CACHE_TTL,
-            ProviderRows(list(rows), dict(rows.stats)),
-        )
+        _PROWLARR_CACHE[key] = (now + _PROWLARR_CACHE_TTL, list(releases))
 
 
 def search_prowlarr(
@@ -1681,31 +1698,38 @@ def search_prowlarr(
     elif stype == "movie" and year:
         params["year"] = int(year)
 
-    cache_key = _prowlarr_cache_key(base, key, params, category, want)
-    cached = _prowlarr_cache_get(cache_key)
-    if cached is not None:
-        cached.stats["cached"] = True
-        return cached
-
-    resp = HTTP.get(
-        f"{base}/api/v1/search",
-        params=params,
-        headers={"X-Api-Key": key, "Accept": "application/json"},
-        timeout=_CONFIGURED_TIMEOUT,
-        stream=True,
-    )
-    try:
-        if resp.status_code != 200:
-            raise RuntimeError(f"HTTP {resp.status_code}")
-        body = _read_limited_bytes(resp)
-    finally:
-        resp.close()
-    try:
-        releases = json.loads(body or b"[]")
-    except Exception as exc:
-        raise RuntimeError("Prowlarr response is not valid JSON.") from exc
-    if not isinstance(releases, list):
-        return ProviderRows()
+    cache_key = _prowlarr_cache_key(base, key, params)
+    releases = _prowlarr_cache_get(cache_key)
+    cache_hit = releases is not None
+    if not cache_hit:
+        # Stage-2 availability runs the torrent and NZB searchers side by side,
+        # so the second caller waits for the first response instead of issuing
+        # the same Prowlarr request again.
+        with _prowlarr_inflight(cache_key):
+            releases = _prowlarr_cache_get(cache_key)
+            cache_hit = releases is not None
+            if not cache_hit:
+                resp = HTTP.get(
+                    f"{base}/api/v1/search",
+                    params=params,
+                    headers={"X-Api-Key": key, "Accept": "application/json"},
+                    timeout=_CONFIGURED_TIMEOUT,
+                    stream=True,
+                )
+                try:
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"HTTP {resp.status_code}")
+                    body = _read_limited_bytes(resp)
+                finally:
+                    resp.close()
+                try:
+                    parsed = json.loads(body or b"[]")
+                except Exception as exc:
+                    raise RuntimeError("Prowlarr response is not valid JSON.") from exc
+                if not isinstance(parsed, list):
+                    return ProviderRows()
+                releases = parsed
+                _prowlarr_cache_put(cache_key, releases)
 
     out: List[Dict[str, Any]] = []
     seen_hashes: set = set()
@@ -1802,11 +1826,9 @@ def search_prowlarr(
         "indexers": used_by_indexer,
         "indexer_count": len(used_by_indexer),
         "skipped_without_hash": skipped_without_hash,
-        "cached": False,
+        "cached": cache_hit,
     }
-    rows = ProviderRows(ordered, stats)
-    _prowlarr_cache_put(cache_key, rows)
-    return rows
+    return ProviderRows(ordered, stats)
 
 
 def search_nzbfinder(
