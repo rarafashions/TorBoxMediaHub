@@ -11,8 +11,11 @@ import adult_discovery as adult_disc
 import adult_feeds
 import adult_indo_finder as adult_indo
 import adult_local_sources
+import adult_ds_catalog
 import adult_nzb_discovery as adult_nzb
 import adult_registry
+import adult_selected
+import adult_selected_catalog
 import adult_site_search
 import adult_streams
 import adult_torrent_discovery as adult_torrent
@@ -183,7 +186,7 @@ def api_adult_provider_toggle(provider):
     payload = request.get_json(silent=True) or {}
     enabled = payload.get("enabled")
     if not isinstance(enabled, bool):
-        return jsonify({"ok": False, "error": "Nilai enabled harus boolean."}), 400
+        return jsonify({"ok": False, "error": "The enabled value must be a boolean."}), 400
     try:
         row = adult_disc.set_provider_enabled(provider, enabled)
     except adult_disc.AdultDiscoveryError as exc:
@@ -191,22 +194,88 @@ def api_adult_provider_toggle(provider):
     return jsonify({"ok": True, "provider": row})
 
 
+@bp.route("/api/adult/selected", methods=["GET"])
+def api_adult_selected():
+    """Keyword cards for the Selected Adults Media Discovery tab.
+
+    The card list itself is static (59 predefined keywords). Cached DrunkenSlug
+    counts are attached from SQLite, so the grid can show how many releases are
+    already local without an upstream call.
+    """
+    payload = adult_selected.payload()
+    try:
+        facts = adult_selected_catalog.summary_by_card()
+    except Exception:
+        facts = {}
+    for row in payload.get("items", []):
+        row.update(facts.get(str(row.get("id") or ""), {
+            "catalog_count": 0,
+            "catalog_cover": "",
+            "catalog_synced_at": "",
+            "catalog_created_at": "",
+        }))
+    try:
+        payload["catalog"] = adult_selected_catalog.overview()
+    except Exception:
+        payload["catalog"] = {}
+    return jsonify(payload)
+
+
+@bp.route("/api/adult/selected/catalog", methods=["GET"])
+def api_adult_selected_catalog():
+    """Serve one Selected Adults Media keyword card from SQLite.
+
+    The release rows are cached per keyword card; ``sync=1`` fills an empty or
+    stale card (one API call, 100 releases) and ``refresh=1`` forces a two-page
+    refresh. The browser sends a card id, never a free-form keyword or a site.
+    """
+    payload = adult_selected_catalog.card_payload(
+        card_id=request.args.get("card") or request.args.get("card_id") or "",
+        query=request.args.get("q") or "",
+        page=request.args.get("page") or 1,
+        per_page=request.args.get("per_page") or 40,
+        order=request.args.get("order") or "newest",
+        sync=(request.args.get("sync") or "").strip().lower() in {
+            "1", "true", "yes", "on",
+        },
+        refresh=(request.args.get("refresh") or "").strip().lower() in {
+            "1", "true", "yes", "on",
+        },
+    )
+    if payload.get("items"):
+        payload["items"] = annotate_adult_library(payload["items"])
+    return _catalog_response(payload, source_key=_provider_key)
+
+
 @bp.route("/api/adult/registry", methods=["GET"])
 def api_adult_registry():
     """The adults metadata registry; independent of any upstream call."""
     content = (request.args.get("content") or "").strip()
     if content and content not in adult_registry.CONTENT_LABELS:
-        return jsonify({"ok": False, "error": "Jenis konten tidak dikenal."}), 400
+        return jsonify({"ok": False, "error": "Unknown content type."}), 400
     kind = (request.args.get("kind") or "").strip()
     if kind and kind not in adult_registry.KIND_LABELS:
-        return jsonify({"ok": False, "error": "Jenis situs tidak dikenal."}), 400
-    return jsonify(
-        adult_registry.payload(
-            query=request.args.get("q") or "",
-            content=content,
-            kind=kind,
-        )
+        return jsonify({"ok": False, "error": "Unknown site type."}), 400
+    payload = adult_registry.payload(
+        query=request.args.get("q") or "",
+        content=content,
+        kind=kind,
     )
+    # Attach the cached DrunkenSlug catalogue facts so a registry card can show
+    # how many releases are already local (never an upstream call).
+    try:
+        catalog = adult_ds_catalog.summary_by_site()
+    except Exception:
+        catalog = {}
+    for row in payload.get("items", []):
+        facts = catalog.get(str(row.get("id") or ""))
+        if facts:
+            row.update(facts)
+    try:
+        payload["catalog"] = adult_ds_catalog.overview()
+    except Exception:
+        payload["catalog"] = {}
+    return jsonify(payload)
 
 
 @bp.route("/api/discovery/drunkenslug/status", methods=["GET"])
@@ -236,6 +305,34 @@ def api_discovery_drunkenslug_browse():
         page=request.args.get("page") or 1,
         per_page=request.args.get("per_page") or adult_nzb._DS_PER_PAGE,
         order=request.args.get("order") or "newest",
+    )
+    if payload.get("items"):
+        payload["items"] = annotate_adult_library(payload["items"])
+    return _catalog_response(payload, source_key=_provider_key)
+
+
+@bp.route("/api/discovery/drunkenslug/catalog", methods=["GET"])
+def api_discovery_drunkenslug_catalog():
+    """Serve one registry site's cached DrunkenSlug catalogue.
+
+    The Adults Media Finder no longer calls DrunkenSlug on every page view: the
+    release rows live in SQLite and the card cover is derived from the public
+    ``/covers/sample/<guid>_thumb.jpg`` path. ``sync=1`` fills an empty or stale
+    catalogue (one API call, 100 releases); ``refresh=1`` forces a two-page
+    refresh. No key or key-bearing download URL is returned.
+    """
+    payload = adult_ds_catalog.catalog_payload(
+        site_id=request.args.get("site") or request.args.get("site_id") or "",
+        query=request.args.get("q") or "",
+        page=request.args.get("page") or 1,
+        per_page=request.args.get("per_page") or 40,
+        order=request.args.get("order") or "newest",
+        sync=(request.args.get("sync") or "").strip().lower() in {
+            "1", "true", "yes", "on",
+        },
+        refresh=(request.args.get("refresh") or "").strip().lower() in {
+            "1", "true", "yes", "on",
+        },
     )
     if payload.get("items"):
         payload["items"] = annotate_adult_library(payload["items"])
@@ -290,7 +387,7 @@ def api_adult_drunkenslug_sources():
             jsonify(
                 {
                     "ok": False,
-                    "error": "Rilis DrunkenSlug tidak dikenal. Buka ulang hasil pencarian.",
+                    "error": "Unknown DrunkenSlug release. Reopen the search results.",
                 }
             ),
             404,
@@ -302,7 +399,7 @@ def api_adult_drunkenslug_sources():
             jsonify(
                 {
                     "ok": False,
-                    "error": "Terlalu banyak pemeriksaan sumber. Coba lagi sebentar.",
+                    "error": "Too many source checks. Try again shortly.",
                 }
             ),
             429,
@@ -358,6 +455,7 @@ def api_adult_drunkenslug_sources():
             "cache": cache,
             "download": download or None,
             "play_url": play_url,
+            "auto_add": adult_ds_catalog.auto_add_state(),
             "sources": [
                 {
                     "id": "drunkenslug",
@@ -374,8 +472,8 @@ def api_adult_drunkenslug_sources():
                 },
             ],
             "note": (
-                "Sumber Finder hanya DrunkenSlug NZB dan cached TorBox. "
-                "Torrent uncached tidak ditampilkan di sini."
+                "Finder sources are DrunkenSlug NZB and cached TorBox only. "
+                "Uncached torrents are not shown here."
             ),
         }
     )
@@ -452,7 +550,7 @@ def api_adult_catalog_release_availability(release_id):
                 "configured": False,
                 "item": None,
                 "message": detail.get("message")
-                or "ThePornDB API key belum diisi di Settings.",
+                or "ThePornDB API key is not configured in Settings.",
             }
         )
 
@@ -463,7 +561,7 @@ def api_adult_catalog_release_availability(release_id):
                 {
                     "ok": False,
                     "configured": True,
-                    "error": "TorBox API Key belum diatur di Settings.",
+                    "error": "TorBox API Key is not configured in Settings.",
                 }
             ),
             400,
@@ -516,7 +614,7 @@ def api_adult_availability_search():
                 {
                     "ok": False,
                     "configured": True,
-                    "error": "TorBox API Key belum diatur di Settings.",
+                    "error": "TorBox API Key is not configured in Settings.",
                 }
             ),
             400,
@@ -526,14 +624,14 @@ def api_adult_availability_search():
             jsonify(
                 {
                     "ok": False,
-                    "error": "Terlalu banyak pencarian availability. Coba lagi sebentar.",
+                    "error": "Too many availability searches. Try again in a moment.",
                 }
             ),
             429,
         )
     stage = str(request.args.get("stage") or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
-        return jsonify({"ok": False, "error": "Tahap pencarian tidak dikenal."}), 400
+        return jsonify({"ok": False, "error": "Unknown search stage."}), 400
     try:
         payload = adult_availability.resolve_cached(
             item,
@@ -589,12 +687,12 @@ def api_adult_catalog_release_sources(release_id):
                 "streams": [],
                 "warnings": [],
                 "message": detail.get("message")
-                or "ThePornDB API key belum diisi di Settings.",
+                or "ThePornDB API key is not configured in Settings.",
             }
         )
     item = detail.get("item")
     if not isinstance(item, dict) or not item.get("id"):
-        return jsonify({"ok": False, "error": "Rilis tidak ditemukan."}), 404
+        return jsonify({"ok": False, "error": "Release not found."}), 404
 
     # Reading the trailer is cheap; only a yt-dlp page probe spawns a process
     # and fetches a third-party page, so only that path is rate limited.
@@ -607,7 +705,7 @@ def api_adult_catalog_release_sources(release_id):
                 {
                     "ok": False,
                     "error": (
-                        "Terlalu banyak analisis sumber lokal. Coba lagi sebentar."
+                        "Too many local source analyses. Try again in a moment."
                     ),
                 }
             ),
@@ -652,7 +750,7 @@ def api_adult_feed_items(feed_id):
     """Items for one curated feed.  Feed ids are fixed; ids are re-derived.
 
     ``?page=N`` (1..20) returns later catalogue pages so the UI can append
-    items with "Muat lebih banyak" instead of being capped at one page.
+    items with "Load more" instead of being capped at one page.
     """
     page = adult_feeds._normalise_page(request.args.get("page") or 1)
     try:
@@ -675,7 +773,7 @@ def api_adult_feed_sources(feed_id, item_id):
     if not _local_source_rate_allowed(request.remote_addr or "local"):
         return jsonify({
             "ok": False,
-            "error": "Terlalu banyak analisis sumber feed. Coba lagi sebentar.",
+            "error": "Too many feed source analyses. Try again in a moment.",
         }), 429
     api_key = str(db.get_settings().get("torbox_api_key") or "").strip()
     tmdb_key = str(db.get_settings().get("tmdb_api_key") or "").strip()
@@ -847,7 +945,7 @@ def api_adult_link_resolve():
             jsonify(
                 {
                     "ok": False,
-                    "error": "Terlalu banyak tautan diperiksa. Coba lagi sebentar.",
+                    "error": "Too many links checked. Try again in a moment.",
                 }
             ),
             429,
@@ -903,8 +1001,8 @@ def _link_webdl_payload(payload: Dict[str, Any]) -> Any:
                 {
                     "ok": False,
                     "error": (
-                        "Host tautan ini tidak didukung TorBox WebDL. "
-                        "Gunakan unduhan lokal (yt-dlp/aria2c) atau buka halaman rilis."
+                        "This link's host is not supported by TorBox WebDL. "
+                        "Use a local download (yt-dlp/aria2c) or open the release page."
                     ),
                 }
             ),
@@ -1051,7 +1149,7 @@ def api_adult_finder_availability():
     except adult_site_search.SiteSearchError as exc:
         return jsonify({"ok": False, "error": str(exc)}), exc.status
     if not item or not item.get("title"):
-        return jsonify({"ok": False, "error": "Rilis tidak ditemukan."}), 404
+        return jsonify({"ok": False, "error": "Release not found."}), 404
 
     api_key = str(db.get_settings().get("torbox_api_key") or "").strip()
     if not api_key:
@@ -1060,7 +1158,7 @@ def api_adult_finder_availability():
                 {
                     "ok": False,
                     "configured": True,
-                    "error": "TorBox API Key belum diatur di Settings.",
+                    "error": "TorBox API Key is not configured in Settings.",
                 }
             ),
             400,
@@ -1085,8 +1183,8 @@ def api_adult_finder_availability():
             ),
             exc.status,
         )
+    payload["auto_add"] = adult_ds_catalog.auto_add_state()
     return jsonify(payload)
-
 
 
 @bp.route("/api/adult/indo-site/category", methods=["GET"])
@@ -1189,7 +1287,7 @@ def api_adult_detail():
             jsonify(
                 {
                     "ok": False,
-                    "error": "Item tidak ada di cache katalog. Buka ulang katalog atau tempel URL halaman.",
+                    "error": "Item is not in the catalog cache. Reopen the catalog or paste the page URL.",
                 }
             ),
             404,
@@ -1225,7 +1323,7 @@ def api_adult_detail():
         if page_error:
             metadata["page_warning"] = page_error
     elif item.get("title_is_placeholder"):
-        metadata = {"status": "skipped", "reason": "Judul masih berupa id."}
+        metadata = {"status": "skipped", "reason": "Title is still an id."}
     else:
         # The search/discovery plane reads web pages only.  Metadata from
         # ThePornDB is attached later by Enrich Meta or after an add/download,
@@ -1233,7 +1331,7 @@ def api_adult_detail():
         metadata = {
             "status": "missing",
             "source": "website",
-            "reason": "Halaman rilis tidak memuat kartu metadata publik.",
+            "reason": "The release page has no public metadata card.",
         }
         if page_error:
             metadata["page_warning"] = page_error
@@ -1278,8 +1376,8 @@ def api_adult_streams():
                 {
                     "ok": False,
                     "error": (
-                        "Item tidak ada di cache katalog. Buka ulang katalog atau "
-                        "tempel URL halaman."
+                        "Item is not in the catalog cache. Reopen the catalog or "
+                        "paste the page URL."
                     ),
                 }
             ),

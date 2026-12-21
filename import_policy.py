@@ -17,7 +17,10 @@ _IMPORT_META_TEXT_FIELDS = (
     "studio", "jav_code", "original_name", "director",
 )
 _IMPORT_META_LIST_FIELDS = ("genres", "cast")
-_IMPORT_METADATA_SOURCES = {"roxxy", "tmdb", "tvmaze", "anilist", "adult_provider", "adult_nzb", "theporndb"}
+_IMPORT_METADATA_SOURCES = {
+    "roxxy", "tmdb", "tvmaze", "anilist", "adult_provider", "adult_nzb", "theporndb",
+    "drunkenslug", "registry_site", "adult_finder",
+}
 
 _ROXXY_MANIFEST_PROVENANCE_LOCK = threading.RLock()
 
@@ -254,6 +257,9 @@ def _import_origin_label(metadata: Dict[str, Any], category: str = "") -> str:
         "adult_provider": "English Adult Discovery",
         "adult_nzb": "English Adult Discovery · NZB",
         "theporndb": "English Adult Discovery · ThePornDB",
+        "drunkenslug": "English Adult Discovery · DrunkenSlug",
+        "registry_site": "Adults Media Finder",
+        "adult_finder": "Adults Media Finder",
     }
     if source in labels:
         return labels[source]
@@ -527,7 +533,7 @@ def _preserve_evidence_backed_category(
     kept["signals"] = signals
     if status != "classified":
         kept["warnings"] = list(result.get("warnings") or []) + [
-            "Classifier tidak dapat memastikan kategori dari field tersimpan; kategori provider dipertahankan."
+            "Classifier could not confirm the category from stored fields; provider category kept."
         ]
     return kept
 

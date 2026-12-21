@@ -5,6 +5,8 @@ from library_workers import _batch_enrich_worker, _batch_subtitle_worker, _class
 from task_state import TASK_MGR
 from torbox_sync import _sync_torbox_cloud_worker
 
+import adult_ds_catalog
+import adult_selected_catalog
 import curated_films
 import database_manager as db
 import job_registry
@@ -68,6 +70,92 @@ def api_task_batch_enrich_film_adult():
             TASK_MGR.finish(f"film-adult enrichment failed: {exc}")
 
     job_registry.spawn("batch_enrich_film_adult", worker, label="Film-adult enrichment")
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@bp.route("/api/tasks/sync-drunkenslug-catalog", methods=["POST"])
+def api_task_sync_drunkenslug_catalog():
+    """Fill the Adults Media Finder catalogue for every registry site."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        pages = max(1, min(int(payload.get("pages") or 1), adult_ds_catalog.CATALOG_MAX_PAGES))
+    except (TypeError, ValueError):
+        pages = 1
+    if not TASK_MGR.start(
+        "sync_ds_catalog",
+        "Starting DrunkenSlug Finder catalogue sync...",
+    ):
+        return jsonify({
+            "ok": False,
+            "error": "Another background task is already running.",
+        }), 409
+
+    def worker():
+        try:
+            result = adult_ds_catalog.sync_all(pages=pages)
+            if result.get("ok"):
+                sites = int(result.get("sites") or 0)
+                added = int(result.get("added") or 0)
+                stored = int(result.get("stored") or 0)
+                TASK_MGR.finish(
+                    f"DrunkenSlug catalog finished: {sites} site{'' if sites == 1 else 's'}, "
+                    f"{added} new release{'' if added == 1 else 's'}, "
+                    f"{stored} total release{'' if stored == 1 else 's'}."
+                )
+            else:
+                TASK_MGR.finish(
+                    f"DrunkenSlug catalog failed: {result.get('error') or 'unknown'}"
+                )
+        except Exception as exc:
+            TASK_MGR.finish(f"DrunkenSlug catalog failed: {exc}")
+
+    job_registry.spawn("sync_ds_catalog", worker, label="DrunkenSlug catalog")
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@bp.route("/api/tasks/sync-selected-keywords", methods=["POST"])
+def api_task_sync_selected_keywords():
+    """Append the latest DrunkenSlug releases for every Selected keyword card."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        pages = max(
+            1,
+            min(
+                int(payload.get("pages") or 1),
+                adult_selected_catalog.MAX_PAGES,
+            ),
+        )
+    except (TypeError, ValueError):
+        pages = 1
+    if not TASK_MGR.start(
+        "sync_selected_keywords",
+        "Starting Selected Adults Media keyword sync...",
+    ):
+        return jsonify({
+            "ok": False,
+            "error": "Another background task is already running.",
+        }), 409
+
+    def worker():
+        try:
+            result = adult_selected_catalog.sync_all(pages=pages)
+            if result.get("ok"):
+                keywords = int(result.get("keywords") or 0)
+                added = int(result.get("added") or 0)
+                stored = int(result.get("stored") or 0)
+                TASK_MGR.finish(
+                    f"Selected keywords finished: {keywords} keyword{'' if keywords == 1 else 's'}, "
+                    f"{added} new release{'' if added == 1 else 's'}, "
+                    f"{stored} total release{'' if stored == 1 else 's'}."
+                )
+            else:
+                TASK_MGR.finish(
+                    f"Selected keywords failed: {result.get('error') or 'unknown'}"
+                )
+        except Exception as exc:
+            TASK_MGR.finish(f"Selected keywords failed: {exc}")
+
+    job_registry.spawn("sync_selected_keywords", worker, label="Selected keywords")
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 

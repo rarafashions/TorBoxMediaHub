@@ -100,7 +100,7 @@ def _read_response(response: requests.Response) -> bytes:
             continue
         total += len(chunk)
         if total > MAX_BODY_BYTES:
-            raise ValueError("Respons indexer terlalu besar.")
+            raise ValueError("Indexer response is too large.")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -321,7 +321,7 @@ def configured_stage_indexers() -> List[str]:
 def search(query: Any, sort: Any = "newest", stage: str = "all") -> Dict[str, Any]:
     cleaned = " ".join(str(query or "").split())[:160]
     if len(cleaned) < 2:
-        raise ValueError("Masukkan kata kunci minimal 2 karakter untuk mencari NZB.")
+        raise ValueError("Enter a keyword with at least 2 characters to search NZB.")
     order = "size" if str(sort or "").strip().lower() == "size" else "newest"
     stage = str(stage or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
@@ -533,7 +533,25 @@ def drunkenslug_item(guid: Any) -> Optional[Dict[str, Any]]:
         return dict(entry[1])
     loaded = _read_ds_items_file()
     if key not in loaded:
-        return None
+        # The Adults Media Finder serves its cached DrunkenSlug catalogue from
+        # SQLite, so a card opened from that grid may not be in the small
+        # in-memory/page cache. Fall back to the catalogue row by opaque guid.
+        try:
+            import adult_ds_catalog
+
+            catalog_item = adult_ds_catalog.item_by_guid(key)
+        except Exception:
+            catalog_item = None
+        if catalog_item:
+            return dict(catalog_item)
+        # Selected Adults Media has its own per-keyword catalogue table.
+        try:
+            import adult_selected_catalog
+
+            selected_item = adult_selected_catalog.item_by_guid(key)
+        except Exception:
+            selected_item = None
+        return dict(selected_item) if selected_item else None
     with _LOCK:
         for item_key, (stamp, item) in loaded.items():
             existing = _DS_ITEMS.get(item_key)
@@ -656,7 +674,18 @@ def _drunkenslug_catalog_item(
     title = str(row.get("title") or "").strip()[:400]
     label = str((site or {}).get("label") or "").strip()
     query = adult_registry.ds_keyword(site) if site is not None else ""
-    if not cover:
+    # DrunkenSlug publishes the real release thumbnail at a stable public path;
+    # derive it from the opaque guid before falling back to the registry brand.
+    ds_cover = ""
+    try:
+        import adult_ds_catalog
+
+        ds_cover = adult_ds_catalog.cover_url_for_guid(item_id)
+    except Exception:
+        ds_cover = ""
+    if ds_cover:
+        cover = ds_cover
+    elif not cover:
         cover = adult_registry.cover_for_title(title)
     published_raw = str(row.get("published") or "").strip()
     published = _published(published_raw) if published_raw else ""
@@ -693,7 +722,9 @@ def _drunkenslug_catalog_item(
         "cover_url": cover,
         "poster_url": cover,
         "poster": (
-            {"url": cover, "source": "site", "status": "found"}
+            {"url": cover, "source": "drunkenslug", "status": "found"}
+            if ds_cover
+            else {"url": cover, "source": "site", "status": "found"}
             if cover
             else {"url": "", "source": "none", "status": "missing"}
         ),
@@ -729,8 +760,8 @@ def drunkenslug_status() -> Dict[str, Any]:
         "max_results": _DS_MAX_PER_PAGE,
         "account_url": "https://drunkenslug.com",
         "note": (
-            "Caps publik Newznab DrunkenSlug: kategori 6000 (XXX) dan batas "
-            f"{_DS_MAX_PER_PAGE} hasil per permintaan."
+            "DrunkenSlug public Newznab caps: category 6000 (XXX) and a limit of "
+            f"{_DS_MAX_PER_PAGE} results per request."
         ),
     }
 
@@ -754,6 +785,7 @@ def browse_drunkenslug(
     endpoint. A missing key returns a normal ``configured: false`` payload so
     the UI can point at Settings instead of showing an error.
     """
+    import adult_ds_catalog
     import adult_registry
     import database_manager as db
     from discovery_support import sanitize_api_key
@@ -768,6 +800,7 @@ def browse_drunkenslug(
             "per_page": _DS_PER_PAGE,
             "offset": 0,
             "has_more": False,
+            "auto_add": adult_ds_catalog.auto_add_state(),
         }
 
     raw_ids: List[str] = []
@@ -781,18 +814,18 @@ def browse_drunkenslug(
     requested_ids = list(dict.fromkeys(raw_ids))
     if len(requested_ids) > _DS_MAX_SITES:
         return _failure(
-            f"Maksimal {_DS_MAX_SITES} situs per pencarian DrunkenSlug. "
-            "Pilih lebih sedikit situs atau gunakan kata kunci."
+            f"At most {_DS_MAX_SITES} sites per DrunkenSlug search. "
+            "Pick fewer sites or use a keyword."
         )
 
     selected: List[Tuple[Dict[str, Any], str]] = []
     for key in requested_ids:
         site = adult_registry.get_site(key)
         if site is None:
-            return _failure("Situs tidak ada di registry Adults Media Finder.")
+            return _failure("Site is not in the Adults Media Finder registry.")
         keyword = adult_registry.ds_keyword(site)
         if not keyword:
-            return _failure("Situs ini tidak punya kata kunci DrunkenSlug.")
+            return _failure("This site has no DrunkenSlug keyword.")
         selected.append((site, keyword))
 
     extra = " ".join(str(query or "").split())[:80]
@@ -801,7 +834,7 @@ def browse_drunkenslug(
         # An empty keyword is the Browse DrunkenSlug chip: it lists the XXX
         # category by age. A single character is still rejected as too broad.
         if keyword and len(keyword) < 2:
-            return _failure("Masukkan kata kunci minimal 2 karakter.")
+            return _failure("Enter a keyword with at least 2 characters.")
         display_query = keyword
     else:
         if extra and len(extra) < 2:
@@ -854,6 +887,7 @@ def browse_drunkenslug(
         "site": site_public,
         "site_label": site_label,
         "sites": site_public_rows,
+        "auto_add": adult_ds_catalog.auto_add_state(),
     }
     if not api_key:
         return {
@@ -861,7 +895,7 @@ def browse_drunkenslug(
             "configured": False,
             "items": [],
             "has_more": False,
-            "message": "Isi API key DrunkenSlug di Pengaturan untuk mencari rilis situs ini.",
+            "message": "Fill in the DrunkenSlug API key in Settings to search releases for this site.",
             **base,
         }
 
@@ -933,16 +967,17 @@ def browse_drunkenslug(
     if not items:
         if len(selected) == 1:
             hint = (
-                f'Tidak ada rilis "{display_query}" di DrunkenSlug. '
-                "Coba kata kunci yang lebih pendek, misalnya nama merek tanpa kata tambahan."
+                f'No releases for "{display_query}" on DrunkenSlug. '
+                "Try a shorter keyword, such as the brand name without extra words."
             )
         elif selected:
             hint = (
-                f"Tidak ada rilis DrunkenSlug untuk {len(selected)} situs terpilih. "
-                "Coba kata kunci yang lebih pendek atau pilih lebih sedikit situs."
+                f"No DrunkenSlug releases for {len(selected)} selected site"
+                f"{'' if len(selected) == 1 else 's'}. "
+                "Try a shorter keyword or pick fewer sites."
             )
         else:
-            hint = "Tidak ada rilis untuk kata kunci itu. Coba kata kunci lain yang lebih pendek."
+            hint = "No releases for that keyword. Try another shorter keyword."
     return {
         "ok": True,
         "configured": True,
@@ -967,11 +1002,11 @@ def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
 
         return disc_idx.download_public_nzb(source, ref)
     if source not in _INDEXER_HOSTS or not ref or len(ref) > 2048:
-        raise ValueError("Referensi NZB tidak valid.")
+        raise ValueError("Invalid NZB reference.")
     if source == "nzbindex":
         parsed = urlparse(ref)
         if parsed.scheme != "https" or parsed.hostname not in _INDEXER_HOSTS[source] or not parsed.path.startswith("/download/"):
-            raise ValueError("Tautan NZBIndex tidak valid.")
+            raise ValueError("Invalid NZBIndex link.")
         url = ref
         filename = parsed.path.rsplit("/", 1)[-1] or "download.nzb"
     elif source == "nzbking":
@@ -979,7 +1014,7 @@ def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
         return disc_idx.download_public_nzb(source, ref)
     else:
         if not re.fullmatch(r"[A-Za-z0-9._~:-]{1,200}", ref):
-            raise ValueError("ID NZB Binsearch tidak valid.")
+            raise ValueError("Invalid Binsearch NZB ID.")
         url = f"https://binsearch.info/nzb?{ref}=on"
         filename = f"{ref[:120]}.nzb"
 
@@ -996,31 +1031,31 @@ def download_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
                 parsed = urlparse(url)
                 if parsed.scheme != "https" or parsed.hostname not in _INDEXER_HOSTS[source]:
                     raise disc_idx.NzbDownloadError(
-                        "Indexer mengalihkan unduhan NZB ke domain yang tidak diizinkan."
+                        "The indexer redirected the NZB download to a disallowed domain."
                     )
                 continue
             if response.status_code in (401, 403):
                 raise disc_idx.NzbDownloadError(
-                    f"{label} menolak permintaan (HTTP {response.status_code}). Coba indexer lain."
+                    f"{label} rejected the request (HTTP {response.status_code}). Try another indexer."
                 )
             if response.status_code == 429:
                 raise disc_idx.NzbDownloadError(
-                    f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa saat atau pilih indexer lain."
+                    f"{label} is rate-limiting requests (HTTP 429). Try again shortly or pick another indexer."
                 )
             if response.status_code == 404:
                 raise disc_idx.NzbDownloadError(
-                    f"Rilis NZB tidak lagi tersedia di {label} (HTTP 404)."
+                    f"The NZB release is no longer available on {label} (HTTP 404)."
                 )
             if response.status_code != 200:
                 raise disc_idx.NzbDownloadError(
-                    f"{label} mengembalikan HTTP {response.status_code}. Coba indexer lain."
+                    f"{label} returned HTTP {response.status_code}. Try another indexer."
                 )
             body = _read_response(response)
             if not re.search(rb"<nzb(?:\s|>)", body[:4096], re.I):
                 raise disc_idx.NzbDownloadError(
-                    f"{label} tidak mengembalikan file NZB yang valid. Coba indexer lain."
+                    f"{label} did not return a valid NZB file. Try another indexer."
                 )
             return filename, body
         finally:
             response.close()
-    raise disc_idx.NzbDownloadError("Terlalu banyak redirect saat mengambil NZB. Coba indexer lain.")
+    raise disc_idx.NzbDownloadError("Too many redirects while fetching the NZB. Try another indexer.")
