@@ -976,6 +976,21 @@ class RoxxyAnalysisContractTests(unittest.TestCase):
         self.assertIn("genreSelect.disabled = true;", self.controller)
         self.assertIn("Genre is not used when searching all catalogs.", self.controller)
 
+    def test_drunkenslug_nzb_panel_is_wired_into_roxxy_detail(self):
+        for needle in (
+            'request(`/api/roxxy/drunkenslug/search?',
+            'request(`/api/roxxy/drunkenslug/sources?',
+            'text: "DrunkenSlug NZB"',
+            'text: "Send NZB to TorBox"',
+            'downloadRequest("usenet", {',
+            '_metadataSource: "drunkenslug"',
+            'roxxyPlayerBar({ url: playUrl }',
+            "loadDrunkenslug(downloadMeta);",
+            "      dsHost,",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.controller)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10405,8 +10405,298 @@ function selectCuratedSub(subId) {
     refreshTorboxStatus();
     ctx.timer = setInterval(refreshTorboxStatus, 5000);
 
+    // DrunkenSlug NZB sits beside the addon streams: the same indexer the
+    // Adults Media Finder uses, but the browser only ever receives opaque
+    // release ids. The panel searches with the Roxxy title (or episode) and
+    // keeps the Library category the addon selector declares.
+    const dsHost = el("div");
+    const dsState = {
+      key: "",
+      loading: false,
+      error: "",
+      data: null,
+      meta: null,
+      active: null,
+      status: null,
+      sending: "",
+      sent: new Set(),
+    };
+
+    const drunkenslugQuery = (downloadMeta) => {
+      const raw = source === "jav" && meta.jav_code
+        ? meta.jav_code
+        : String((downloadMeta && downloadMeta.series_title) || meta.name || "");
+      return raw.replace(/\s+/g, " ").trim();
+    };
+
+    const drunkenslugRowNode = (row) => {
+      const sent = dsState.sent.has(row.nzb_item_id);
+      const facts = [
+        row.size_bytes ? formatBytes(row.size_bytes) : "",
+        row.published ? `Published ${discoveryDateLabel(row.published)}` : "",
+        "Usenet",
+      ].filter(Boolean).join(" · ");
+      const send = el("button", {
+        class: "v6-btn v6-btn--sm" + (sent ? "" : " v6-btn--primary"),
+        type: "button",
+        text: sent ? "Sent to TorBox" : "Send NZB to TorBox",
+        disabled: sent || Boolean(dsState.sending),
+        onclick: (event) => sendDrunkenslugRow(row, event.currentTarget),
+      });
+      return el("div", { class: "v6-availability__row" },
+        el("div", { class: "v6-availability__copy" },
+          el("strong", { class: "v6-availability__title", text: row.title || "DrunkenSlug release" }),
+          el("span", { class: "v6-panel__note", text: facts })
+        ),
+        el("div", { class: "v6-inline" }, send)
+      );
+    };
+
+    const drunkenslugStatusNode = () => {
+      const status = dsState.status;
+      if (!status) return null;
+      const cache = status.cache || {};
+      const download = status.download || null;
+      const playUrl = String(status.play_url || "");
+      let cacheNote = "Checking TorBox status...";
+      if (status.configured === false) {
+        cacheNote = "The TorBox API key is not set in Settings, so cache status cannot be checked yet.";
+      } else if (cache.checked) {
+        cacheNote = cache.cached
+          ? "The same NZB is already in the TorBox Usenet cache; sending usually completes almost instantly."
+          : "This NZB is not in the TorBox cache yet. TorBox will download it from Usenet after the NZB is sent.";
+      } else if (cache.reason) {
+        cacheNote = `TorBox cache status could not be verified (${cache.reason}).`;
+      }
+      const parts = download
+        ? [
+          download.download_state || download.library_stage || "processing",
+          Number.isFinite(Number(download.progress)) && Number(download.progress) >= 0
+            ? `${Math.round(normalizeProgress(Number(download.progress)))}%`
+            : "",
+          download.finished ? "done" : "",
+        ].filter(Boolean)
+        : [];
+      const activeTitle = (dsState.active && dsState.active.title) || meta.name || "DrunkenSlug release";
+      const check = el("button", {
+        class: "v6-btn v6-btn--sm",
+        type: "button",
+        text: "Check status",
+        onclick: (event) => runAsyncAction(
+          event.currentTarget,
+          () => checkDrunkenslugStatus(dsState.active),
+          { busyText: "Checking..." },
+        ),
+      });
+      return el("div", { class: "v6-availability__group" },
+        el("div", { class: "v6-availability__group-head" },
+          el("h4", { class: "v6-availability__group-title", text: "Cached TorBox" }),
+          el("span", {
+            class: "v6-panel__note",
+            text: cache.cached ? "Available in the TorBox Usenet cache." : "Waiting for TorBox",
+          })
+        ),
+        el("div", { class: "v6-availability__row" },
+          el("div", { class: "v6-availability__copy" },
+            el("strong", {
+              class: "v6-availability__title",
+              text: download ? (download.title || activeTitle) : (cache.cached ? "Ready to send from cache" : "Waiting for TorBox"),
+            }),
+            el("span", { class: "v6-panel__note", text: cacheNote }),
+            parts.length
+              ? el("span", { class: "v6-panel__note", text: `TorBox: ${parts.join(" · ")}` })
+              : null
+          ),
+          el("div", { class: "v6-inline" }, check)
+        ),
+        playUrl
+          ? roxxyPlayerBar({ url: playUrl }, { name: activeTitle }, [])
+          : el("p", {
+            class: "v6-panel__note",
+            text: download
+              ? "Web, VLC, and MPV buttons appear automatically once TorBox finishes this download."
+              : "Web, VLC, and MPV buttons activate once the release finishes in TorBox.",
+          })
+      );
+    };
+
+    const renderDrunkenslugPanel = () => {
+      const data = dsState.data;
+      const rows = data && Array.isArray(data.rows) ? data.rows : [];
+      const parts = [
+        el("div", { class: "v6-section-head" },
+          el("h3", { class: "v6-tool__title", text: "DrunkenSlug NZB" }),
+          el("span", {
+            class: "v6-panel__note",
+            text: dsState.loading ? "Searching..." : rows.length ? `${numberLabel(rows.length)} release${rows.length === 1 ? "" : "s"}` : "",
+          }),
+          el("span", { style: "flex:1 1 auto" }),
+          el("button", {
+            class: "v6-btn v6-btn--sm",
+            type: "button",
+            text: "Search again",
+            disabled: dsState.loading,
+            onclick: () => loadDrunkenslug(dsState.meta, true),
+          })
+        ),
+      ];
+      if (dsState.loading && !data) {
+        parts.push(el("p", { class: "v6-panel__note", text: "Searching DrunkenSlug NZB..." }));
+      } else if (dsState.error) {
+        parts.push(el("p", { class: "v6-panel__note", text: `DrunkenSlug search failed: ${dsState.error}` }));
+      } else if (data) {
+        if (data.configured === false) {
+          parts.push(el("p", {
+            class: "v6-panel__note",
+            text: data.message || "DrunkenSlug is not configured. Add the API key in Settings → API keys.",
+          }));
+        } else if (!rows.length) {
+          parts.push(el("p", {
+            class: "v6-panel__note",
+            text: data.message || "No DrunkenSlug releases matched this title.",
+          }));
+        } else {
+          const facts = [
+            data.query ? `Query "${data.query}"` : "",
+            data.season ? `season ${data.season}` : "",
+            data.episode ? `episode ${data.episode}` : "",
+          ].filter(Boolean).join(" · ");
+          if (facts) {
+            parts.push(el("p", { class: "v6-panel__note", text: `DrunkenSlug NZB results (${facts}).` }));
+          }
+          parts.push(...rows.slice(0, 8).map(drunkenslugRowNode));
+          if (rows.length > 8) {
+            parts.push(el("p", {
+              class: "v6-panel__note",
+              text: `${numberLabel(rows.length - 8)} more releases are not shown; narrow the title to refine the search.`,
+            }));
+          }
+          parts.push(el("p", {
+            class: "v6-panel__note",
+            text: "NZB files are fetched server-side with your DrunkenSlug account; the API key never reaches the browser.",
+          }));
+        }
+      }
+      const statusNode = drunkenslugStatusNode();
+      if (statusNode) parts.push(statusNode);
+      dsHost.replaceChildren(el("section", { class: "v6-tool" }, ...parts));
+    };
+
+    const checkDrunkenslugStatus = async (row) => {
+      if (!row || !row.nzb_item_id) return;
+      dsState.active = row;
+      const params = new URLSearchParams({ guid: row.nzb_item_id, source });
+      try {
+        const data = await ctx.request(`/api/roxxy/drunkenslug/sources?${params.toString()}`);
+        if (!ctx.alive) return;
+        dsState.status = data;
+      } catch (err) {
+        if (!ctx.alive) return;
+        dsState.status = {
+          ok: false,
+          configured: true,
+          cache: { checked: false, cached: false, reason: err.message },
+          download: null,
+          play_url: "",
+        };
+      }
+      renderDrunkenslugPanel();
+    };
+
+    const sendDrunkenslugRow = async (row, trigger) => {
+      if (!row || dsState.sending) return;
+      dsState.sending = row.nzb_item_id;
+      renderDrunkenslugPanel();
+      const downloadMeta = dsState.meta || {};
+      const seriesTitle = downloadMeta.series_title || "";
+      const season = downloadMeta.season_num != null ? Number(downloadMeta.season_num) : null;
+      const episode = downloadMeta.episode_num != null ? Number(downloadMeta.episode_num) : null;
+      const metadata = {
+        name: seriesTitle || meta.name || "",
+        description: String(meta.description || "").trim(),
+        poster: meta.poster || "",
+        _roxxySource: source,
+        _metadataSource: "drunkenslug",
+      };
+      if (meta.jav_code) metadata.jav_code = meta.jav_code;
+      const request = downloadRequest("usenet", {
+        nzbIndexer: row.nzb_indexer,
+        nzbItemId: row.nzb_item_id,
+        title: row.title || meta.name || "Roxxy release",
+        category,
+        sourceKey: source,
+        metadata,
+        posterUrl: meta.poster || "",
+        seriesTitle,
+        season,
+        episode,
+      });
+      try {
+        await runAsyncAction(trigger, async () => {
+          await api(request.endpoint, jsonBody(request.body));
+          dsState.sent.add(row.nzb_item_id);
+          dsState.active = row;
+          dsState.status = null;
+          toast("Sent to TorBox Cloud. Auto-import to the Library is running.");
+        }, { busyText: "Sending..." });
+        renderDrunkenslugPanel();
+        await checkDrunkenslugStatus(row);
+      } catch (err) {
+        toast(`Failed to send to TorBox: ${err.message}`);
+      } finally {
+        dsState.sending = "";
+        if (ctx.alive) renderDrunkenslugPanel();
+      }
+    };
+
+    const loadDrunkenslug = async (downloadMeta, force = false) => {
+      const query = drunkenslugQuery(downloadMeta);
+      const season = downloadMeta && downloadMeta.season_num != null ? Number(downloadMeta.season_num) : null;
+      const episode = downloadMeta && downloadMeta.episode_num != null ? Number(downloadMeta.episode_num) : null;
+      const key = `${query}|${season || 0}|${episode || 0}`;
+      dsState.meta = downloadMeta || null;
+      if (!query || query.length < 2) {
+        dsState.key = key;
+        dsState.loading = false;
+        dsState.error = "";
+        dsState.data = {
+          ok: true,
+          configured: true,
+          rows: [],
+          message: "This title is too short to search DrunkenSlug NZB.",
+        };
+        renderDrunkenslugPanel();
+        return;
+      }
+      if (!force && dsState.key === key && (dsState.loading || dsState.data)) return;
+      dsState.key = key;
+      dsState.loading = true;
+      dsState.error = "";
+      dsState.data = null;
+      dsState.active = null;
+      dsState.status = null;
+      renderDrunkenslugPanel();
+      const params = new URLSearchParams({ q: query, source });
+      if (season) params.set("season", String(season));
+      if (episode) params.set("episode", String(episode));
+      try {
+        const data = await ctx.request(`/api/roxxy/drunkenslug/search?${params.toString()}`);
+        if (!ctx.alive || dsState.key !== key) return;
+        dsState.data = data;
+      } catch (err) {
+        if (!ctx.alive || dsState.key !== key) return;
+        dsState.error = err.message || "The DrunkenSlug search failed.";
+      } finally {
+        if (ctx.alive && dsState.key === key) {
+          dsState.loading = false;
+          renderDrunkenslugPanel();
+        }
+      }
+    };
+
     const loadStreams = async (target, downloadMeta, sectionLabel) => {
       streamState.currentDownloadMeta = downloadMeta;
+      loadDrunkenslug(downloadMeta);
       streamHost.replaceChildren(el("p", { class: "v6-panel__note", text: `Loading ${sectionLabel || ""} sources...` }));
       try {
         const data = await ctx.request(`/api/roxxy/streams/${encodeURIComponent(target._roxxyType || meta._roxxyType)}/${encodeURIComponent(target.id)}${roxxyQuery(source)}`);
@@ -10451,6 +10741,7 @@ function selectCuratedSub(subId) {
       detailHead(poster, info),
       torboxPanel,
       seriesPanel,
+      dsHost,
       webdlHost,
       streamHost
     );

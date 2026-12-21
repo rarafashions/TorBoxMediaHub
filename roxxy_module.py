@@ -858,6 +858,276 @@ def api_streams(stream_type: str, stream_id: str):
         return jsonify({"ok": False, "error": _safe_error(exc)}), 502
 
 
+# --- DrunkenSlug NZB candidates for Roxxy / Video Feeds ---------------------
+# One DrunkenSlug setting serves every Discovery surface. Roxxy keeps the same
+# safe contract as the Adults Media Finder: the browser sees opaque release
+# ids only, the NZB is fetched server-side with the stored key, and cache
+# checks reuse the TorBox Usenet title/hash logic.
+_DS_SEARCH_TTL = 120.0
+_DS_SEARCH_MAX = 64
+_DS_SEARCH_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
+_DS_SEARCH_LOCK = threading.Lock()
+_DS_ITEM_TTL = 6 * 3600
+_DS_ITEM_MAX = 300
+_DS_ITEMS: Dict[str, tuple] = {}
+_DS_ITEMS_LOCK = threading.Lock()
+_DS_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9._~-]{1,200}$")
+
+
+def _drunkenslug_category(source: str) -> tuple:
+    """Newznab category and search type for one Roxxy addon selector."""
+    canonical = _canonical_source(source)
+    if canonical == "donghua":
+        return "donghua", "tvsearch"
+    if canonical == "indo_movie":
+        return "general_movie", "movie"
+    return "english_adult", "search"
+
+
+def _drunkenslug_reset_caches() -> None:
+    """Clear the Roxxy DrunkenSlug search/item caches (tests)."""
+    with _DS_SEARCH_LOCK:
+        _DS_SEARCH_CACHE.clear()
+    with _DS_ITEMS_LOCK:
+        _DS_ITEMS.clear()
+
+
+def _drunkenslug_public_row(row: Dict[str, Any], source: str) -> Optional[Dict[str, Any]]:
+    """One Roxxy-facing NZB row: opaque id and display facts, never the key URL."""
+    item_id = str(row.get("nzb_item_id") or "").strip()
+    title = str(row.get("title") or "").strip()[:400]
+    if not title or not _DS_ITEM_ID_RE.match(item_id):
+        return None
+    size = _as_positive_int(row.get("size") or row.get("file_size") or row.get("size_bytes")) or 0
+    payload: Dict[str, Any] = {
+        "id": f"drunkenslug:{item_id}",
+        "kind": "usenet",
+        "source": "DrunkenSlug",
+        "indexer": "drunkenslug",
+        "indexer_label": "DrunkenSlug",
+        "site_label": "DrunkenSlug",
+        "nzb_indexer": "drunkenslug",
+        "nzb_item_id": item_id,
+        "title": title,
+        "size": size,
+        "size_bytes": size,
+        "file_size": size,
+        "published": str(row.get("published") or "").strip()[:60],
+        "category": str(row.get("category") or "XXX")[:80],
+        "tags": list(row.get("tags") or [])[:12],
+        "grabs": row.get("grabs"),
+        "release_url": f"https://drunkenslug.com/details/{item_id}",
+        "source_key": source,
+    }
+    payload["source_card"] = standardize_source(payload, channel="roxxy")
+    return payload
+
+
+def _drunkenslug_remember_item(row: Dict[str, Any], source: str) -> None:
+    item_id = str(row.get("nzb_item_id") or "")
+    if not item_id:
+        return
+    now = time.time()
+    with _DS_ITEMS_LOCK:
+        _DS_ITEMS[item_id] = (
+            now,
+            {
+                "nzb_item_id": item_id,
+                "title": str(row.get("title") or ""),
+                "size_bytes": int(row.get("size_bytes") or row.get("file_size") or 0),
+                "published": str(row.get("published") or ""),
+                "source_key": source,
+            },
+        )
+        for key in [k for k, (stamp, _) in _DS_ITEMS.items() if now - stamp > _DS_ITEM_TTL]:
+            _DS_ITEMS.pop(key, None)
+        while len(_DS_ITEMS) > _DS_ITEM_MAX:
+            oldest = min(_DS_ITEMS, key=lambda entry: _DS_ITEMS[entry][0])
+            _DS_ITEMS.pop(oldest, None)
+
+
+def _drunkenslug_remembered_item(guid: Any) -> Optional[Dict[str, Any]]:
+    key = str(guid or "").strip()
+    if not key or not _DS_ITEM_ID_RE.match(key):
+        return None
+    with _DS_ITEMS_LOCK:
+        entry = _DS_ITEMS.get(key)
+    if not entry or time.time() - entry[0] > _DS_ITEM_TTL:
+        return None
+    return dict(entry[1])
+
+
+def _redact_provider_text(text: Any, secret: str = "") -> str:
+    value = str(text or "")[:200]
+    if secret and secret in value:
+        value = value.replace(secret, "[redacted]")
+    return re.sub(r"(apikey=)[^&\s]+", r"\1[redacted]", value, flags=re.I)
+
+
+@roxxy_bp.get("/api/roxxy/drunkenslug/search")
+def api_drunkenslug_search():
+    """Search DrunkenSlug NZB for one Roxxy / Video Feeds title or episode."""
+    query = " ".join(str(request.args.get("q") or "").split())[:160]
+    if len(query) < 2:
+        return jsonify({
+            "ok": False,
+            "error": "Enter a title with at least 2 characters to search DrunkenSlug NZB.",
+        }), 400
+    source = _canonical_source(_source_arg())
+    ds_category, search_type = _drunkenslug_category(source)
+    season = _as_positive_int(request.args.get("season"), None)
+    episode = _as_positive_int(request.args.get("episode"), None)
+    if search_type != "tvsearch":
+        season = episode = None
+    settings = db.get_settings()
+    api_key = str(settings.get("drunkenslug_api_key") or "").strip()
+    if not api_key:
+        return jsonify({
+            "ok": True,
+            "configured": False,
+            "source": source,
+            "query": query,
+            "rows": [],
+            "message": "Add the DrunkenSlug API key in Settings → API keys to search NZB releases.",
+        })
+    cache_key = (query.casefold(), source, season or 0, episode or 0)
+    now = time.monotonic()
+    with _DS_SEARCH_LOCK:
+        cached = _DS_SEARCH_CACHE.get(cache_key)
+        if cached and now - cached[0] < _DS_SEARCH_TTL:
+            _DS_SEARCH_CACHE.move_to_end(cache_key)
+            return jsonify(dict(cached[1]))
+    import discovery_indexers as disc_idx
+
+    try:
+        raw_rows = disc_idx.search_drunkenslug(
+            query,
+            category=ds_category,
+            limit=25,
+            api_key=api_key,
+            search_type=search_type,
+            season=season,
+            episode=episode,
+        )
+    except ValueError as exc:
+        return jsonify({
+            "ok": False,
+            "configured": True,
+            "error": _redact_provider_text(exc, api_key),
+        }), 502
+    except Exception:
+        return jsonify({
+            "ok": False,
+            "configured": True,
+            "error": "DrunkenSlug could not be reached right now. Try again shortly.",
+        }), 502
+    rows = []
+    for entry in raw_rows:
+        if not isinstance(entry, dict):
+            continue
+        row = _drunkenslug_public_row(entry, source)
+        if row:
+            rows.append(row)
+            _drunkenslug_remember_item(row, source)
+    payload = {
+        "ok": True,
+        "configured": True,
+        "source": source,
+        "query": query,
+        "season": season,
+        "episode": episode,
+        "rows": rows[:25],
+        "message": "" if rows else "No DrunkenSlug releases matched this title.",
+    }
+    with _DS_SEARCH_LOCK:
+        _DS_SEARCH_CACHE[cache_key] = (now, dict(payload))
+        _DS_SEARCH_CACHE.move_to_end(cache_key)
+        while len(_DS_SEARCH_CACHE) > _DS_SEARCH_MAX:
+            _DS_SEARCH_CACHE.popitem(last=False)
+    return jsonify(payload)
+
+
+@roxxy_bp.get("/api/roxxy/drunkenslug/sources")
+def api_drunkenslug_sources():
+    """Sources for one Roxxy DrunkenSlug release: the NZB plus cached TorBox."""
+    item = _drunkenslug_remembered_item(request.args.get("guid") or "")
+    if not item:
+        return jsonify({
+            "ok": False,
+            "error": "Unknown DrunkenSlug release. Reopen the Roxxy details and search again.",
+        }), 404
+    requested = str(request.args.get("source") or "").strip().lower()
+    source = _canonical_source(
+        requested if requested in ROXXY_ALL_SOURCES else (item.get("source_key") or "")
+    )
+    settings = db.get_settings()
+    torbox_key = str(settings.get("torbox_api_key") or "").strip()
+    import adult_nzb_discovery as adult_nzb
+
+    cache = (
+        adult_nzb.drunkenslug_cache_state(item, torbox_key)
+        if torbox_key
+        else {
+            "ok": False,
+            "checked": False,
+            "cached": False,
+            "hash": "",
+            "reason": "missing_api_key",
+        }
+    )
+    cache_reason = _redact_provider_text(cache.get("reason"), torbox_key)
+    if cache_reason and cache_reason != str(cache.get("reason") or ""):
+        cache = {**cache, "reason": cache_reason}
+    from torbox_monitor import TORBOX_MONITOR
+    import adult_service
+    import torbox_api
+
+    snapshot = TORBOX_MONITOR.status(consume_imported=False)
+    entries = adult_service._adult_download_entries(
+        (snapshot.get("active") or [])
+        + (snapshot.get("syncing") or [])
+        + (snapshot.get("newly_imported") or []),
+        item.get("title") or "",
+    )
+    download = next(
+        (entry for entry in entries if str(entry.get("kind") or "") == "usenet"),
+        None,
+    )
+    if not download and cache.get("usenet_id"):
+        download = {
+            "item_id": cache["usenet_id"],
+            "kind": "usenet",
+            "title": item.get("title") or "",
+            "progress": None,
+            "download_state": cache.get("download_state") or "",
+            "finished": str(cache.get("download_state") or "").lower() == "completed",
+            "category": _canonical_source(source),
+            "library_stage": "",
+            "library_message": "",
+            "matched": "title",
+        }
+    play_url = ""
+    if download and torbox_key and str(download.get("item_id") or ""):
+        play_url = torbox_api.usenet_stream_url(torbox_key, str(download.get("item_id") or ""))
+    return jsonify({
+        "ok": True,
+        "configured": bool(torbox_key),
+        "source": source,
+        "item": {
+            "nzb_item_id": item.get("nzb_item_id") or "",
+            "title": item.get("title") or "",
+            "size_bytes": item.get("size_bytes") or 0,
+            "published": item.get("published") or "",
+            "source_key": source,
+            "release_url": f"https://drunkenslug.com/details/{item.get('nzb_item_id') or ''}",
+        },
+        "cache": cache,
+        "download": download or None,
+        "play_url": play_url,
+        "note": "DrunkenSlug NZB is sent as Usenet to TorBox; Web, VLC, and MPV unlock once TorBox finishes.",
+    })
+
+
 # Roxxy serves signed forwarder links from its own domain. Only payloads from
 # these domains may be decoded; anything else is left untouched so a look-alike
 # host cannot smuggle a URL into a TorBox submission. `ROXXY_FORWARD_HOSTS`
