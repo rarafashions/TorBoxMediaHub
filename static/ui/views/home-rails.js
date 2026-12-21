@@ -14,7 +14,7 @@ export function renderHomeRail(ctx, title, items, onMore) {
     el("div", { class: "v6-section-head" },
       el("h2", { class: "v6-section-title", text: title }),
       onMore
-        ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Lihat semua", onclick: onMore })
+        ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "See all", onclick: onMore })
         : null
     ),
     el("div", { class: "v6-rail" }, ...items.map((item) => mediaCard(item)))
@@ -27,8 +27,8 @@ function renderSmartRail(ctx, rail) {
   if (!items.length) return null;
   return el("section", { class: "v6-rail-section v6-rail-section--smart" },
     el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: rail.title || "Untuk Anda" }),
-      el("span", { class: "v6-panel__note", text: rail.note || "Smart Engine lokal" })
+      el("h2", { class: "v6-section-title", text: rail.title || "For you" }),
+      el("span", { class: "v6-panel__note", text: rail.note || "Local Smart Engine" })
     ),
     el("div", { class: "v6-rail" }, ...items.map((item) => mediaCard(item)))
   );
@@ -53,10 +53,10 @@ export function renderSmartHome(ctx) {
   if (home.error) {
     return el("section", { class: "v6-rail-section v6-rail-section--smart" },
       el("div", { class: "v6-section-head" },
-        el("h2", { class: "v6-section-title", text: "Untuk Anda" }),
+        el("h2", { class: "v6-section-title", text: "For you" }),
         typeof loadSmartHome === "function"
           ? el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
+              class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
               onclick: async (e) => {
                 const btn = e.currentTarget;
                 const retry = async () => {
@@ -65,7 +65,7 @@ export function renderSmartHome(ctx) {
                   await loadSmartHome();
                 };
                 if (typeof runAsyncAction === "function") {
-                  await runAsyncAction(btn, retry, { busyText: "Memuat..." });
+                  await runAsyncAction(btn, retry, { busyText: "Loading..." });
                 } else {
                   await retry();
                 }
@@ -73,13 +73,13 @@ export function renderSmartHome(ctx) {
             })
           : null
       ),
-      el("p", { class: "v6-panel__note", text: `Smart Engine belum dapat dimuat: ${home.error}` })
+      el("p", { class: "v6-panel__note", text: `Smart Engine could not load: ${home.error}` })
     );
   }
   const rails = (home.rails || []).map((rail) => renderSmartRail(ctx, rail)).filter(Boolean);
   if (rails.length) return el("div", { class: "v6-home-smart" }, ...rails);
   return home.loading
-    ? el("p", { class: "v6-panel__empty", text: "Memuat rekomendasi Smart Engine..." })
+    ? el("p", { class: "v6-panel__empty", text: "Loading Smart Engine recommendations..." })
     : null;
 }
 
@@ -89,17 +89,18 @@ function renderTop10Card(ctx, item, rank) {
   const decorated = { ...item, category };
   const open = () => openDiscoverDetail(item);
   return videoCard(decorated, {
-    title: item.title || "Tanpa judul",
+    title: item.title || "Untitled",
+    variant: "poster",
     fallbackText: item.title || "?",
     initials,
     cover: coverAttrs(coverUrlFrom(item, ["poster_url"])),
     badges: [
       el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` }),
-      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
+      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "TV series" : "Movie" }),
       discoveryBadgeNode(decorated),
     ],
     cardClass: "v6-card v6-card--top10",
-    ariaLabel: `Top ${rank}: ${item.title || "judul"}`,
+    ariaLabel: `Top ${rank}: ${item.title || "title"}`,
     onOpen: open,
     guardTarget: true,
     bodyNodes: [
@@ -136,11 +137,11 @@ export function renderHomeTop10(ctx) {
       el("div", { class: "v6-section-head" },
         el("h2", { class: "v6-section-title", text: "Top 10 TMDb" }),
         el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Pengaturan",
+          class: "v6-btn v6-btn--sm", type: "button", text: "Settings",
           onclick: () => showView("settings"),
         }),
         el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
+          class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
           onclick: async (e) => {
             const btn = e.currentTarget;
             const retry = async () => {
@@ -149,19 +150,19 @@ export function renderHomeTop10(ctx) {
               await loadHomeTop10();
             };
             if (typeof runAsyncAction === "function") {
-              await runAsyncAction(btn, retry, { busyText: "Memuat..." });
+              await runAsyncAction(btn, retry, { busyText: "Loading..." });
             } else {
               await retry();
             }
           },
         })
       ),
-      el("p", { class: "v6-panel__note", text: `Top 10 belum dapat dimuat: ${top.error}` })
+      el("p", { class: "v6-panel__note", text: `Top 10 could not load: ${top.error}` })
     );
   }
   if (!top.sections.length) {
     return top.loading
-      ? el("p", { class: "v6-panel__empty", text: "Memuat Top 10 TMDb..." })
+      ? el("p", { class: "v6-panel__empty", text: "Loading Top 10 TMDb..." })
       : null;
   }
   const rails = top.sections.map((section) => renderTop10Rail(ctx, section)).filter(Boolean);

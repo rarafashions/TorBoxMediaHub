@@ -19,10 +19,10 @@ export function renderHomeContent(host, ctx) {
   }
   if (!state.items.length && state.bootError) {
     host.append(emptyState(
-      "Katalog gagal dimuat",
+      "Catalog failed to load",
       state.bootError,
       [el("button", {
-        class: "v6-btn v6-btn--primary", type: "button", text: "Coba lagi",
+        class: "v6-btn v6-btn--primary", type: "button", text: "Try again",
         onclick: async (e) => {
           const btn = e.currentTarget;
           await runAsyncAction(btn, async () => {
@@ -34,7 +34,7 @@ export function renderHomeContent(host, ctx) {
               state.bootLoading = false;
               render();
             }
-          }, { busyText: "Memuat..." });
+          }, { busyText: "Loading..." });
         },
       })]
     ));
@@ -48,11 +48,11 @@ export function renderHomeContent(host, ctx) {
   const featured = state.items.find((x) => !truthyFlag(x.is_watched) && posterUrl(x)) || state.items[0];
   if (!featured) {
     host.append(emptyState(
-      "Katalog masih kosong",
-      "Sinkronkan TorBox Cloud atau pindai folder lokal untuk mulai membangun katalog.",
+      "The catalog is empty",
+      "Sync TorBox Cloud or scan a local folder to start building your catalog.",
       [
-        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sinkronkan Cloud", onclick: () => runTask("sync") }),
-        el("button", { class: "v6-btn", type: "button", text: "Pindai Lokal", onclick: () => runTask("scan") }),
+        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync Cloud", onclick: () => runTask("sync") }),
+        el("button", { class: "v6-btn", type: "button", text: "Scan local", onclick: () => runTask("scan") }),
       ]
     ));
     appendAll(host, renderHomeTop10(ctx));
@@ -65,22 +65,22 @@ export function renderHomeContent(host, ctx) {
   const resume = recent
     .filter((x) => Number(x.watch_position_sec || 0) > 5 && !truthyFlag(x.is_watched))
     .slice(0, 14);
-  appendAll(host, renderHomeRail(ctx, "Lanjutkan Menonton", resume, () => goLibrary({ sort: "progress" })));
+  appendAll(host, renderHomeRail(ctx, "Continue watching", resume, () => goLibrary({ sort: "progress" })));
 
   // Smart personal rails.
   appendAll(host, renderSmartHome(ctx));
 
   // Newly added.
-  appendAll(host, renderHomeRail(ctx, "Baru Ditambahkan", recent.slice(0, 14), () => goLibrary({ sort: "newest" })));
+  appendAll(host, renderHomeRail(ctx, "Newly added", recent.slice(0, 14), () => goLibrary({ sort: "newest" })));
 
   // Highest rated — only when ratings exist.
   const rated = state.items
     .filter((x) => entryStar(x) > 0)
     .sort((a, b) => entryStar(b) - entryStar(a))
     .slice(0, 14);
-  appendAll(host, renderHomeRail(ctx, "Rating Tertinggi", rated, () => goLibrary({ sort: "rating" })));
+  appendAll(host, renderHomeRail(ctx, "Highest rated", rated, () => goLibrary({ sort: "rating" })));
 
-  // One compact category hub; the full catalogue remains in the Katalog tab.
+  // One compact category hub; the full catalogue remains in the Catalog tab.
   appendAll(host, renderHomeExplore(ctx));
 
   // Top 10 TMDb — discovery content closes the page.

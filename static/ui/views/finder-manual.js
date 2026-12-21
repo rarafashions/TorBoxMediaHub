@@ -11,7 +11,7 @@ export function finderAvailabilityMeta(ctx, row) {
   const parts = [];
   const score = Number(row.match_score);
   if (row.match_score != null && Number.isFinite(score) && score > 0) {
-    parts.push(`Kecocokan ${Math.round(Math.min(1, score) * 100)}%`);
+    parts.push(`Match ${Math.round(Math.min(1, score) * 100)}%`);
   }
   if (Array.isArray(row.sources) && row.sources.length) parts.push(row.sources.join(", "));
   else if (row.indexer_label) parts.push(row.indexer_label);
@@ -28,15 +28,15 @@ export function finderAvailabilityRow(ctx, row, mode, av) {
   const sent = av.sent.has(key);
   const sending = av.sending === key;
   const label = sent
-    ? "Terkirim"
+    ? "Sent"
     : sending
-      ? "Mengirim..."
+      ? "Sending..."
       : row.kind === "usenet"
-        ? "Kirim NZB"
-        : mode === "cached" ? "Kirim cached" : "Kirim uncached";
+        ? "Send NZB"
+        : mode === "cached" ? "Send cached" : "Send uncached";
   return el("div", { class: "v6-availability__row" },
     el("div", { class: "v6-availability__copy" },
-      el("strong", { class: "v6-availability__title", text: row.title || "Sumber" }),
+      el("strong", { class: "v6-availability__title", text: row.title || "Source" }),
       el("span", { class: "v6-panel__note", text: finderAvailabilityMeta(ctx, row) }),
       sourceFactsNode(row, { bytesLabel: formatBytes, numberLabel }),
       sourceLinkNode(row)
@@ -109,10 +109,10 @@ export const SOURCE_PRIORITY = [
   ["drunkenslug", "DrunkenSlug"],
   ["torbox_cached", "Cached TorBox"],
   ["torrent_uncached", "Torrent uncached"],
-  ["nzb_other", "NZB indexer lain"],
+  ["nzb_other", "Other NZB indexers"],
   ["prowlarr", "Prowlarr / Jackett"],
-  ["ytdlp", "Stream lokal yt-dlp"],
-  ["aria2c", "Unduhan lokal aria2"],
+  ["ytdlp", "Local yt-dlp stream"],
+  ["aria2c", "Local aria2 download"],
 ];
 
 function priorityOrder(counts) {
@@ -260,7 +260,7 @@ export function mergeAvailability(base, extra) {
     counts,
     cache,
     release_page_url: base.release_page_url || extra.release_page_url || "",
-    release_page_label: base.release_page_label || "Buka halaman rilis",
+    release_page_label: base.release_page_label || "Open release page",
     webdl: base.webdl || extra.webdl || "unknown",
     webdl_supported: Boolean(base.webdl_supported || extra.webdl_supported),
     recommended_order: priorityOrder({
@@ -292,10 +292,10 @@ function finderAvailabilityUncachedGroup(ctx, rows, av, rank) {
         class: "v6-availability__group-title",
         text: `${rank || 3} · Torrent uncached (${numberLabel(rows.length)})`,
       }),
-      el("span", { class: "v6-panel__note", text: "TorBox akan mengunduh dari swarm." })
+      el("span", { class: "v6-panel__note", text: "TorBox will download from the swarm." })
     ),
-    finderAvailabilitySubgroup(ctx, "Aplikasi Indexer", "Indexer publik dan API key langsung.", indexerRows, "uncached", av),
-    finderAvailabilitySubgroup(ctx, "Prowlarr / Jackett", "Hasil tahap 2 dari Prowlarr atau Jackett.", configuredRows, "uncached", av)
+    finderAvailabilitySubgroup(ctx, "Indexers", "Public indexers and direct API keys.", indexerRows, "uncached", av),
+    finderAvailabilitySubgroup(ctx, "Prowlarr / Jackett", "Stage 2 results from Prowlarr or Jackett.", configuredRows, "uncached", av)
   );
 }
 
@@ -307,7 +307,7 @@ function finderStage2Note(ctx, av) {
     if (stage2.state === "skipped") {
       return el("p", {
         class: "v6-panel__note",
-        text: "Prowlarr/Jackett tidak aktif (URL atau API key belum diisi), jadi tahap 2 dilewati tanpa panggilan pencarian.",
+        text: "Prowlarr/Jackett is not active (URL or API key missing), so stage 2 is skipped without a search call.",
       });
     }
     return null;
@@ -316,19 +316,19 @@ function finderStage2Note(ctx, av) {
   if (stage2.state === "running") {
     return el("p", {
       class: "v6-panel__note v6-availability__stage",
-      text: `Tahap 2 berjalan: ${label} sedang mencari di semua indexer aktif. Hasil tahap 1 sudah bisa dipakai; baris baru akan ditambahkan otomatis.`,
+      text: `Stage 2 running: ${label} is searching every active indexer. Stage 1 results are already usable; new rows are added automatically.`,
     });
   }
   if (stage2.state === "error") {
     return el("p", {
       class: "v6-panel__note v6-availability__stage",
-      text: `Tahap 2 (${label}) gagal: ${stage2.error || "tidak diketahui"}. Hasil tahap 1 tetap ditampilkan.`,
+      text: `Stage 2 (${label}) failed: ${stage2.error || "unknown"}. Stage 1 results are still shown.`,
     });
   }
   if (stage2.state === "done") {
     return el("p", {
       class: "v6-panel__note",
-      text: `Tahap 2 selesai: ${label} diperiksa dalam ${numberLabel(stage2.elapsed_ms || 0)} ms.`,
+      text: `Stage 2 done: ${label} checked in ${numberLabel(stage2.elapsed_ms || 0)} ms.`,
     });
   }
   return null;
@@ -341,11 +341,11 @@ export function finderAvailabilityPanel(ctx, av) {
   const finderOnly = Boolean(ctx.finderOnly);
   const box = el("section", { class: "v6-availability" },
     el("div", { class: "v6-section-head" },
-      el("h3", { class: "v6-section-title", text: av.label || "Ketersediaan TorBox" }),
+      el("h3", { class: "v6-section-title", text: av.label || "TorBox availability" }),
       av.data ? el("span", {
         class: "v6-panel__note",
         text: av.data.cache_state && av.data.cache_state.hit
-          ? `cache · ${numberLabel(av.data.cache_state.age_seconds || 0)} dtk`
+          ? `cache · ${numberLabel(av.data.cache_state.age_seconds || 0)}s`
           : `${numberLabel(av.data.elapsed_ms || 0)} ms`,
       }) : null
     )
@@ -353,7 +353,7 @@ export function finderAvailabilityPanel(ctx, av) {
   if (av.loading) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: "Tahap 1: mencari indexer publik dan memeriksa status cache TorBox...",
+      text: "Stage 1: searching public indexers and checking TorBox cache status...",
     }));
     return box;
   }
@@ -361,7 +361,7 @@ export function finderAvailabilityPanel(ctx, av) {
     box.append(
       el("p", { class: "v6-panel__note", text: av.error }),
       el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
+        class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
         onclick: () => av.onCheck(false),
       })
     );
@@ -372,12 +372,12 @@ export function finderAvailabilityPanel(ctx, av) {
       el("p", {
         class: "v6-panel__note",
         text: finderOnly
-          ? "Periksa DrunkenSlug NZB dan status cache TorBox untuk rilis ini. Sumber di Finder hanya DrunkenSlug NZB dan cached TorBox."
-          : "Cari sumber di indexer torrent/NZB publik dan cek cache TorBox. Metadata dan cover dibaca dari halaman rilis; tidak ada media yang diunduh dari sini.",
+          ? "Check DrunkenSlug NZB and TorBox cache status for this release. The Finder only uses DrunkenSlug NZB and cached TorBox."
+          : "Search public torrent/NZB indexers and check the TorBox cache. Metadata and covers are read from the release page; no media is downloaded from here.",
       }),
       el("button", {
         class: "v6-btn v6-btn--primary", type: "button",
-        text: "Cek ketersediaan TorBox", onclick: () => av.onCheck(false),
+        text: "Check TorBox availability", onclick: () => av.onCheck(false),
       })
     );
     return box;
@@ -402,7 +402,7 @@ export function finderAvailabilityPanel(ctx, av) {
       ["Cached", counts.cached || 0],
       ["Uncached", counts.uncached || 0],
       ...(counts.unknown ? [["Unknown", counts.unknown]] : []),
-      ["NZB lain", counts.nzb_other != null ? counts.nzb_other : counts.nzb || 0],
+      ["Other NZB", counts.nzb_other != null ? counts.nzb_other : counts.nzb || 0],
     ];
   box.append(el("div", { class: "v6-tagrow" },
     ...chips.map(([label, value]) => el("span", {
@@ -416,7 +416,7 @@ export function finderAvailabilityPanel(ctx, av) {
         href: data.release_page_url,
         target: "_blank",
         rel: "noopener noreferrer",
-        text: data.release_page_label || "Buka halaman rilis",
+        text: data.release_page_label || "Open release page",
       })
     ));
   }
@@ -426,39 +426,39 @@ export function finderAvailabilityPanel(ctx, av) {
   if (data.webdl_supported) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: "Host halaman rilis ini didukung TorBox WebDL. Tombol kirim WebDL ada di panel detail rilis.",
+      text: "This release page host supports TorBox WebDL. The WebDL send button is in the release detail panel.",
     }));
   }
   if (order.length && !finderOnly) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: "Urutan rekomendasi sumber: "
+      text: "Source recommendation order: "
         + order
           .slice()
           .sort((a, b) => (a.rank || 0) - (b.rank || 0))
           .map((row) => `${numberLabel(row.rank || 0)}. ${row.label || row.id}`
             + (row.count ? ` (${numberLabel(row.count)})` : ""))
           .join(" → ")
-        + ". Trailer/sampel tidak dihitung sebagai video penuh.",
+        + ". Trailers/samples do not count as a full video.",
     }));
   }
   if (data.cache && data.cache.ok === false) {
     box.append(el("p", {
       class: "v6-panel__note",
       text: finderOnly
-        ? `Status cache TorBox tidak dapat diverifikasi${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}.`
-        : `Status cache TorBox tidak dapat diverifikasi${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}. Torrent tetap bisa dikirim sebagai uncached.`,
+        ? `TorBox cache status could not be verified${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}.`
+        : `TorBox cache status could not be verified${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}. The torrent can still be sent as uncached.`,
     }));
   } else if (data.cache && data.cache.checked) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: `${numberLabel(data.cache.cached)} dari ${numberLabel(data.cache.checked)} torrent cocok sudah cached di TorBox.`,
+      text: `${numberLabel(data.cache.cached)} of ${numberLabel(data.cache.checked)} matching torrents are already cached on TorBox.`,
     }));
   }
   if (data.cache_state && data.cache_state.hit) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: `Hasil dari cache lokal (${numberLabel(data.cache_state.age_seconds || 0)} detik). Tekan Periksa ulang untuk status terbaru.`,
+      text: `Results from the local cache (${numberLabel(data.cache_state.age_seconds || 0)} seconds). Press Check again for the latest status.`,
     }));
   }
   const stage2Note = finderStage2Note(ctx, av);
@@ -468,9 +468,9 @@ export function finderAvailabilityPanel(ctx, av) {
   if (attempts.length > 1) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: "Percobaan kata kunci: "
+      text: "Keyword attempts: "
         + attempts
-          .map((row, index) => `${index + 1}. «${row.query}»${row.broadened ? " (diperlonggar)" : ""}`)
+          .map((row, index) => `${index + 1}. «${row.query}»${row.broadened ? " (broadened)" : ""}`)
           .join(" → ")
         + ".",
     }));
@@ -483,15 +483,15 @@ export function finderAvailabilityPanel(ctx, av) {
   const dsGroup = finderAvailabilityGroup(
     ctx,
     `${dsRank} · DrunkenSlug`,
-    "Indexer NZB utama: satu tembakan langsung ke file NZB.",
+    "Primary NZB indexer: one straight shot to the NZB file.",
     nzbGroups.drunkenslug,
     "nzb",
     av
   );
   const cachedGroup = finderAvailabilityGroup(
     ctx,
-    `${cachedRank} · Cached di TorBox`,
-    "Paling cepat: langsung tersedia di akun TorBox.",
+    `${cachedRank} · Cached on TorBox`,
+    "Fastest: already available in the TorBox account.",
     data.torrents.cached,
     "cached",
     av
@@ -504,73 +504,93 @@ export function finderAvailabilityPanel(ctx, av) {
       finderAvailabilityUncachedGroup(ctx, data.torrents.uncached, av, uncachedRank),
       finderAvailabilityGroup(
         ctx,
-        `${otherRank} · NZB indexer lain`,
-        "NZBGeek, NZBFinder, Newznab, NZBIndex, dan sejenisnya.",
+        `${otherRank} · Other NZB indexers`,
+        "NZBGeek, NZBFinder, Newznab, NZBIndex, and similar.",
         nzbGroups.nzb_other,
         "nzb",
         av
       ),
-      finderAvailabilityGroup(ctx, "Status cache tidak diketahui", "Kirim sebagai uncached bila ingin tetap mencoba.", data.torrents.unknown, "uncached", av),
+      finderAvailabilityGroup(ctx, "Cache status unknown", "Send as uncached if you still want to try.", data.torrents.unknown, "uncached", av),
     ]).filter(Boolean);
   if (groups.length) box.append(...groups);
   else if (finderOnly) {
     box.append(el("p", {
       class: "v6-panel__note",
-      text: "Tidak ada sumber DrunkenSlug atau cached TorBox yang cocok untuk rilis ini.",
+      text: "No DrunkenSlug or cached TorBox source matches this release.",
     }));
   } else {
     const stage2Running = Boolean(av.stage2 && av.stage2.state === "running");
     box.append(el("p", {
       class: "v6-panel__note",
       text: stage2Running
-        ? "Tahap 1 belum menemukan sumber yang cocok. Tahap 2 (Prowlarr/Jackett) masih berjalan dan hasilnya akan ditambahkan otomatis."
-        : "Tidak ada sumber yang cocok di indexer publik. Coba periksa ulang beberapa saat lagi.",
+        ? "Stage 1 found no matching source yet. Stage 2 (Prowlarr/Jackett) is still running and its results will be added automatically."
+        : "No matching source in the public indexers. Try checking again in a moment.",
     }));
   }
+  if (data.auto_add && data.auto_add.note) {
+    box.append(el("p", { class: "v6-panel__note", text: String(data.auto_add.note) }));
+  }
   box.append(el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Periksa ulang",
+    class: "v6-btn v6-btn--sm", type: "button", text: "Check again",
     disabled: Boolean(av.sending), onclick: () => av.onCheck(true),
   }));
   return box;
 }
 
 export async function finderSendSource(ctx, row, mode, av, release, repaint) {
-  const { api, confirmDialog, jsonBody, toast } = ctx;
+  const { api, jsonBody, toast } = ctx;
   if (!row || av.sending) return;
   const detail = release || {};
   const kind = row.kind === "usenet" ? "usenet" : "torrent";
-  const label = kind === "usenet" ? "NZB" : mode === "cached" ? "cached" : "uncached";
-  if (!await confirmDialog({
-    title: "Kirim ke TorBox",
-    message: `Kirim "${row.title || detail.title || "rilis"}" ke TorBox sebagai ${label}?`,
-    confirmLabel: "Kirim",
-    danger: false,
-  })) return;
   const key = `${row.kind}:${row.hash}:${mode}`;
   av.sending = key;
   repaint();
   try {
+    const title = row.title || detail.title || "Adults Media Finder";
+    const poster = detail.poster_url || detail.thumb || detail.cover_url || "";
+    const sourceKey = detail.source_kind === "drunkenslug" || detail.source_kind === "registry_site"
+      ? "adult_finder"
+      : "manual";
+    // The import policy only accepts known provenance values; an unknown
+    // source would be dropped and the row would be filed as Roxxy.
+    const metadataSource = detail.source_kind === "drunkenslug" || detail.source_kind === "registry_site"
+      ? detail.source_kind
+      : "adult_finder";
+    // Standard auto-add contract: the submit envelope carries the source key
+    // and metadata so the TorBox monitor imports the finished download into
+    // the right Library shelf without asking the user again.
+    const metadata = {
+      name: title,
+      description: String(detail.description || "").trim(),
+      poster,
+      site: detail.site || detail.provider || "",
+      _metadataSource: metadataSource,
+    };
     const request = downloadRequest(kind, {
       magnet: row.magnet,
       nzbIndexer: row.indexer,
       nzbItemId: row.nzb_item_id,
       cacheMode: mode === "cached" ? "cached" : "uncached",
-      title: row.title || detail.title || "Adults Media Finder",
-      category: detail.category === "jav" || detail.metadata_endpoint === "jav" ? "jav" : "english_adult",
-      posterUrl: detail.poster_url || detail.thumb || "",
+      title,
+      category: detail.category === "jav" || detail.metadata_endpoint === "jav" || detail.content === "jav"
+        ? "jav"
+        : "english_adult",
+      sourceKey,
+      metadata,
+      posterUrl: poster,
       deleteRemoteOnReplace: true,
     });
     const data = await api(request.endpoint, jsonBody(request.body));
     av.sent.add(key);
-    toast(data.message || "Dikirim ke TorBox Cloud.");
+    toast(data.message || "Sent to TorBox Cloud.");
   } catch (err) {
     const extra = err.data || {};
     const hint = extra.premium
-      ? "Key NZBFinder hanya aktif untuk akun premium."
+      ? "This NZBFinder key is only active for premium accounts."
       : kind === "usenet"
-        ? "Coba sumber NZB lain atau torrent alternatif di daftar."
-        : "Coba magnet lain atau periksa status TorBox.";
-    toast(`Gagal mengirim ke TorBox: ${err.message} ${hint}`);
+        ? "Try another NZB source or an alternative torrent in the list."
+        : "Try another magnet or check the TorBox status.";
+    toast(`Failed to send to TorBox: ${err.message} ${hint}`);
   } finally {
     av.sending = "";
     repaint();
@@ -582,7 +602,7 @@ export async function runManualAvailability(ctx, force) {
   const m = state.discover.finder.manual;
   const q = m.q.trim();
   if (q.length < 2) {
-    toast("Kata kunci minimal 2 karakter.");
+    toast("The keyword needs at least 2 characters.");
     return;
   }
   if (m.loading) return;
@@ -631,7 +651,7 @@ export async function runManualAvailability(ctx, force) {
       m.stage2 = {
         ...summary,
         state: extra.ok === false ? "error" : "done",
-        error: extra.ok === false ? (extra.error || "Tahap 2 gagal.") : "",
+        error: extra.ok === false ? (extra.error || "Stage 2 failed.") : "",
         elapsed_ms: extra.elapsed_ms || 0,
       };
     } catch (err) {
@@ -654,14 +674,14 @@ function finderManualGuide(ctx) {
   const { el, state } = ctx;
   const m = state.discover.finder.manual;
   const tips = [
-    "JAV: ketik kode rilis seperti MIDV-123, MIDV_123, atau MIDV123. Bila tidak ada hasil, pencarian otomatis diulang tanpa tanda hubung.",
-    "Judul yang diawali kode (mis. \"SIVR-544 Judul Panjang\") juga dicari memakai kodenya saja.",
-    "English adult: pakai judul scene apa adanya; tag kualitas seperti 1080p atau XXX tidak perlu ditulis.",
-    "Studio atau nama situs boleh jadi kata kunci tambahan bila judul terlalu umum, mis. \"Brazzers coffee morning\".",
-    "Tempel judul atau kode saja, bukan URL. Pemisah kata cukup spasi dan tanda baca sederhana.",
-    "Persentase kecocokan pada tiap hasil menunjukkan kedekatan judul indexer dengan kata kunci Anda.",
-    "Pencarian berjalan dua tahap: indexer publik tampil lebih dulu, lalu Prowlarr/Jackett ditambahkan otomatis di tahap 2 bila URL dan API key-nya aktif.",
-    "Indexer yang aktif: 1337x, BTDigg, TorrentsCSV, Knaben, APIBay, Sukebei, plus NZBGeek/NZBFinder/Newznab/Prowlarr jika API key diisi di Pengaturan.",
+    "JAV: type the release code like MIDV-123, MIDV_123, or MIDV123. When nothing matches, the search is automatically retried without hyphens.",
+    "Titles that start with a code (e.g. \"SIVR-544 Long Title\") are also searched by the code alone.",
+    "English adult: use the scene title as-is; quality tags like 1080p or XXX are not needed.",
+    "A studio or site name works as an extra keyword when the title is too generic, e.g. \"Brazzers coffee morning\".",
+    "Paste just the title or code, never a URL. Spaces and simple punctuation are enough as separators.",
+    "The match percentage on each result shows how close the indexer title is to your keyword.",
+    "Search runs in two stages: public indexers appear first, then Prowlarr/Jackett is added automatically in stage 2 when its URL and API key are active.",
+    "Active indexers: 1337x, BTDigg, TorrentsCSV, Knaben, APIBay, Sukebei, plus NZBGeek/NZBFinder/Newznab/Prowlarr when API keys are set in Settings.",
   ];
   // #27: an empty panel above ~480px of dead space looked unfinished. The guide
   // starts open while there is nothing to read yet and steps aside once a result
@@ -672,7 +692,7 @@ function finderManualGuide(ctx) {
   const details = el("details", { class: "v6-manual__guide", open: open ? true : null });
   details.addEventListener("toggle", () => { m.guideOpen = details.open; });
   details.append(
-    el("summary", { class: "v6-manual__guide-summary", text: "Panduan kata kunci & indexer" }),
+    el("summary", { class: "v6-manual__guide-summary", text: "Keyword & indexer guide" }),
     el("ul", { class: "v6-manual__tips" },
       ...tips.map((text) => el("li", { text }))
     )
@@ -721,14 +741,14 @@ function manualRecentRow(ctx, onPick) {
   return el("div", { class: "v6-manual__recent" },
     el("span", {
       class: "v6-filter__label",
-      text: examples ? "Contoh kata kunci" : "Pencarian terakhir",
+      text: examples ? "Keyword examples" : "Recent searches",
     }),
     el("div", { class: "v6-chips" },
       ...items.map((query) => el("button", {
         class: "v6-chip",
         type: "button",
         text: query,
-        title: examples ? `Isi kolom dengan "${query}"` : `Cari ulang "${query}"`,
+        title: examples ? `Fill the field with "${query}"` : `Search again for "${query}"`,
         onclick: () => onPick(query, examples),
       }))
     )
@@ -745,7 +765,7 @@ export function finderManualNode(ctx) {
   });
   details.addEventListener("toggle", () => { m.open = details.open; });
   const summary = el("summary", { class: "v6-manual__summary" },
-    el("span", { text: "Cek ketersediaan langsung" }),
+    el("span", { text: "Check availability directly" }),
     m.data
       ? el("span", {
         class: "v6-panel__note",
@@ -756,8 +776,8 @@ export function finderManualNode(ctx) {
   const body = el("div", { class: "v6-manual__body" });
   const input = el("input", {
     class: "v6-input", type: "search", value: m.q,
-    placeholder: "Judul rilis atau kode JAV, mis. MIDV-123",
-    "aria-label": "Kata kunci ketersediaan TorBox",
+    placeholder: "Release title or JAV code, e.g. MIDV-123",
+    "aria-label": "TorBox availability keyword",
     style: "flex:1 1 260px",
   });
   input.addEventListener("input", () => {
@@ -765,7 +785,7 @@ export function finderManualNode(ctx) {
     if (m.loading) m.requestKey = "";
   });
   const contentRow = el("div", { class: "v6-chips" });
-  [["all", "Semua"], ["english_adult", finderContentLabel("english_adult")], ["jav", finderContentLabel("jav")]]
+  [["all", "All"], ["english_adult", finderContentLabel("english_adult")], ["jav", finderContentLabel("jav")]]
     .forEach(([key, label]) => {
       contentRow.append(el("button", {
         class: "v6-chip" + (m.content === key ? " is-active" : ""),
@@ -792,18 +812,18 @@ export function finderManualNode(ctx) {
     input,
     el("button", {
       class: "v6-btn v6-btn--primary", type: "submit",
-      text: m.loading ? "Mencari..." : "Cek ketersediaan",
+      text: m.loading ? "Searching..." : "Check availability",
       disabled: m.loading,
     })
   );
   body.append(
     el("p", {
       class: "v6-panel__note",
-      text: "Masukkan judul atau kode rilis yang belum ada di katalog, misalnya MIDV-123 atau nama scene apa adanya. Hanya teks, bukan URL; hasil cached, uncached, dan NZB bisa langsung dikirim ke TorBox. Bila tidak ada hasil, pencarian diulang dengan variasi kata kunci yang lebih longgar.",
+      text: "Enter a release title or code that is not in the catalog yet, for example MIDV-123 or a scene title as-is. Text only, never a URL; cached, uncached, and NZB results can be sent straight to TorBox. When nothing matches, the search is retried with looser keyword variations.",
     }),
     form,
     el("div", { class: "v6-filter" },
-      el("span", { class: "v6-filter__label", text: "Jenis konten" }),
+      el("span", { class: "v6-filter__label", text: "Content type" }),
       contentRow
     ),
     manualRecentRow(ctx, (query, examplesOnly) => {
@@ -821,7 +841,7 @@ export function finderManualNode(ctx) {
     loading: m.loading, sending: m.sending, error: m.error, data: m.data,
     stage2: m.stage2 || null,
     sent: m.sent,
-    label: m.data && m.data.query ? `Ketersediaan TorBox · ${m.data.query}` : "Ketersediaan TorBox",
+    label: m.data && m.data.query ? `TorBox availability · ${m.data.query}` : "TorBox availability",
     onCheck: (force) => runManualAvailability(ctx, Boolean(force)),
     onSend: (row, mode) => finderSendSource(ctx, row, mode, av, (m.data && m.data.release) || {}, render),
   };

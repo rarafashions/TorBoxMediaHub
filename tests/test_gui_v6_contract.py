@@ -190,8 +190,8 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn('fetchStage("configured")', block)
         self.assertLess(block.index('fetchStage("fast")'), block.index('fetchStage("configured")'))
         self.assertIn("...body, stage", block)
-        self.assertIn("Masih mencari di Prowlarr/Newznab", block)
-        self.assertIn("Hasil indexer publik tetap ditampilkan", block)
+        self.assertIn("Still searching Prowlarr/Newznab", block)
+        self.assertIn("Public indexer results are shown", block)
 
     def test_discover_mainstream_loader_coalesces_and_rejects_stale_writes(self):
         # The mainstream Discover loader must follow the same operation contract
@@ -222,15 +222,26 @@ class GuiV6ContractTests(unittest.TestCase):
         # Discovery keeps two control rows above the grid: underlined channel
         # tabs, then one glass toolbar (type segmented control, sort, compact
         # search, Library toggle) and a muted meta strip.
-        tabs = self.js.split('const tabs = el("div", { class: "v6-channel-tabs"', 1)[1]
-        tabs = tabs.split("host.append(tabs);", 1)[0]
+        # Channel navigation is a nav with aria-current, not a fake tab widget:
+        # role=tab promised tabpanels and roving tabindex the row never had.
+        tabs = self.js.split('const tabs = el("nav", {', 1)[1]
+        tabs = tabs.split("initChannelTabScroller(tabs);", 1)[0]
         for needle in (
             "v6-channel-tab",
-            '"mainstream", "Film & Serial"',
-            '"manual", "Finder Manual"',
+            '"mainstream", "Movies & series"',
+            '"manual", "Manual finder"',
+            'class: "v6-channel-tabs", id: "v6-channel-tabs"',
+            '"aria-label": "Discovery channels"',
+            '"aria-current": active ? "page" : null',
+            "v6-channel-scroll--prev",
+            "v6-channel-scroll--next",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, tabs)
+        self.assertNotIn('role: "tab"', tabs)
+        self.assertNotIn("aria-selected", tabs)
+        self.assertIn("function initChannelTabScroller(tabs)", self.js)
+        self.assertIn("wrap.classList.toggle(\"is-scrollable\", scrollable)", self.js)
 
         mainstream = self.js.split("function renderMainstreamDiscover(host)", 1)[1]
         mainstream = mainstream.split("\n  function ", 1)[0]
@@ -322,8 +333,8 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "function probeSummary(",
             "function indexerConnectionButton(",
-            "Tes koneksi",
-            "Panduan Prowlarr/Jackett kategori XXX",
+            "Test connection",
+            "Prowlarr/Jackett XXX category guide",
             "probePayload.url = String(urlOf() || \"\").trim();",
             "jsonBody({ setting, value, url })",
             "data.xxx_categories",
@@ -378,9 +389,9 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "export function mergeAvailability(",
             "export function finderAvailabilitySubgroup(",
-            'finderAvailabilitySubgroup(ctx, "Aplikasi Indexer"',
+            'finderAvailabilitySubgroup(ctx, "Indexers"',
             'finderAvailabilitySubgroup(ctx, "Prowlarr / Jackett"',
-            "Tahap 2 berjalan",
+            "Stage 2 running",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, manual_module)
@@ -437,7 +448,7 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("v6-manual", self.css)
         self.assertIn(".v6-manual__summary", self.css)
         self.assertIn(".v6-source", self.css)
-        self.assertIn("host.append(form);", self.js)
+        self.assertIn("search.form", self.js)
         self.assertIn('if (state.discover.tab === "finder") ensureFinder(true);', self.js)
         self.assertIn("function adultGateNode(", self.js)
         self.assertIn("state.discover.adult.approved", self.js)
@@ -454,10 +465,10 @@ class GuiV6ContractTests(unittest.TestCase):
         # Manual finder surfaces match confidence, the broadening attempts, and
         # in-panel keyword guidance so a user can refine an empty search.
         for needle in (
-            "Kecocokan ",
+            "Match ",
             "row.match_score",
-            "Percobaan kata kunci:",
-            "Panduan kata kunci & indexer",
+            "Keyword attempts:",
+            "Keyword & indexer guide",
         ):
             with self.subTest(manual_needle=needle):
                 self.assertIn(needle, manual_module)
@@ -474,15 +485,15 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "export const SOURCE_PRIORITY = [",
             '["drunkenslug", "DrunkenSlug"]',
-            '["nzb_other", "NZB indexer lain"]',
+            '["nzb_other", "Other NZB indexers"]',
             "function priorityOrder(",
             "function priorityRank(",
             "function nzbBuckets(",
             "nzb_groups",
             "data.release_page_url",
-            "Buka halaman rilis",
+            "Open release page",
             "· DrunkenSlug",
-            "· NZB indexer lain",
+            "· Other NZB indexers",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.manual_module)
@@ -495,9 +506,9 @@ class GuiV6ContractTests(unittest.TestCase):
         # the request must carry the selected value, not a hard-coded default.
         for needle in (
             "const FINDER_ORDERS = [",
-            '["relevance", "Relevan"]',
-            '["recent", "Terbaru"]',
-            '["popular", "Populer"]',
+            '["relevance", "Relevant"]',
+            '["recent", "Newest"]',
+            '["popular", "Popular"]',
             "function setFinderOrder(",
             "order: f.order",
         ):
@@ -530,10 +541,10 @@ class GuiV6ContractTests(unittest.TestCase):
         # never a hard-coded "50".
         for needle in (
             "site.nzb_ready",
-            '"Pencarian DrunkenSlug"',
-            '"Pencarian publik"',
-            "pencarian lewat DrunkenSlug NZB",
-            "Registry studio, jaringan, platform, dan situs tube",
+            '"DrunkenSlug search"',
+            '"Public search"',
+            "searches go through DrunkenSlug NZB",
+            "Site registry",
             "f.sites.length",
         ):
             with self.subTest(needle=needle):
@@ -551,14 +562,101 @@ class GuiV6ContractTests(unittest.TestCase):
             "const useDs = selectedSiteIds.length === 0 ? true : allSelectedReady;",
             "finderNzbCard",
             "openDsFinderDetail",
-            '"Kirim NZB ke TorBox"',
-            '"Buka Pengaturan"',
+            '"Send NZB to TorBox"',
+            '"Open Settings"',
             "f.hint",
             "dsOrder",
-            "Belum ada rilis DrunkenSlug",
+            "No DrunkenSlug releases yet",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+
+    def test_finder_site_catalog_is_served_from_sqlite(self):
+        # A single site without a typed query reads the cached catalogue and
+        # shows the real DrunkenSlug release thumbnail; the API is only spent
+        # when the cache is empty/stale or the user asks to refresh.
+        for needle in (
+            "const catalogMode = useDs && !query && selectedSiteIds.length === 1;",
+            "/api/discovery/drunkenslug/catalog?",
+            'catParams.set("sync", "1")',
+            '"Refresh catalog"',
+            "function refreshFinderCatalog(",
+            'sync: "1"',
+            'refresh: "1"',
+            "f.catalogState",
+            "f.catalogOverview",
+            "cataloged release",
+            '"Update catalog for 67 sites"',
+            "table created",
+            "New releases are appended without removing older ones",
+            '"dsCatalog"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+
+    def test_selected_adults_media_tab_copies_finder_contract(self):
+        # Selected Adults Media mirrors Adults Media Finder: 18+ gate, a
+        # registry-style card grid from /api/adult/selected, a keyword-catalogue
+        # update task, and a database-backed detail grid per card.
+        for needle in (
+            '["selected", "Selected Adults Media"]',
+            "function renderSelected(",
+            'adultGateNode("Selected Adults Media")',
+            'api("/api/adult/selected")',
+            "state.discover.selected",
+            "function selectedKeywordCard(",
+            "v6-registry",
+            "v6-registry-card",
+            "function selectSelectedKeyword(",
+            "loadSelectedSearch(true)",
+            'card: s.cardId,',
+            "/api/adult/selected/catalog?",
+            "finderNzbCard(item)",
+            "openDsFinderDetail(item)",
+            "av.onCheck(false);",
+            "ensureSelected(false)",
+            '"Update keywords"',
+            'runTask("selectedKeywords")',
+            "function refreshSelectedCatalog(",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        block = self.js.split("async function loadSelectedSearch(", 1)[1].split(
+            "function selectedKeywordCard(", 1
+        )[0]
+        # The card only sends its id: the keyword lives on the server and no
+        # site/domain parameter can be chosen by the browser.
+        self.assertNotIn('params.set("site"', block)
+        self.assertNotIn('params.set("sites"', block)
+        self.assertNotIn("/api/discovery/drunkenslug/browse", block)
+
+    def test_discovery_surfaces_auto_load_sources_and_skip_send_confirm(self):
+        # Standard: opening a video starts its source lookup without a click,
+        # and sending a source to TorBox has no confirmation modal.
+        sheet = self.js.split("function openDiscoverDetail(item) {", 1)[1].split(
+            "\n  function renderDiscover", 1
+        )[0]
+        for needle in ("const runSearch = async (trigger) => {", "runSearch(null);", "signal: controller.signal"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, sheet)
+        site_sheet = self.js.split("function openSiteFinderDetail(item) {", 1)[1].split(
+            "\n  function renderFinder", 1
+        )[0]
+        self.assertIn("av.onCheck(false);", site_sheet)
+        manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
+        send_body = manual_module.split("export async function finderSendSource(", 1)[1].split(
+            "export async function runManualAvailability(", 1
+        )[0]
+        self.assertNotIn("confirmDialog", send_body)
+        self.assertIn('const sourceKey = detail.source_kind === "drunkenslug"', send_body)
+        self.assertIn("metadata,", send_body)
+        for needle in (
+            "const autoAddNote = (data && data.auto_add && data.auto_add.note)",
+            "v6-ds-status\", text: autoAddNote",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        self.assertNotIn("confirmIfInLibrary", self.js)
 
     def test_ds_finder_detail_has_only_nzb_and_cached_torbox(self):
         # Fase 5: the DS sheet shows exactly the NZB row and cached TorBox, and
@@ -567,9 +665,9 @@ class GuiV6ContractTests(unittest.TestCase):
             "/api/adult/drunkenslug/sources?guid=",
             '"1 · DrunkenSlug NZB"',
             '"2 · Cached TorBox"',
-            "Torrent uncached tidak ditampilkan",
+            "Uncached torrents are not shown here",
             "roxxyPlayerBar({ url: playUrl }, { name: title }, [])",
-            "Tombol Web / VLC / MPV muncul otomatis",
+            "Web / VLC / MPV buttons appear automatically",
             "status.data.play_url",
             "item.source_kind === \"drunkenslug\"",
             "finderOnly: true",
@@ -583,60 +681,86 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "const finderOnly = Boolean(ctx.finderOnly);",
             "finderOnly\n    ? [dsGroup, cachedGroup]",
-            "Tidak ada sumber DrunkenSlug atau cached TorBox",
+            "No DrunkenSlug or cached TorBox source matches this release",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, manual_module)
 
-    def test_finder_has_browse_drunkenslug_chip_after_jav(self):
-        # Fase 4: a fourth chip lists the XXX category 50 at a time with its own
-        # keyword, order, offset text, and a "Muat 50 lagi" button.
+    def test_finder_does_not_duplicate_browse_drunkenslug(self):
+        # Browse DrunkenSlug is its own Discovery tab. The Finder keeps only
+        # registry-site search (cached catalogue + live per-site query) and the
+        # standalone tab still owns the free 50-per-page category browse.
         for needle in (
-            '"Browse DrunkenSlug"',
+            "function finderBrowseNode(",
             "FINDER_BROWSE_PER_PAGE = 50",
-            "finderBrowseNode",
-            "setFinderBrowse",
-            '"Terbaru"',
-            '"Terbesar"',
-            '"Paling banyak diambil"',
-            '"Muat 50 lagi"',
-            "Halaman ${numberLabel(b.page)} · offset",
-            "Browse DrunkenSlug · XXX 6000",
+            "setFinderBrowseOrder",
+            '"Load 50 more"',
+            "Page ${numberLabel(b.page)} \u00b7 offset",
+            "Browse DrunkenSlug \u00b7 XXX 6000",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
-        # The browse chip is appended to the content chips after JAV.
-        content = self.js.split("const contentRow = el(\"div\", { class: \"v6-chips\" });", 1)[1]
-        content = content.split("if (browseMode)", 1)[0]
-        self.assertGreater(content.index("Browse DrunkenSlug"), content.index("finderContentLabel(\"jav\")"))
+        finder = self.js.split("function renderFinder(host)", 1)[1]
+        finder = finder.split("function renderFinderManualTab(", 1)[0]
+        self.assertNotIn("Browse DrunkenSlug", finder)
+        self.assertNotIn("setFinderBrowse", finder)
+        self.assertNotIn("browseMode", self.js)
+        self.assertNotIn("state.discover.drunkenslug.active", self.js)
 
-    def test_drunkenslug_discovery_tab_shares_browse_state(self):
-        # Fase 6: a DrunkenSlug tab after Adults Media Finder paints the same
-        # browse component as the Finder chip, adds the key/caps status box
-        # with the account link, and keeps the 18+ gate.
+    def test_drunkenslug_discovery_tab_is_standalone(self):
+        # Fase 6: the DrunkenSlug tab is its own browse surface: key/caps status
+        # box with the account link, its own search/order/paging, and the 18+
+        # gate. It no longer needs the Finder to host its controls.
         for needle in (
-            '["finder", "Adults Media Finder"], ["drunkenslug", "DrunkenSlug"]',
+            '["finder", "Adults Media Finder"], ["selected", "Selected Adults Media"], ["drunkenslug", "DrunkenSlug"]',
             "function renderDrunkenSlug(",
             'adultGateNode("DrunkenSlug")',
             'api("/api/discovery/drunkenslug/status")',
             "state.discover.drunkenslug",
-            '"Beli/kelola akun \\u2197"',
-            "Status API key DrunkenSlug",
-            "kategori XXX 6000 tersedia",
-            "batas ${numberLabel(limit)} hasil per permintaan",
-            "Caps DrunkenSlug tidak terbaca",
-            '"aria-label": "Urutan Browse DrunkenSlug"',
-            '"Rilis DrunkenSlug"',
+            '"Buy/manage account \\u2197"',
+            "DrunkenSlug API key status",
+            "category XXX 6000 available",
+            "limit ${numberLabel(limit)} results per request",
+            "Could not read DrunkenSlug caps",
+            '"aria-label": "Sort DrunkenSlug browse results"',
+            '"DrunkenSlug releases"',
             "v6-finder-browse__status",
-            "const useDs = selectedSiteIds.length === 0 ? true : allSelectedReady;",
-            'dsParams.set("sites", selectedSiteIds.join(","))',
-            "DrunkenSlug · ${f.siteIds.length} situs",
-            "DrunkenSlug · pencarian bebas",
+            "finderBrowseNode()",
+            "loadFinderBrowse(true)",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
-        # The chip and the tab read the same state object (no second browse state).
+        # The tab paints inside its own channel-tab branch and keeps its own
+        # state object; there is no second browse state shared with the Finder.
         self.assertNotIn("state.discover.finder.browse", self.js)
+        discover = self.js.split("function renderDiscover(host)", 1)[1]
+        self.assertIn('if (d.tab === "drunkenslug") {', discover)
+
+    def test_finder_control_panel_uses_the_discovery_toolbar(self):
+        # Standard TMH hierarchy (Film & Serial / Smart Indo Finder): one glass
+        # toolbar above the fold with every control, then one meta strip, then
+        # the registry grid or results. No smart_prefs panel and no stacked
+        # filter rows.
+        finder = self.js.split("function renderFinder(host)", 1)[1]
+        finder = finder.split("function renderFinderManualTab(", 1)[0]
+        for needle in (
+            'el("div", { class: "v6-discover-toolbar" },',
+            "toolbarLead(",
+            "discoverySearchCapsule({",
+            'class: "v6-segmented", role: "group", "aria-label": "Content type"',
+            "v6-finder-site-picker",
+            "orderBar",
+            'el("p", { class: "v6-discover-meta", text: metaParts.join(" \\u00B7 ") })',
+            '"Update catalog for 67 sites"',
+            "adultGateExitButton()",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, finder)
+        self.assertNotIn("finderSmartNode", self.js)
+        self.assertNotIn("Personalisasi", finder)
+        self.assertNotIn("Untuk Anda", finder)
+        self.assertNotIn("v6-smart-prefs", self.js)
+        self.assertNotIn("v6-smart-prefs", self.css)
 
     def test_db_action_paths_have_routes(self):
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
@@ -673,7 +797,7 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("renderLibraryContent(host, libraryContext())", self.js)
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
         self.assertIn("function settingsDbPanel(", settings_entry)
-        self.assertIn("Folder unduhan lokal (yt-dlp/aria2c)", settings_entry)
+        self.assertIn("Local download folder (yt-dlp/aria2c)", settings_entry)
         self.assertIn('local_download_path: (s.downloadPath || "").trim()', settings_entry)
         self.assertNotIn("download_path: state.roxxy.downloadPath", self.js)
 
@@ -690,10 +814,118 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("runAsyncAction(e.currentTarget", key_test)
         self.assertNotIn("btn.disabled = true", key_test)
 
-    def test_header_exposes_every_view_once(self):
-        views = re.findall(r'data-v6-view="([^"]+)"', self.html)
+    def test_header_groups_every_view_once(self):
+        header = self.html.split("<header", 1)[1].split("</header>", 1)[0]
+        nav = header.split('<nav class="v6-nav"', 1)[1].split("</nav>", 1)[0]
+        views = re.findall(r'data-v6-view="([^"]+)"', nav)
+        # Home, Catalog (Your videos / Series / Playlists), Discovery (Video
+        # feeds / Trakt), System (Download monitor / Intelligence / Statistics),
+        # Settings. Every destination appears exactly once: the phone sheet
+        # reuses the same nav instead of duplicating links.
+        self.assertEqual(
+            views,
+            [
+                "home",
+                "library", "yourvideos", "series", "playlists",
+                "discover", "roxxy", "trakt",
+                "downloads", "intelligence", "stats",
+                "settings",
+            ],
+        )
         self.assertEqual(set(views), NAV_VIEWS)
-        self.assertEqual(len(views), len(NAV_VIEWS), "each v6 nav button must appear exactly once")
+        self.assertEqual(len(re.findall(r'data-v6-view="([^"]+)"', header)), len(NAV_VIEWS))
+        for group, panel in (("catalog", "catalog"), ("discover", "discovery"), ("system", "system")):
+            with self.subTest(group=group):
+                self.assertIn(f'data-nav-group="{group}"', nav)
+                self.assertIn(f'id="v6-menu-{panel}" hidden', nav)
+        # Top-level order: Home, Catalog, Discovery, System, Settings.
+        order = (
+            'data-v6-view="home"', 'data-nav-group="catalog"',
+            'data-nav-group="discover"', 'data-nav-group="system"',
+            'data-v6-view="settings"',
+        )
+        indices = [nav.index(token) for token in order]
+        self.assertEqual(indices, sorted(indices))
+        # The shell never depends on a sideways-scrolling rail any more.
+        self.assertNotIn("overflow-x: auto", re.search(r"\.v6-nav \{([^}]*)\}", self.css).group(1))
+        self.assertNotIn("initNavOverflow", self.js)
+
+    def test_header_shell_menu_and_phone_search(self):
+        self.assertIn('id="v6-more-btn"', self.html)
+        self.assertIn('aria-controls="v6-nav"', self.html)
+        self.assertIn('id="v6-nav"', self.html)
+        self.assertIn('id="v6-menu-catalog" hidden', self.html)
+        self.assertIn('data-nav-toggle', self.html)
+        self.assertIn("function setHeaderMenu(", self.js)
+        self.assertIn("function setNavPanel(", self.js)
+        self.assertIn("function initHeaderShell(", self.js)
+        self.assertIn("closeHeaderMenu();", self.js)
+        self.assertIn('id="v6-search-toggle"', self.html)
+        self.assertIn('id="v6-search-cancel"', self.html)
+        self.assertIn('class="v6-search" role="search"', self.html)
+        self.assertIn("is-searching", self.css)
+        self.assertIn("is-searching", self.js)
+        # Desktop: the Menu button is hidden and the pill carries the groups.
+        self.assertIn(".v6-more {", self.css)
+        self.assertIn("display: none;", self.css.split(".v6-more {", 1)[1].split("}", 1)[0])
+        # The phone header is a single flex row; the same nav becomes a sheet
+        # with every group panel expanded.
+        css = self.css
+        phone = css.split("@media (max-width: 640px) {", 1)[1]
+        self.assertIn(".v6-header {\n    display: flex;", phone)
+        self.assertIn(".v6-nav { display: none; }", phone)
+        self.assertIn(".v6-header.is-menu-open .v6-nav {", phone)
+        self.assertIn(".v6-header.is-menu-open .v6-menu-panel {", phone)
+
+    def test_nav_links_are_real_urls_for_open_in_new_tab(self):
+        expected = {
+            "home": "/",
+            "library": "/library",
+            "yourvideos": "/yourvideos",
+            "series": "/series",
+            "discover": "/discover",
+            "trakt": "/trakt",
+            "roxxy": "/feed-video",
+            "playlists": "/playlists",
+            "downloads": "/downloads",
+            "intelligence": "/intelligence",
+            "stats": "/stats",
+            "settings": "/settings",
+        }
+        header = self.html.split("<header", 1)[1].split("</header>", 1)[0]
+        nav = header.split('<nav class="v6-nav"', 1)[1].split("</nav>", 1)[0]
+        # Only the dropdown triggers are buttons; every destination is an anchor
+        # so middle-click / Ctrl+click opens it in a new tab.
+        tags = re.findall(r'<(\w+)\b[^>]*data-v6-view="[^"]+"[^>]*>', header)
+        self.assertEqual(set(tags), {"a"}, "navigation must stay real anchors, not buttons")
+        self.assertIn('aria-controls="v6-menu-catalog"', nav)
+        for view, path in expected.items():
+            with self.subTest(view=view):
+                tag = re.search(rf'<a\b[^>]*data-v6-view="{view}"[^>]*>', header)
+                self.assertIsNotNone(tag)
+                self.assertIn(f'href="{path}"', tag.group(0))
+        block = self.js.split("const VIEW_ROUTES = Object.freeze({", 1)[1].split("});", 1)[0]
+        pairs = dict(re.findall(r'(\w+): "([^"]*)"', block))
+        self.assertEqual(pairs, expected)
+        self.assertIn('window.addEventListener("popstate"', self.js)
+        self.assertIn("history[method]", self.js)
+        self.assertIn("function routeFromLocation(", self.js)
+
+    def test_view_paths_serve_the_spa_shell(self):
+        client = tbh.app.test_client()
+        for path in (
+            "/", "/gui-v6", "/library", "/yourvideos", "/series", "/discover",
+            "/discover/mainstream", "/discover/selected", "/discover/drunkenslug",
+            "/trakt", "/feed-video", "/playlists", "/downloads", "/intelligence",
+            "/stats", "/settings",
+        ):
+            with self.subTest(path=path):
+                response = client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('id="v6-main"', response.get_data(as_text=True))
+        for path in ("/library/unknown-extra", "/discover/not-a-tab", "/not-a-view"):
+            with self.subTest(path=path):
+                self.assertEqual(client.get(path).status_code, 404)
 
     def test_js_declares_and_renders_every_view(self):
         views_block = self.js.split("const VIEWS = new Set([", 1)[1].split("]);", 1)[0]
@@ -760,21 +992,23 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("new AbortController()", trakt_entry)
         self.assertIn("signal: controller.signal", trakt_entry)
         self.assertIn("statusController", trakt_entry)
-        self.assertIn("Item daftar tidak dapat dimuat", trakt_entry)
+        self.assertIn("Could not load list items", trakt_entry)
         self.assertIn("() => load(true)", trakt_entry)
-        self.assertIn('busyText: "Memuat..."', trakt_entry)
+        self.assertIn('busyText: "Loading..."', trakt_entry)
         self.assertIn("/api/trakt/search?", trakt_entry)
         self.assertIn("/api/trakt/sync", trakt_entry)
-        # #24: the Trakt surface is one language. The hero, the two sync buttons
-        # and the feed tabs must not mix English hero copy with Indonesian
-        # buttons, and the direction of each sync must be stated in the label.
-        self.assertIn('text: "Sinkronkan tontonan"', trakt_entry)
-        self.assertIn('text: "Sinkronkan dua arah"', trakt_entry)
-        self.assertIn('text: "Dunia tontonanmu"', trakt_entry)
-        self.assertNotIn("Sync watched", trakt_entry)
+        # #24 + Fase 4 Slice 5: the Trakt surface is one language (English
+        # sentence case). The hero, the two sync buttons and the feed tabs are
+        # translated together, and each sync label states its direction.
+        self.assertIn('text: "Sync watched"', trakt_entry)
+        self.assertIn('text: "Two-way sync"', trakt_entry)
+        self.assertIn('text: "Your watch world"', trakt_entry)
         self.assertNotIn("Your watch universe", trakt_entry)
         for legacy in ("Recommended", "Liked Lists", "CINEMA DASHBOARD"):
             with self.subTest(legacy=legacy):
+                self.assertNotIn(legacy, trakt_entry)
+        for legacy in ("Sinkronkan", "Dunia tontonanmu", "Daftar disukai", "Rekomendasi", "Memuat feed"):
+            with self.subTest(legacy_id=legacy):
                 self.assertNotIn(legacy, trakt_entry)
         self.assertIn("v6-trakt-summary", trakt_entry)
         self.assertIn('role: "tab"', trakt_entry)
@@ -810,14 +1044,20 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("export function renderSeriesView(", series_entry)
         self.assertIn("export async function openSeriesDetailView(", series_entry)
         self.assertIn("renderSeriesView(host, seriesContext())", self.js)
-        self.assertIn("{ busyText: \"Memeriksa...\" }", series_entry)
-        self.assertIn("{ busyText: \"Menandai...\" }", series_entry)
+        self.assertIn("{ busyText: \"Checking...\" }", series_entry)
+        self.assertIn("{ busyText: \"Marking...\" }", series_entry)
         self.assertIn("export async function loadDownloadsView(", downloads_entry)
         self.assertIn("export function renderDownloadsView(", downloads_entry)
         self.assertIn("runAsyncAction", downloads_entry)
         self.assertIn("stageChips(task.stages)", downloads_entry)
-        self.assertIn("Enrich Meta (massal)", downloads_entry)
-        self.assertIn("Fetch Subtitles (massal)", downloads_entry)
+        # F16: one launcher per task. The header no longer repeats Enrich and
+        # Fetch Subtitles beside the task grid under different labels.
+        self.assertIn('text: "Refresh", onclick: () => loadDownloads()', downloads_entry)
+        self.assertNotIn("Enrich Meta (massal)", downloads_entry)
+        self.assertNotIn("Fetch Subtitles (massal)", downloads_entry)
+        for label in ('import: "Import"', 'classification: "Category"', 'skipped: "Skipped"', 'queued: "Queued"'):
+            with self.subTest(label=label):
+                self.assertIn(label, self.js)
         self.assertIn("renderDownloadsView(host, downloadsContext())", self.js)
         self.assertIn("export async function loadSettingsView(", settings_entry)
         self.assertIn("export async function saveSettingsView(", settings_entry)
@@ -876,7 +1116,7 @@ class GuiV6ContractTests(unittest.TestCase):
         # are gone; categories live in a single clickable grid.
         home_components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
         for needle in (
-            'text: "Jelajah Katalog"',
+            'text: "Explore your catalog"',
             'class: "v6-home-statstrip"',
             'class: "v6-cat-card"',
             'class: "v6-chip v6-chip--stat"',
@@ -896,10 +1136,10 @@ class GuiV6ContractTests(unittest.TestCase):
         # empty-catalog early-return branch.
         funnel = home_entry.split("const recent = state.items.slice()", 1)[1]
         order = [
-            'renderHomeRail(ctx, "Lanjutkan Menonton"',
+            'renderHomeRail(ctx, "Continue watching"',
             "renderSmartHome(ctx)",
-            'renderHomeRail(ctx, "Baru Ditambahkan"',
-            'renderHomeRail(ctx, "Rating Tertinggi"',
+            'renderHomeRail(ctx, "Newly added"',
+            'renderHomeRail(ctx, "Highest rated"',
             "renderHomeExplore(ctx)",
             "renderHomeTop10(ctx)",
         ]
@@ -946,6 +1186,10 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("justify-self: center", nav_rule.group(1))
         self.assertNotIn("position: absolute", nav_rule.group(1))
         self.assertNotIn("translateX(-50%)", nav_rule.group(1))
+        # The rail is an overflow-x scroller, so the centring must be "safe":
+        # plain flex centring puts the leading tabs in negative scroll space
+        # where no scrollLeft can reach them and the first links stop working.
+        self.assertIn("justify-content: safe center", nav_rule.group(1))
 
     def test_dashboard_views_are_single_screen_and_keys_link_to_docs(self):
         # Unduhan, Intelligence, and Pengaturan share one 3-column dashboard
@@ -1032,10 +1276,100 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_back_to_top_affordance(self):
         self.assertIn("function initBackToTop(", self.js)
         self.assertIn('class: "v6-to-top"', self.js)
-        self.assertIn('"aria-label": "Kembali ke atas"', self.js)
+        self.assertIn('"aria-label": "Back to top"', self.js)
         self.assertIn("initBackToTop();", self.js)
         self.assertIn(".v6-to-top {", self.css)
         self.assertIn(".v6-to-top.is-visible", self.css)
+
+    def test_downloads_task_buttons_keep_their_labels(self):
+        # Eight task launchers in one nowrap chip row shrank to 40px each at
+        # 390 and overprinted their labels. They now wrap as a two-column grid.
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        self.assertIn('class: "v6-chips v6-chips--tasks"', downloads_entry)
+        self.assertIn(".v6-chips > .v6-btn {", self.css)
+        self.assertIn(".v6-chips--tasks {", self.css)
+        task_block = re.search(r"\.v6-chips--tasks \{([^}]*)\}", self.css)
+        self.assertIsNotNone(task_block)
+        self.assertIn("grid-template-columns: repeat(2, minmax(0, 1fr));", task_block.group(1))
+        for label in ("Reclassify pending", "Sync DrunkenSlug catalog", "Search subtitles"):
+            with self.subTest(label=label):
+                self.assertIn(label, self.js)
+
+    def test_discover_search_debounces_with_a_live_region(self):
+        self.assertIn("const DISCOVER_SEARCH_DEBOUNCE_MS = 320;", self.js)
+        self.assertIn("let discoverSearchTimer = 0;", self.js)
+        self.assertIn("function cancelDiscoverSearch()", self.js)
+        self.assertIn("function announceDiscover(message)", self.js)
+        self.assertIn('class: "v6-sr-only", role: "status", "aria-live": "polite", "aria-atomic": "true"', self.js)
+        self.assertIn('search.form.classList.toggle("is-pending", pending);', self.js)
+        self.assertIn('announceDiscover(metaText);', self.js)
+        self.assertIn(".v6-sr-only {", self.css)
+        self.assertIn(".v6-discover-search.is-pending {", self.css)
+
+    def test_clamped_chip_wall_fits_touch_rows(self):
+        self.assertIn("max-height: 66px;", self.css)
+        self.assertIn(".v6-chips--clamp {", self.css)
+        self.assertIn("max-height: 86px;", self.css)
+
+    def test_desktop_has_one_scroll_owner(self):
+        rule = re.search(
+            r"@media \(min-width: 1100px\) \{\s*\.v6-dash \{([^}]*)\}",
+            self.css,
+        )
+        self.assertIsNotNone(rule)
+        self.assertIn("max-height: none;", rule.group(1))
+        self.assertIn("overflow: visible;", rule.group(1))
+
+    def test_hero_dots_have_a_desktop_hit_area(self):
+        dot = re.search(r"\.v6-hcar__dot \{([^}]*)\}", self.css)
+        self.assertIsNotNone(dot)
+        self.assertIn("height: 32px;", dot.group(1))
+        self.assertIn("background: transparent;", dot.group(1))
+        bar = re.search(r"\.v6-hcar__dot::before \{([^}]*)\}", self.css)
+        self.assertIsNotNone(bar)
+        self.assertIn("height: 4px;", bar.group(1))
+        hero = (ROOT / "static" / "ui" / "views" / "home-hero.js").read_text(encoding="utf-8")
+        self.assertIn('role: "group", "aria-label": "Choose slide"', hero)
+        self.assertNotIn('role: "tab"', hero)
+        self.assertIn('dot.removeAttribute("aria-current")', hero)
+
+    def test_settings_help_targets_are_not_23px_tall(self):
+        link = re.search(r"\.v6-key-link \{([^}]*)\}", self.css)
+        self.assertIsNotNone(link)
+        self.assertIn("min-height: 32px;", link.group(1))
+        summary = re.search(r"\.v6-settings-guide__summary \{([^}]*)\}", self.css)
+        self.assertIsNotNone(summary)
+        self.assertIn("min-height: 32px;", summary.group(1))
+        kv = re.search(r"\.v6-kv a \{([^}]*)\}", self.css)
+        self.assertIsNotNone(kv)
+        self.assertIn("min-height: 32px;", kv.group(1))
+
+    def test_channel_tabs_scroll_with_named_controls(self):
+        for rule in (
+            ".v6-channel-tabs-wrap {",
+            ".v6-channel-scroll {",
+            ".v6-channel-tabs-wrap.is-scrollable .v6-channel-scroll {",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+        for label in ("Scroll channels left", "Scroll channels right"):
+            with self.subTest(label=label):
+                self.assertIn(f'"aria-label": "{label}"', self.js)
+        touch = self.css.split("@media (hover: none), (pointer: coarse), (max-width: 859.98px) {", 1)[1]
+        self.assertIn(".v6-channel-scroll {", touch)
+
+    def test_phone_sort_uses_a_native_visible_select(self):
+        phone = self.css.split("@media (max-width: 480px) {", 1)[1]
+        for needle in (
+            ".v6-discover-toolbar .v6-toolbar__lead",
+            ".v6-discover-toolbar .v6-sort__select",
+            ".v6-discover-toolbar .v6-sort__label",
+            "-webkit-appearance: auto;",
+            "appearance: auto;",
+            "max-width: 128px;",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, phone)
 
     def test_modal_releases_page_lock_through_shared_counter(self):
         # Capturing body overflow per sheet re-applied `hidden` when stacked
@@ -1246,12 +1580,12 @@ class GuiV6ContractTests(unittest.TestCase):
             "api(`/api/playlists/${pl.id}/delete-physical`, jsonBody({",
             "delete_local: localBox.checked",
             "delete_remote: remoteBox.checked",
-            'text: "Hapus file terpilih"',
-            "Item dikeluarkan dari playlist tanpa menghapus file fisik",
+            'text: "Delete selected files"',
+            "Item removed from the playlist without deleting the physical file",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, playlists_entry)
-        # The playlist-item "Keluarkan" action uses the shared async lifecycle,
+        # The playlist-item "Remove" action uses the shared async lifecycle,
         # not a manual button.disabled toggle.
         onclicks = playlists_entry.split("onclick")[1:]
         self.assertTrue(any("runAsyncAction(e.currentTarget" in o for o in onclicks))
@@ -1264,12 +1598,12 @@ class GuiV6ContractTests(unittest.TestCase):
         intel_block = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
         for needle in (
             "/api/library-intelligence/deletions?days=7&limit=30",
-            'panel("Laporan penghapusan media"',
-            'panel("Penghapusan terbaru"',
-            'panel("Kegagalan tombstone"',
-            'panel("Riwayat tombstone terbaru"',
-            "File dihapus",
-            "tombstone gagal",
+            'panel("Deletion report"',
+            'panel("Recent deletions"',
+            'panel("Tombstone failures"',
+            'panel("Recent tombstone history"',
+            "Files deleted",
+            "tombstones failed",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, intel_block)
@@ -1296,8 +1630,8 @@ class GuiV6ContractTests(unittest.TestCase):
             "new AbortController()",
             'downloadRequest("webdl_hoster", {',
             "runAsyncAction(submit, async () => {",
-            'busyText: "Mengirim..."',
-            'busyText: "Memuat..."',
+            'busyText: "Sending..."',
+            'busyText: "Loading..."',
             "function renderRoxxy(",
             "function roxxyPosterCard(",
             "function paintRoxxyMeta(",
@@ -1315,15 +1649,15 @@ class GuiV6ContractTests(unittest.TestCase):
             "function persistRoxxyUiState(",
             "function roxxyGridKeydown(",
             'grid.addEventListener("keydown", roxxyGridKeydown);',
-            '["recent", "Terbaru"]',
-            '["size", "Ukuran terbesar"]',
+            '["recent", "Newest"]',
+            '["size", "Largest size"]',
             "function roxxyPlayableSubtitles(",
             "function roxxyPlayerBar(",
             "runAsyncAction(trigger, () => launchRoxxyPlayer(",
-            'busyText: mode === "web" ? "Membuka..."',
+            'busyText: mode === "web" ? "Opening..."',
             'await runAsyncAction(event.currentTarget, async () => {',
-            'busyText: "Mengirim..."',
-            'busyText: "Menyimpan..."',
+            'busyText: "Sending..."',
+            'busyText: "Saving..."',
             'submit: "/api/download/submit"',
             'kind: "webdl_link"',
             'kind: "webdl"',
@@ -1342,7 +1676,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'api("/api/roxxy/player/play", jsonBody({',
             'await runAsyncAction(button, async () => {',
             "/api/roxxy/local/cancel/${encodeURIComponent(job.id)}",
-            'text: "Batal"',
+            'opts.cancelLabel || "Cancel"',
         ):
             downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
             with self.subTest(needle=needle):
@@ -1360,15 +1694,15 @@ class GuiV6ContractTests(unittest.TestCase):
         # Each catalog paints as soon as it answers, and one failure is isolated.
         self.assertIn("status.error = err.message", block)
         self.assertIn("if (requestId === state.roxxy.requestId) render();", block)
-        self.assertIn('text: "Hentikan"', self.js)
-        self.assertIn("${failed ? ` · ${failed} gagal` : \"\"}", self.js)
+        self.assertIn('text: "Stop"', self.js)
+        self.assertIn("${failed ? ` · ${failed} failed` : \"\"}", self.js)
 
     def test_roxxy_player_falls_back_to_web_when_native_fails(self):
         self.assertIn(
             'return launchRoxxyPlayer(stream, "web", downloadMeta, subtitles, subtitleLang, status, false);',
             self.js,
         )
-        self.assertIn('text: "Coba VLC/MPV"', self.js)
+        self.assertIn('text: "Try VLC/MPV"', self.js)
 
     def test_adult_gate_is_revocable_and_guards_roxxy(self):
         for needle in (
@@ -1456,8 +1790,8 @@ class GuiV6ContractTests(unittest.TestCase):
             "match_score",
             "nzbgeek.info",
             "stage2",
-            "Tahap 2 berjalan",
-            "Aplikasi Indexer",
+            "Stage 2 running",
+            "Indexers",
             "P4",
         ):
             with self.subTest(needle=needle):
@@ -1480,7 +1814,7 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
         self.assertIn('if (d.tab === "feeds")', self.js)
-        self.assertIn("Muat lebih banyak", self.js)
+        self.assertIn('moreLabel: "Load more"', self.js)
         self.assertIn("loadFeedItems(f.feedId, false, true)", self.js)
 
     def test_feed_items_loader_guards_against_refetch_loop(self):
@@ -1498,10 +1832,10 @@ class GuiV6ContractTests(unittest.TestCase):
 
     def test_movie_curation_tab_and_search_engine(self):
         for needle in (
-            '"movies", "Film Kurasi"',
+            '"movies", "Curated films"',
             "function renderMovies(host)",
             "function movieSearchPanel(host)",
-            "Mesin Pencari Film",
+            "Movie search",
             'MOVIE_FEED_ID = "rt_sexiest_all_time"',
             "api(`/api/movies/search?q=",
             '"/api/movies/search/sources"',
@@ -1509,7 +1843,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function renderCuratedFeeds(host)",
             'api("/api/curated/feeds")',
             'batch-enrich-film-adult',
-            'Enrich metadata katalog',
+            "Enrich catalog metadata",
             "api(`/api/curated/feeds/${encodeURIComponent(subId)}",
             "api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`)",
             'curated: true',
@@ -1517,7 +1851,7 @@ class GuiV6ContractTests(unittest.TestCase):
             # Paged film-adult catalogue crawls incrementally via "Muat lebih banyak".
             'params.push("more=1")',
             'loadCuratedItems(c.sub, false, true)',
-            "Muat lebih banyak film",
+            "Load more films",
             'c.hasMore = !!data.has_more',
             'c.crawl = data.crawl',
         ):
@@ -1549,8 +1883,8 @@ class GuiV6ContractTests(unittest.TestCase):
             'class: "v6-discover-meta"',
             "selectCuratedMain(",
             "selectCuratedSub(",
-            "Segarkan feed",
-            "Enrich metadata katalog",
+            "Refresh feed",
+            "Enrich catalog metadata",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, curated)
@@ -1581,7 +1915,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function curatedMain(", 1
         )[0]
         self.assertIn('class: "v6-warning-fold v6-movie-search"', movies)
-        self.assertIn('el("summary", { text: "Mesin Pencari Film" })', movies)
+        self.assertIn('el("summary", { text: "Movie search" })', movies)
         self.assertIn("ontoggle", movies)
         self.assertIn(".v6-movie-search", self.css)
 
@@ -1623,7 +1957,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function curatedSurfaceActive()", 1
         )[0]
         self.assertIn("curatedSubAdult(activeSub)", curated)
-        self.assertIn('adultGateNode("Film Kurasi 18+")', curated)
+        self.assertIn('adultGateNode("Curated films 18+")', curated)
         gate_at = curated.index("curatedSubAdult(activeSub)")
         self.assertLess(gate_at, curated.index("renderCatalog(section, {"))
         loader = self.js.split("async function loadCuratedItems(subId, force, more)", 1)[1]
@@ -1754,9 +2088,9 @@ class GuiV6ContractTests(unittest.TestCase):
             "signal: controller.signal",
             "cancelPendingRequests",
             "ctx.runAsyncAction",
-            'busyText: "Menyimpan..."',
-            'busyText: "Memulai..."',
-            'busyText: "Memuat..."',
+            'busyText: "Saving..."',
+            'busyText: "Starting..."',
+            'busyText: "Loading..."',
             "detailFocusReturn",
             "sidebarFocusReturn",
             "focusTarget.focus()",
@@ -1837,23 +2171,48 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_intelligence_tag_wall_stays_reachable_on_a_phone(self):
         # UX-23 / UX-02 (#23): 80 genre chips sat in one hidden-scroll row, so
         # 76 of them had no way in at 390px. Two rows plus an explicit expand
-        # control keeps every tag reachable and announces its state.
+        # control keeps every tag reachable and announces its state. F15 also
+        # clamps the wall on desktop so it cannot bury the deletion report.
         entry = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
         for needle in (
             "const clampTags = tags.length > 12;",
             'class: clampTags ? "v6-chips v6-chips--clamp" : "v6-chips",',
             "const tagPanelBody =",
             "v6-chip v6-chip--more",
-            '`Lihat semua (${numberLabel(tags.length)})`',
+            '`Show all tags (${numberLabel(tags.length)})`',
             '"aria-controls": "intel-tag-chips"',
             '"aria-expanded": "false"',
-            'tagExpand.textContent = expanded ? "Lebih sedikit" : expandLabel;',
+            'tagExpand.textContent = expanded ? "Show fewer tags" : expandLabel;',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, entry)
+        # The collapsed wall is the base rule, not only a phone override.
+        base_clamp = self.css.split(".v6-chips--clamp {", 1)[1].split("}", 1)[0]
+        self.assertIn("max-height: 66px;", base_clamp)
+        self.assertIn("overflow: hidden;", base_clamp)
         for rule in (".v6-chips--clamp {", ".v6-chips--clamp.is-expanded", "max-height: 66px;"):
             with self.subTest(rule=rule):
                 self.assertIn(rule, self.css)
+
+    def test_intelligence_leads_with_the_deletion_report(self):
+        # F15: 80 tag chips and long lists came before any report. The deletion
+        # report and recent deletions now lead the first column, while the tag
+        # wall sits below Top searches in the last column.
+        entry = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
+        order = [
+            'panel("Deletion report"',
+            'panel("Recent deletions"',
+            'panel("Tombstone failures"',
+            'panel("Recent tombstone history"',
+            'panel("Related in Library"',
+            'panel("Top searches"',
+            'panel("Genre tags"',
+        ]
+        positions = [entry.index(needle) for needle in order]
+        self.assertEqual(positions, sorted(positions))
+        for needle in ('"Refresh"', '"Clear history"', '"Keywords"', '"Genre tags"'):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, entry)
 
     def test_your_videos_grid_pages_in_40_card_batches(self):
         # UX-10 (#18): the grid rendered a hard 200 cards while the label read
@@ -1869,16 +2228,16 @@ class GuiV6ContractTests(unittest.TestCase):
             "const shown = Math.min(filtered.length, state.visibleCount);",
             "const remaining = filtered.length - shown;",
             "data-action=\"load-more\"",
-            "Muat lebih banyak (${remaining} lagi)",
+            "Load more (${remaining} remaining)",
             'if (action === "load-more") {',
             "state.visibleCount += GRID_PAGE_SIZE;",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, yv_js)
         # The label must never claim more than it rendered.
-        self.assertIn("`Menampilkan ${shown} dari ${serverTotal} video`", grid_block)
+        self.assertIn("`Showing ${shown} of ${serverTotal} videos`", grid_block)
         self.assertIn(
-            "`Menampilkan ${shown} dari ${filtered.length} hasil (total ${serverTotal} video)`",
+            "`Showing ${shown} of ${filtered.length} results (${serverTotal} videos total)`",
             grid_block,
         )
         # The old silent cap must be gone, not merely bypassed.
@@ -1897,9 +2256,9 @@ class GuiV6ContractTests(unittest.TestCase):
         yv_css = (ROOT / "static" / "your-videos" / "your-videos.css").read_text(encoding="utf-8")
 
         for needle in (
-            'general_movie: "Film umum"',
-            'tv_show: "Serial TV"',
-            'english_adult: "English Adult"',
+            'general_movie: "Movie"',
+            'tv_show: "TV series"',
+            'english_adult: "English adult"',
             'jav: "JAV"',
             "function cleanFileTitle(name) {",
             "function displayTitle(item) {",
@@ -1920,7 +2279,7 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(surface=block[:40]):
                 self.assertIn("const title = displayTitle(item);", block)
                 self.assertIn("cardMeta(item, rating)", block)
-                self.assertNotIn('item.title || item.file_name || "Tanpa judul"', block)
+                self.assertNotIn('item.title || item.file_name || "Untitled"', block)
         self.assertIn("escapeHtml(category)", drawer_block)
         self.assertNotIn("escapeHtml(item.content_category", yv_js)
 
@@ -1930,46 +2289,62 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn(".yv-hero-card__file {", yv_css)
 
     def test_ui_copy_is_one_language_across_trakt_videos_and_nav(self):
-        # UX-24 (#24): Trakt mixed three registers (English hero and tabs,
-        # `Sync dua arah`, Indonesian `Muat ulang`), and the shell/nav and Your
-        # Videos still printed English control labels. One copy pass: sentence
-        # case Indonesian, with Trakt/cloud as product terms.
+        # UX-24 (#24) + Fase 4 Slice 5: Trakt and Your Videos used to mix
+        # Indonesian and English labels. Both are now English sentence case,
+        # while Trakt/TorBox stay product terms and the nav stays English.
         trakt_entry = (ROOT / "static" / "ui" / "views" / "trakt-entry.js").read_text(encoding="utf-8")
         yv_js = (ROOT / "static" / "your-videos" / "your-videos.js").read_text(encoding="utf-8")
         yv_html = (ROOT / "static" / "your-videos" / "your-videos.html").read_text(encoding="utf-8")
         shell = (ROOT / "templates" / "home_v6.html").read_text(encoding="utf-8")
 
         # Trakt: the feed tabs stay a single vocabulary with the page copy.
-        for needle in ('text: "Rekomendasi"', 'text: "Daftar disukai"', "Rekomendasi, Watchlist, dan Daftar disukai"):
+        for needle in ('text: "Recommendations"', 'text: "Liked lists"', "recommendations, watchlists, and liked lists"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, trakt_entry)
 
-        # Your Videos: filter labels, watch states and action verbs in Indonesian.
+        # Your Videos: filter labels, watch states and action verbs in English.
         for needle in (
-            'watched: "Sudah ditonton"',
-            'unwatched: "Belum ditonton"',
-            'in_progress: "Sedang ditonton"',
-            'general_movie: "Film"',
-            'tv_show: "Serial TV"',
-            "Semua video",
-            "Lanjutkan menonton",
-            "Pilih beberapa",
-            "Hapus semua",
-            ">▶ Putar<",
-            ">▶ Putar sekarang<",
+            'watched: "Watched"',
+            'unwatched: "Unwatched"',
+            'in_progress: "In progress"',
+            'general_movie: "Movies"',
+            'tv_show: "TV series"',
+            "All videos",
+            "Continue watching",
+            "Select multiple",
+            "Clear all",
+            ">\u25b6 Play<",
+            ">\u25b6 Play now<",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, yv_js + yv_html)
         for legacy in ("All Videos", "TV Shows", "Select Multiple", "Mark Watched", "Continue Watching", "Recently Added", "Needs Review"):
             with self.subTest(legacy=legacy):
                 self.assertNotIn(legacy, yv_js + yv_html)
+        for legacy in (
+            "Sudah ditonton", "Belum ditonton", "Sedang ditonton", "Lanjutkan menonton",
+            "Pilih beberapa", "Hapus semua", "Muat lebih banyak", "Putar di Browser",
+            "Tandai ditonton", "Sorotan terbaru", "Video Saya", "Tanpa judul",
+        ):
+            with self.subTest(legacy_yv=legacy):
+                self.assertNotIn(legacy, yv_js + yv_html)
 
-        # Shell nav: plain words are Indonesian; Trakt and Intelligence are
-        # product/module names and stay as-is.
-        for label in (">Video Saya<", ">Serial<", ">Jelajahi<", ">Feed Video<", "Sinkronkan Cloud", "Pindai Lokal"):
+        # The shell nav is the first slice of the English copy migration; the
+        # rest of the app is still legacy Indonesian until its own pass.
+        for label in (
+            ">Home<", ">Catalog<", ">Discovery<", ">Settings<",
+            ">Your videos<", ">Series<", ">Playlists<", ">Video feeds<",
+            ">Trakt<", ">Download monitor<", ">Intelligence<", ">Statistics<",
+            "Sync Cloud", "Scan local",
+        ):
             with self.subTest(label=label):
                 self.assertIn(label, shell)
-        for legacy in (">Your Videos<", ">Series<", ">Discovery<", ">Video Feeds<", ">Sync Cloud<", ">Scan Lokal<"):
+        self.assertRegex(shell, r'v6-nav__groupbtn"[^>]*>\s*System\s*<svg')
+        for legacy in (
+            ">Beranda<", ">Katalog<", ">Jelajahi<", ">Pengaturan<", ">Unduhan<",
+            ">Video Saya<", ">Serial<", ">Statistik<", ">Feed Video<",
+            ">Sinkronkan Cloud<", ">Pindai Lokal<",
+        ):
             with self.subTest(legacy=legacy):
                 self.assertNotIn(legacy, shell)
 
@@ -1979,17 +2354,17 @@ class GuiV6ContractTests(unittest.TestCase):
         # a 1200px page. One paragraph + example chips + last searches instead.
         manual_module = (ROOT / "static" / "ui" / "views" / "finder-manual.js").read_text(encoding="utf-8")
         finder_block = self.js.split("function renderFinderManualTab(host) {", 1)[1].split("function ensureIndoFinder", 1)[0]
-        self.assertIn('text: "Finder Manual"', finder_block)
+        self.assertIn('text: "Manual finder"', finder_block)
         self.assertNotIn("Gunakan tab ini untuk judul atau kode", finder_block)
         self.assertNotIn("Cek langsung ketersediaan judul atau kode", finder_block)
-        self.assertEqual(1, manual_module.count("Masukkan judul atau kode rilis"))
+        self.assertEqual(1, manual_module.count("Enter a release title or code"))
         for needle in (
             'const MANUAL_RECENT_KEY = "tbh_manual_recent_v1";',
             'MANUAL_EXAMPLES = ["MIDV-123", "SIVR-544", "Brazzers coffee morning"]',
             "function manualRecentRow(ctx, onPick)",
             "rememberQuery(q);",
-            'text: examples ? "Contoh kata kunci" : "Pencarian terakhir"',
-            "misalnya MIDV-123",
+            'text: examples ? "Keyword examples" : "Recent searches"',
+            "for example MIDV-123",
             "const open = m.guideOpen != null",
             "details.addEventListener(\"toggle\", () => { m.guideOpen = details.open; });",
         ):
@@ -2000,17 +2375,17 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(rule, self.css)
 
     def test_playlist_rows_keep_one_action_line_on_a_phone(self):
-        # UX-04 (#28): at 390px every Playlist row stacked Kelola/Putar/M3U/Hapus
+        # UX-04 (#28): at 390px every Playlist row stacked Manage/Play/M3U/Delete
         # (~190px) and the technical M3U file name filled the subtitle. The two
         # frequent actions stay inline and the rest move into a menu.
         entry = (ROOT / "static" / "ui" / "views" / "playlists-entry.js").read_text(encoding="utf-8")
         for needle in (
             'class: "v6-row__more"',
-            'text: "Unduh M3U"',
-            'text: "Hapus playlist"',
+            'text: "Download M3U"',
+            'text: "Delete playlist"',
             'node.classList.add("v6-row--playlist")',
             "sub.title = fileLabel",
-            "`${numberLabel(count)} item`",
+            '${numberLabel(count)} ${count === 1 ? "item" : "items"}',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, entry)
@@ -2026,13 +2401,40 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, self.css)
 
+    def test_playlist_rows_show_previews_and_guard_empty_play(self):
+        # F18: the bare name list made every playlist look the same, and Play
+        # stayed actionable on an empty playlist. Preview thumbs come from the
+        # server poster cache; Play is disabled at 0 items.
+        entry = (ROOT / "static" / "ui" / "views" / "playlists-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "function playlistPreview(ctx, items)",
+            'class: "v6-pl-preview"',
+            '"aria-hidden": "true"',
+            'class: "v6-pl-preview__item"',
+            "node.prepend(playlistPreview(ctx, items));",
+            "disabled: count === 0,",
+            'title: count === 0 ? "This playlist is empty" : `Play ${name}`',
+            "if (count === 0) return;",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, entry)
+        self.assertIn("posterUrl, initials, HOVER_REVEAL_CATEGORIES", self.js)
+        for rule in (
+            ".v6-pl-preview {",
+            ".v6-pl-preview__item {",
+            ".v6-pl-preview__item--reveal img {",
+            ".v6-pl-preview__item:nth-child(n+2) { display: none; }",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+
     def test_series_header_separates_available_episodes_from_gaps(self):
         # UX-09 (#32): "25 serial · 472 episode terdeteksi" beside "798 Episode
         # hilang" read as 1.270 detected + 798 missing. The header now states
         # the ratio of the episode universe the seasons imply.
         series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
         for needle in (
-            "${numberLabel(availableEpisodes)} dari ${numberLabel(totalEpisodes)} episode tersedia",
+            "${numberLabel(availableEpisodes)} of ${numberLabel(totalEpisodes)} episodes available",
             "const availableEpisodes = scoped.reduce(",
             "Math.max(g.episodeCount || 0, g.total || 0)",
         ):
@@ -2058,21 +2460,50 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn(".v6-serie__title {\n    display: -webkit-box;", self.css)
 
     def test_stats_header_groups_actions_and_formats_the_database_size(self):
-        # UX-02 (#25): `space-between` spread Segarkan / Backup database /
-        # Klasifikasi ulang across the whole header. UX-09 (#26): the DB size
+        # UX-02 (#25): `space-between` spread Refresh / Backup database /
+        # Reclassify pending across the whole header. UX-09 (#26): the DB size
         # printed raw `11832 KB` and the coverage panel mixed 48%, 585, 1.057.
         stats_entry = (ROOT / "static" / "ui" / "views" / "stats-entry.js").read_text(encoding="utf-8")
         self.assertIn('class: "v6-page-header__actions"', stats_entry)
         self.assertIn(
-            'statTile(formatBytes(Number(stats.db_size_kb || 0) * 1024) || "0 B", "Ukuran DB"',
+            'formatBytes(Number(stats.db_size_kb || 0) * 1024) || "0 B"',
             stats_entry,
         )
         self.assertNotIn(".toFixed(0)} KB", stats_entry)
-        self.assertIn("Cover tersedia \\u00B7 ${numberLabel(total - poster)} tanpa cover", stats_entry)
-        self.assertIn('text: "Item siap playlist"', stats_entry)
+        self.assertIn('text: "database · SQLite + WAL"', stats_entry)
+        self.assertIn('text: "items ready for playlists"', stats_entry)
         for rule in (
             ".v6-page-header__actions {",
             "  margin-left: auto;\n}",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+
+    def test_stats_leads_with_four_metrics_and_coverage_bars(self):
+        # F22: six equal tiles left the lower half empty. Four primary metrics
+        # carry share bars, a compact facts strip holds the secondary numbers,
+        # and the coverage panel turns readiness into three real bars.
+        stats_entry = (ROOT / "static" / "ui" / "views" / "stats-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            'class: "v6-stat-grid v6-stat-grid--primary"',
+            'primaryStat(numberLabel(total), "Total items"',
+            'primaryStat(numberLabel(cloud), "TorBox Cloud"',
+            'primaryStat(numberLabel(local), "Local Disk"',
+            'primaryStat(numberLabel(watched), "Watched"',
+            'class: "v6-stat-facts"',
+            'panel("Data coverage"',
+            'coverageRow("Covers"',
+            'coverageRow("Metadata"',
+            'coverageRow("Subtitles"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, stats_entry)
+        self.assertNotIn('statTile(', stats_entry)
+        for rule in (
+            ".v6-stat-grid--primary {",
+            ".v6-stat--primary {",
+            ".v6-stat__mix {",
+            ".v6-stat-facts {",
         ):
             with self.subTest(rule=rule):
                 self.assertIn(rule, self.css)
@@ -2132,10 +2563,23 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(css_rule, self.css)
 
         self.assertIn('data-v6-view="series"', self.html)
-        # It sits right after Your Videos in the nav.
+        # Series sits under Catalog between Your videos and Playlists.
+        nav = self.html.split('<nav class="v6-nav"', 1)[1].split("</nav>", 1)[0]
         self.assertLess(
-            self.html.index('data-v6-view="yourvideos"'),
-            self.html.index('data-v6-view="series"'),
+            nav.index('data-v6-view="library"'),
+            nav.index('data-v6-view="series"'),
+        )
+        self.assertLess(
+            nav.index('data-v6-view="series"'),
+            nav.index('data-v6-view="discover"'),
+        )
+        self.assertLess(
+            nav.index('data-v6-view="yourvideos"'),
+            nav.index('data-v6-view="series"'),
+        )
+        self.assertLess(
+            nav.index('data-v6-view="series"'),
+            nav.index('data-v6-view="playlists"'),
         )
 
     def test_hover_reveal_is_scoped_to_adult_and_indo_categories(self):
@@ -2170,7 +2614,7 @@ class GuiV6ContractTests(unittest.TestCase):
         # hidden until hover/focus, matching the Roxxy poster grid.
         for needle in (
             '["indo", "Smart Indo Finder"]',
-            '["manual", "Finder Manual"]',
+            '["manual", "Manual finder"]',
             "function renderFinderManualTab(",
             'd.tab === "manual"',
             "function renderIndoFinder(",
@@ -2189,17 +2633,17 @@ class GuiV6ContractTests(unittest.TestCase):
             "stream.proxy_url",
             "/api/adult/link/resolve",
             'downloadRequest("webdl_link"',
-            '["relevance", "Relevan"]',
-            '["duration", "Durasi"]',
-            '["size", "Ukuran"]',
-            '["quality", "Kualitas"]',
+            '["relevance", "Relevance"]',
+            '["duration", "Duration"]',
+            '["size", "Size"]',
+            '["quality", "Quality"]',
             "v6-card--hover-cover",
             "v6-indo-feeders",
             "v6-indo-paste",
             "item.finder_score",
             'libraryStatusNode(item, { baseClass: "v6-badge" })',
-            "Link mati",
-            "Unduh lokal → MP4",
+            "Dead link",
+            "Download locally → MP4",
             "if (spec.convertMp4) body.convert_mp4 = true;",
         ):
             with self.subTest(needle=needle):
@@ -2213,7 +2657,7 @@ class GuiV6ContractTests(unittest.TestCase):
         )[0]
         # The release link and the "also available on" list live in the detail
         # sheet; the card stays one title, one fact line, one action.
-        self.assertNotIn("Halaman rilis", indo_card)
+        self.assertNotIn("Release page", indo_card)
         self.assertNotIn("Juga di:", indo_card)
         self.assertNotIn("also_on", indo_card)
         rule = re.search(r"\.v6-card--hover-cover \.v6-card__media img\s*\{([^}]*)\}", self.css)
@@ -2237,10 +2681,10 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "function indoAutoAddNote(",
             "f.autoAdd = data.auto_add",
-            "Khusus situs video Indonesia",
-            "English Adult ada di tabnya sendiri",
-            "Sumber pencarian: ${sites.length} situs video Indonesia",
-            "Tidak ada situs English Adult yang dihubungi",
+            "Indonesian video sites only",
+            "English Adult has its own tab",
+            "Search sources: ${sites.length} Indonesian video sites",
+            "No English Adult site is contacted",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -2294,7 +2738,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'class: "v6-warning-fold v6-indo-info"',
             "indoIntentNode(f.intent, f.expansion)",
             "indoAutoAddNote(f)",
-            "duplikat lintas sumber",
+            "cross-source duplicate",
             "f.smartMessage",
             "f.warnings",
         ):
@@ -2327,7 +2771,7 @@ class GuiV6ContractTests(unittest.TestCase):
         )[0]
         self.assertNotIn("WebDL", detail)
         self.assertNotIn("webdlButton", detail)
-        self.assertIn("Halaman dan unduhan lokal", detail)
+        self.assertIn("Page and local downloads", detail)
         paste = self.js.split("function indoPasteNode(", 1)[1].split("\n  function indoCatalogBar", 1)[0]
         self.assertIn("sendBtn.hidden = !supported;", paste)
         self.assertIn("sendBtn.disabled = !supported || !item.page_url;", paste)
@@ -2423,23 +2867,30 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn('renderHomeTop10, cancelHomeRequests } from "./home-rails.js"', home_entry)
 
     def test_smart_engine_ui_contract(self):
-        # Local affinity rails, Finder personalisation, and related-video panels
-        # must stay wired to the v1.4 endpoints and accessible by keyboard.
+        # Local affinity rails, Smart Indo sort, and related-video panels stay
+        # wired to the v1.4 endpoints; the Adults Media Finder no longer shows
+        # the smart_prefs panel or personalization chip.
         for needle in (
             "async function loadSmartProfile(",
             "async function loadSmartHome(",
             "/api/smart/home?limit=12",
             "/api/smart/profile",
-            "function finderSmartNode(",
-            'params.set("smart", "1")',
-            '["smart", "Untuk Anda"]',
+            '["smart", "For you"]',
             "function relatedGrid(",
-            "Temukan video terkait",
+            "Find related videos",
             "/related?limit=8",
             "v6-related-card",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        for removed in (
+            "function finderSmartNode(",
+            'params.set("smart", "1")',
+            "Personalisasi",
+            "Preferensi dari library, rating, pencarian, dan klasifikasi manual.",
+        ):
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, self.js)
         # The smart reason line moved off the Discovery cards in D-21; the
         # Library grid keeps it (`library-grid.js` renders `v6-card__reason`).
         library = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
@@ -2451,7 +2902,7 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, home_entry)
-        for needle in (".v6-smart-prefs", ".v6-related-card", ".v6-related-card__badges", ".v6-card__reason"):
+        for needle in (".v6-ds-status", ".v6-related-card", ".v6-related-card__badges", ".v6-card__reason"):
             with self.subTest(css=needle):
                 self.assertIn(needle, self.css)
         card = self.js.split("function relatedCard(", 1)[1].split("function relatedGrid(", 1)[0]
@@ -2702,18 +3153,18 @@ class GuiV6ContractTests(unittest.TestCase):
             'if (state.bootLoading && !state.items.length) {',
             'skeletonGrid(12, false)',
             '!state.items.length && state.bootError',
-            '"Katalog gagal dimuat"',
+            '"Catalog failed to load"',
             'if (!state.items.length) {',
-            '"Katalog masih kosong"',
+            '"The catalog is empty"',
             'onclick: () => runTask("sync")',
             'onclick: () => runTask("scan")',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, library_grid)
         # The mismatch-only empty state remains for the non-empty-catalog case.
-        self.assertIn('"Tidak ada item yang cocok"', library_grid)
+        self.assertIn('"No matching items"', library_grid)
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
-        self.assertIn('"Katalog masih kosong"', home_entry)
+        self.assertIn('"The catalog is empty"', home_entry)
         self.assertIn('onclick: () => runTask("sync")', home_entry)
         self.assertIn('onclick: () => runTask("scan")', home_entry)
 
@@ -2731,6 +3182,169 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("loadDownloadsView", self.js)
         self.assertIn("hasActiveDownloadsWork(state.downloads, state.task)", self.js)
         self.assertIn('snapshotKey: ""', self.js)
+
+
+class CardVariantContractTests(unittest.TestCase):
+    """Fase 2: one card system, with poster and release-row variants."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.card = (ROOT / "static" / "ui" / "core" / "video-card.js").read_text(encoding="utf-8")
+        cls.ui = (ROOT / "static" / "ui" / "core" / "v6-ui.js").read_text(encoding="utf-8")
+        cls.app = (ROOT / "static" / "ui" / "gui-v6.js").read_text(encoding="utf-8")
+        cls.css = CSS_PATH.read_text(encoding="utf-8")
+
+    def test_release_card_is_built_by_the_shared_builder(self):
+        for needle in (
+            "export function releaseCard(item, spec = {})",
+            "variantClass = s.variant ?",
+            "v6-card__media--release",
+            "v6-card__title--release",
+            "v6-card__facts",
+            "v6-card__actions",
+            "onclick: (event) => event.stopPropagation()",
+            "guardTarget: true",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.card)
+
+    def test_nzb_results_use_release_rows_not_a_poster_grid(self):
+        block = self.app.split("function finderNzbCard(", 1)[1].split("\n  function ", 1)[0]
+        self.assertIn("releaseCard(item, {", block)
+        self.assertNotIn("coverAttrs(coverUrlFrom(item))", block)
+        self.assertIn('class: "v6-release-list"', self.app)
+        self.assertNotIn(
+            'const grid = el("div", { class: "v6-grid v6-grid--discovery" });\n'
+            '    b.items.forEach((item) => grid.append(finderNzbCard(item)));',
+            self.app,
+        )
+
+    def test_release_loading_state_uses_matching_skeleton(self):
+        self.assertIn("export function skeletonReleaseList(", self.ui)
+        self.assertIn('class: "v6-skeleton v6-skeleton--release"', self.ui)
+        self.assertIn("skeletonReleaseList(6)", self.app)
+        for rule in (
+            ".v6-card--poster .v6-card__media {",
+            ".v6-card--landscape .v6-card__media {",
+            ".v6-release-list {",
+            ".v6-card--release {",
+            ".v6-card__title--release {",
+            ".v6-card__actions {",
+            ".v6-skeleton--release {",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+
+    def test_poster_surfaces_opt_into_the_poster_variant(self):
+        for rel in (
+            "static/ui/views/library-grid.js",
+            "static/ui/views/series-entry.js",
+            "static/ui/views/trakt-entry.js",
+            "static/ui/views/home-rails.js",
+        ):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(surface=rel):
+                self.assertIn('variant: "poster"', text)
+
+    def test_secondary_text_token_meets_wcag_aa_on_card_background(self):
+        match = re.search(r"--v6-text-dim:\s*(#[0-9a-fA-F]{6});", self.css)
+        self.assertIsNotNone(match, "--v6-text-dim must be a hex token")
+        for name, hex_value in (("dim", match.group(1)), ("muted", "#93a1b7")):
+            with self.subTest(token=name):
+                ratio = _contrast_ratio(hex_value, "#141b28")
+                self.assertGreaterEqual(ratio, 4.5, f"{name} contrast {ratio:.2f} < 4.5")
+
+
+class DetailTabsContractTests(unittest.TestCase):
+    """Fase 3: every detail sheet groups sources behind one tab pattern."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.detail = (ROOT / "static" / "ui" / "core" / "discovery" / "detail.js").read_text(encoding="utf-8")
+        cls.app = JS_PATH.read_text(encoding="utf-8")
+        cls.css = CSS_PATH.read_text(encoding="utf-8")
+
+    def test_shared_tab_primitive_is_accessible(self):
+        for needle in (
+            "export function detailTabs(",
+            'role: "tablist"',
+            '"aria-label": ariaLabel',
+            'role: "tab"',
+            'role: "tabpanel"',
+            '"aria-controls": panelId',
+            '"aria-labelledby": tabId',
+            'aria-selected',
+            "ArrowRight",
+            "ArrowLeft",
+            '"Home"',
+            '"End"',
+            "tabindex: \"-1\"",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.detail)
+
+    def test_detail_sheets_use_tabs_instead_of_stacked_sections(self):
+        self.assertIn("detailTabs([", self.app)
+        for needle in (
+            'label: "DrunkenSlug NZB"',
+            'label: "Cached TorBox"',
+            'label: "Direct play (HTML)"',
+            'label: "MPV"',
+            'label: "VLC"',
+            'local: "yt-dlp / aria2c"',
+            'direct: "Direct link"',
+            'nzb: "NZB"',
+            'torrent: "Torrent"',
+        ):
+            with self.subTest(label=needle):
+                self.assertIn(needle, self.app)
+
+    def test_media_playback_tabs_keep_existing_endpoints(self):
+        media_detail = self.app.split("async function openMediaDetail(item)", 1)[1]
+        action_row = media_detail.split("const actions = el(", 1)[1].split("const playerTabs = detailTabs([", 1)[0]
+        # The old stacked player row is gone; each route lives in its own tab.
+        self.assertNotIn("Putar VLC/MPV", action_row)
+        self.assertNotIn("Putar di Browser", action_row)
+        block = self.app.split("const playerTabs = detailTabs([", 1)[1].split("], { ariaLabel:", 1)[0]
+        self.assertIn("/api/media/${item.id}/remote-m3u", block)
+        self.assertIn("openBrowserPlayer(item)", block)
+        self.assertIn('playExternal(item, "mpv")', block)
+        self.assertIn('playExternal(item, "vlc")', block)
+        # One entry per route: the M3U link moved out of the action row.
+        actions = self.app.split("const actions = el(", 1)[1].split("if (torboxButton)", 1)[0]
+        self.assertNotIn("remote-m3u", actions)
+
+    def test_tab_styles_exist_for_desktop_and_mobile(self):
+        for rule in (
+            ".v6-detail-tabs {",
+            ".v6-detail-tabs__list {",
+            ".v6-detail-tab {",
+            ".v6-detail-tab.is-active {",
+            ".v6-detail-tabs__panel[hidden]",
+            ".v6-detail-tab__count {",
+            ".v6-tabs-stack {",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+        mobile = self.css.split("@media (max-width: 700px)", 1)[1]
+        self.assertIn(".v6-detail-tab {", mobile)
+
+    def test_tabs_only_render_when_a_panel_exists(self):
+        self.assertIn("if (!list.length) return null;", self.detail)
+        self.assertIn("if (tabbed) list.append(tabbed);", self.app)
+
+
+def _contrast_ratio(foreground: str, background: str) -> float:
+    def channel(value: int) -> float:
+        srgb = value / 255.0
+        return srgb / 12.92 if srgb <= 0.03928 else ((srgb + 0.055) / 1.055) ** 2.4
+
+    def luminance(value: str) -> float:
+        r, g, b = (int(value[i:i + 2], 16) for i in (1, 3, 5))
+        return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+    light, dark = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
 
 
 class StatusVocabularyTests(unittest.TestCase):
@@ -2791,7 +3405,7 @@ class StatusVocabularyTests(unittest.TestCase):
         self.assertIn("const meta = libraryStatusMeta(LIBRARY_STATES.WAS);", self.discovery)
 
     def test_removal_reasons_have_one_source(self):
-        reason = "file lokal hilang atau mungkin dipindahkan"
+        reason = "Local file is missing or may have moved"
         self.assertIn(reason, self.status)
         self.assertNotIn(reason, self._strip_comments(self.js))
         self.assertNotIn(reason, self._strip_comments(self.discovery))
@@ -2840,7 +3454,7 @@ class AccessibilityContractTests(unittest.TestCase):
         for needle in (
             'class="v6-skip"',
             'href="#v6-main"',
-            "Lewati ke konten utama",
+            "Skip to main content",
             'id="v6-main"',
             'role="main" tabindex="-1"',
         ):
@@ -2850,7 +3464,9 @@ class AccessibilityContractTests(unittest.TestCase):
         self.assertIn("#v6-main:focus", self.css)
 
     def test_nav_and_task_chip_expose_state(self):
-        self.assertIn('class="v6-nav" aria-label="Navigasi GUI v6"', self.html)
+        self.assertIn('class="v6-nav" id="v6-nav" aria-label="Main navigation"', self.html)
+        self.assertIn('id="v6-more-btn" aria-expanded="false" aria-controls="v6-nav"', self.html)
+        self.assertIn('class="v6-nav__caret" aria-expanded="false"', self.html)
         self.assertIn('role="status" aria-live="polite" aria-atomic="true"', self.html)
         self.assertIn('"aria-current", "page"', self.js)
         self.assertIn("btn.removeAttribute(\"aria-current\")", self.js)
@@ -2913,11 +3529,11 @@ class PagePrimitiveTests(unittest.TestCase):
         # A host resolver (Cloudflare/Quad9) fixes DNS-level blocking but never
         # changes the egress IP, so the panel must not read as "DNS = VPN". The
         # DoH-pin and the picture/media proxies keep their own jobs.
-        self.assertIn("Resolver DNS lokal seperti Cloudflare", self.settings)
-        self.assertIn("bukan IP keluar", self.settings)
-        self.assertIn("blokir IP/SNI tetap butuh VPN atau proxy full-tunnel", self.settings)
-        self.assertIn("Tanpa tunnel, IP keluar ini sama dengan IP ISP Anda.", self.settings)
-        self.assertNotIn("Pakai VPN full-tunnel, lalu bandingkan", self.settings)
+        self.assertIn("A local DNS resolver such as Cloudflare", self.settings)
+        self.assertIn("not the egress IP", self.settings)
+        self.assertIn("IP/SNI blocking still needs a VPN or full-tunnel proxy", self.settings)
+        self.assertIn("Without a tunnel, this egress IP matches your ISP IP.", self.settings)
+        self.assertNotIn("Use a full-tunnel VPN, then compare", self.settings)
 
     def test_settings_groups_are_fieldsets_with_pill_legends(self):
         self.assertIn('el("fieldset", { class: "v6-panel v6-panel--fieldset" }', self.settings)

@@ -31,9 +31,9 @@ class FinderPickerTests(unittest.TestCase):
 
     def test_one_site_browses_without_a_keyword(self):
         self.assertIn("if (f.q.trim() || f.siteIds.length === 1) loadFinderSearch(true);", self.js)
-        self.assertIn("if (!f.q.trim() && (f.siteIds || []).length !== 1) {", self.js)
-        self.assertIn("Pilih satu situs untuk melihat daftar videonya", self.js)
-        self.assertIn("Pilih satu situs atau masukkan kata kunci untuk beberapa situs.", self.js)
+        self.assertIn("if (!f.q.trim() && f.siteIds.length !== 1) {", self.js)
+        self.assertIn("Pick one site to browse its videos", self.js)
+        self.assertIn("Pick one site or enter a keyword to search several sites.", self.js)
 
 
 class AdultFilterLayoutTests(unittest.TestCase):

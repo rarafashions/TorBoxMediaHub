@@ -6,15 +6,15 @@ export const SETTINGS_VIEW = Object.freeze({
 });
 
 const INDEXER_STATUS_LABELS = {
-  ok: "Sehat",
-  idle: "Belum diuji",
-  cooldown: "Jeda",
-  rate_limited: "Limit tercapai",
-  blocked: "Akses diblokir",
-  auth_error: "Key ditolak",
-  degraded: "Sebagian gagal",
-  error: "Bermasalah",
-  unconfigured: "Belum diatur",
+  ok: "Healthy",
+  idle: "Not tested yet",
+  cooldown: "Cooldown",
+  rate_limited: "Rate limited",
+  blocked: "Access blocked",
+  auth_error: "Key rejected",
+  degraded: "Degraded",
+  error: "Error",
+  unconfigured: "Not configured",
 };
 
 function applySettingsData(ctx, data) {
@@ -92,7 +92,7 @@ export async function saveSettingsView(ctx) {
     applySettingsData(ctx, await api("/api/settings"));
     if (saved.repair_hint) toast(saved.repair_hint);
     else if (saved.warnings && saved.warnings.length) toast(saved.warnings[0]);
-    else toast("Pengaturan disimpan");
+    else toast("Settings saved");
     await refreshBootstrap(false);
   } catch (err) {
     toast(err.message);
@@ -108,18 +108,18 @@ function addLocalScanPath(ctx, path) {
   const s = state.settings;
   const lines = s.localPaths.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
   if (lines.includes(path)) {
-    toast("Folder sudah ada di daftar.");
+    toast("Folder is already in the list.");
     return;
   }
   lines.push(path);
   s.localPaths = lines.join("\n");
   render();
-  toast(`Folder ditambahkan: ${path}`);
+  toast(`Folder added: ${path}`);
 }
 
 function openFsBrowser(ctx, mode, onPick) {
   const { el, row, api, openModal } = ctx;
-  const pathLabel = el("p", { class: "v6-panel__note", text: "Memuat..." });
+  const pathLabel = el("p", { class: "v6-panel__note", text: "Loading..." });
   const listHost = el("div", { class: "v6-rowlist" });
   let currentPath = "";
   let selectButton = null;
@@ -131,7 +131,7 @@ function openFsBrowser(ctx, mode, onPick) {
   };
 
   const load = async (path) => {
-    listHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Memuat..." }));
+    listHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Loading..." }));
     try {
       const params = new URLSearchParams({
         mode: mode === "dir" ? "dir" : "file",
@@ -139,11 +139,11 @@ function openFsBrowser(ctx, mode, onPick) {
       });
       const data = await api(`/api/system/list-fs?${params.toString()}`);
       currentPath = data.current_path || "";
-      pathLabel.textContent = currentPath || "Pilih drive atau folder.";
+      pathLabel.textContent = currentPath || "Select a drive or folder.";
       const rows = [];
       if (data.parent_path) {
         rows.push(row("..", data.parent_path, el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Naik",
+          class: "v6-btn v6-btn--sm", type: "button", text: "Up",
           onclick: () => load(data.parent_path),
         })));
       }
@@ -152,13 +152,13 @@ function openFsBrowser(ctx, mode, onPick) {
           entry.name,
           entry.is_dir ? "Folder" : "File",
           entry.is_dir
-            ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Buka", onclick: () => load(entry.path) })
-            : el("button", { class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Pilih", onclick: () => pick(entry.path) })
+            ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Open", onclick: () => load(entry.path) })
+            : el("button", { class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Select", onclick: () => pick(entry.path) })
         ));
       });
       listHost.replaceChildren(...(rows.length
         ? rows
-        : [el("p", { class: "v6-panel__empty", text: "Tidak ada entri yang dapat dipilih di folder ini." })]));
+        : [el("p", { class: "v6-panel__empty", text: "No selectable entries in this folder." })]));
       if (selectButton) selectButton.disabled = !currentPath;
     } catch (err) {
       listHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
@@ -166,10 +166,10 @@ function openFsBrowser(ctx, mode, onPick) {
   };
 
   selectButton = mode === "dir"
-    ? el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Pilih folder ini", onclick: () => pick(currentPath) })
+    ? el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Select this folder", onclick: () => pick(currentPath) })
     : null;
   const modal = openModal(
-    mode === "dir" ? "Pilih folder media" : "Pilih executable player",
+    mode === "dir" ? "Select media folder" : "Select player executable",
     el("div", null, pathLabel, selectButton ? el("div", { class: "v6-inline" }, selectButton) : null, listHost)
   );
   load("");
@@ -179,18 +179,18 @@ async function browsePlayerPath(ctx) {
   const { state, api, jsonBody, toast, render, PLAYER_LABELS } = ctx;
   const s = state.settings;
   try {
-    const data = await api("/api/system/browse-file", jsonBody({ title: `Pilih executable ${PLAYER_LABELS[s.player]}` }));
+    const data = await api("/api/system/browse-file", jsonBody({ title: `Select ${PLAYER_LABELS[s.player]} executable` }));
     if (data.path) {
       s.playerPaths[s.player] = data.path;
       render();
-      toast("Path player dipilih");
+      toast("Player path selected");
     }
   } catch (err) {
-    toast("Dialog sistem tidak tersedia; membuka browser server.");
+    toast("System dialog is unavailable; opening the server browser.");
     openFsBrowser(ctx, "file", (path) => {
       s.playerPaths[s.player] = path;
       render();
-      toast(`Path player dipilih: ${path}`);
+      toast(`Player path selected: ${path}`);
     });
   }
 }
@@ -201,15 +201,15 @@ async function browseLocalFolder(ctx) {
     const data = await api("/api/system/browse-folder", jsonBody({}));
     if (data.path) addLocalScanPath(ctx, data.path);
   } catch (err) {
-    toast("Dialog sistem tidak tersedia; membuka browser server.");
+    toast("System dialog is unavailable; opening the server browser.");
     openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path));
   }
 }
 
 function secretStatusText(ctx, cfg, setting, flag) {
-  if (!cfg[flag]) return "Belum tersimpan";
+  if (!cfg[flag]) return "Not saved yet";
   const len = Number(cfg[`${setting}_length`] || 0);
-  return len > 0 ? `Tersimpan · ${ctx.numberLabel(len)} karakter` : "Tersimpan";
+  return len > 0 ? `Saved · ${ctx.numberLabel(len)} characters` : "Saved";
 }
 
 function keyFieldNode(ctx, opts) {
@@ -222,13 +222,13 @@ function keyFieldNode(ctx, opts) {
   return el("div", { class: "v6-key-field" },
     el("div", { class: "v6-key-field__top" },
       el("span", { class: "v6-key-field__label", text: label }),
-      el("span", { class: "v6-key-state" + (saved ? " v6-key-state--ok" : ""), text: stateText || "Belum tersimpan" }),
+      el("span", { class: "v6-key-state" + (saved ? " v6-key-state--ok" : ""), text: stateText || "Not saved yet" }),
       el("span", { style: "flex:1 1 auto" }),
       docsUrl
         ? el("a", {
           class: "v6-key-link", href: docsUrl, target: "_blank",
-          rel: "noopener noreferrer", title: `Buka halaman ${docsLabel || "dokumentasi"} di tab baru`,
-          text: `${docsLabel || "Dapatkan key"} \u2197`,
+          rel: "noopener noreferrer", title: `Open ${docsLabel || "documentation"} in a new tab`,
+          text: `${docsLabel || "Get key"} \u2197`,
         })
         : null
     ),
@@ -255,16 +255,16 @@ function probeSummary(ctx, data) {
   const parts = [];
   if (data.message) parts.push(data.message.replace(/\s+$/, ""));
   else if (data.valid === true) parts.push("Key valid.");
-  else if (data.valid === false) parts.push("Key ditolak.");
-  else parts.push("Koneksi belum dapat dipastikan.");
-  if (data.xxx_categories === true) parts.push("Kategori XXX terdeteksi.");
+  else if (data.valid === false) parts.push("Key rejected.");
+  else parts.push("Connection could not be verified yet.");
+  if (data.xxx_categories === true) parts.push("XXX categories detected.");
   else if (data.xxx_categories === false) {
-    parts.push("Kategori XXX (6000-6099) tidak terdeteksi; tambahkan indexer XXX.");
+    parts.push("XXX categories (6000-6099) were not detected; add an XXX indexer.");
   }
-  if (data.indexer_count != null) parts.push(`${ctx.numberLabel(data.indexer_count)} indexer terdaftar.`);
-  else if (data.categories_count != null) parts.push(`${ctx.numberLabel(data.categories_count)} kategori terbaca.`);
+  if (data.indexer_count != null) parts.push(`${ctx.numberLabel(data.indexer_count)} indexers registered.`);
+  else if (data.categories_count != null) parts.push(`${ctx.numberLabel(data.categories_count)} categories found.`);
   if (data.key_shape) {
-    parts.push(`Bentuk: ${data.key_shape}, ${ctx.numberLabel(data.key_length)} karakter${data.cleaned ? " (input dibersihkan dulu)" : ""}.`);
+    parts.push(`Shape: ${data.key_shape}, ${ctx.numberLabel(data.key_length)} characters${data.cleaned ? " (input was cleaned first)" : ""}.`);
   }
   return parts.join(" ");
 }
@@ -272,13 +272,13 @@ function probeSummary(ctx, data) {
 function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
   const { el, api, jsonBody, toast, runAsyncAction } = ctx;
   return el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Uji",
-    title: "Validasi key ini ke provider",
+    class: "v6-btn v6-btn--sm", type: "button", text: "Test",
+    title: "Validate this key with the provider",
     onclick: async (e) => {
       const btn = e.currentTarget;
       const value = String(valueOf() || "").trim();
       if (!value && !hasSaved) {
-        toast("Isi key baru dulu untuk diuji.");
+        toast("Enter a new key first to test it.");
         return;
       }
       try {
@@ -287,7 +287,7 @@ function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
           if (urlOf) probePayload.url = String(urlOf() || "").trim();
           const data = await api("/api/settings/test-key", jsonBody(probePayload));
           toast(probeSummary(ctx, data));
-        }, { busyText: "Menguji..." });
+        }, { busyText: "Testing..." });
       } catch (err) {
         toast(err.message);
       }
@@ -298,25 +298,25 @@ function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
 function indexerConnectionButton(ctx, setting, urlOf, keyOf, hasSaved) {
   const { el, api, jsonBody, toast, runAsyncAction } = ctx;
   return el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Tes koneksi",
-    title: "Uji URL indexer dan API key sekaligus",
+    class: "v6-btn v6-btn--sm", type: "button", text: "Test connection",
+    title: "Test the indexer URL and API key together",
     onclick: async (e) => {
       const btn = e.currentTarget;
       const url = String(urlOf() || "").trim();
       if (!url) {
-        toast("Isi URL indexer dulu untuk diuji.");
+        toast("Enter the indexer URL first to test it.");
         return;
       }
       const value = String(keyOf() || "").trim();
       if (!value && !hasSaved) {
-        toast("Isi API key indexer dulu untuk diuji.");
+        toast("Enter the indexer API key first to test it.");
         return;
       }
       try {
         await runAsyncAction(btn, async () => {
           const data = await api("/api/settings/test-key", jsonBody({ setting, value, url }));
           toast(probeSummary(ctx, data));
-        }, { busyText: "Menguji koneksi..." });
+        }, { busyText: "Testing connection..." });
       } catch (err) {
         toast(err.message);
       }
@@ -327,16 +327,16 @@ function indexerConnectionButton(ctx, setting, urlOf, keyOf, hasSaved) {
 function indexerGuideNode(ctx) {
   const { el } = ctx;
   const tips = [
-    "Prowlarr: tambahkan indexer XXX (mis. Sukebei, 1337x, atau tracker privat) di menu Indexers, lalu isi URL Prowlarr tanpa /api dan API key dari Settings > General.",
-    "Jackett: pasang tracker XXX, pastikan feed Torznab-nya aktif, lalu pakai URL /api/v2.0/indexers/all/results/torznab sebagai URL Newznab/Jackett.",
-    "Kategori standar XXX adalah 6000-6099 (Newznab 6000, Torznab 6000-6040). Indexer tanpa kategori itu tidak akan muncul di pencarian adult.",
-    "Tombol Tes koneksi membaca caps Prowlarr/Jackett: bila kategori XXX tidak terdeteksi, hasil adult Finder Manual akan kosong meski koneksi berhasil.",
-    "TorBox membutuhkan infohash. Jackett yang hanya memberi file .torrent tanpa infohash/magnet tidak menghasilkan baris torrent; Prowlarr biasanya lebih lengkap.",
-    "DrunkenSlug adalah indexer NZB utama untuk adult (kategori 6000). Field DrunkenSlug di API keys melakukan uji pencarian nyata sebelum membaca caps.",
-    "NZBGeek dan NZBFinder butuh akun premium dan API key; keduanya diuji langsung ke endpoint caps/search masing-masing.",
+    "Prowlarr: add an XXX indexer (e.g. Sukebei, 1337x, or a private tracker) under Indexers, then fill in the Prowlarr URL without /api and the API key from Settings > General.",
+    "Jackett: install an XXX tracker, make sure its Torznab feed is active, then use /api/v2.0/indexers/all/results/torznab as the Newznab/Jackett URL.",
+    "The standard XXX category range is 6000-6099 (Newznab 6000, Torznab 6000-6040). Indexers without those categories will not appear in adult searches.",
+    "The Test connection button reads Prowlarr/Jackett caps: when XXX categories are not detected, Manual Finder adult results stay empty even if the connection works.",
+    "TorBox needs an infohash. Jackett feeds that only return a .torrent file without an infohash or magnet produce no torrent rows; Prowlarr is usually more complete.",
+    "DrunkenSlug is the main NZB indexer for adult (category 6000). The DrunkenSlug field under API keys runs a real search test before reading caps.",
+    "NZBGeek and NZBFinder require premium accounts and API keys; both are tested directly against their own caps/search endpoints.",
   ];
   return el("details", { class: "v6-settings-guide" },
-    el("summary", { class: "v6-settings-guide__summary", text: "Panduan Prowlarr/Jackett kategori XXX" }),
+    el("summary", { class: "v6-settings-guide__summary", text: "Prowlarr/Jackett XXX category guide" }),
     el("ul", { class: "v6-settings-guide__tips" },
       ...tips.map((text) => el("li", { text }))
     )
@@ -355,21 +355,21 @@ function indexerHealthText(ctx, rowItem) {
   const parts = [rowItem.kind === "nzb" ? "NZB" : "Torrent"];
   if (rowItem.premium) parts.push("premium");
   if (rowItem.configured) {
-    if (rowItem.success_rate != null && rowItem.samples) parts.push(`sukses ${numberLabel(rowItem.success_rate)}%`);
+    if (rowItem.success_rate != null && rowItem.samples) parts.push(`success ${numberLabel(rowItem.success_rate)}%`);
     if (rowItem.last_latency_ms) parts.push(`${numberLabel(rowItem.last_latency_ms)} ms`);
-    if (rowItem.limit_note) parts.push(`kuota ${rowItem.limit_note}`);
-    if (rowItem.cooldown_seconds) parts.push(`jeda ${numberLabel(rowItem.cooldown_seconds)} dtk`);
+    if (rowItem.limit_note) parts.push(`quota ${rowItem.limit_note}`);
+    if (rowItem.cooldown_seconds) parts.push(`cooldown ${numberLabel(rowItem.cooldown_seconds)}s`);
     if (rowItem.cooldown_seconds && rowItem.paused_until) {
       const until = new Date(rowItem.paused_until);
       if (!Number.isNaN(until.getTime())) {
-        parts.push(`sampai ${until.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}`);
+        parts.push(`until ${until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`);
       }
     }
   } else {
     const missing = Array.isArray(rowItem.missing_labels)
       ? rowItem.missing_labels
       : (Array.isArray(rowItem.missing) ? rowItem.missing : []);
-    if (missing.length) parts.push(`butuh ${missing.join(", ")}`);
+    if (missing.length) parts.push(`needs ${missing.join(", ")}`);
   }
   return parts.join(" · ");
 }
@@ -385,7 +385,7 @@ function indexerHealthRowNode(ctx, rowItem) {
     ),
     el("span", { class: "v6-healthrow__meta", text: indexerHealthText(ctx, rowItem) }),
     rowItem.last_error
-      ? el("span", { class: "v6-healthrow__meta", text: `Terakhir: ${rowItem.last_error}` })
+      ? el("span", { class: "v6-healthrow__meta", text: `Last: ${rowItem.last_error}` })
       : null
   );
 }
@@ -414,9 +414,9 @@ function coverHealthSummary(ctx, data) {
   const lib = data && data.library ? data.library : {};
   const proxy = data && data.proxy ? data.proxy : {};
   return [
-    `Library: ${numberLabel(lib.found || 0)} ada cover`,
-    `${numberLabel(lib.pending || 0)} menunggu`,
-    `${numberLabel(lib.missing || 0)} tanpa cover`,
+    `Library: ${numberLabel(lib.found || 0)} with covers`,
+    `${numberLabel(lib.pending || 0)} pending`,
+    `${numberLabel(lib.missing || 0)} missing covers`,
     `Proxy: ${numberLabel(proxy.hits || 0)} hit, ${numberLabel(proxy.fetches || 0)} fetch, ${numberLabel(proxy.errors || 0)} error`,
   ].join(" \u00b7 ");
 }
@@ -424,7 +424,7 @@ function coverHealthSummary(ctx, data) {
 async function retryCoverRow(ctx, mediaId) {
   const { api, toast } = ctx;
   const data = await api(`/api/media/${encodeURIComponent(mediaId)}/poster/retry`, { method: "POST" });
-  toast(data && data.ok ? "Cover berhasil diambil ulang." : "Cover masih belum tersedia.");
+  toast(data && data.ok ? "Cover fetched again." : "Cover is still unavailable.");
 }
 
 function coverHealthPanel(ctx) {
@@ -435,10 +435,10 @@ function coverHealthPanel(ctx) {
   const note = h.error
     ? h.error
     : data
-      ? `${coverHealthSummary(ctx, data)}. Retry memakai jalur poster yang sudah ada.`
-      : "Status belum dimuat.";
+      ? `${coverHealthSummary(ctx, data)}. Retry uses the existing poster path.`
+      : "Status not loaded yet.";
   const body = !data
-    ? el("p", { class: "v6-panel__note", text: h.busy ? "Memeriksa cover..." : "Klik Periksa untuk membaca kesehatan cover." })
+    ? el("p", { class: "v6-panel__note", text: h.busy ? "Checking covers..." : "Click Check to read cover health." })
     : items.length
       ? el("div", { class: "v6-rowlist" }, ...items.map((item) => el("div", { class: "v6-healthrow" },
           el("div", { class: "v6-healthrow__head" },
@@ -447,23 +447,23 @@ function coverHealthPanel(ctx) {
             el("span", { class: "v6-healthrow__meta", text: item.poster_status || "missing" })
           ),
           el("button", {
-            class: "v6-btn v6-btn--sm", type: "button", text: "Ambil ulang cover",
+            class: "v6-btn v6-btn--sm", type: "button", text: "Refetch cover",
             onclick: (e) => runAsyncAction(e.currentTarget, async () => {
               await retryCoverRow(ctx, item.id);
               h.data = await api("/api/discovery/cover/health");
               h.checkedAt = Date.now();
               if (state.view === "settings") render();
-            }, { busyText: "Mengambil..." }).catch((err) => toast(err.message)),
+            }, { busyText: "Fetching..." }).catch((err) => toast(err.message)),
           })
         )))
-      : el("p", { class: "v6-panel__note", text: "Tidak ada baris tanpa cover pada sampel ini." });
+      : el("p", { class: "v6-panel__note", text: "No missing-cover rows in this sample." });
   return settingsPanel(
     ctx,
-    "Kesehatan cover",
+    "Cover health",
     note,
     [body],
     [el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Memeriksa..." : "Periksa",
+      class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Checking..." : "Check",
       disabled: h.busy,
       onclick: async () => {
         if (h.busy) return;
@@ -496,33 +496,33 @@ function egressPanel(ctx) {
   if (proxy) {
     const parts = (proxy.entries || []).map((entry) => {
       const port = entry.port ? `:${entry.port}` : "";
-      const creds = entry.has_credentials ? " (kredensial tersembunyi)" : "";
+      const creds = entry.has_credentials ? " (credentials hidden)" : "";
       return `${entry.scheme || "http"}://${entry.host}${port}${creds}`;
     });
-    rows.push(el("span", { text: "Proxy lingkungan" }));
-    rows.push(el("strong", { text: proxy.configured ? parts.join(", ") : "Tidak ada (koneksi langsung)" }));
-    rows.push(el("span", { text: "Host DoH pin" }));
+    rows.push(el("span", { text: "Environment proxy" }));
+    rows.push(el("strong", { text: proxy.configured ? parts.join(", ") : "None (direct connection)" }));
+    rows.push(el("span", { text: "DoH pin host" }));
     rows.push(el("strong", { text: (data.pinned_hosts || []).join(", ") || "-" }));
   }
   const body = data
     ? el("div", { class: "v6-kv" },
-        el("span", { text: "IP keluar server" }),
-        el("strong", { text: data.public_ip || (e.busy ? "Memeriksa..." : "Tidak terbaca") }),
+        el("span", { text: "Server egress IP" }),
+        el("strong", { text: data.public_ip || (e.busy ? "Checking..." : "Unreadable") }),
         ...rows
       )
-    : el("p", { class: "v6-panel__note", text: e.busy ? "Memeriksa jaringan..." : "Klik Periksa untuk melihat IP keluar server dan proxy lingkungan." });
+    : el("p", { class: "v6-panel__note", text: e.busy ? "Checking network..." : "Click Check to see the server egress IP and environment proxy." });
   const note = e.error
     ? e.error
     : data && data.ip_error
-      ? `IP keluar tidak terbaca: ${data.ip_error}`
-      : "Tanpa tunnel, IP keluar ini sama dengan IP ISP Anda. Resolver DNS lokal seperti Cloudflare hanya mengubah cara nama domain dijawab, bukan IP keluar; blokir IP/SNI tetap butuh VPN atau proxy full-tunnel. Bila IP ini berbeda dari IP ISP, server, yt-dlp, dan aria2c ikut lewat tunnel.";
+      ? `Egress IP unreadable: ${data.ip_error}`
+      : "Without a tunnel, this egress IP matches your ISP IP. A local DNS resolver such as Cloudflare only changes how domain names are resolved, not the egress IP; IP/SNI blocking still needs a VPN or full-tunnel proxy. When this IP differs from the ISP IP, the server, yt-dlp, and aria2c also go through the tunnel.";
   return settingsPanel(
     ctx,
-    "Jaringan & VPN",
+    "Network & VPN",
     note,
     [body],
     [el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: e.busy ? "Memeriksa..." : "Periksa",
+      class: "v6-btn v6-btn--sm", type: "button", text: e.busy ? "Checking..." : "Check",
       disabled: e.busy,
       onclick: async () => {
         if (e.busy) return;
@@ -544,16 +544,16 @@ function egressPanel(ctx) {
 }
 
 const PACK_REASON_LABELS = {
-  auto: "otomatis",
-  sequential: "berurutan",
+  auto: "automatic",
+  sequential: "sequential",
   manual: "manual",
-  grouped: "digabung",
-  sxxe: "sudah SxxExx (tidak diubah)",
-  split_scenes: "film dipecah per scene",
-  no_evidence: "tanpa bukti paket",
-  manual_title: "judul manual",
-  no_title: "nama induk tidak berguna",
-  off: "dimatikan",
+  grouped: "grouped",
+  sxxe: "already SxxExx (unchanged)",
+  split_scenes: "movie split by scene",
+  no_evidence: "no pack evidence",
+  manual_title: "manual title",
+  no_title: "unusable parent name",
+  off: "off",
 };
 
 function packPanel(ctx) {
@@ -590,7 +590,7 @@ function packPanel(ctx) {
           episode_start: Number(startInput.value || 1),
         }),
       });
-      toast(data.message || "Paket diperbarui");
+      toast(data.message || "Pack updated");
       await load();
     } catch (err) {
       toast(err.message);
@@ -604,7 +604,7 @@ function packPanel(ctx) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind: item.kind, item_id: item.item_id }),
       });
-      toast(data.message || "Override dihapus");
+      toast(data.message || "Override removed");
       await load();
     } catch (err) {
       toast(err.message);
@@ -622,28 +622,28 @@ function packPanel(ctx) {
     );
     const titleInput = el("input", {
       class: "v6-input", type: "text", value: item.series_title || "",
-      placeholder: "Judul seri", maxlength: "300",
+      placeholder: "Series title", maxlength: "300",
     });
     const startInput = el("input", {
       class: "v6-input", type: "number", min: "1", value: String(item.episode_start || 1),
     });
     const reason = PACK_REASON_LABELS[item.reason] || item.reason || "-";
     const sceneHint = item.reason === "split_scenes" && !item.overridden
-      ? " · pilih sequential/manual untuk menggabungkan"
+      ? " · choose sequential/manual to merge"
       : "";
     return el("div", { class: "v6-field" },
       el("span", {
         class: "v6-field__label",
-        text: `${item.parent_name || item.pack_key} · ${numberLabel(item.video_files)} file`,
+        text: `${item.parent_name || item.pack_key} · ${numberLabel(item.video_files)} ${Number(item.video_files) === 1 ? "file" : "files"}`,
       }),
       el("span", {
         class: "v6-field__hint",
-        text: `${item.decision === "grouped" ? "Series" : "Tidak digabung"} · ${reason}${sceneHint}${item.overridden ? " · override aktif" : ""}`,
+        text: `${item.decision === "grouped" ? "Series" : "Ungrouped"} · ${reason}${sceneHint}${item.overridden ? " · override active" : ""}`,
       }),
       el("div", { class: "v6-chips" },
         modeInput, titleInput, startInput,
         el("button", {
-          class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Simpan",
+          class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Save",
           onclick: () => save(item, modeInput, titleInput, startInput),
         }),
         el("button", {
@@ -658,31 +658,31 @@ function packPanel(ctx) {
   const body = p.error
     ? el("p", { class: "v6-panel__empty", text: p.error })
     : !p.rows
-      ? el("p", { class: "v6-panel__note", text: p.busy ? "Memuat paket..." : "Muat daftar untuk melihat keputusan pengelompokan terakhir." })
+      ? el("p", { class: "v6-panel__note", text: p.busy ? "Loading packs..." : "Load the list to see the latest grouping decisions." })
       : rows.length
         ? el("div", { class: "v6-rowlist" }, ...list)
-        : el("p", { class: "v6-panel__empty", text: "Belum ada paket multi-file terdeteksi pada kategori dewasa." });
+        : el("p", { class: "v6-panel__empty", text: "No multi-file packs detected in adult categories yet." });
 
   return settingsPanel(
     ctx,
-    "Paket series (site rip)",
+    "Series packs (site rip)",
     rows.length
-      ? `${numberLabel(grouped)} digabung · ${numberLabel(skipped)} dilewati. Mode sequential/manual memakai urutan nama file (atau "Scene N"); split-scene hanya digabung bila Anda memilih mode itu. Off memisahkan kembali.`
-      : "Paket multi-file satu TorBox parent bisa digabung menjadi satu series. Nama induk dipakai sebagai judul; adult tetap di balik gate 18+.",
+      ? `${numberLabel(grouped)} grouped · ${numberLabel(skipped)} skipped. Sequential/manual modes use the filename order (or "Scene N"); split-scene packs are merged only when you choose that mode. Off separates them again.`
+      : "Multi-file packs under one TorBox parent can be merged into a single series. The parent name is used as the title; adult stays behind the 18+ gate.",
     [body],
     [el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: p.busy ? "Memuat..." : "Muat paket",
+      class: "v6-btn v6-btn--sm", type: "button", text: p.busy ? "Loading..." : "Load packs",
       disabled: p.busy, onclick: load,
     })]
   );
 }
 
 const SYNC_STATUS_LABELS = {
-  running: "berjalan",
-  completed: "selesai",
-  warning: "selesai dengan peringatan",
-  failed: "gagal",
-  interrupted: "terputus",
+  running: "running",
+  completed: "completed",
+  warning: "completed with warnings",
+  failed: "failed",
+  interrupted: "interrupted",
 };
 
 function syncReportPanel(ctx) {
@@ -710,8 +710,8 @@ function syncReportPanel(ctx) {
   const list = runs.map((run) => {
     const status = SYNC_STATUS_LABELS[run.status] || run.status || "-";
     const flags = [
-      run.resumed ? "dilanjutkan dari checkpoint" : "",
-      run.incremental ? "incremental" : "penuh",
+      run.resumed ? "resumed from checkpoint" : "",
+      run.incremental ? "incremental" : "full",
     ].filter(Boolean).join(" · ");
     const sourceText = `Torrent ${numberLabel(run.torrent_files || 0)} · Usenet ${numberLabel(run.usenet_files || 0)} · WebDL ${numberLabel(run.webdl_files || 0)}`;
     const errors = Array.isArray(run.errors) ? run.errors : [];
@@ -719,10 +719,10 @@ function syncReportPanel(ctx) {
       el("span", { class: "v6-field__label", text: `${run.started_at || "-"} · ${status}` }),
       el("span", {
         class: "v6-field__hint",
-        text: `${numberLabel(run.discovered || 0)} file diproses · ${sourceText} · dilewati ${numberLabel(run.skipped || 0)} · diarsipkan ${numberLabel(run.archived || 0)} · ${flags}`,
+        text: `${numberLabel(run.discovered || 0)} files processed · ${sourceText} · skipped ${numberLabel(run.skipped || 0)} · archived ${numberLabel(run.archived || 0)} · ${flags}`,
       }),
       errors.length
-        ? el("span", { class: "v6-field__hint", text: `Peringatan: ${errors.slice(0, 2).join(" | ")}` })
+        ? el("span", { class: "v6-field__hint", text: `Warnings: ${errors.slice(0, 2).join(" | ")}` })
         : null
     );
   });
@@ -730,19 +730,19 @@ function syncReportPanel(ctx) {
   const body = r.error
     ? el("p", { class: "v6-panel__empty", text: r.error })
     : !r.runs
-      ? el("p", { class: "v6-panel__note", text: r.busy ? "Memuat laporan..." : "Muat laporan untuk melihat hasil sync TorBox terakhir." })
+      ? el("p", { class: "v6-panel__note", text: r.busy ? "Loading reports..." : "Load reports to see the latest TorBox sync results." })
       : runs.length
         ? el("div", { class: "v6-rowlist" }, ...list)
-        : el("p", { class: "v6-panel__empty", text: "Belum ada riwayat sync TorBox." });
+        : el("p", { class: "v6-panel__empty", text: "No TorBox sync history yet." });
 
   return settingsPanel(
     ctx,
-    "Audit sync TorBox",
-    "Ringkasan tiap sync penuh: file diproses per sumber, item dilewati tanpa video, item diarsipkan, dan peringatan. Sync yang dilanjutkan dari checkpoint diberi tanda.",
+    "TorBox sync audit",
+    "Summary of each full sync: files processed per source, items skipped without video, archived items, and warnings. Syncs resumed from a checkpoint are marked.",
     [body],
     [el("button", {
       class: "v6-btn v6-btn--sm", type: "button",
-      text: r.busy ? "Memuat..." : "Muat laporan",
+      text: r.busy ? "Loading..." : "Load reports",
       disabled: r.busy, onclick: load,
     })]
   );
@@ -756,18 +756,18 @@ function indexerHealthPanel(ctx) {
   const note = h.error
     ? h.error
     : rows.length
-      ? `${numberLabel(rows.length)} indexer diperiksa · ${numberLabel(issues)} perlu perhatian.`
-      : "Status belum dimuat.";
+      ? `${numberLabel(rows.length)} indexers checked · ${numberLabel(issues)} need attention.`
+      : "No indexer data loaded yet.";
   const body = rows.length
     ? el("div", { class: "v6-rowlist" }, ...rows.map((r) => indexerHealthRowNode(ctx, r)))
-    : el("p", { class: "v6-panel__note", text: h.busy ? "Memeriksa indexer..." : "Klik Periksa untuk membaca kesehatan indexer." });
+    : el("p", { class: "v6-panel__note", text: h.busy ? "Checking indexers..." : "Click Check to read indexer health." });
   return settingsPanel(
     ctx,
-    "Kesehatan indexer",
-    `${note} Status dihitung dari pencarian nyata; indexer yang belum pernah dipakai tampil \"Belum diuji\".`,
+    "Indexer health",
+    `${note} Status is computed from real searches; indexers never used show \"Not tested yet\".`,
     [body],
     [el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Memeriksa..." : "Periksa",
+      class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Checking..." : "Check",
       disabled: h.busy, onclick: () => refreshIndexerHealth(ctx),
     })]
   );
@@ -778,9 +778,9 @@ async function runDbAction(ctx, path, label, confirmText, payload) {
   const s = state.settings;
   if (s.busy || s.saving || !s.data) return;
   if (confirmText && !await confirmDialog({
-    title: label || "Konfirmasi",
+    title: label || "Confirm",
     message: confirmText,
-    confirmLabel: "Lanjutkan",
+    confirmLabel: "Continue",
   })) return;
   s.busy = label;
   render();
@@ -793,7 +793,7 @@ async function runDbAction(ctx, path, label, confirmText, payload) {
       if (input) input.value = "";
     }
     if (path !== "/api/db/backup") await refreshBootstrap(false);
-    toast(`${label} selesai`);
+    toast(`${label} complete`);
   } catch (err) {
     toast(err.message);
   } finally {
@@ -816,7 +816,7 @@ function settingsDbPanel(ctx) {
       onclick: () => runDbAction(
         ctx,
         "/api/db/restore", "Restore database",
-        `Database aktif akan diganti dengan ${backup.file_name}. Backup otomatis dibuat lebih dulu.`,
+        `The active database will be replaced with ${backup.file_name}. An automatic backup is created first.`,
         { file_name: backup.file_name }
       ),
     })
@@ -824,7 +824,7 @@ function settingsDbPanel(ctx) {
   return settingsPanel(
     ctx,
     "Database & cache",
-    busy ? `Operasi berjalan: ${busy}` : "Backup membuat salinan aman; restore mengganti database aktif setelah membuat backup otomatis.",
+    busy ? `Operation running: ${busy}` : "Backup creates a safe copy; restore replaces the active database after creating an automatic backup.",
     [
       el("div", { class: "v6-chips" },
         el("button", {
@@ -839,19 +839,19 @@ function settingsDbPanel(ctx) {
           class: "v6-btn v6-btn--sm", type: "button", text: "Reset metadata & poster",
           disabled: busy,
           onclick: () => runDbAction(ctx, "/api/db/reset-metadata", "Reset metadata",
-            "Metadata hasil enrich dan cache poster akan dihapus. File media dan playlist tetap aman."),
+            "Enriched metadata and the poster cache will be removed. Media files and playlists stay safe."),
         }),
         el("button", {
-          class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Hapus semua data media",
+          class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Erase all media data",
           disabled: busy,
-          onclick: () => runDbAction(ctx, "/api/db/erase-all", "Hapus data media",
-            "Semua item, playlist, dan cache di database ini dihapus. API key tetap disimpan. Tindakan ini tidak bisa dibatalkan."),
+          onclick: () => runDbAction(ctx, "/api/db/erase-all", "Erase media data",
+            "All items, playlists, and caches in this database will be removed. API keys are kept. This cannot be undone."),
         })
       ),
       backupRows.length
         ? el("div", { class: "v6-rowlist" }, ...backupRows)
-        : el("p", { class: "v6-panel__empty", text: "Belum ada backup database." }),
-      el("p", { class: "v6-panel__note", text: `Tersimpan: ${numberLabel(backups.length)} backup.` }),
+        : el("p", { class: "v6-panel__empty", text: "No database backups yet." }),
+      el("p", { class: "v6-panel__note", text: `Saved: ${numberLabel(backups.length)} backups.` }),
     ]
   );
 }
@@ -865,7 +865,7 @@ export function renderSettingsView(host, ctx) {
   const s = state.settings;
   if (!s.data && !s.loading) { loadSettingsView(ctx, false); return; }
   if (!s.data) {
-    host.append(el("p", { class: "v6-panel__empty", text: s.error || "Memuat pengaturan..." }));
+    host.append(el("p", { class: "v6-panel__empty", text: s.error || "Loading settings..." }));
     return;
   }
 
@@ -874,14 +874,14 @@ export function renderSettingsView(host, ctx) {
   const env = s.data.env || {};
 
   const makeSaveBtn = () => el("button", {
-    class: "v6-btn v6-btn--primary", type: "button", text: s.saving ? "Menyimpan..." : "Simpan pengaturan",
+    class: "v6-btn v6-btn--primary", type: "button", text: s.saving ? "Saving..." : "Save settings",
     disabled: s.saving, onclick: () => saveSettingsView(ctx),
   });
 
   const keyFields = [];
   const tmdbInput = el("input", {
     class: "v6-input", type: "password", autocomplete: "off",
-    placeholder: cfg.has_tmdb_api_key ? "Tersimpan — isi untuk mengganti" : "Belum diatur",
+    placeholder: cfg.has_tmdb_api_key ? "Saved — enter a value to replace" : "Not configured",
     value: s.tmdbDraft || "",
     oninput: (e) => { s.tmdbDraft = e.target.value; },
   });
@@ -890,14 +890,14 @@ export function renderSettingsView(host, ctx) {
     input: tmdbInput,
     testButton: keyTestButton(ctx, "tmdb_api_key", () => s.tmdbDraft, Boolean(cfg.has_tmdb_api_key)),
     config: { cfg, setting: "tmdb_api_key", flag: "has_tmdb_api_key" },
-    hint: "Wajib untuk Discovery Film/Serial TV.",
+    hint: "Required for Discovery Movies/TV Shows.",
     docsUrl: TMDB_DOCS_URL,
     docsLabel: "TMDb API Settings",
   }));
   SECRET_FIELDS.forEach((field) => {
     const input = el("input", {
       class: "v6-input", type: "password", autocomplete: "off",
-      placeholder: cfg[field.flag] ? "Tersimpan — isi untuk mengganti" : "Belum diatur",
+      placeholder: cfg[field.flag] ? "Saved — enter a value to replace" : "Not configured",
       value: s.keyDrafts[field.draft] || "",
       oninput: (e) => { s.keyDrafts[field.draft] = e.target.value; },
     });
@@ -936,26 +936,26 @@ export function renderSettingsView(host, ctx) {
 
   const pathInput = el("input", {
     class: "v6-input", type: "text", value: s.playerPaths[s.player] || "",
-    placeholder: "Path executable atau klik Browse",
+    placeholder: "Executable path or click Browse",
     oninput: (e) => { s.playerPaths[s.player] = e.target.value; },
   });
   const customArgs = el("input", {
     class: "v6-input", type: "text", value: s.customArgs || "",
-    placeholder: "--fullscreen (opsional)",
+    placeholder: "--fullscreen (optional)",
     oninput: (e) => { s.customArgs = e.target.value; },
   });
   const detectedChips = detected.length
     ? el("div", { class: "v6-chips" }, ...detected.map((p) => el("button", {
-      class: "v6-chip", type: "button", text: `${p.label}${p.path ? " · terdeteksi" : ""}`, title: p.path || "",
+      class: "v6-chip", type: "button", text: `${p.label}${p.path ? " · detected" : ""}`, title: p.path || "",
       onclick: () => {
         const type = ["vlc", "mpv", "custom"].includes(p.type) ? p.type : "custom";
         s.player = type;
         s.playerPaths[type] = p.path;
         render();
-        toast(`Player dipakai: ${p.label}`);
+        toast(`Using player: ${p.label}`);
       },
     })))
-    : el("p", { class: "v6-panel__note", text: "Tidak ada media player standar yang terdeteksi." });
+    : el("p", { class: "v6-panel__note", text: "No standard media player detected." });
 
   const detectPlayers = async (e) => {
     const btn = e.currentTarget;
@@ -965,9 +965,9 @@ export function renderSettingsView(host, ctx) {
         s.data.detected_players = Array.isArray(data.players) ? data.players : [];
         s.data.default_paths = data.default_paths || s.data.default_paths;
         const count = s.data.detected_players.length;
-        toast(count ? `${count} media player terdeteksi` : "Tidak ada player standar; tempel path manual");
+        toast(count ? `${count} media players detected` : "No standard player found; paste the path manually");
         render();
-      }, { busyText: "Mendeteksi..." });
+      }, { busyText: "Detecting..." });
     } catch (err) {
       toast(err.message);
     }
@@ -982,27 +982,27 @@ export function renderSettingsView(host, ctx) {
 
   const downloadInput = el("input", {
     class: "v6-input", type: "text", value: s.downloadPath || "",
-    placeholder: s.downloadDefault ? `Default: ${s.downloadDefault}` : "Path absolut folder tujuan",
+    placeholder: s.downloadDefault ? `Default: ${s.downloadDefault}` : "Absolute destination folder path",
     oninput: (e) => { s.downloadPath = e.target.value; },
   });
   const downloadHint = s.downloadDefault
-    ? `Kosongkan untuk memakai default: ${s.downloadDefault}. Folder dibuat otomatis bila induknya ada.`
-    : "Gunakan path absolut. Folder dibuat otomatis bila induknya ada.";
+    ? `Leave blank to use the default: ${s.downloadDefault}. The folder is created automatically when its parent exists.`
+    : "Use an absolute path. The folder is created automatically when its parent exists.";
 
   host.append(dashWrap(
     dashHead(
-      "Pengaturan",
-      "API key, indexer, pemutar, dan penyimpanan dalam satu layar.",
+      "Settings",
+      "API keys, indexers, players, and storage on one screen.",
       [makeSaveBtn()]
     ),
     dashGrid(
       dashCol(
-        settingsPanel(ctx, "API keys", "Nilai tersimpan hanya ditampilkan tersamarkan. Kolom kosong berarti key lama dipertahankan. Tautan \u2197 membuka halaman resmi tempat key dibuat.", keyFields)
+        settingsPanel(ctx, "API keys", "Saved values are only shown masked. An empty field keeps the existing key. The \u2197 link opens the official page where the key is created.", keyFields)
       ),
       dashCol(
-        settingsPanel(ctx, "Indexer terkonfigurasi", "URL dan API key dibaca server, jadi key tidak pernah dikirim ke browser. Isi URL dan API key berdua, lalu pakai Tes koneksi untuk memastikan kategori XXX terbaca.", [
+        settingsPanel(ctx, "Configured indexers", "URL and API key are read by the server, so the key is never sent to the browser. Fill in both the URL and the API key, then use Test connection to confirm XXX categories are found.", [
           settingsField(
-            "URL Newznab / Jackett",
+            "Newznab / Jackett URL",
             el("div", { class: "v6-inline" }, newznabUrlInput,
               indexerConnectionButton(
                 ctx, "newznab_api_key",
@@ -1010,10 +1010,10 @@ export function renderSettingsView(host, ctx) {
                 () => s.keyDrafts.newznab,
                 Boolean(cfg.has_newznab_api_key)
               )),
-            "Contoh Newznab: https://indexer.example/api · Contoh Jackett: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
+            "Newznab example: https://indexer.example/api · Jackett example: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
           ),
           settingsField(
-            "URL Prowlarr",
+            "Prowlarr URL",
             el("div", { class: "v6-inline" }, prowlarrUrlInput,
               indexerConnectionButton(
                 ctx, "prowlarr_api_key",
@@ -1021,7 +1021,7 @@ export function renderSettingsView(host, ctx) {
                 () => s.keyDrafts.prowlarr,
                 Boolean(cfg.has_prowlarr_api_key)
               )),
-            "Base URL Prowlarr tanpa /api, misalnya http://127.0.0.1:9696. API key diisi di panel API keys."
+            "Prowlarr base URL without /api, for example http://127.0.0.1:9696. The API key is entered in the API keys panel."
           ),
           indexerGuideNode(ctx),
         ]),
@@ -1029,16 +1029,16 @@ export function renderSettingsView(host, ctx) {
         packPanel(ctx),
         syncReportPanel(ctx),
         coverHealthPanel(ctx),
-        settingsPanel(ctx, "Lingkungan runtime", "Set TBH_HOST=0.0.0.0 untuk akses LAN atau TBH_DATA_DIR untuk volume Docker.", [
+        settingsPanel(ctx, "Runtime environment", "Set TBH_HOST=0.0.0.0 for LAN access or TBH_DATA_DIR for a Docker volume.", [
           el("div", { class: "v6-kv" },
             el("span", { text: "Platform" }), el("strong", { text: `${env.os_platform || "-"} (${env.arch || "-"})` }),
             el("span", { text: "Python" }), el("strong", { text: env.python_version || "-" }),
             el("span", { text: "Mode" }), el("strong", { text: `${env.is_headless ? "Headless" : "Desktop"}${env.is_docker ? " · Docker" : ""}` }),
-            el("span", { text: "FFprobe" }), el("strong", { text: env.ffprobe_available ? "Terpasang" : "Tidak ada" }),
-            el("span", { text: "FFmpeg" }), el("strong", { text: env.ffmpeg_available ? "Terpasang" : "Tidak ada" }),
-            el("span", { text: "MPV" }), el("strong", { text: env.mpv_available ? "Terpasang" : "Tidak ada" }),
+            el("span", { text: "FFprobe" }), el("strong", { text: env.ffprobe_available ? "Installed" : "Not found" }),
+            el("span", { text: "FFmpeg" }), el("strong", { text: env.ffmpeg_available ? "Installed" : "Not found" }),
+            el("span", { text: "MPV" }), el("strong", { text: env.mpv_available ? "Installed" : "Not found" }),
             el("span", { text: "Bind host" }), el("strong", { text: `${env.host || "127.0.0.1"}:${env.port || 5050}` }),
-            el("span", { text: "Akses LAN" }),
+            el("span", { text: "LAN access" }),
             env.lan_url
               ? el("a", { href: env.lan_url, target: "_blank", rel: "noopener noreferrer", text: env.lan_url })
               : el("strong", { text: "-" }),
@@ -1048,38 +1048,38 @@ export function renderSettingsView(host, ctx) {
         egressPanel(ctx)
       ),
       dashCol(
-        settingsPanel(ctx, "Media player", "Player dan path executable yang dipakai saat memutar media.", [
-          settingsField("Pilihan player", playerSelect),
+        settingsPanel(ctx, "Media player", "Player and executable path used when playing media.", [
+          settingsField("Selected player", playerSelect),
           settingsField("Executable path", el("div", { class: "v6-inline" }, pathInput,
             el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Browse", onclick: () => browsePlayerPath(ctx) }),
             el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Browser server",
+              class: "v6-btn v6-btn--sm", type: "button", text: "Server browser",
               onclick: () => openFsBrowser(ctx, "file", (path) => {
                 s.playerPaths[s.player] = path;
                 render();
-                toast(`Path player dipilih: ${path}`);
+                toast(`Player path selected: ${path}`);
               }),
             }),
             el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reset", onclick: () => { const defaults = s.data.default_paths || {}; s.playerPaths[s.player] = defaults[s.player] || ""; render(); } })
           )),
-          s.player === "custom" ? settingsField("Argumen tambahan", customArgs) : null,
+          s.player === "custom" ? settingsField("Extra arguments", customArgs) : null,
           el("div", { class: "v6-inline" },
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Deteksi player", onclick: detectPlayers }),
+            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Detect players", onclick: detectPlayers }),
             detectedChips
           ),
         ]),
-        settingsPanel(ctx, "Folder unduhan lokal (yt-dlp/aria2c)", "Satu folder tujuan untuk unduhan Discovery Hub dan Roxxy. Path divalidasi di server sebelum disimpan.", [
-          settingsField("Folder tujuan", el("div", { class: "v6-inline" }, downloadInput,
+        settingsPanel(ctx, "Local download folder (yt-dlp/aria2c)", "One destination folder for Discovery Hub and Roxxy downloads. The path is validated on the server before saving.", [
+          settingsField("Destination folder", el("div", { class: "v6-inline" }, downloadInput,
             el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Browser server",
+              class: "v6-btn v6-btn--sm", type: "button", text: "Server browser",
               onclick: () => openFsBrowser(ctx, "dir", (path) => {
                 s.downloadPath = path;
                 render();
-                toast(`Folder unduhan dipilih: ${path}`);
+                toast(`Download folder selected: ${path}`);
               }),
             }),
             el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Pakai default",
+              class: "v6-btn v6-btn--sm", type: "button", text: "Use default",
               onclick: () => {
                 s.downloadPath = "";
                 render();
@@ -1087,15 +1087,15 @@ export function renderSettingsView(host, ctx) {
             })
           ), downloadHint),
         ]),
-        settingsPanel(ctx, "Pemindaian lokal & subtitle", "Path folder yang dipindai dan preferensi subtitle dua bahasa.", [
-          settingsField("Folder pemindaian lokal", scanArea, "Satu path per baris. Dipakai tombol Pindai Lokal."),
+        settingsPanel(ctx, "Local scan & subtitles", "Scanned folder paths and bilingual subtitle preferences.", [
+          settingsField("Local scan folders", scanArea, "One path per line. Used by the Scan local button."),
           el("div", { class: "v6-inline" },
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "+ Browse Folder", onclick: () => browseLocalFolder(ctx) }),
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Browser server", onclick: () => openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path)) })
+            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "+ Browse folder", onclick: () => browseLocalFolder(ctx) }),
+            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Server browser", onclick: () => openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path)) })
           ),
           el("label", { class: "v6-toggle-row" },
             el("input", { type: "checkbox", checked: s.indonesian, onchange: (e) => { s.indonesian = e.target.checked; } }),
-            el("span", { text: "Aktifkan pencarian subtitle Indonesia" })
+            el("span", { text: "Enable Indonesian subtitle search" })
           ),
           el("p", { class: "v6-panel__note", text: `Subtitle — Complete ${numberLabel((s.data.subtitle_language_stats || {}).complete || 0)} · Ready ${numberLabel((s.data.subtitle_language_stats || {}).ready || 0)} · Partial ${numberLabel((s.data.subtitle_language_stats || {}).partial || 0)}` }),
         ]),

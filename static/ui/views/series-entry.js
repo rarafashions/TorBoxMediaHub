@@ -22,6 +22,16 @@ export const SERIES_VIEW = Object.freeze({
   status: "migrated",
 });
 
+function episodeCount(ctx, count) {
+  const n = Number(count) || 0;
+  return `${ctx.numberLabel(n)} ${n === 1 ? "episode" : "episodes"}`;
+}
+
+function seasonCount(ctx, count) {
+  const n = Number(count) || 0;
+  return `${ctx.numberLabel(n)} ${n === 1 ? "season" : "seasons"}`;
+}
+
 export function computeSeriesGroups(ctx) {
   return groupSeriesItems(ctx.state.items, ctx.posterUrl);
 }
@@ -32,15 +42,15 @@ function seriesGroupStatus(group) {
 }
 
 function seriesStatusLabel(ctx, status, missing) {
-  if (status === "missing") return `${ctx.numberLabel(missing)} episode hilang`;
-  if (status === "complete") return "Episode berurutan";
-  return "Nomor episode tidak diketahui";
+  if (status === "missing") return `${episodeCount(ctx, missing)} missing`;
+  if (status === "complete") return "Sequential episodes";
+  return "Episode numbers unknown";
 }
 
 function renderSeriesDownloads(ctx, host, data) {
   const { el, row, pill } = ctx;
   const rows = [];
-  [["active", "Aktif", data.active], ["syncing", "Import", data.syncing], ["imported", "Baru diimpor", data.newly_imported]]
+  [["active", "Active", data.active], ["syncing", "Import", data.syncing], ["imported", "Newly imported", data.newly_imported]]
     .forEach(([, label, list]) => {
       (Array.isArray(list) ? list : []).forEach((job) => {
         const progress = Number(job.progress);
@@ -57,7 +67,7 @@ function renderSeriesDownloads(ctx, host, data) {
     });
   host.replaceChildren(...(rows.length
     ? rows
-    : [el("p", { class: "v6-panel__note", text: "Tidak ada unduhan aktif untuk serial ini." })]));
+    : [el("p", { class: "v6-panel__note", text: "No active downloads for this series." })]));
 }
 
 function renderEpisodeResults(ctx, host, data, group, season, onSent) {
@@ -67,28 +77,28 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
   const notes = Array.isArray(data.notes) ? data.notes : [];
   const nodes = [el("p", {
     class: "v6-panel__note",
-    text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} rilis · ${numberLabel(data.elapsed_ms || 0)} ms${notes.length ? ` · ${notes.join(" ")}` : ""}`,
+    text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} releases · ${numberLabel(data.elapsed_ms || 0)} ms${notes.length ? ` · ${notes.join(" ")}` : ""}`,
   })];
   if (!groups.length) {
     nodes.push(el("p", {
       class: "v6-panel__empty",
       text: data.total_checked
-        ? "Tidak ada rilis magnet/NZB yang cocok untuk episode ini."
-        : "Tidak ada rilis ditemukan. Torrent publik bisa sedang sepi; NZB premium (NZBGeek) membantu untuk episode baru.",
+        ? "No matching magnet/NZB releases for this episode."
+        : "No releases found. Public torrents may be quiet right now; premium NZB (NZBGeek) helps for new episodes.",
     }));
     host.replaceChildren(...nodes);
     return;
   }
   groups.forEach((entry) => {
-    const label = entry.episode ? `Episode ${String(entry.episode).padStart(2, "0")}` : (entry.label || "Paket season");
+    const label = entry.episode ? `Episode ${String(entry.episode).padStart(2, "0")}` : (entry.label || "Season pack");
     nodes.push(el("div", { class: "v6-section-head" },
       el("h3", { class: "v6-tool__title", text: label }),
-      el("span", { class: "v6-panel__note", text: `${numberLabel(entry.candidates.length)} rilis · ${numberLabel(entry.cached_count || 0)} cached` })
+      el("span", { class: "v6-panel__note", text: `${numberLabel(entry.candidates.length)} releases · ${numberLabel(entry.cached_count || 0)} cached` })
     ));
     const releaseNodes = entry.candidates.slice(0, 8).map((release) => {
       const cacheLabel = release.cached === true ? "CACHED" : release.cached === false ? "UNCACHED" : "CACHE ?";
       return row(
-        release.title || "Rilis",
+        release.title || "Release",
          [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size)].filter(Boolean).join(" · "),
          el("div", { class: "v6-source-details" }, sourceFactsNode(release, { bytesLabel: formatBytes, numberLabel }), sourceLinkNode(release), el("span", { text: capabilityNote(release) })),
         el("button", {
@@ -96,7 +106,7 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
           type: "button",
           text: "+ TorBox",
           disabled: !torboxReady,
-          title: torboxReady ? "" : "TorBox API key belum diatur",
+          title: torboxReady ? "" : "TorBox API key is not configured",
           onclick: async (e) => {
             const btn = e.currentTarget;
             try {
@@ -114,10 +124,10 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
                   episode: Number(release.episode) || null,
                 });
                 const res = await api(request.endpoint, jsonBody(request.body));
-                toast(res.message || "Rilis ditambahkan ke TorBox");
-                btn.textContent = "Terkirim";
+                toast(res.message || "Release added to TorBox");
+                btn.textContent = "Sent";
                 if (onSent) onSent();
-              }, { busyText: "Mengirim..." });
+              }, { busyText: "Sending..." });
             } catch (err) {
               toast(err.message);
             }
@@ -138,16 +148,16 @@ function renderSeriesCacheResults(ctx, host, data, group, season, onSent) {
   const rows = Array.isArray(data.results) ? data.results : [];
   const nodes = [el("p", {
     class: "v6-panel__note",
-    text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} diperiksa · ${data.is_pro ? "TorBox Pro (Torrent + Usenet)" : "TorBox Standard (Torrent)"}`,
+    text: `${numberLabel(data.cached_count || 0)} cached / ${numberLabel(data.total_checked || 0)} checked · ${data.is_pro ? "TorBox Pro (Torrent + Usenet)" : "TorBox Standard (Torrent)"}`,
   })];
   if (!rows.length) {
-    nodes.push(el("p", { class: "v6-panel__empty", text: "Tidak ada rilis yang cocok di indexer publik untuk episode yang belum ada." }));
+    nodes.push(el("p", { class: "v6-panel__empty", text: "No matching releases on public indexers for the missing episodes." }));
     host.replaceChildren(...nodes);
     return;
   }
   rows.forEach((release) => {
     nodes.push(row(
-      release.title || "Rilis",
+      release.title || "Release",
       [
         release.cached ? "CACHED" : "UNCACHED",
         release.kind || "",
@@ -177,10 +187,10 @@ function renderSeriesCacheResults(ctx, host, data, group, season, onSent) {
                 episode: Number(release.episode) || null,
               });
               const res = await api(request.endpoint, jsonBody(request.body));
-              toast(res.message || "Rilis ditambahkan ke TorBox");
-              btn.textContent = "Terkirim";
+              toast(res.message || "Release added to TorBox");
+              btn.textContent = "Sent";
               if (onSent) onSent();
-            }, { busyText: "Mengirim..." });
+            }, { busyText: "Sending..." });
           } catch (err) {
             toast(err.message);
           }
@@ -215,7 +225,7 @@ export async function openSeriesDetailView(ctx, group) {
     numberLabel, pct, posterUrl, initials, truthyFlag, qualityLabel,
     playExternal, openBrowserPlayer, CAT_LABELS, runAsyncAction,
   } = ctx;
-  const box = el("div", null, el("p", { class: "v6-panel__empty", text: "Memuat episode..." }));
+  const box = el("div", null, el("p", { class: "v6-panel__empty", text: "Loading episodes..." }));
   const modalCtx = { alive: true, pollTimer: null, lastImported: 0, refreshing: false, loadToken: 0 };
   openModal(group.title, box, () => {
     modalCtx.alive = false;
@@ -243,7 +253,7 @@ export async function openSeriesDetailView(ctx, group) {
       const seasonTotalForBar = officialTotal || Math.max(presentCount, 1);
 
       const seasonBar = el("div", {
-        class: "v6-sd-seasons", role: "tablist", "aria-label": "Pilih season",
+        class: "v6-sd-seasons", role: "tablist", "aria-label": "Select season",
       });
       seasonList.forEach((s) => {
         const sn = Number(s.season_number || 1);
@@ -270,14 +280,14 @@ export async function openSeriesDetailView(ctx, group) {
             : el("div", { class: "v6-card__fallback", text: initials(group.title) })
         ),
         el("div", { class: "v6-sd-hero__info" },
-          el("p", { class: "v6-sd-hero__eyebrow", text: CAT_LABELS[group.category] || "Serial" }),
+          el("p", { class: "v6-sd-hero__eyebrow", text: CAT_LABELS[group.category] || "Series" }),
           el("h3", { class: "v6-sd-hero__title", text: group.title }),
           el("p", {
             class: "v6-sd-hero__meta",
             text: [
               group.year ? String(group.year) : "",
-              `${numberLabel(seasonList.length)} season`,
-              `${numberLabel(group.total)} episode di library`,
+              seasonCount(ctx, seasonList.length),
+              `${episodeCount(ctx, group.total)} in Library`,
             ].filter(Boolean).join(" \u00B7 "),
           }),
           el("div", { class: "v6-sd-hero__bar" },
@@ -287,19 +297,19 @@ export async function openSeriesDetailView(ctx, group) {
             el("span", {
               class: "v6-sd-hero__bar-label",
               text: officialTotal
-                ? `${numberLabel(presentCount)}/${numberLabel(officialTotal)} episode`
-                : `${numberLabel(presentCount)} episode`,
+                ? `${numberLabel(presentCount)}/${numberLabel(officialTotal)} episodes`
+                : `${episodeCount(ctx, presentCount)}`,
             })
           ),
           el("div", { class: "v6-sd-hero__pills" },
             el("span", {
               class: "v6-sd-pill " + (seasonComplete ? "v6-sd-pill--ok" : "v6-sd-pill--warn"),
-              text: seasonComplete ? "Season lengkap" : missing.length
-                ? `${numberLabel(missing.length)} episode hilang`
-                : "Status episode belum lengkap",
+              text: seasonComplete ? "Season complete" : missing.length
+                ? `${episodeCount(ctx, missing.length)} missing`
+                : "Episode status incomplete",
             }),
             activeSeasonInfo && activeSeasonInfo.source
-              ? el("span", { class: "v6-sd-pill", text: `Sumber: ${activeSeasonInfo.source}` })
+              ? el("span", { class: "v6-sd-pill", text: `Source: ${activeSeasonInfo.source}` })
               : null,
             data.tmdb_id ? el("span", { class: "v6-sd-pill", text: `TMDb ${data.tmdb_id}` }) : null,
             data.anilist_id ? el("span", { class: "v6-sd-pill", text: `AniList ${data.anilist_id}` }) : null
@@ -326,7 +336,7 @@ export async function openSeriesDetailView(ctx, group) {
             el("div", { class: "v6-ep__badges" },
               quality ? el("span", { class: "v6-badge", text: quality }) : null,
               subs.length ? el("span", { class: "v6-badge v6-badge--ok", text: `SUB ${subs.join("/").toUpperCase()}` }) : null,
-              watched ? el("span", { class: "v6-badge v6-badge--ok", text: "DITONTON" }) : null,
+              watched ? el("span", { class: "v6-badge v6-badge--ok", text: "WATCHED" }) : null,
               progress > 0 ? el("span", { class: "v6-badge v6-badge--warn", text: `${Math.round(progress)}%` }) : null
             ),
             progress > 0 && !watched
@@ -335,7 +345,7 @@ export async function openSeriesDetailView(ctx, group) {
           ),
           el("div", { class: "v6-ep__actions" },
             el("button", {
-              class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Putar",
+              class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Play",
               onclick: () => playExternal(ep),
             }),
             el("button", {
@@ -343,7 +353,7 @@ export async function openSeriesDetailView(ctx, group) {
               onclick: () => openBrowserPlayer(ep),
             }),
             el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: watched ? "Batal" : "Tonton",
+              class: "v6-btn v6-btn--sm", type: "button", text: watched ? "Unwatch" : "Watch",
               onclick: async () => {
                 const next = watched ? 0 : 1;
                 try {
@@ -366,7 +376,7 @@ export async function openSeriesDetailView(ctx, group) {
         if (!modalCtx.alive || modalCtx.refreshing) return;
         modalCtx.refreshing = true;
         if (!opts.silent) {
-          statusHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Memuat status unduhan..." }));
+          statusHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Loading download status..." }));
         }
         try {
           const query = new URLSearchParams({
@@ -380,7 +390,7 @@ export async function openSeriesDetailView(ctx, group) {
           if (imported !== modalCtx.lastImported) {
             modalCtx.lastImported = imported;
             if (imported) {
-              toast("Episode baru diimpor ke Library; daftar episode dimuat ulang.");
+              toast("New episodes imported to Library; reloading the episode list.");
               load(seasonNumber());
             }
           }
@@ -400,33 +410,33 @@ export async function openSeriesDetailView(ctx, group) {
         }, 5000);
       };
       const downloadTool = el("details", { class: "v6-sd-details" },
-        el("summary", { class: "v6-sd-details__summary", text: "Status unduhan & episode hilang" }),
+        el("summary", { class: "v6-sd-details__summary", text: "Download status & missing episodes" }),
         el("div", { class: "v6-sd-details__body" },
           el("div", { class: "v6-inline" },
             el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Cek status unduhan",
+              class: "v6-btn v6-btn--sm", type: "button", text: "Check download status",
               onclick: () => refreshDownloads({ silent: false }),
             }),
-            el("span", { class: "v6-panel__note", text: "Diperbarui otomatis tiap 5 detik selama panel terbuka." })
+            el("span", { class: "v6-panel__note", text: "Updates automatically every 5 seconds while the panel is open." })
           ),
           statusHost,
           missing.length
-            ? el("p", { class: "v6-panel__note", text: `Episode belum ada: ${missing.join(", ")}` })
+            ? el("p", { class: "v6-panel__note", text: `Missing episodes: ${missing.join(", ")}` })
             : null,
           missing.length
             ? el("div", { class: "v6-inline" },
               el("button", {
                 class: "v6-btn v6-btn--sm v6-btn--primary", type: "button",
-                text: `Cari ${missing.length} episode hilang`,
+                text: `Find ${missing.length} missing episode${missing.length === 1 ? "" : "s"}`,
                 onclick: (e) => {
                   const btn = e.currentTarget;
                   const controller = new AbortController();
                   const cancel = el("button", {
-                    class: "v6-btn v6-btn--sm", type: "button", text: "Batal",
+                    class: "v6-btn v6-btn--sm", type: "button", text: "Cancel",
                     onclick: () => controller.abort(),
                   });
                   btn.parentElement?.append(cancel);
-                  searchHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Mencari TorBox cache, indexer, dan Roxxy..." }));
+                  searchHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Searching TorBox cache, indexers, and Roxxy..." }));
                   runAsyncAction(btn, async () => {
                     const res = await api("/api/series/episode-search", {
                       ...jsonBody({
@@ -443,16 +453,16 @@ export async function openSeriesDetailView(ctx, group) {
                     .catch((err) => {
                       searchHost.replaceChildren(el("p", {
                         class: "v6-panel__empty",
-                        text: err?.cancelled || err?.name === "AbortError" ? "Pencarian dibatalkan." : err.message,
+                        text: err?.cancelled || err?.name === "AbortError" ? "Search cancelled." : err.message,
                       }));
                     })
                     .finally(() => cancel.remove());
                 },
               }),
               el("button", {
-                class: "v6-btn v6-btn--sm", type: "button", text: "Cek cache TorBox",
+                class: "v6-btn v6-btn--sm", type: "button", text: "Check TorBox cache",
                 onclick: (e) => {
-                  cacheHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Memeriksa cache TorBox dan indexer publik..." }));
+                  cacheHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Checking TorBox cache and public indexers..." }));
                   runAsyncAction(e.currentTarget, async () => {
                     const res = await api("/api/series/check-torbox-cache", jsonBody({
                       series_title: group.title,
@@ -462,7 +472,7 @@ export async function openSeriesDetailView(ctx, group) {
                       tmdb_id: data.tmdb_id || null,
                     }));
                     renderSeriesCacheResults(ctx, cacheHost, res, group, Number(data.active_season) || 1, refreshDownloads);
-                  }, { busyText: "Memeriksa..." }).catch((err) => {
+                  }, { busyText: "Checking..." }).catch((err) => {
                     cacheHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
                   });
                 },
@@ -481,32 +491,32 @@ export async function openSeriesDetailView(ctx, group) {
         allIds.length
           ? el("div", { class: "v6-sd-bulk" },
             el("button", {
-              class: "v6-btn v6-btn--primary", type: "button", text: "Putar semua episode season ini",
+              class: "v6-btn v6-btn--primary", type: "button", text: "Play all episodes in this season",
               onclick: async () => {
                 try {
                   const res = await api("/api/media/play-batch", jsonBody({ media_ids: allIds, label: `${group.title} S${data.active_season}` }));
-                  toast(res.message || "Season dikirim ke player");
+                  toast(res.message || "Season sent to player");
                 } catch (err) { toast(err.message); }
               },
             }),
             el("button", {
-              class: "v6-btn", type: "button", text: "Tandai season ditonton",
+              class: "v6-btn", type: "button", text: "Mark season watched",
               onclick: (e) => runAsyncAction(e.currentTarget, async () => {
                 const results = await Promise.allSettled(
                   allIds.map((id) => api(`/api/media/${id}/watched`, jsonBody({ is_watched: 1 })))
                 );
                 const failed = results.filter((entry) => entry.status === "rejected").length;
                 toast(failed
-                  ? `${numberLabel(allIds.length - failed)} episode ditandai, ${numberLabel(failed)} gagal.`
-                  : `${numberLabel(allIds.length)} episode ditandai sudah ditonton.`);
+                  ? `${episodeCount(ctx, allIds.length - failed)} marked, ${numberLabel(failed)} failed.`
+                  : `${episodeCount(ctx, allIds.length)} marked watched.`);
                 await load(seasonNumber());
-              }, { busyText: "Menandai..." }).catch((err) => toast(err.message)),
+              }, { busyText: "Marking..." }).catch((err) => toast(err.message)),
             })
           )
           : null,
         episodeRows.length
           ? el("div", { class: "v6-ep-list" }, ...episodeRows)
-          : el("p", { class: "v6-panel__empty", text: "Tidak ada episode pada season ini." }),
+          : el("p", { class: "v6-panel__empty", text: "No episodes in this season." }),
         downloadTool
       );
       refreshDownloads();
@@ -530,7 +540,7 @@ function seriesCard(ctx, group) {
     class: "v6-serie__fallback v6-serie__fallback--" + String(group.category || "tv_show"),
     "aria-hidden": "true",
   },
-    el("span", { class: "v6-serie__fallback-cat", text: CAT_LABELS[group.category] || "Serial" }),
+    el("span", { class: "v6-serie__fallback-cat", text: CAT_LABELS[group.category] || "Series" }),
     el("span", { class: "v6-serie__fallback-title", text: group.title })
   );
   const progress = pct(group.watched, Math.max(1, group.total));
@@ -541,7 +551,7 @@ function seriesCard(ctx, group) {
       el("span", { class: "v6-serie__play", "aria-hidden": "true", text: "\u25B6" }),
       el("span", {
         class: "v6-serie__hover-label",
-        text: resumeItem ? `Lanjut ${episodeTag(resumeItem)}` : "Lihat episode",
+        text: resumeItem ? `Resume ${episodeTag(resumeItem)}` : "View episodes",
       })
     ),
     group.total > 0
@@ -551,12 +561,13 @@ function seriesCard(ctx, group) {
 
   const metaLine = [
     group.year ? String(group.year) : "",
-    `${numberLabel(group.seasonCount)} season`,
-    `${numberLabel(group.episodeCount)} episode`,
+    seasonCount(ctx, group.seasonCount),
+    episodeCount(ctx, group.episodeCount),
   ].filter(Boolean).join(" \u00B7 ");
 
   return videoCard(group, {
     title: group.title,
+    variant: "poster",
     fallbackText: group.title,
     fallback,
     initials,
@@ -564,10 +575,10 @@ function seriesCard(ctx, group) {
     mediaClass: "v6-serie__media",
     mediaPre: [el("div", { class: "v6-serie__scrim", "aria-hidden": "true" })],
     badges: [
-      el("span", { class: "v6-badge", text: CAT_LABELS[group.category] || "Serial" }),
+      el("span", { class: "v6-badge", text: CAT_LABELS[group.category] || "Series" }),
       el("span", {
         class: "v6-badge " + (status === "missing" ? "v6-badge--warn" : status === "complete" ? "v6-badge--ok" : ""),
-        text: status === "missing" ? `${numberLabel(group.missing)} HILANG` : status === "complete" ? "LENGKAP" : "TANPA EPISODE",
+        text: status === "missing" ? `${numberLabel(group.missing)} MISSING` : status === "complete" ? "COMPLETE" : "NO EPISODES",
       }),
     ],
     badgesClass: "v6-serie__badges",
@@ -584,13 +595,13 @@ function seriesCard(ctx, group) {
         el("span", {
           class: "v6-serie__status v6-serie__status--" + status,
           text: status === "missing"
-            ? `${numberLabel(group.missing)} episode hilang`
-            : status === "complete" ? "Lengkap 1-" + numberLabel(group.episodeCount) : "Tanpa nomor episode",
+            ? `${episodeCount(ctx, group.missing)} missing`
+            : status === "complete" ? "Complete 1-" + numberLabel(group.episodeCount) : "No episode numbers",
         }),
         el("span", {
           class: "v6-serie__watched",
           text: `${numberLabel(group.watched)}/${numberLabel(group.total)}`,
-          title: `${numberLabel(group.watched)} dari ${numberLabel(group.total)} episode ditandai ditonton`,
+          title: `${numberLabel(group.watched)} of ${numberLabel(group.total)} episodes marked watched`,
         })
       ),
     ],
@@ -642,24 +653,24 @@ export function renderSeriesView(host, ctx) {
 
   const head = el("div", { class: "v6-serie-head" },
     el("div", { class: "v6-serie-head__text" },
-      el("p", { class: "v6-serie-head__eyebrow", text: "KOLEKSI SERIAL" }),
-      el("h1", { class: "v6-serie-head__title", text: "Serial" }),
+      el("p", { class: "v6-serie-head__eyebrow", text: "SERIES COLLECTION" }),
+      el("h1", { class: "v6-serie-head__title", text: "Series" }),
       el("p", {
         class: "v6-serie-head__note",
-        text: `${numberLabel(scoped.length)} serial \u00B7 ${numberLabel(totalSeasons)} season \u00B7 ${numberLabel(availableEpisodes)} dari ${numberLabel(totalEpisodes)} episode tersedia`,
+        text: `${numberLabel(scoped.length)} series \u00B7 ${numberLabel(totalSeasons)} seasons \u00B7 ${numberLabel(availableEpisodes)} of ${numberLabel(totalEpisodes)} episodes available`,
       })
     ),
     el("div", { class: "v6-serie-head__stats" },
       el("span", { class: "v6-serie-stat" },
         el("em", { text: numberLabel(completeCount) }),
-        el("span", { text: "Lengkap" })
+        el("span", { text: "Complete" })
       ),
       el("span", {
         class: "v6-serie-stat v6-serie-stat--warn",
-        title: "Nomor episode di dalam rentang season yang belum punya file.",
+        title: "Episode numbers within the season range that have no file yet.",
       },
         el("em", { text: numberLabel(totalMissing) }),
-        el("span", { text: "Episode hilang" })
+        el("span", { text: "Missing episodes" })
       )
     )
   );
@@ -668,14 +679,14 @@ export function renderSeriesView(host, ctx) {
   if (hiddenAdult.length && !approved) {
     host.append(el("div", { class: "v6-gate" },
       el("span", { class: "v6-gate__badge", text: "18+" }),
-      el("h2", { class: "v6-gate__title", text: "Serial dewasa" }),
+      el("h2", { class: "v6-gate__title", text: "Adult series" }),
       el("p", {
         class: "v6-gate__text",
-        text: `${numberLabel(hiddenAdult.length)} paket serial dewasa disembunyikan. Konfirmasi bahwa Anda berusia 18 tahun atau lebih untuk menampilkannya.`,
+        text: `${numberLabel(hiddenAdult.length)} adult series packs are hidden. Confirm you are 18 or older to show them.`,
       }),
       el("button", {
         class: "v6-btn v6-btn--primary", type: "button",
-        text: "Saya 18+ \u2014 tampilkan serial dewasa",
+        text: "I am 18+ \u2014 show adult series",
         onclick: () => {
           if (typeof approveAdultSeriesGate === "function") approveAdultSeriesGate();
         },
@@ -683,7 +694,7 @@ export function renderSeriesView(host, ctx) {
     ));
   }
 
-  const chipDefs = [["all", "Semua serial"], ["tv_show", "Serial TV"], ["anime", "Anime"], ["donghua", "Donghua"]];
+  const chipDefs = [["all", "All series"], ["tv_show", "TV series"], ["anime", "Anime"], ["donghua", "Donghua"]];
   if (approved) {
     for (const key of ["english_adult", "jav", "indo"]) {
       if (all.some((g) => g.category === key)) {
@@ -708,15 +719,15 @@ export function renderSeriesView(host, ctx) {
     type: "button",
     "aria-pressed": state.seriesGaps ? "true" : "false",
     onclick: () => { state.seriesGaps = !state.seriesGaps; render(); },
-    text: "Hanya yang tidak lengkap",
+    text: "Incomplete only",
   }));
   host.append(chips);
 
   if (q) {
     host.append(el("div", { class: "v6-serie-filterbar" },
-      el("span", { class: "v6-panel__note", text: `Filter judul: "${state.seriesQuery}"` }),
+      el("span", { class: "v6-panel__note", text: `Title filter: "${state.seriesQuery}"` }),
       el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Hapus filter",
+        class: "v6-btn v6-btn--sm", type: "button", text: "Clear filter",
         onclick: () => {
           state.seriesQuery = "";
           const input = document.getElementById("v6-search-input");
@@ -730,10 +741,10 @@ export function renderSeriesView(host, ctx) {
   if (!groups.length) {
     if (!(hiddenAdult.length && !approved)) {
       host.append(emptyState(
-        state.seriesGaps ? "Semua serial lengkap" : "Belum ada serial",
+        state.seriesGaps ? "All series complete" : "No series yet",
         state.seriesGaps
-          ? "Tidak ada celah episode terdeteksi pada filter ini."
-          : "Serial TV, anime, donghua, dan paket dewasa berisi minimal 3 video bernomor muncul di sini."
+          ? "No episode gaps detected with this filter."
+          : "TV series, anime, donghua, and adult packs with at least 3 numbered videos appear here."
       ));
     }
     return;

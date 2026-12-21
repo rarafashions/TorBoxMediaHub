@@ -28,7 +28,7 @@ export function renderHomeExplore(ctx) {
   const cats = catOrder.map((cat) => ({ cat, count: catCounts[cat] || 0 })).filter((c) => c.count > 0);
   const catTile = ({ cat, count }) => el("button", {
     class: "v6-cat-card", type: "button", onclick: () => goLibrary({ cat }),
-    "aria-label": `${CAT_LABELS[cat] || cat}, ${numberLabel(count)} item`,
+    "aria-label": `${CAT_LABELS[cat] || cat}, ${numberLabel(count)} items`,
   },
     el("span", { class: "v6-cat-card__label", text: CAT_LABELS[cat] || cat }),
     el("span", { class: "v6-cat-card__right" },
@@ -38,14 +38,14 @@ export function renderHomeExplore(ctx) {
   );
   return el("section", { class: "v6-home-explore" },
     el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: "Jelajah Katalog" }),
-      el("span", { class: "v6-panel__note", text: "Pilih kategori untuk membuka hasil yang sudah difilter." })
+      el("h2", { class: "v6-section-title", text: "Explore your catalog" }),
+      el("span", { class: "v6-panel__note", text: "Pick a category to open pre-filtered results." })
     ),
     el("div", { class: "v6-home-statstrip" },
-      statChip(numberLabel(totals.total), "Total item", `${numberLabel(totals.cloud)} cloud · ${numberLabel(totals.local)} lokal`, () => showView("stats")),
-      statChip(numberLabel(totals.watched), "Sudah ditonton", `${numberLabel(totals.total - totals.watched)} belum`, () => goLibrary({ filters: { watched: "watched" } })),
-      statChip(numberLabel(totals.hasSub), "Punya subtitle", `${Math.round(pct(totals.hasSub, Math.max(1, totals.total)))}% katalog`, () => goLibrary({ filters: { sub: "has" } })),
-      statChip(numberLabel(state.playlists.length), "Playlist", "Kelola & putar", () => showView("playlists"))
+      statChip(numberLabel(totals.total), "Total items", `${numberLabel(totals.cloud)} cloud · ${numberLabel(totals.local)} local`, () => showView("stats")),
+      statChip(numberLabel(totals.watched), "Watched", `${numberLabel(totals.total - totals.watched)} unwatched`, () => goLibrary({ filters: { watched: "watched" } })),
+      statChip(numberLabel(totals.hasSub), "With subtitles", `${Math.round(pct(totals.hasSub, Math.max(1, totals.total)))}% of catalog`, () => goLibrary({ filters: { sub: "has" } })),
+      statChip(numberLabel(state.playlists.length), "Playlists", "Manage & play", () => showView("playlists"))
     ),
     cats.length ? el("div", { class: "v6-home-catgrid" }, ...cats.map(catTile)) : null
   );
@@ -61,20 +61,20 @@ export function renderLibraryFilters(ctx) {
     render();
   };
   const panel = el("div", { class: "v6-filters", id: "v6-library-filters" },
-    filterField("Urutkan", selectInput([
-      ["newest", "Terbaru"], ["oldest", "Terlama"], ["title", "Judul A-Z"],
-      ["rating", "Rating bintang"], ["rated", "Rating metadata"], ["runtime", "Durasi terpanjang"],
-      ["year", "Tahun"], ["size", "Ukuran terbesar"], ["progress", "Progres menonton"],
-    ], state.library.sort, (v) => { state.library.sort = v; state.page = 1; render(); }, "Urutkan katalog")),
-    filterField("Sumber", selectInput([["all", "Semua sumber"], ["cloud", "TorBox Cloud"], ["local", "Lokal"]], f.source, (v) => update({ source: v }), "Filter sumber")),
-    filterField("Kualitas", selectInput([["all", "Semua kualitas"], ["2160", "4K / 2160p"], ["1440", "1440p"], ["1080", "1080p"], ["720", "720p"], ["sd", "SD (≤576p)"], ["unknown", "Tanpa info"]], f.quality, (v) => update({ quality: v }), "Filter kualitas")),
-    filterField("Status tonton", selectInput([["all", "Semua"], ["unwatched", "Belum ditonton"], ["watched", "Sudah ditonton"]], f.watched, (v) => update({ watched: v }), "Filter status tonton")),
-    filterField("Subtitle", selectInput([["all", "Semua"], ["has", "Ada subtitle"], ["none", "Tanpa subtitle"]], f.sub, (v) => update({ sub: v }), "Filter subtitle")),
-    filterField("Kualitas subtitle", selectInput([["all", "Semua"], ["healthy", "Sehat"], ["warning", "Perlu dicek"], ["invalid", "Bermasalah"], ["not_applicable", "Embedded"], ["not_available", "Belum diaudit"]], f.subq, (v) => update({ subq: v }), "Filter kualitas subtitle")),
-    filterField("Metadata", selectInput([["all", "Semua"], ["has", "Sudah ada"], ["none", "Belum ada"]], f.meta, (v) => update({ meta: v }), "Filter metadata")),
-    filterField("Cover", selectInput([["all", "Semua"], ["has", "Ada cover"], ["missing", "Tanpa cover"]], f.poster, (v) => update({ poster: v }), "Filter cover")),
-    filterField("Klasifikasi", selectInput([["all", "Semua"], ["classified", "Terklasifikasi"], ["needs_review", "Perlu tinjauan"], ["manual", "Manual"], ["pending", "Belum tercatat"]], f.review, (v) => update({ review: v }), "Filter klasifikasi")),
-    filterField("Playlist", selectInput([["all", "Semua item"], ["unassigned", "Belum di playlist"], ["assigned", "Sudah di playlist"]], f.scope, (v) => update({ scope: v }), "Filter playlist"))
+    filterField("Sort", selectInput([
+      ["newest", "Newest"], ["oldest", "Oldest"], ["title", "Title A-Z"],
+      ["rating", "Star rating"], ["rated", "Metadata rating"], ["runtime", "Longest duration"],
+      ["year", "Year"], ["size", "Largest size"], ["progress", "Watch progress"],
+    ], state.library.sort, (v) => { state.library.sort = v; state.page = 1; render(); }, "Sort catalog")),
+    filterField("Source", selectInput([["all", "All sources"], ["cloud", "TorBox Cloud"], ["local", "Local"]], f.source, (v) => update({ source: v }), "Filter source")),
+    filterField("Quality", selectInput([["all", "All qualities"], ["2160", "4K / 2160p"], ["1440", "1440p"], ["1080", "1080p"], ["720", "720p"], ["sd", "SD (≤576p)"], ["unknown", "No info"]], f.quality, (v) => update({ quality: v }), "Filter quality")),
+    filterField("Watch status", selectInput([["all", "All"], ["unwatched", "Unwatched"], ["watched", "Watched"]], f.watched, (v) => update({ watched: v }), "Filter watch status")),
+    filterField("Subtitles", selectInput([["all", "All"], ["has", "Has subtitles"], ["none", "No subtitles"]], f.sub, (v) => update({ sub: v }), "Filter subtitles")),
+    filterField("Subtitle quality", selectInput([["all", "All"], ["healthy", "Healthy"], ["warning", "Needs check"], ["invalid", "Broken"], ["not_applicable", "Embedded"], ["not_available", "Not audited"]], f.subq, (v) => update({ subq: v }), "Filter subtitle quality")),
+    filterField("Metadata", selectInput([["all", "All"], ["has", "Present"], ["none", "Missing"]], f.meta, (v) => update({ meta: v }), "Filter metadata")),
+    filterField("Cover", selectInput([["all", "All"], ["has", "Has cover"], ["missing", "No cover"]], f.poster, (v) => update({ poster: v }), "Filter cover")),
+    filterField("Classification", selectInput([["all", "All"], ["classified", "Classified"], ["needs_review", "Needs review"], ["manual", "Manual"], ["pending", "Not recorded"]], f.review, (v) => update({ review: v }), "Filter classification")),
+    filterField("Playlist", selectInput([["all", "All items"], ["unassigned", "Not in a playlist"], ["assigned", "In a playlist"]], f.scope, (v) => update({ scope: v }), "Filter playlist"))
   );
 
   // The fold matters on a phone only (CSS hides the toggle elsewhere). Start
@@ -104,11 +104,11 @@ export function renderLibraryFilters(ctx) {
     },
   },
     el("span", { class: "v6-filters-icon", html: ICON.filter }),
-    el("span", { text: "Filter & urutan" }),
+    el("span", { text: "Filter & sort" }),
     activeCount
       ? el("span", {
         class: "v6-filters-count", text: String(activeCount),
-        "aria-label": `${activeCount} filter aktif`,
+        "aria-label": `${activeCount} active filters`,
       })
       : null,
     el("span", { class: "v6-filters-chevron", html: ICON.chevD })

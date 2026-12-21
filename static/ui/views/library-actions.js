@@ -23,18 +23,20 @@ export async function bulkSetWatched(ctx, value, btn) {
         })
       ));
       const failed = results.filter((r) => r.status === "rejected").length;
+      const updated = items.length - failed;
+      const itemWord = (count) => `${numberLabel(count)} ${count === 1 ? "item" : "items"}`;
       state.library.selection.clear();
       await refreshBootstrap(false);
       toast(failed
-        ? `${numberLabel(items.length - failed)} item diperbarui, ${numberLabel(failed)} gagal.`
-        : `${numberLabel(items.length)} item diperbarui.`);
+        ? `${itemWord(updated)} updated, ${numberLabel(failed)} failed.`
+        : `${itemWord(items.length)} updated.`);
     } finally {
       state.library.busy = "";
       render();
     }
   };
   if (btn && typeof runAsyncAction === "function") {
-    await runAsyncAction(btn, run, { busyText: "Menyimpan..." });
+    await runAsyncAction(btn, run, { busyText: "Saving..." });
   } else {
     await run();
   }
@@ -44,7 +46,7 @@ export async function bulkAddToPlaylist(ctx, btn) {
   const { state, api, jsonBody, adoptTask, render, toast, runAsyncAction } = ctx;
   const target = Number(state.library.playlistTarget);
   const ids = Array.from(state.library.selection);
-  if (!target) { toast("Pilih playlist tujuan lebih dulu."); return; }
+  if (!target) { toast("Choose a destination playlist first."); return; }
   if (!ids.length || state.library.busy) return;
   const playlist = state.playlists.find((pl) => Number(pl.id) === target);
   const run = async () => {
@@ -52,9 +54,9 @@ export async function bulkAddToPlaylist(ctx, btn) {
     render();
     try {
       const data = await api(`/api/playlists/${target}/items`, jsonBody({ media_ids: ids }));
-      adoptTask(data, `Menambah item ke playlist ${playlist ? playlist.name : target}`);
+      adoptTask(data, `Adding item to playlist ${playlist ? playlist.name : target}`);
       state.library.selection.clear();
-      toast(`Ditambahkan ke playlist ${playlist ? playlist.name : target}`);
+      toast(`Added to playlist ${playlist ? playlist.name : target}`);
     } catch (err) {
       toast(err.message);
     } finally {
@@ -63,7 +65,7 @@ export async function bulkAddToPlaylist(ctx, btn) {
     }
   };
   if (btn && typeof runAsyncAction === "function") {
-    await runAsyncAction(btn, run, { busyText: "Menambah..." });
+    await runAsyncAction(btn, run, { busyText: "Adding..." });
   } else {
     await run();
   }
@@ -73,17 +75,17 @@ export async function bulkCreatePlaylist(ctx, btn) {
   const { state, api, jsonBody, adoptTask, render, toast, runAsyncAction } = ctx;
   const name = String(state.library.newPlaylistName || "").trim();
   const ids = Array.from(state.library.selection);
-  if (!name) { toast("Isi nama playlist baru lebih dulu."); return; }
+  if (!name) { toast("Enter a new playlist name first."); return; }
   if (!ids.length || state.library.busy) return;
   const run = async () => {
     state.library.busy = "playlist";
     render();
     try {
       const data = await api("/api/playlists", jsonBody({ name, media_ids: ids }));
-      adoptTask(data, `Membuat playlist ${name}`);
+      adoptTask(data, `Creating playlist ${name}`);
       state.library.newPlaylistName = "";
       state.library.selection.clear();
-      toast(`Playlist "${name}" sedang dibuat`);
+      toast(`Playlist "${name}" is being created`);
     } catch (err) {
       toast(err.message);
     } finally {
@@ -92,7 +94,7 @@ export async function bulkCreatePlaylist(ctx, btn) {
     }
   };
   if (btn && typeof runAsyncAction === "function") {
-    await runAsyncAction(btn, run, { busyText: "Membuat..." });
+    await runAsyncAction(btn, run, { busyText: "Creating..." });
   } else {
     await run();
   }
@@ -108,9 +110,10 @@ export async function bulkPlay(ctx, btn) {
     try {
       const data = await api("/api/media/play-batch", jsonBody({
         media_ids: items.map((item) => item.id),
-        label: "Pilihan Library",
+        label: "Library selection",
       }));
-      toast(data.message || `${numberLabel(items.length)} item dikirim ke player`);
+      const count = items.length;
+      toast(data.message || `${numberLabel(count)} ${count === 1 ? "item" : "items"} sent to the player`);
     } catch (err) {
       toast(err.message);
     } finally {
@@ -119,7 +122,7 @@ export async function bulkPlay(ctx, btn) {
     }
   };
   if (btn && typeof runAsyncAction === "function") {
-    await runAsyncAction(btn, run, { busyText: "Memutar..." });
+    await runAsyncAction(btn, run, { busyText: "Starting..." });
   } else {
     await run();
   }
@@ -134,9 +137,11 @@ export function toggleSelectFiltered(ctx) {
     if (allSelected) state.library.selection.delete(id);
     else state.library.selection.add(id);
   });
+  const count = ids.length;
+  const countText = `${numberLabel(count)} ${count === 1 ? "item" : "items"}`;
   toast(allSelected
-    ? `Pilihan ${numberLabel(ids.length)} item dibersihkan`
-    : `${numberLabel(ids.length)} item pada hasil filter dipilih`);
+    ? `Selection cleared (${countText})`
+    : `Selected ${countText} from the filtered results`);
   render();
 }
 
@@ -156,31 +161,31 @@ export function renderBulkBar(ctx) {
   const { state, el, selectInput, numberLabel, render } = ctx;
   const busy = Boolean(state.library.busy);
   const count = state.library.selection.size;
-  const playlistOptions = [["", "Pilih playlist tujuan..."], ...state.playlists.map((pl) => [String(pl.id), pl.name || "Tanpa Nama"])];
+  const playlistOptions = [["", "Choose a destination playlist..."], ...state.playlists.map((pl) => [String(pl.id), pl.name || "Untitled"])];
   const nameInput = el("input", {
-    class: "v6-input", type: "text", placeholder: "Nama playlist baru",
+    class: "v6-input", type: "text", placeholder: "New playlist name",
     value: state.library.newPlaylistName || "",
-    "aria-label": "Nama playlist baru",
+    "aria-label": "New playlist name",
     oninput: (e) => { state.library.newPlaylistName = e.target.value; },
   });
   return el("div", { class: "v6-bulkbar" + (count ? "" : " is-empty"), id: "v6-bulkbar" },
     el("div", { class: "v6-bulkbar__head" },
-      el("strong", { id: "v6-bulk-count", text: `${numberLabel(count)} dipilih` }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Pilih semua di halaman", disabled: busy, onclick: () => toggleSelectPage(ctx) }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Pilih semua hasil filter", disabled: busy, onclick: () => toggleSelectFiltered(ctx) }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Bersihkan", disabled: busy || !count, onclick: () => { state.library.selection.clear(); render(); } })
+      el("strong", { id: "v6-bulk-count", text: `${numberLabel(count)} selected` }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Select all on this page", disabled: busy, onclick: () => toggleSelectPage(ctx) }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Select all filtered results", disabled: busy, onclick: () => toggleSelectFiltered(ctx) }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Clear", disabled: busy || !count, onclick: () => { state.library.selection.clear(); render(); } })
     ),
     el("div", { class: "v6-bulkbar__actions" },
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putar terpilih", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkPlay(ctx, btn); } }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Tandai ditonton", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkSetWatched(ctx, 1, btn); } }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Tandai belum ditonton", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkSetWatched(ctx, 0, btn); } }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Play selected", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkPlay(ctx, btn); } }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Mark watched", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkSetWatched(ctx, 1, btn); } }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Mark unwatched", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkSetWatched(ctx, 0, btn); } }),
       el("div", { class: "v6-inline" },
-        selectInput(playlistOptions, state.library.playlistTarget, (v) => { state.library.playlistTarget = v; }, "Playlist tujuan"),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Tambahkan", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkAddToPlaylist(ctx, btn); } })
+        selectInput(playlistOptions, state.library.playlistTarget, (v) => { state.library.playlistTarget = v; }, "Destination playlist"),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Add", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkAddToPlaylist(ctx, btn); } })
       ),
       el("div", { class: "v6-inline" },
         nameInput,
-        el("button", { class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Buat playlist", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkCreatePlaylist(ctx, btn); } })
+        el("button", { class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Create playlist", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkCreatePlaylist(ctx, btn); } })
       )
     )
   );
@@ -212,12 +217,12 @@ export async function startSubtitleAudit(ctx) {
   const audit = state.library.audit;
   if (audit.busy) return;
   if (state.task && state.task.running) {
-    toast("Tugas lain masih berjalan. Tunggu sampai selesai.");
+    toast("Another task is still running. Wait for it to finish.");
     return;
   }
   const ids = filteredItems().slice(0, 500).map((item) => Number(item.id)).filter((id) => id > 0);
   if (!ids.length) {
-    toast("Tidak ada item yang terlihat untuk diaudit.");
+    toast("No visible items to audit.");
     return;
   }
   audit.busy = true;
@@ -225,8 +230,8 @@ export async function startSubtitleAudit(ctx) {
   render();
   try {
     const data = await api("/api/subtitle-quality/audit-visible", jsonBody({ media_ids: ids }));
-    adoptTask(data, "Audit subtitle terlihat");
-    toast(`${numberLabel(ids.length)} item masuk antrean audit subtitle.`);
+    adoptTask(data, "Visible subtitle audit");
+    toast(`${numberLabel(ids.length)} ${ids.length === 1 ? "item" : "items"} queued for subtitle audit.`);
   } catch (err) {
     audit.busy = false;
     toast(err.message);
@@ -239,19 +244,19 @@ export function renderSubtitleAuditPanel(ctx) {
   const audit = state.library.audit;
   if (audit.error) {
     const retryBtn = el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: "Coba lagi",
+      class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
       onclick: async (e) => {
         const btn = e.currentTarget;
         const reload = () => loadSubtitleAuditResults(ctx);
         if (typeof runAsyncAction === "function") {
-          await runAsyncAction(btn, reload, { busyText: "Memuat..." });
+          await runAsyncAction(btn, reload, { busyText: "Loading..." });
         } else {
           await reload();
         }
       },
     });
     return el("div", { class: "v6-inline" },
-      el("p", { class: "v6-panel__note", text: `Audit subtitle gagal dimuat: ${audit.error}` }),
+      el("p", { class: "v6-panel__note", text: `Subtitle audit failed to load: ${audit.error}` }),
       retryBtn
     );
   }
@@ -263,17 +268,17 @@ export function renderSubtitleAuditPanel(ctx) {
   const body = [
     el("p", {
       class: "v6-panel__note",
-      text: `Audit: ${numberLabel(audit.summary.audited || 0)} media · ${numberLabel(counts.healthy || 0)} sehat · ${numberLabel(counts.warning || 0)} perlu dicek · ${numberLabel(counts.invalid || 0)} bermasalah · ${numberLabel(counts.not_applicable || 0)} embedded · ${numberLabel(counts.not_available || 0)} tanpa track.`,
+      text: `Audit: ${numberLabel(audit.summary.audited || 0)} items · healthy: ${numberLabel(counts.healthy || 0)} · needs review: ${numberLabel(counts.warning || 0)} · problems: ${numberLabel(counts.invalid || 0)} · embedded: ${numberLabel(counts.not_applicable || 0)} · no track: ${numberLabel(counts.not_available || 0)}.`,
     }),
     el("p", {
       class: "v6-panel__note",
-      text: `Flag DB: ${numberLabel(audit.summary.db_has_subtitle_count || 0)} · media dengan track terverifikasi: ${numberLabel(audit.summary.verified_track_media_count || 0)} · selisih: ${numberLabel(audit.summary.db_flag_without_verified_tracks || 0)} flag-only, ${numberLabel(audit.summary.verified_tracks_without_db_flag || 0)} track-only.`,
+      text: `DB flags: ${numberLabel(audit.summary.db_has_subtitle_count || 0)} · items with verified tracks: ${numberLabel(audit.summary.verified_track_media_count || 0)} · gap: ${numberLabel(audit.summary.db_flag_without_verified_tracks || 0)} flag-only, ${numberLabel(audit.summary.verified_tracks_without_db_flag || 0)} track-only.`,
     }),
   ];
   if (flagged.length) {
     body.push(el("div", { class: "v6-rowlist" }, ...flagged.map((result) => {
       const tracks = Array.isArray(result.tracks) ? result.tracks : [];
-      const detail = tracks.map((track) => `${String(track.language || "?").toUpperCase()}: ${AUDIT_STATUS_LABEL[track.status] || track.status || "-"}`).join(" · ") || "Tidak ada track";
+      const detail = tracks.map((track) => `${String(track.language || "?").toUpperCase()}: ${AUDIT_STATUS_LABEL[track.status] || track.status || "-"}`).join(" · ") || "No track";
       return row(
         result.title || `Media ${result.media_id}`,
         detail,
@@ -281,5 +286,6 @@ export function renderSubtitleAuditPanel(ctx) {
       );
     })));
   }
-  return panel("Audit subtitle terlihat", [], el("div", null, ...body), `${numberLabel(audit.summary.audited || 0)} media`);
+  const auditedCount = Number(audit.summary.audited || 0);
+  return panel("Visible subtitle audit", [], el("div", null, ...body), `${numberLabel(auditedCount)} ${auditedCount === 1 ? "item" : "items"}`);
 }

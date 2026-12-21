@@ -69,7 +69,7 @@ export async function loadDownloadsView(ctx) {
   if (library.status === "fulfilled") state.downloads.library = library.value.tasks || [];
   const failures = jobs.filter((x) => x.status === "rejected");
   state.downloads.error = failures.length
-    ? (failures.length === jobs.length ? "Gagal memuat status unduhan." : `${failures.length} sumber status gagal dimuat.`)
+    ? (failures.length === jobs.length ? "Failed to load download status." : `${failures.length} status sources failed to load.`)
     : "";
   state.downloads.loading = false;
   state.downloads.lastLoaded = Date.now();
@@ -108,7 +108,7 @@ function buildTorboxPanel(ctx) {
     const chips = stageChips(item.stages);
     rows.push(row(
       item.title || "TorBox item",
-      [item.source_label, item.category, item.library_stage || "import", item.library_message || "Menyiapkan Library..."].filter(Boolean).join(" · "),
+      [item.source_label, item.category, item.library_stage || "import", item.library_message || "Preparing Library..."].filter(Boolean).join(" · "),
       chips ? el("div", null, pill("running"), chips) : pill("running")
     ));
   }
@@ -116,16 +116,16 @@ function buildTorboxPanel(ctx) {
     const skipped = item.library_stage === "skipped" || item.skipped;
     const chips = stageChips(item.stages);
     rows.push(row(
-      item.title || "Item baru",
-      [item.source_label, item.category, item.library_message || "Baru diimpor ke Library"].filter(Boolean).join(" · "),
+      item.title || "New item",
+      [item.source_label, item.category, item.library_message || "Newly imported to Library"].filter(Boolean).join(" · "),
       chips ? el("div", null, skipped ? pill("failed") : pill("completed"), chips) : (skipped ? pill("failed") : pill("completed"))
     ));
   }
   return panel(
     "TorBox Cloud",
     [],
-    rows.length ? el("div", { class: "v6-rowlist" }, ...rows) : el("p", { class: "v6-panel__empty", text: "Tidak ada unduhan TorBox yang dipantau saat ini." }),
-    `${numberLabel(data ? data.active_count || 0 : 0)} aktif`
+    rows.length ? el("div", { class: "v6-rowlist" }, ...rows) : el("p", { class: "v6-panel__empty", text: "No TorBox downloads monitored right now." }),
+    `${numberLabel(data ? data.active_count || 0 : 0)} active`
   );
 }
 
@@ -152,22 +152,22 @@ function buildLocalQueuePanel(ctx) {
         : null,
       ROXXY_CANCELABLE.has(status)
         ? el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Batal",
+          class: "v6-btn v6-btn--sm", type: "button", text: "Cancel",
           onclick: async (e) => {
             const btn = e.currentTarget;
             if (!await confirmDialog({
-              title: "Batalkan unduhan",
-              message: "Batalkan unduhan ini? Proses downloader dihentikan.",
-              confirmLabel: "Batalkan unduhan",
+              title: "Cancel download",
+              message: "Cancel this download? The downloader process will stop.",
+              confirmLabel: "Cancel download",
             })) return;
              try {
                await runAsyncAction(btn, async () => {
                  await api(`/api/roxxy/local/cancel/${encodeURIComponent(job.id)}`, jsonBody({}));
-                 toast("Download dibatalkan.");
+                 toast("Download cancelled.");
                  loadDownloads();
-               }, { busyText: "Membatalkan..." });
+               }, { busyText: "Cancelling..." });
              } catch (err) {
-               toast(`Gagal membatalkan: ${err.message}`);
+               toast(`Failed to cancel: ${err.message}`);
              }
           },
         })
@@ -175,15 +175,15 @@ function buildLocalQueuePanel(ctx) {
       status === "failed" && attempts < 3
         ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button",
-          text: attempts ? `Coba ulang (${attempts}/3)` : "Coba ulang",
+          text: attempts ? `Retry (${attempts}/3)` : "Retry",
           onclick: async (e) => {
             const btn = e.currentTarget;
              try {
                await runAsyncAction(btn, async () => {
                  await api(`/api/roxxy/local/retry/${job.id}`, jsonBody({}));
-                 toast("Download dicoba ulang");
+                 toast("Download retried");
                  loadDownloads();
-               }, { busyText: "Mengulang..." });
+               }, { busyText: "Retrying..." });
              } catch (err) {
                toast(err.message);
              }
@@ -191,16 +191,16 @@ function buildLocalQueuePanel(ctx) {
         })
         : null,
       status === "failed" && attempts >= 3
-        ? el("span", { class: "v6-panel__note", text: "Batas 3 percobaan" })
+        ? el("span", { class: "v6-panel__note", text: "Retry limit reached (3)" })
         : null
     );
     return row(
-      job.title || job.filename || "Unduhan lokal",
+      job.title || job.filename || "Local download",
       [
         job.filename,
         job.engine_active || job.engine,
         job.message,
-        attempts ? `Percobaan ${attempts}/3` : "",
+        attempts ? `Attempt ${attempts}/3` : "",
         job.library_status ? `Library: ${job.library_status}` : "",
         job.library_message || "",
       ].filter(Boolean).join(" · "),
@@ -208,28 +208,28 @@ function buildLocalQueuePanel(ctx) {
     );
   });
   return panel(
-    "Unduhan lokal",
+    "Local downloads",
     [el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: "Bersihkan riwayat",
+      class: "v6-btn v6-btn--sm", type: "button", text: "Clear history",
       disabled: !jobs.length,
       onclick: async (event) => {
         if (!await confirmDialog({
-          title: "Bersihkan riwayat",
-          message: "Bersihkan riwayat unduhan lokal yang sudah selesai? Job aktif tetap dipertahankan.",
-          confirmLabel: "Bersihkan",
+          title: "Clear history",
+          message: "Clear finished local download history? Active jobs are kept.",
+          confirmLabel: "Clear",
           danger: false,
         })) return;
         try {
           await runAsyncAction(event.currentTarget, async () => {
             const data = await api("/api/roxxy/local/clear", jsonBody({}));
-            toast(`Riwayat dibersihkan (${data.removed || 0} job)`);
+            toast(`History cleared (${data.removed || 0} jobs)`);
             loadDownloads();
-          }, { busyText: "Membersihkan..." });
+          }, { busyText: "Clearing..." });
         } catch (err) { toast(err.message); }
       },
     })],
-    rows.length ? el("div", { class: "v6-rowlist" }, ...rows) : el("p", { class: "v6-panel__empty", text: "Belum ada unduhan lokal di sesi ini." }),
-    `${numberLabel(activeJobs.length)} aktif · ${numberLabel(failedJobs.length)} gagal · ${numberLabel(jobs.length)} job`
+    rows.length ? el("div", { class: "v6-rowlist" }, ...rows) : el("p", { class: "v6-panel__empty", text: "No local downloads in this session yet." }),
+    `${numberLabel(activeJobs.length)} active · ${numberLabel(failedJobs.length)} failed · ${numberLabel(jobs.length)} jobs`
   );
 }
 
@@ -239,16 +239,16 @@ function buildLibraryQueuePanel(ctx) {
   const rows = tasks.slice(0, 12).map((task) => {
     const chips = stageChips(task.stages);
     return row(
-      task.title || task.file_name || "Tugas Library",
+      task.title || task.file_name || "Library task",
       [task.jav_code || task.code_id || "", formatBytes(task.file_size), task.message || task.error_message || ""].filter(Boolean).join(" · "),
       chips ? el("div", null, pill(task.status || "idle"), chips) : pill(task.status || "idle")
     );
   });
   return panel(
-    "Antrean Library (D1/D2/D3)",
+    "Library queue (D1/D2/D3)",
     [],
-    rows.length ? el("div", { class: "v6-rowlist" }, ...rows) : el("p", { class: "v6-panel__empty", text: "Belum ada tugas Library." }),
-    `${numberLabel(tasks.length)} tugas`
+    rows.length ? el("div", { class: "v6-rowlist" }, ...rows) : el("p", { class: "v6-panel__empty", text: "No Library tasks yet." }),
+    `${numberLabel(tasks.length)} tasks`
   );
 }
 
@@ -272,52 +272,45 @@ export function renderDownloadsView(host, ctx) {
 
   host.append(dashWrap(
     dashHead(
-      "Unduhan",
-      "TorBox Cloud, unduhan lokal, dan antrean Library dalam satu layar.",
+      "Downloads",
+      "TorBox Cloud, local downloads, and the Library queue on one screen.",
+      // F16: the task launchers live once, in the Background tasks panel.
+      // The header used to repeat Enrich and Fetch Subtitles under different
+      // labels, so the same job had two entry points with two names.
       [
-        el("button", {
-          class: "v6-btn v6-btn--sm v6-btn--primary", type: "button",
-          text: running ? "Tugas berjalan..." : "Enrich Meta (massal)",
-          disabled: running, onclick: () => runTask("enrich"),
-        }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button",
-          text: running ? "Tugas berjalan..." : "Fetch Subtitles (massal)",
-          disabled: running, onclick: () => runTask("subtitle"),
-        }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", onclick: () => loadDownloads() }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Refresh", onclick: () => loadDownloads() }),
       ]
     ),
     d.error ? el("p", { class: "v6-panel__note", text: d.error }) : null,
     miniStats(
-      miniStat(numberLabel(activeCount), "TorBox aktif", "Cloud queue"),
-      miniStat(numberLabel(localActive), "Lokal aktif", `${numberLabel(queue.length)} job`),
-      miniStat(numberLabel(localFailed), "Lokal gagal", `${numberLabel(library.length)} Library`),
-      miniStat(running ? "Jalan" : "Idle", "Tugas latar", task.task_type || "tidak ada")
+      miniStat(numberLabel(activeCount), "TorBox active", "Cloud queue"),
+      miniStat(numberLabel(localActive), "Local active", `${numberLabel(queue.length)} ${queue.length === 1 ? "job" : "jobs"}`),
+      miniStat(numberLabel(localFailed), "Local failed", `${numberLabel(library.length)} Library`),
+      miniStat(running ? "Running" : "Idle", "Background task", task.task_type || "none")
     ),
     dashGrid(
       dashCol(
-        panel("Tugas latar", [running
+        panel("Background tasks", [running
           ? el("span", { class: "v6-inline" },
             el("span", { class: "v6-spinner", "aria-hidden": "true" }),
             pill("running"))
           : pill("idle")], el("div", null,
-          el("p", { class: "v6-panel__note", text: (task && task.message) || "Tidak ada tugas latar yang berjalan." }),
+          el("p", { class: "v6-panel__note", text: (task && task.message) || "No background task is running." }),
           Number(task.total) > 0
             ? el("div", { class: "v6-meterline" },
               progressBar(pct(task.current || 0, task.total)),
               el("span", { class: "v6-meterline__val", text: `${numberLabel(task.current || 0)}/${numberLabel(task.total)}` }))
             : null,
-          el("div", { class: "v6-chips", style: "margin:10px 0 0" },
+          el("div", { class: "v6-chips v6-chips--tasks", style: "margin:10px 0 0" },
             ...Object.entries(TASKS).map(([key, cfg]) => el("button", {
               class: "v6-btn v6-btn--sm", type: "button", text: cfg.label,
               disabled: running, onclick: () => runTask(key),
             }))
           )
-        ), running ? "aktif" : ""),
-        panel("Log tugas", [], (task && Array.isArray(task.logs) && task.logs.length)
+        ), running ? "active" : ""),
+        panel("Task log", [], (task && Array.isArray(task.logs) && task.logs.length)
           ? el("pre", { class: "v6-task-log", text: task.logs.slice(-14).join("\n") })
-          : el("p", { class: "v6-panel__empty", text: "Belum ada log tugas." }))
+          : el("p", { class: "v6-panel__empty", text: "No task log yet." }))
       ),
       dashCol(
         buildTorboxPanel(ctx),

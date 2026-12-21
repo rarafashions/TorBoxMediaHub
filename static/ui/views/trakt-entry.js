@@ -62,7 +62,7 @@ function searchTrakt(ctx) {
   const t = state.trakt;
   const query = String(t.searchQuery || "").trim();
   if (query.length < 2) {
-    t.searchError = "Kata pencarian Trakt minimal 2 karakter.";
+    t.searchError = "Enter at least 2 characters to search Trakt.";
     t.searchItems = [];
     render();
     return Promise.resolve();
@@ -89,11 +89,12 @@ function card(ctx, item) {
   const open = () => openDiscoverDetail(decorated);
   return videoCard(decorated, {
     title: item.title,
+    variant: "poster",
     fallbackText: item.title,
     initials,
     cover: coverAttrs(coverUrlFrom(item, ["poster_url"])),
     badges: [
-      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Serial" : "Film" }),
+      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Series" : "Movie" }),
       Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
     ],
     mediaNodes: [
@@ -136,7 +137,7 @@ export function renderTraktView(host, ctx) {
     el("h3", { class: "v6-card__title", text: list.name }),
     el("div", { class: "v6-card__sub" },
       el("span", { text: list.user ? `@${list.user}` : "" }),
-      list.item_count != null ? el("span", { text: `${numberLabel(list.item_count)} item` }) : null
+      list.item_count != null ? el("span", { text: `${numberLabel(list.item_count)} ${Number(list.item_count) === 1 ? "item" : "items"}` }) : null
     ),
     list.description ? el("p", { class: "v6-panel__note", text: list.description }) : null
   ));
@@ -144,119 +145,119 @@ export function renderTraktView(host, ctx) {
     const data = await api("/api/trakt/device/start", jsonBody({}));
     if (data?.authorize_url) {
       window.open(data.authorize_url, "_blank", "noopener");
-      toast("Selesaikan izin di halaman Trakt, lalu kembali ke tab ini.");
+      toast("Finish authorization on the Trakt page, then return to this tab.");
     }
-  }, { busyText: "Membuka..." }).catch((e) => toast(e.message));
+  }, { busyText: "Opening..." }).catch((e) => toast(e.message));
   const syncWatched = (button) => runAsyncAction(button, async () => {
     const data = await api("/api/trakt/sync", jsonBody({ scope: "watched" }));
-    const parts = [`${data.submitted || 0} item dikirim`, `${data.added || 0} baru`, `${data.existing || 0} sudah ada`];
-    if (data.not_found) parts.push(`${data.not_found} tidak dikenal Trakt`);
+    const parts = [`${data.submitted || 0} items sent`, `${data.added || 0} new`, `${data.existing || 0} already there`];
+    if (data.not_found) parts.push(`${data.not_found} unknown to Trakt`);
     if (data.skipped) {
       const reasons = [];
-      if (data.skipped_no_id) reasons.push(`${data.skipped_no_id} tanpa TMDB ID`);
-      if (data.skipped_no_episode) reasons.push(`${data.skipped_no_episode} tanpa nomor episode`);
-      parts.push(`${data.skipped} dilewati${reasons.length ? ` (${reasons.join(", ")})` : ""}`);
+      if (data.skipped_no_id) reasons.push(`${data.skipped_no_id} without a TMDb ID`);
+      if (data.skipped_no_episode) reasons.push(`${data.skipped_no_episode} without an episode number`);
+      parts.push(`${data.skipped} skipped${reasons.length ? ` (${reasons.join(", ")})` : ""}`);
     }
     toast(data.submitted
-      ? `Sinkronisasi selesai: ${parts.join(", ")}.`
-      : `Tidak ada item watched yang bisa dikirim. ${parts.join(", ")}.`);
-  }, { busyText: "Sinkronisasi..." }).catch((e) => toast(e.message || "Sinkronisasi Trakt gagal."));
+      ? `Sync complete: ${parts.join(", ")}.`
+      : `No watched items to send. ${parts.join(", ")}.`);
+  }, { busyText: "Syncing..." }).catch((e) => toast(e.message || "Trakt sync failed."));
   const syncWatchedTwoWay = (button) => runAsyncAction(button, async () => {
     const data = await api("/api/trakt/sync", jsonBody({ scope: "two_way" }));
-    const skipped = data.skipped ? ` · ${data.skipped} lokal dilewati` : "";
-    toast(`Dua arah selesai: ${data.submitted || 0} item dikirim, ${data.pulled || 0} item Library ditandai watched${skipped}.`);
-  }, { busyText: "Menyinkronkan dua arah..." }).catch((e) => toast(e.message || "Sinkronisasi Trakt gagal."));
+    const skipped = data.skipped ? ` · ${data.skipped} local items skipped` : "";
+    toast(`Two-way sync complete: ${data.submitted || 0} items sent, ${data.pulled || 0} Library items marked watched${skipped}.`);
+  }, { busyText: "Syncing both ways..." }).catch((e) => toast(e.message || "Trakt sync failed."));
   const disconnect = async (button) => {
-    if (!await confirmDialog({ title: "Putuskan Trakt", message: "Putuskan koneksi Trakt? Token akan dihapus dari server.", confirmLabel: "Putuskan" })) return;
+    if (!await confirmDialog({ title: "Disconnect Trakt", message: "Disconnect Trakt? The token will be removed from the server.", confirmLabel: "Disconnect" })) return;
     try {
       await runAsyncAction(button, async () => {
         await api("/api/trakt/disconnect", jsonBody({}));
         Object.assign(t, { items: [], loadedTab: "", cache: { recommended: null, watchlist: null, liked: null }, listItems: [], listSlug: "" });
         await loadTraktStatus(ctx);
-        toast("Koneksi Trakt diputuskan.");
+        toast("Trakt disconnected.");
         render();
-      }, { busyText: "Memutuskan..." });
+      }, { busyText: "Disconnecting..." });
     } catch (e) { toast(e.message); }
   };
   const feedCount = (key) => Array.isArray(t.cache[key]) ? t.cache[key].length : "—";
   host.append(el("section", { class: "v6-trakt-hero" },
     el("div", { class: "v6-trakt-hero__copy" },
-      el("span", { class: "v6-trakt-hero__eyebrow", text: "TRAKT · RIWAYAT TONTONAN" }),
-      el("h1", { class: "v6-trakt-hero__title", text: "Dunia tontonanmu" }),
-      el("p", { class: "v6-trakt-hero__note", text: "Temukan tontonan berikutnya, kelola watchlist, dan bawa riwayat tontonanmu ke Library." })
+      el("span", { class: "v6-trakt-hero__eyebrow", text: "TRAKT · WATCH HISTORY" }),
+      el("h1", { class: "v6-trakt-hero__title", text: "Your watch world" }),
+      el("p", { class: "v6-trakt-hero__note", text: "Find your next watch, manage your watchlist, and bring your watch history into the Library." })
     ),
     el("div", { class: "v6-trakt-hero__side" },
-      el("span", { class: "v6-trakt-status", text: t.status.username ? `● @${t.status.username}` : "● Belum terhubung" }),
+      el("span", { class: "v6-trakt-status", text: t.status.username ? `● @${t.status.username}` : "● Not connected" }),
       t.status.connected ? el("div", { class: "v6-trakt-hero__actions" },
-        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sinkronkan tontonan", title: "Kirim item yang sudah ditonton di Library ke riwayat Trakt.", onclick: (e) => syncWatched(e.currentTarget) }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Sinkronkan dua arah", title: "Kirim tontonan Library ke Trakt dan tarik riwayat Trakt ke Library.", onclick: (e) => syncWatchedTwoWay(e.currentTarget) }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Muat ulang", onclick: (e) => runAsyncAction(e.currentTarget, () => load(true), { busyText: "Memuat..." }) }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Putuskan", onclick: (e) => disconnect(e.currentTarget) })
+        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync watched", title: "Send items marked watched in the Library to Trakt history.", onclick: (e) => syncWatched(e.currentTarget) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Two-way sync", title: "Send Library watched items to Trakt and pull Trakt history into the Library.", onclick: (e) => syncWatchedTwoWay(e.currentTarget) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reload", onclick: (e) => runAsyncAction(e.currentTarget, () => load(true), { busyText: "Loading..." }) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Disconnect", onclick: (e) => disconnect(e.currentTarget) })
       ) : null
     )
   ));
-  if (!t.status.connected) { const needs = !t.status.configured; host.append(el("div", { class: "v6-panel v6-panel--cta" }, el("h2", { class: "v6-panel__title", text: "Hubungkan akun Trakt" }), el("p", { class: "v6-panel__note", text: needs ? "Simpan Trakt Client ID di Pengaturan > Trakt terlebih dahulu. Setelah itu hubungkan akun untuk memuat Rekomendasi, Watchlist, dan Daftar disukai." : "Masuk dengan akun Trakt untuk memuat Rekomendasi, Watchlist, dan Daftar disukai sebagai feed di aplikasi ini." }), el("div", { class: "v6-inline" }, needs ? el("button", { class: "v6-btn", type: "button", text: "Buka Pengaturan", onclick: () => showView("settings") }) : el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Hubungkan Trakt", onclick: (e) => connect(e.currentTarget) }), el("button", { class: "v6-btn", type: "button", text: "Periksa status", onclick: async (e) => { await runAsyncAction(e.currentTarget, async () => { await loadTraktStatus(ctx); render(); }, { busyText: "Memeriksa..." }); } })))); return; }
-  const searchInput = el("input", { class: "v6-input", type: "search", value: t.searchQuery, placeholder: "Judul film atau serial...", "aria-label": "Cari di Trakt", oninput: (e) => { t.searchQuery = e.currentTarget.value; }, onkeydown: (e) => { if (e.key === "Enter") searchTrakt(ctx); } });
-  const searchType = el("select", { class: "v6-select", value: t.searchType, "aria-label": "Jenis media Trakt", onchange: (e) => { t.searchType = e.currentTarget.value; } }, el("option", { value: "movie", text: "Film" }), el("option", { value: "show", text: "Serial" }));
-  const searchButton = el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Cari", onclick: () => searchTrakt(ctx) });
+  if (!t.status.connected) { const needs = !t.status.configured; host.append(el("div", { class: "v6-panel v6-panel--cta" }, el("h2", { class: "v6-panel__title", text: "Connect a Trakt account" }), el("p", { class: "v6-panel__note", text: needs ? "Save your Trakt Client ID in Settings > Trakt first. Then connect an account to load recommendations, watchlists, and liked lists." : "Sign in with your Trakt account to load recommendations, watchlists, and liked lists as feeds in this app." }), el("div", { class: "v6-inline" }, needs ? el("button", { class: "v6-btn", type: "button", text: "Open settings", onclick: () => showView("settings") }) : el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Connect Trakt", onclick: (e) => connect(e.currentTarget) }), el("button", { class: "v6-btn", type: "button", text: "Check status", onclick: async (e) => { await runAsyncAction(e.currentTarget, async () => { await loadTraktStatus(ctx); render(); }, { busyText: "Checking..." }); } })))); return; }
+  const searchInput = el("input", { class: "v6-input", type: "search", value: t.searchQuery, placeholder: "Movie or series title...", "aria-label": "Search Trakt", oninput: (e) => { t.searchQuery = e.currentTarget.value; }, onkeydown: (e) => { if (e.key === "Enter") searchTrakt(ctx); } });
+  const searchType = el("select", { class: "v6-select", value: t.searchType, "aria-label": "Trakt media type", onchange: (e) => { t.searchType = e.currentTarget.value; } }, el("option", { value: "movie", text: "Movie" }), el("option", { value: "show", text: "Series" }));
+  const searchButton = el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Search", onclick: () => searchTrakt(ctx) });
   host.append(el("div", { class: "v6-panel v6-trakt-search" },
     el("div", { class: "v6-trakt-search__head" },
       el("div", {},
-        el("h2", { class: "v6-panel__title", text: "Cari di Trakt" }),
-        el("p", { class: "v6-panel__note", text: "Temukan film atau serial berdasarkan judul." })
+        el("h2", { class: "v6-panel__title", text: "Search Trakt" }),
+        el("p", { class: "v6-panel__note", text: "Find a movie or series by title." })
       )
     ),
     el("div", { class: "v6-trakt-search__row" }, searchInput, searchType, searchButton),
-    t.searchLoading ? el("p", { class: "v6-panel__note", text: "Mencari di Trakt..." }) : null,
+    t.searchLoading ? el("p", { class: "v6-panel__note", text: "Searching Trakt..." }) : null,
     t.searchError ? el("p", { class: "v6-error", text: t.searchError }) : null,
     t.searchItems.length ? el("div", { class: "v6-grid v6-grid--trakt v6-trakt-search__results" }, ...t.searchItems.map((item) => card({ el, openDiscoverDetail, initials }, item))) : null
   ));
   host.append(el("div", { class: "v6-trakt-summary" },
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "recommended" ? "true" : "false", onclick: () => { if (t.tab !== "recommended") { t.tab = "recommended"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Rekomendasi" }), el("strong", { text: String(feedCount("recommended")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "recommended" ? "true" : "false", onclick: () => { if (t.tab !== "recommended") { t.tab = "recommended"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Recommendations" }), el("strong", { text: String(feedCount("recommended")) })),
     el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "watchlist" ? "true" : "false", onclick: () => { if (t.tab !== "watchlist") { t.tab = "watchlist"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Watchlist" }), el("strong", { text: String(feedCount("watchlist")) })),
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "liked" ? "true" : "false", onclick: () => { if (t.tab !== "liked") { t.tab = "liked"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Daftar disukai" }), el("strong", { text: String(feedCount("liked")) }))
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "liked" ? "true" : "false", onclick: () => { if (t.tab !== "liked") { t.tab = "liked"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Liked lists" }), el("strong", { text: String(feedCount("liked")) }))
   ));
    if (t.error) {
-     host.append(emptyState("Feed Trakt tidak dapat dimuat", t.error, [
+     host.append(emptyState("Could not load the Trakt feed", t.error, [
        el("button", {
-         class: "v6-btn", type: "button", text: "Coba lagi",
+         class: "v6-btn", type: "button", text: "Try again",
          onclick: (event) => runAsyncAction(
            event.currentTarget,
            () => load(true),
-           { busyText: "Memuat..." },
+           { busyText: "Loading..." },
          ),
        }),
      ]));
      return;
    }
-  if (t.loading && !t.items.length) { host.append(el("p", { class: "v6-panel__empty", text: "Memuat feed Trakt..." })); return; }
+  if (t.loading && !t.items.length) { host.append(el("p", { class: "v6-panel__empty", text: "Loading Trakt feed..." })); return; }
   if (t.tab === "liked") {
-    if (!t.items.length) { host.append(emptyState("Belum ada daftar yang disukai", "Sukai daftar di Trakt agar muncul di sini.")); return; }
+    if (!t.items.length) { host.append(emptyState("No liked lists yet", "Like a list on Trakt to see it here.")); return; }
     if (t.listSlug) {
       host.append(el("div", { class: "v6-section-head" },
         el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "\u2190 Semua daftar",
+          class: "v6-btn v6-btn--sm", type: "button", text: "\u2190 All lists",
           onclick: () => { t.listSlug = ""; t.listItems = []; render(); },
         }),
-        t.listLoading ? el("span", { class: "v6-panel__note", text: "Memuat item..." }) : null
+        t.listLoading ? el("span", { class: "v6-panel__note", text: "Loading items..." }) : null
       ));
-       if (t.listError) host.append(emptyState("Item daftar tidak dapat dimuat", t.listError, [
+       if (t.listError) host.append(emptyState("Could not load list items", t.listError, [
          el("button", {
-           class: "v6-btn", type: "button", text: "Coba lagi",
+           class: "v6-btn", type: "button", text: "Try again",
            onclick: (event) => runAsyncAction(
              event.currentTarget,
              () => loadList(t.listUser, t.listSlug),
-             { busyText: "Memuat..." },
+             { busyText: "Loading..." },
            ),
          }),
        ]));
-      else if (!t.listLoading && !t.listItems.length) host.append(emptyState("Daftar kosong", "Daftar ini belum berisi film atau serial."));
+      else if (!t.listLoading && !t.listItems.length) host.append(emptyState("Empty list", "This list has no movies or series yet."));
       else if (t.listItems.length) host.append(el("div", { class: "v6-grid v6-grid--trakt" }, ...t.listItems.map((item) => card({ el, openDiscoverDetail, initials }, item))));
       return;
     }
     host.append(el("div", { class: "v6-grid v6-grid--lists" }, ...t.items.map(listCard)));
     return;
   }
-  if (!t.items.length) { host.append(emptyState(t.tab === "watchlist" ? "Watchlist kosong" : "Belum ada rekomendasi", "Tambahkan judul di Trakt atau tonton lebih banyak agar rekomendasi muncul.")); return; }
+  if (!t.items.length) { host.append(emptyState(t.tab === "watchlist" ? "Watchlist is empty" : "No recommendations yet", "Add titles on Trakt or watch more so recommendations appear.")); return; }
   host.append(el("div", { class: "v6-grid v6-grid--trakt" }, ...t.items.map((item) => card({ el, openDiscoverDetail, initials }, item))));
 }

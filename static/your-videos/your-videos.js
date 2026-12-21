@@ -30,28 +30,28 @@
     yearFrom: "", yearTo: "", ratingMin: "", genre: "", genreMode: "or",
     director: "", cast: "", durationMin: "", durationMax: "", metadata: "all",
   };
-  /* D-21f: one screenful is 40 cards and "Muat lebih banyak" adds 40. The grid
+  /* D-21f: one screenful is 40 cards and "Load more" adds 40. The grid
      used to render a hard 200 of up to 1.120 items while the label claimed
      everything was on screen, so most of the library had no way in. */
   const GRID_PAGE_SIZE = 40;
   const WATCH_LABELS = {
-    watched: "Sudah ditonton", unwatched: "Belum ditonton", in_progress: "Sedang ditonton",
+    watched: "Watched", unwatched: "Unwatched", in_progress: "In progress",
   };
   const METADATA_LABELS = {
-    complete: "Metadata lengkap", incomplete: "Metadata belum lengkap",
-    poster: "Ada cover", no_poster: "Tanpa cover",
+    complete: "Metadata complete", incomplete: "Metadata incomplete",
+    poster: "Has cover", no_poster: "No cover",
   };
   /* #20/#21: card meta used to print the raw `content_category` enum and the
      on-disk file name. These labels keep the internal keys out of the UI, and
      `displayTitle` prefers the parsed title over a file name. */
   const CATEGORY_LABELS = {
-    general_movie: "Film umum",
-    tv_show: "Serial TV",
+    general_movie: "Movie",
+    tv_show: "TV series",
     anime: "Anime",
     donghua: "Donghua",
-    indo: "Film Indonesia",
-    indo_movie: "Film Indonesia",
-    english_adult: "English Adult",
+    indo: "Indo",
+    indo_movie: "Indo movie",
+    english_adult: "English adult",
     jav: "JAV",
   };
   const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|wmv|flv|webm|ts|mpg|mpeg|m2ts|rmvb|vob|ogv)$/i;
@@ -176,7 +176,7 @@
     const sameAsFile = !!parsed && parsed.toLowerCase() === base;
     if (parsed && !sameAsFile) return parsed;
     const cleaned = cleanFileTitle(file);
-    return cleaned || parsed || "Tanpa judul";
+    return cleaned || parsed || "Untitled";
   }
 
   /* The raw file name is only a useful sub-line when it says something the
@@ -318,10 +318,10 @@
       if (token !== state.fetchToken) return;
       state.loading = false;
       if (state.items.length) {
-        if (ctx && typeof ctx.toast === "function") ctx.toast(error.message || "Gagal memuat filter.", "error");
+        if (ctx && typeof ctx.toast === "function") ctx.toast(error.message || "Could not load the filtered view.", "error");
         return;
       }
-      state.fetchError = error.message || "Gagal memuat pustaka.";
+      state.fetchError = error.message || "Could not load the library.";
       renderAll();
     }
   }
@@ -369,7 +369,7 @@
 
   function renderSkeletons() {
     if (!dom.posterGrid) return;
-    dom.gridStatus.textContent = "Memuat pustaka video...";
+    dom.gridStatus.textContent = "Loading video library...";
     dom.posterGrid.innerHTML = Array.from({ length: 12 })
       .map(() => '<div class="yv-skeleton" aria-hidden="true"></div>')
       .join("");
@@ -386,22 +386,22 @@
   function chipLabel(key) {
     if (key === "category") {
       const labels = {
-        all: "Semua", general_movie: "Film", tv_show: "Serial TV", anime: "Anime",
-        donghua: "Donghua", indo: "Indonesia", english_adult: "English Adult", jav: "JAV",
+        all: "All", general_movie: "Movies", tv_show: "TV series", anime: "Anime",
+        donghua: "Donghua", indo: "Indonesia", english_adult: "English adult", jav: "JAV",
       };
       return labels[state.category] || CATEGORY_LABELS[state.category] || state.category;
     }
-    if (key === "source") return state.source === "cloud" ? "Cloud" : "Lokal";
+    if (key === "source") return state.source === "cloud" ? "Cloud" : "Local";
     if (key === "quality") return state.quality;
     if (key === "watchStatus") return WATCH_LABELS[state.watchStatus] || state.watchStatus.replace("_", " ");
     if (key === "ratingMin") return `Rating ≥ ${state.ratingMin}`;
-    if (key === "yearFrom") return `Tahun ≥ ${state.yearFrom}`;
-    if (key === "yearTo") return `Tahun ≤ ${state.yearTo}`;
-    if (key === "genre") return `Genre: ${state.genre} (${state.genreMode === "and" ? "semua" : "salah satu"})`;
-    if (key === "director") return `Sutradara: ${state.director}`;
-    if (key === "cast") return `Pemain: ${state.cast}`;
-    if (key === "durationMin") return `Durasi ≥ ${state.durationMin}m`;
-    if (key === "durationMax") return `Durasi ≤ ${state.durationMax}m`;
+    if (key === "yearFrom") return `Year ≥ ${state.yearFrom}`;
+    if (key === "yearTo") return `Year ≤ ${state.yearTo}`;
+    if (key === "genre") return `Genre: ${state.genre} (${state.genreMode === "and" ? "all" : "any"})`;
+    if (key === "director") return `Director: ${state.director}`;
+    if (key === "cast") return `Cast: ${state.cast}`;
+    if (key === "durationMin") return `Duration ≥ ${state.durationMin}m`;
+    if (key === "durationMax") return `Duration ≤ ${state.durationMax}m`;
     if (key === "metadata") return METADATA_LABELS[state.metadata] || state.metadata;
     return "";
   }
@@ -409,11 +409,11 @@
   function renderActiveChips() {
     if (!dom.activeChips) return;
     const chips = [];
-    if (state.category !== "all") chips.push({ key: "category", label: `Kategori: ${chipLabel("category")}` });
-    if (state.source !== "all") chips.push({ key: "source", label: `Sumber: ${chipLabel("source")}` });
-    if (state.quality !== "all") chips.push({ key: "quality", label: `Resolusi: ${state.quality}` });
+    if (state.category !== "all") chips.push({ key: "category", label: `Category: ${chipLabel("category")}` });
+    if (state.source !== "all") chips.push({ key: "source", label: `Source: ${chipLabel("source")}` });
+    if (state.quality !== "all") chips.push({ key: "quality", label: `Resolution: ${state.quality}` });
     if (state.watchStatus !== "all") chips.push({ key: "watchStatus", label: `Status: ${chipLabel("watchStatus")}` });
-    if (state.search.trim()) chips.push({ key: "search", label: `Pencarian: "${state.search.trim()}"` });
+    if (state.search.trim()) chips.push({ key: "search", label: `Search: "${state.search.trim()}"` });
     ["ratingMin", "yearFrom", "yearTo", "genre", "director", "cast", "durationMin", "durationMax"].forEach((key) => {
       if (state[key]) chips.push({ key, label: chipLabel(key) });
     });
@@ -429,10 +429,10 @@
       ${chips.map((chip) => `
         <span class="yv-active-chip">
           <span>${escapeHtml(chip.label)}</span>
-          <button type="button" data-clear-filter="${chip.key}" aria-label="Hapus filter ${escapeHtml(chip.label)}">×</button>
+          <button type="button" data-clear-filter="${chip.key}" aria-label="Remove filter ${escapeHtml(chip.label)}">×</button>
         </span>
       `).join("")}
-      <button type="button" class="yv-btn yv-btn--ghost" data-action="reset-filters">Hapus semua</button>
+      <button type="button" class="yv-btn yv-btn--ghost" data-action="reset-filters">Clear all</button>
     `;
   }
 
@@ -444,7 +444,7 @@
     const hint = fileHint(item);
     const meta = [
       cardMeta(item, rating),
-      progress > 0 ? `${progress}% ditonton` : "Siap diputar",
+      progress > 0 ? `${progress}% watched` : "Ready to play",
     ].filter(Boolean).join(" • ");
     return `
       <article class="yv-hero-card" role="listitem">
@@ -452,7 +452,7 @@
         <div class="yv-hero-card__scrim"></div>
         <div class="yv-hero-card__content">
           <div class="yv-hero-card__pills">
-            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Lokal"}</span>
+            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Local"}</span>
             ${extractQuality(item) ? `<span class="yv-badge">${escapeHtml(extractQuality(item))}</span>` : ""}
             ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
           </div>
@@ -460,10 +460,10 @@
           <p class="yv-hero-card__meta">${escapeHtml(meta)}</p>
           ${hint ? `<p class="yv-hero-card__file">${escapeHtml(hint)}</p>` : ""}
           <div class="yv-hero-card__actions">
-            <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Putar</button>
-            <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Putar dengan VLC">VLC</button>
-            <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Putar dengan MPV">MPV</button>
-            <button type="button" class="yv-btn yv-btn--glass" data-action="detail" data-id="${item.id}" title="Detail" aria-label="Detail">ⓘ</button>
+            <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Play</button>
+            <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Play with VLC">VLC</button>
+            <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Play with MPV">MPV</button>
+            <button type="button" class="yv-btn yv-btn--glass" data-action="detail" data-id="${item.id}" title="Details" aria-label="Details">ⓘ</button>
           </div>
         </div>
         ${progress > 0 ? `<div class="yv-progress-bar"><div class="yv-progress-bar__fill" style="width:${progress}%"></div></div>` : ""}
@@ -481,7 +481,7 @@
     }
     dom.spotlightSection.hidden = false;
     const heading = root.querySelector("#yv-spotlight-heading");
-    if (heading) heading.textContent = inProgress.length ? "Lanjutkan menonton" : "Sorotan terbaru";
+    if (heading) heading.textContent = inProgress.length ? "Continue watching" : "Recently added";
     dom.spotlightTrack.innerHTML = featured.map(heroCardHtml).join("");
   }
 
@@ -502,12 +502,12 @@
       <article class="yv-card${blur ? " yv-card--adult-blur" : ""}" role="listitem" tabindex="0"
                data-action="detail" data-id="${item.id}" aria-label="${escapeHtml(title)}">
         <div class="yv-card__media">
-          ${state.bulkMode ? `<input type="checkbox" class="yv-card__select-box" data-select-id="${item.id}"${selected ? " checked" : ""} aria-label="Pilih ${escapeHtml(title)}">` : ""}
+          ${state.bulkMode ? `<input type="checkbox" class="yv-card__select-box" data-select-id="${item.id}"${selected ? " checked" : ""} aria-label="Select ${escapeHtml(title)}">` : ""}
           ${poster
             ? `<img class="yv-card__poster" src="${escapeHtml(poster)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" data-title="${escapeHtml(title)}">`
             : `<div class="yv-card__monogram">${escapeHtml(title)}</div>`}
           <div class="yv-card__tl">
-            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Lokal"}</span>
+            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Local"}</span>
             ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           </div>
           <div class="yv-card__tr">
@@ -515,14 +515,14 @@
             ${watched ? '<span class="yv-badge yv-badge--emerald">✓</span>' : ""}
           </div>
           ${needsReview
-            ? '<div class="yv-card__bl"><span class="yv-badge yv-badge--amber">Perlu tinjauan</span></div>'
+            ? '<div class="yv-card__bl"><span class="yv-badge yv-badge--amber">Needs review</span></div>'
             : ""}
           <div class="yv-card__overlay">
             <div class="yv-card__quick-row">
-              <button type="button" class="yv-card__play-cta" data-action="play" data-id="${item.id}">▶ Putar sekarang</button>
-              <button type="button" class="yv-card__mini-btn" data-action="vlc" data-id="${item.id}" title="Putar dengan VLC" aria-label="Putar dengan VLC">V</button>
-              <button type="button" class="yv-card__mini-btn" data-action="mpv" data-id="${item.id}" title="Putar dengan MPV" aria-label="Putar dengan MPV">M</button>
-              <button type="button" class="yv-card__mini-btn" data-action="detail" data-id="${item.id}" title="Detail" aria-label="Detail">ⓘ</button>
+              <button type="button" class="yv-card__play-cta" data-action="play" data-id="${item.id}">▶ Play now</button>
+              <button type="button" class="yv-card__mini-btn" data-action="vlc" data-id="${item.id}" title="Play with VLC" aria-label="Play with VLC">V</button>
+              <button type="button" class="yv-card__mini-btn" data-action="mpv" data-id="${item.id}" title="Play with MPV" aria-label="Play with MPV">M</button>
+              <button type="button" class="yv-card__mini-btn" data-action="detail" data-id="${item.id}" title="Details" aria-label="Details">ⓘ</button>
             </div>
           </div>
         </div>
@@ -532,10 +532,10 @@
           ${hint ? `<p class="yv-card__file" title="${escapeHtml(hint)}">${escapeHtml(hint)}</p>` : ""}
         </div>
         <div class="yv-card__list-actions">
-          <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Putar</button>
+          <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Play</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}">VLC</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}">MPV</button>
-          <button type="button" class="yv-btn yv-btn--glass" data-action="detail" data-id="${item.id}">ⓘ Detail</button>
+          <button type="button" class="yv-btn yv-btn--glass" data-action="detail" data-id="${item.id}">ⓘ Details</button>
         </div>
       </article>
     `;
@@ -549,11 +549,11 @@
     }
     if (state.fetchError) {
       renderActiveChips();
-      dom.gridStatus.textContent = "Gagal memuat pustaka.";
+      dom.gridStatus.textContent = "Could not load the library.";
       dom.posterGrid.innerHTML = `
         <div style="grid-column:1/-1;padding:56px 20px;text-align:center;color:var(--yv-text-secondary);">
-          <p style="margin:0 0 14px;">Pustaka gagal dimuat (${escapeHtml(state.fetchError)}).</p>
-          <button type="button" class="yv-btn yv-btn--primary" data-action="reload-items">Coba lagi</button>
+          <p style="margin:0 0 14px;">The library failed to load (${escapeHtml(state.fetchError)}).</p>
+          <button type="button" class="yv-btn yv-btn--primary" data-action="reload-items">Try again</button>
         </div>
       `;
       return;
@@ -565,8 +565,8 @@
     const serverTotal = Number(state.total) || state.items.length;
     const shown = Math.min(filtered.length, state.visibleCount);
     dom.gridStatus.textContent = filtered.length === state.items.length
-      ? `Menampilkan ${shown} dari ${serverTotal} video`
-      : `Menampilkan ${shown} dari ${filtered.length} hasil (total ${serverTotal} video)`;
+      ? `Showing ${shown} of ${serverTotal} videos`
+      : `Showing ${shown} of ${filtered.length} results (${serverTotal} videos total)`;
     dom.posterGrid.classList.toggle("is-list-view", state.layout === "list");
 
     if (!filtered.length) {
@@ -574,11 +574,11 @@
       dom.posterGrid.innerHTML = `
         <div style="grid-column:1/-1;padding:56px 20px;text-align:center;color:var(--yv-text-secondary);">
           ${libraryEmpty
-            ? "Belum ada video di pustaka. Sinkronkan TorBox Cloud atau pindai folder lokal untuk memulai."
-            : `Tidak ada video yang cocok dengan filter saat ini. <button type="button" class="yv-btn yv-btn--glass" data-action="reset-filters" style="margin-left:8px;">Reset filter</button>`}
+            ? "No videos in the library yet. Sync TorBox Cloud or scan a local folder to get started."
+            : `No videos match the current filters. <button type="button" class="yv-btn yv-btn--glass" data-action="reset-filters" style="margin-left:8px;">Reset filters</button>`}
           <div class="yv-hero-card__actions" style="justify-content:center;margin-top:16px;">
-            <button type="button" class="yv-btn yv-btn--primary" data-action="sync">Sinkronkan Cloud</button>
-            <button type="button" class="yv-btn yv-btn--glass" data-action="scan">Pindai Lokal</button>
+            <button type="button" class="yv-btn yv-btn--primary" data-action="sync">Sync Cloud</button>
+            <button type="button" class="yv-btn yv-btn--glass" data-action="scan">Scan local</button>
           </div>
         </div>
       `;
@@ -587,7 +587,7 @@
 
     const remaining = filtered.length - shown;
     const moreHtml = remaining > 0
-      ? `<div class="yv-grid-more"><button type="button" class="yv-btn yv-btn--glass" data-action="load-more">Muat lebih banyak (${remaining} lagi)</button></div>`
+      ? `<div class="yv-grid-more"><button type="button" class="yv-btn yv-btn--glass" data-action="load-more">Load more (${remaining} remaining)</button></div>`
       : "";
     dom.posterGrid.innerHTML = filtered.slice(0, shown).map(cardHtml).join("") + moreHtml;
   }
@@ -596,14 +596,14 @@
     if (!dom.bulkBar) return;
     dom.bulkBar.hidden = !state.bulkMode;
     const count = state.selectedIds.size;
-    if (dom.bulkCount) dom.bulkCount.textContent = `${count} dipilih`;
+    if (dom.bulkCount) dom.bulkCount.textContent = `${count} selected`;
     // Nothing selected means nothing to act on: a dead click that still looks
     // enabled is the fastest way to lose trust in the bulk flow.
     if (dom.bulkWatch) dom.bulkWatch.disabled = count === 0;
     if (dom.bulkPlaylist) dom.bulkPlaylist.disabled = count === 0;
     if (dom.bulkToggle) dom.bulkToggle.setAttribute("aria-pressed", String(state.bulkMode));
     const toggleLabel = dom.bulkToggle ? dom.bulkToggle.querySelector("span") : null;
-    if (toggleLabel) toggleLabel.textContent = state.bulkMode ? "Selesai" : "Pilih beberapa";
+    if (toggleLabel) toggleLabel.textContent = state.bulkMode ? "Done" : "Select multiple";
   }
 
   function renderAll() {
@@ -642,31 +642,31 @@
           </div>
         </div>
         <div class="yv-drawer__pills">
-          <span class="yv-badge">${item.source_type === "cloud" ? "☁️ TorBox Cloud" : "💾 Disk Lokal"}</span>
+          <span class="yv-badge">${item.source_type === "cloud" ? "☁️ TorBox Cloud" : "💾 Local disk"}</span>
           ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           ${formatBytes(item.file_size) ? `<span class="yv-badge">${formatBytes(item.file_size)}</span>` : ""}
           ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
-           ${item.classification_status === "needs_review" ? '<span class="yv-badge yv-badge--amber">Perlu tinjauan</span>' : ""}
-          ${progress > 0 ? `<span class="yv-badge">${progress}% ditonton</span>` : ""}
+           ${item.classification_status === "needs_review" ? '<span class="yv-badge yv-badge--amber">Needs review</span>' : ""}
+          ${progress > 0 ? `<span class="yv-badge">${progress}% watched</span>` : ""}
         </div>
-        <p class="yv-drawer__synopsis">${escapeHtml(item.plot || "Belum ada sinopsis untuk item ini.")}</p>
+        <p class="yv-drawer__synopsis">${escapeHtml(item.plot || "No synopsis for this item yet.")}</p>
         <div class="yv-drawer__actions">
-          <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Putar di Browser</button>
-          <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Putar dengan VLC">VLC</button>
-          <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Putar dengan MPV">MPV</button>
-          <button type="button" class="yv-btn yv-btn--glass" data-action="watched" data-id="${item.id}">${watched ? "✓ Tandai belum ditonton" : "✓ Tandai ditonton"}</button>
+          <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Play in browser</button>
+          <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Play with VLC">VLC</button>
+          <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Play with MPV">MPV</button>
+          <button type="button" class="yv-btn yv-btn--glass" data-action="watched" data-id="${item.id}">${watched ? "✓ Mark as unwatched" : "✓ Mark as watched"}</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="playlist" data-id="${item.id}">+ Playlist</button>
           <a class="yv-btn yv-btn--glass" href="${escapeHtml(ctx && ctx.remoteM3u ? ctx.remoteM3u(item) : "")}" download>Remote M3U</a>
         </div>
         <div class="yv-drawer__meta-grid">
-          <div class="yv-drawer__meta-item"><span>Kategori</span>${escapeHtml(category)}</div>
-          <div class="yv-drawer__meta-item"><span>Pemeran</span>${escapeHtml(cast)}</div>
+          <div class="yv-drawer__meta-item"><span>Category</span>${escapeHtml(category)}</div>
+          <div class="yv-drawer__meta-item"><span>Cast</span>${escapeHtml(cast)}</div>
           <div class="yv-drawer__meta-item" style="grid-column:1/-1;"><span>Playlist</span>${
             playlists.length
               ? playlists.map((pl) => `<span class="yv-badge">${escapeHtml(pl.name || "Playlist")}</span>`).join(" ")
-              : "Belum masuk playlist mana pun."
+              : "Not in any playlist yet."
           }</div>
-          <div class="yv-drawer__meta-item" style="grid-column:1/-1;"><span>Nama file</span>${escapeHtml(item.file_name || "—")}</div>
+          <div class="yv-drawer__meta-item" style="grid-column:1/-1;"><span>File name</span>${escapeHtml(item.file_name || "—")}</div>
         </div>
       </div>
     `;
@@ -737,11 +737,11 @@
       try {
         const operation = () => ctx.setWatched(item, next);
         if (ctx.runAsyncAction && trigger) {
-          await ctx.runAsyncAction(trigger, operation, { busyText: "Menyimpan..." });
+          await ctx.runAsyncAction(trigger, operation, { busyText: "Saving..." });
         } else {
           await operation();
         }
-        ctx.toast(next ? "Ditandai sudah ditonton" : "Ditandai belum ditonton");
+        ctx.toast(next ? "Marked as watched" : "Marked as unwatched");
         renderGrid();
         if (state.activeDetailId === Number(item.id)) openDetailDrawer(item.id);
       } catch (err) {
@@ -755,7 +755,7 @@
     }
     if (action === "sync") {
       if (ctx.runAsyncAction && trigger) {
-        await ctx.runAsyncAction(trigger, () => ctx.sync(), { busyText: "Memulai..." });
+        await ctx.runAsyncAction(trigger, () => ctx.sync(), { busyText: "Starting..." });
       } else {
         await ctx.sync();
       }
@@ -763,7 +763,7 @@
     }
     if (action === "scan") {
       if (ctx.runAsyncAction && trigger) {
-        await ctx.runAsyncAction(trigger, () => ctx.scan(), { busyText: "Memulai..." });
+        await ctx.runAsyncAction(trigger, () => ctx.scan(), { busyText: "Starting..." });
       } else {
         await ctx.scan();
       }
@@ -913,7 +913,7 @@
         actionEl.getAttribute("data-id"),
         actionEl,
       ).catch((error) => {
-        if (ctx && typeof ctx.toast === "function") ctx.toast(error.message || "Aksi gagal.", "error");
+        if (ctx && typeof ctx.toast === "function") ctx.toast(error.message || "Action failed.", "error");
       });
     });
 
@@ -998,10 +998,10 @@
           renderGrid();
           const failed = results.filter((result) => result.status === "rejected").length;
           ctx.toast(failed
-            ? `${selected.length - failed} diperbarui, ${failed} gagal.`
-            : `${selected.length} video ditandai ditonton.`);
+            ? `${selected.length - failed} updated, ${failed} failed.`
+            : `${selected.length} ${selected.length === 1 ? "video" : "videos"} marked as watched.`);
         };
-        if (ctx.runAsyncAction) await ctx.runAsyncAction(dom.bulkWatch, operation, { busyText: "Menyimpan..." });
+        if (ctx.runAsyncAction) await ctx.runAsyncAction(dom.bulkWatch, operation, { busyText: "Saving..." });
         else await operation();
       });
     }
@@ -1011,7 +1011,7 @@
           .filter((item) => state.selectedIds.has(Number(item.id)))
           .map((item) => Number(item.id));
         if (!ids.length) return;
-        const name = window.prompt("Nama playlist baru:", "Video Saya");
+        const name = window.prompt("New playlist name:", "Your videos");
         if (!name || !name.trim()) return;
         const operation = async () => {
           await ctx.createPlaylist(name.trim(), ids);
@@ -1019,11 +1019,11 @@
           state.bulkMode = false;
           syncBulkBar();
           renderGrid();
-          ctx.toast(`Playlist "${name.trim()}" sedang dibuat`);
+          ctx.toast(`Playlist "${name.trim()}" is being created`);
         };
         try {
           if (ctx.runAsyncAction) {
-            await ctx.runAsyncAction(dom.bulkPlaylist, operation, { busyText: "Membuat..." });
+            await ctx.runAsyncAction(dom.bulkPlaylist, operation, { busyText: "Creating..." });
           } else {
             await operation();
           }
@@ -1040,7 +1040,7 @@
     if (dom.drawerOverlay) dom.drawerOverlay.addEventListener("click", closeDetailDrawer);
     if (dom.syncBtn) dom.syncBtn.addEventListener("click", () => {
       const operation = () => ctx.sync();
-      if (ctx.runAsyncAction) ctx.runAsyncAction(dom.syncBtn, operation, { busyText: "Memulai..." }).catch((error) => ctx.toast(error.message));
+      if (ctx.runAsyncAction) ctx.runAsyncAction(dom.syncBtn, operation, { busyText: "Starting..." }).catch((error) => ctx.toast(error.message));
       else operation().catch((error) => ctx.toast(error.message));
     });
     if (dom.advancedToggle && dom.advancedBody) {
@@ -1139,8 +1139,8 @@
   function errorNode(message) {
     return `
       <div style="grid-column:1/-1;padding:56px 20px;text-align:center;color:var(--yv-text-secondary);">
-        <p style="margin:0 0 14px;">Tampilan Video Saya gagal dimuat (${escapeHtml(message)}).</p>
-        <button type="button" class="yv-btn yv-btn--primary" data-action="retry-mount">Coba lagi</button>
+        <p style="margin:0 0 14px;">The Your Videos view failed to load (${escapeHtml(message)}).</p>
+        <button type="button" class="yv-btn yv-btn--primary" data-action="retry-mount">Try again</button>
       </div>
     `;
   }
@@ -1192,7 +1192,7 @@
     if (!lastContext || !root) return Promise.resolve();
     const operation = () => mount(root, lastContext);
     if (lastContext.runAsyncAction && trigger) {
-      return lastContext.runAsyncAction(trigger, operation, { busyText: "Memuat..." });
+      return lastContext.runAsyncAction(trigger, operation, { busyText: "Loading..." });
     }
     return operation();
   }

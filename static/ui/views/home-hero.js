@@ -16,19 +16,19 @@ function heroSlides(ctx) {
       image: "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1920&q=80",
       badge: "TORBOX MEDIA HUB • ZERO-DOWNLOAD STREAMING",
       stats: [
-        ["Katalog", numberLabel(totals.total)],
+        ["Catalog", numberLabel(totals.total)],
         ["Cloud", numberLabel(totals.cloud)],
-        ["Lokal", numberLabel(totals.total - totals.cloud)],
-        ["Subtitle", numberLabel(totals.hasSub)],
+        ["Local", numberLabel(totals.total - totals.cloud)],
+        ["Subtitles", numberLabel(totals.hasSub)],
       ],
-      title: "Streaming cloud-to-local, tanpa unduh dan tanpa menunggu.",
-      copy: "TMH memutar media langsung dari TorBox Cloud lewat API streaming — nol unduhan dan nol duplikasi penyimpanan. Subtitle terlacak otomatis, progres tonton tersimpan, Trakt mengisi rekomendasi, dan playlist .m3u siap diputar di VLC maupun MPV.",
-      points: ["Direct API Streaming", "Subtitle Otomatis", "Integrasi Trakt", "Playlist .m3u · VLC & MPV"],
+      title: "Cloud-to-local streaming, with no downloads and no waiting.",
+      copy: "TMH plays media straight from TorBox Cloud through its streaming API — zero downloads and zero duplicate storage. Subtitles are tracked automatically, watch progress is saved, Trakt fills in recommendations, and .m3u playlists are ready for VLC or MPV.",
+      points: ["Direct API streaming", "Automatic subtitles", "Trakt integration", "Playlist .m3u · VLC & MPV"],
       actions: [
-        { label: "Buka Library", primary: true, view: "library" },
-        { label: "Pengaturan", view: "settings" },
+        { label: "Open library", primary: true, view: "library" },
+        { label: "Settings", view: "settings" },
       ],
-      note: "Self-hosted · Seluruh kredensial tetap tersimpan di server Anda",
+      note: "Self-hosted · All credentials stay on your own server",
     },
     {
       theme: "torbox",
@@ -36,29 +36,29 @@ function heroSlides(ctx) {
       image: "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=1920&q=80",
       badge: "TORBOX CLOUD • +7 DAYS BONUS",
       stats: [["Cache", "Instant"], ["Torrent", "Server-side"], ["Usenet", "Supported"], ["Bandwidth", "Unlimited"]],
-      title: "Mesin di balik streaming instan Anda.",
-      copy: "TorBox Cloud mengunduh torrent dan usenet di sisi server, lalu menyajikannya ke TMH sebagai cache yang siap streaming dalam hitungan detik. Penyimpanan lokal tetap lega, tidak perlu VPN, dan tidak ada seeding yang membebani koneksi rumah.",
-      points: ["Cached Torrents", "Usenet Ready", "Tanpa Beban Lokal", "Tanpa VPN"],
+      title: "The engine behind your instant streaming.",
+      copy: "TorBox Cloud downloads torrents and Usenet on the server side, then serves them to TMH as cache that is ready to stream in seconds. Local storage stays free, no VPN is needed, and no seeding weighs down your home connection.",
+      points: ["Cached torrents", "Usenet ready", "No local load", "No VPN"],
       actions: [
-        { label: "Klaim +7 Days Bonus", primary: true, href: "https://bit.ly/TorBox7DaysAdditions" },
-        { label: "Buat Akun TorBox", href: "https://bit.ly/TorBox7DaysAdditions" },
+        { label: "Claim +7 days bonus", primary: true, href: "https://bit.ly/TorBox7DaysAdditions" },
+        { label: "Create a TorBox account", href: "https://bit.ly/TorBox7DaysAdditions" },
       ],
-      note: "Tautan afiliasi · Akun dan langganan TorBox diperlukan untuk fitur terkait",
+      note: "Affiliate link · A TorBox account and subscription are required for related features",
     },
     {
       theme: "roxxy",
       accent: "#f472b6",
       image: "https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?auto=format&fit=crop&w=1920&q=80",
       badge: "ROXXY HUB • CURATED VIDEO FEEDS",
-      stats: [["Feeds", "18+"], ["Katalog", "Kurasi"], ["Sumber", "Multi"], ["Alur", "Cloud / Lokal"]],
-      title: "Kurasi video feed tanpa batas, mulus dengan pemutar Anda.",
-      copy: "Roxxy Hub menghadirkan feed video terkurasi — JAV, English Adult, OnlyFans, Donghua, hingga film Indonesia — langsung di dalam TMH. Pilih sumber, tinjau detail, lalu lanjutkan ke alur unduhan atau pemutaran yang Anda pakai sehari-hari.",
-      points: ["Multiple Feeds", "Smart Curation", "Discovery Terintegrasi", "Cloud atau Lokal"],
+      stats: [["Feeds", "18+"], ["Catalog", "Curated"], ["Sources", "Multi"], ["Flow", "Cloud / Local"]],
+      title: "Endless curated video feeds, seamless with your player.",
+      copy: "Roxxy Hub brings curated video feeds — JAV, English Adult, OnlyFans, Donghua, and Indonesian films — right into TMH. Pick a source, review the details, then continue to the download or playback flow you use every day.",
+      points: ["Multiple feeds", "Smart curation", "Integrated discovery", "Cloud or local"],
       actions: [
-        { label: "Jelajahi Roxxy Feeds", primary: true, href: "https://bit.ly/VideoFeeds" },
-        { label: "Buka di TMH", view: "roxxy" },
+        { label: "Explore Roxxy feeds", primary: true, href: "https://bit.ly/VideoFeeds" },
+        { label: "Open in TMH", view: "roxxy" },
       ],
-      note: "Tautan afiliasi · Ketersediaan katalog bergantung pada Roxxy dan sumbernya",
+      note: "Affiliate link · Catalog availability depends on Roxxy and its sources",
     },
   ];
 }
@@ -69,7 +69,7 @@ export function renderHomeHero(host, ctx) {
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const root = el("section", {
     class: "v6-hcar",
-    "aria-label": "Sorotan TorBox Media Hub",
+    "aria-label": "TorBox Media Hub highlights",
     "aria-roledescription": "carousel",
   });
   const viewport = el("div", { class: "v6-hcar__viewport" });
@@ -107,7 +107,7 @@ export function renderHomeHero(host, ctx) {
     });
     return el("article", {
       class: "v6-hcar__slide", role: "group", "aria-roledescription": "slide",
-      "aria-label": `${index + 1} dari ${slides.length} — ${slide.badge}`,
+      "aria-label": `${index + 1} of ${slides.length} — ${slide.badge}`,
     },
       media,
       el("div", { class: "v6-hcar__content" },
@@ -139,18 +139,18 @@ export function renderHomeHero(host, ctx) {
 
   const prevBtn = el("button", {
     class: "v6-hcar__nav v6-hcar__nav--prev", type: "button",
-    "aria-label": "Slide sebelumnya", text: "‹", onclick: () => go(active - 1),
+    "aria-label": "Previous slide", text: "‹", onclick: () => go(active - 1),
   });
   const nextBtn = el("button", {
     class: "v6-hcar__nav v6-hcar__nav--next", type: "button",
-    "aria-label": "Slide berikutnya", text: "›", onclick: () => go(active + 1),
+    "aria-label": "Next slide", text: "›", onclick: () => go(active + 1),
   });
-  const dotRow = el("div", { class: "v6-hcar__dots", role: "tablist", "aria-label": "Pilih slide" });
+  const dotRow = el("div", { class: "v6-hcar__dots", role: "group", "aria-label": "Choose slide" });
   slides.forEach((slide, index) => {
     const fill = el("span", { class: "v6-hcar__dot-fill" });
     const dot = el("button", {
-      class: "v6-hcar__dot", type: "button", role: "tab",
-      "aria-label": `Tampilkan slide ${index + 1}: ${slide.badge}`,
+      class: "v6-hcar__dot", type: "button",
+      "aria-label": `Show slide ${index + 1}: ${slide.badge}`,
       onclick: () => go(index),
     }, fill);
     dots.push(dot);
@@ -173,7 +173,8 @@ export function renderHomeHero(host, ctx) {
     dots.forEach((dot, i) => {
       const on = i === active;
       dot.classList.toggle("is-active", on);
-      dot.setAttribute("aria-current", on ? "true" : "false");
+      if (on) dot.setAttribute("aria-current", "true");
+      else dot.removeAttribute("aria-current");
     });
     dotFills.forEach((fill, i) => { if (i !== active) fill.style.transform = "scaleX(0)"; });
     root.style.setProperty("--hc-accent", slides[active].accent);

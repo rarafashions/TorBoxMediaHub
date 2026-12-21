@@ -46,7 +46,7 @@ export function renderLibraryCard(ctx, item, selectable) {
     const box = el("input", {
       type: "checkbox", class: "v6-card__select",
       checked: state.library.selection.has(idNum),
-      "aria-label": `Pilih ${item.title || item.file_name || "media"}`,
+      "aria-label": `Select ${item.title || item.file_name || "media"}`,
     });
     toggleSelection = () => {
       box.checked = !box.checked;
@@ -69,6 +69,7 @@ export function renderLibraryCard(ctx, item, selectable) {
   const revealCover = HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase());
   return videoCard(item, {
     title,
+    variant: "poster",
     fallbackText: title || "Media",
     initials,
     cover: pUrl ? { src: pUrl } : null,
@@ -88,7 +89,7 @@ export function renderLibraryCard(ctx, item, selectable) {
     onOpen: activateCard,
     guardTarget: true,
     bodyNodes: [
-      subRow([item.year ? String(item.year) : "", item.source_type === "cloud" ? "TorBox" : "Lokal"]),
+      subRow([item.year ? String(item.year) : "", item.source_type === "cloud" ? "TorBox" : "Local"]),
       item.smart_reason
         ? el("span", { class: "v6-card__reason", text: item.smart_reason, title: item.smart_reason })
         : null,
@@ -102,18 +103,18 @@ export function renderLibraryPagination(ctx, host, totalItems) {
   if (state.page > totalPages) state.page = totalPages;
   host.append(el("div", { class: "v6-pagination" },
     el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: "Sebelumnya",
+      class: "v6-btn v6-btn--sm", type: "button", text: "Previous",
       disabled: state.page <= 1,
       onclick: () => { state.page--; render(); window.scrollTo({ top: 0, behavior: "smooth" }); },
     }),
     el("span", {
       class: "v6-pagination__info",
       text: state.catalogHasMore && !hasActiveLibraryFilters()
-        ? `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} dari ${numberLabel(state.catalogTotal)} item`
-        : `Halaman ${state.page} dari ${totalPages} · ${numberLabel(totalItems)} item`,
+        ? `Page ${state.page} of ${totalPages} · ${numberLabel(totalItems)} of ${numberLabel(state.catalogTotal)} items`
+        : `Page ${state.page} of ${totalPages} · ${numberLabel(totalItems)} items`,
     }),
     el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: "Berikutnya",
+      class: "v6-btn v6-btn--sm", type: "button", text: "Next",
       disabled: state.page >= totalPages,
       onclick: () => { state.page++; render(); window.scrollTo({ top: 0, behavior: "smooth" }); },
     })
@@ -124,7 +125,7 @@ export function renderLibraryGrid(ctx, pageItems) {
   const { state, el, emptyState } = ctx;
   return pageItems.length
     ? el("div", { class: "v6-grid" }, ...pageItems.map((item) => renderLibraryCard(ctx, item, state.library.selectMode)))
-    : emptyState("Tidak ada item yang cocok", "Ubah kata kunci atau kombinasi filter.");
+    : emptyState("No matching items", "Change the keyword or filter combination.");
 }
 
 export function renderLibraryContent(host, ctx) {
@@ -142,10 +143,10 @@ export function renderLibraryContent(host, ctx) {
   }
   if (!state.items.length && state.bootError) {
     host.append(emptyState(
-      "Katalog gagal dimuat",
+      "Catalog failed to load",
       state.bootError,
       [el("button", {
-        class: "v6-btn v6-btn--primary", type: "button", text: "Coba lagi",
+        class: "v6-btn v6-btn--primary", type: "button", text: "Try again",
         onclick: async (e) => {
           const btn = e.currentTarget;
           await runAsyncAction(btn, async () => {
@@ -157,7 +158,7 @@ export function renderLibraryContent(host, ctx) {
               state.bootLoading = false;
               render();
             }
-          }, { busyText: "Memuat..." });
+          }, { busyText: "Loading..." });
         },
       })]
     ));
@@ -168,11 +169,11 @@ export function renderLibraryContent(host, ctx) {
   // library shows a "sync or scan" action instead of a filter-mismatch message.
   if (!state.items.length) {
     host.append(emptyState(
-      "Katalog masih kosong",
-      "Sinkronkan TorBox Cloud atau pindai folder lokal untuk mulai membangun katalog.",
+      "The catalog is empty",
+      "Sync TorBox Cloud or scan a local folder to start building your catalog.",
       [
-        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sinkronkan Cloud", onclick: () => runTask("sync") }),
-        el("button", { class: "v6-btn", type: "button", text: "Pindai Lokal", onclick: () => runTask("scan") }),
+        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync Cloud", onclick: () => runTask("sync") }),
+        el("button", { class: "v6-btn", type: "button", text: "Scan local", onclick: () => runTask("scan") }),
       ]
     ));
     return;
@@ -202,12 +203,12 @@ export function renderLibraryContent(host, ctx) {
   const watchedCount = t.watched;
   const uncategorizedCount = t.uncategorized;
   host.append(el("div", { class: "v6-stat-grid" },
-    statTile(numberLabel(total), "Total katalog", `${numberLabel(movieCount)} film · ${numberLabel(seriesCount)} serial`),
-    statTile(numberLabel(withMeta), "Metadata lengkap", `${numberLabel(Math.max(0, total - withMeta))} belum`),
-    statTile(numberLabel(withSub), "Subtitle siap", `${Math.round(pct(withSub, Math.max(1, total)))}% katalog`),
+    statTile(numberLabel(total), "Total catalog", `${numberLabel(movieCount)} movies · ${numberLabel(seriesCount)} series`),
+    statTile(numberLabel(withMeta), "Complete metadata", `${numberLabel(Math.max(0, total - withMeta))} missing`),
+    statTile(numberLabel(withSub), "Subtitles ready", `${Math.round(pct(withSub, Math.max(1, total)))}% of catalog`),
     statTile(numberLabel(adultCount), "JAV & Adult", `${numberLabel(indoCount)} Indonesia`),
-    statTile(numberLabel(watchedCount), "Sudah ditonton", `${numberLabel(Math.max(0, total - watchedCount))} belum`),
-    statTile(numberLabel(uncategorizedCount), "Belum terkategori", "Perlu klasifikasi ulang")
+    statTile(numberLabel(watchedCount), "Watched", `${numberLabel(Math.max(0, total - watchedCount))} unwatched`),
+    statTile(numberLabel(uncategorizedCount), "Uncategorized", "Needs reclassification")
   ));
 
   const list = filteredItems();
@@ -238,21 +239,21 @@ export function renderLibraryContent(host, ctx) {
 
   appendAll(host,
     el("div", { class: "v6-section-head v6-page-header" },
-      el("h2", { class: "v6-section-title", text: `Katalog (${numberLabel(filteredHeaderCount)})` }),
+      el("h2", { class: "v6-section-title", text: `Catalog (${numberLabel(filteredHeaderCount)})` }),
       state.catalogHasMore
         ? el("span", {
             class: "v6-panel__note",
-            text: `${numberLabel(state.items.length)} dari ${numberLabel(state.catalogTotal)} item dimuat`,
+            text: `${numberLabel(state.items.length)} of ${numberLabel(state.catalogTotal)} items loaded`,
           })
         : null,
       state.catalogLoading && state.catalogHasMore && hasActiveLibraryFilters()
-        ? el("span", { class: "v6-panel__note", text: "Memuat seluruh katalog untuk filter…" })
+        ? el("span", { class: "v6-panel__note", text: "Loading the full catalog for filters…" })
         : null,
-      state.q ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Hapus pencarian", onclick: () => { state.q = ""; const input = document.getElementById("v6-search-input"); if (input) input.value = ""; state.page = 1; render(); } }) : null,
+      state.q ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Clear search", onclick: () => { state.q = ""; const input = document.getElementById("v6-search-input"); if (input) input.value = ""; state.page = 1; render(); } }) : null,
       el("button", {
         class: "v6-btn v6-btn--sm" + (state.library.selectMode ? " v6-btn--primary" : ""),
         type: "button",
-        text: state.library.selectMode ? "Selesai pilih" : "Pilih item",
+        text: state.library.selectMode ? "Done selecting" : "Select items",
         onclick: () => {
           state.library.selectMode = !state.library.selectMode;
           if (!state.library.selectMode) state.library.selection.clear();
@@ -261,12 +262,12 @@ export function renderLibraryContent(host, ctx) {
       }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button",
-        text: state.library.audit.busy ? "Mengaudit..." : "Audit subtitle",
+        text: state.library.audit.busy ? "Auditing..." : "Audit subtitles",
         disabled: state.library.audit.busy,
         onclick: (e) => {
           const btn = e.currentTarget;
           return typeof runAsyncAction === "function"
-            ? runAsyncAction(btn, () => startSubtitleAudit(), { busyText: "Mengaudit..." })
+            ? runAsyncAction(btn, () => startSubtitleAudit(), { busyText: "Auditing..." })
             : startSubtitleAudit();
         },
       })
@@ -283,12 +284,12 @@ export function renderLibraryContent(host, ctx) {
     host.append(el("div", { class: "v6-load-more" },
       el("button", {
         class: "v6-btn", type: "button",
-        text: state.catalogLoading ? "Memuat..." : `Muat lebih banyak (${numberLabel(state.catalogTotal - state.items.length)} item)`,
+        text: state.catalogLoading ? "Loading..." : `Load more (${numberLabel(state.catalogTotal - state.items.length)} items)`,
         disabled: state.catalogLoading,
         onclick: (e) => {
           const btn = e.currentTarget;
           return typeof runAsyncAction === "function"
-            ? runAsyncAction(btn, () => loadMoreCatalog(), { busyText: "Memuat..." })
+            ? runAsyncAction(btn, () => loadMoreCatalog(), { busyText: "Loading..." })
             : loadMoreCatalog();
         },
       })

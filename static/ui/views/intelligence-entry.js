@@ -19,13 +19,13 @@ export async function loadIntelligenceView(ctx, force) {
   if (main.status === "fulfilled") {
     intel.data = main.value;
   } else {
-    intel.error = (main.reason && main.reason.message) || "Gagal memuat Library Intelligence.";
+    intel.error = (main.reason && main.reason.message) || "Failed to load Library Intelligence.";
   }
   if (deletions.status === "fulfilled") {
     intel.deletions = deletions.value;
     intel.deletionsError = "";
   } else {
-    intel.deletionsError = (deletions.reason && deletions.reason.message) || "Gagal memuat laporan penghapusan.";
+    intel.deletionsError = (deletions.reason && deletions.reason.message) || "Failed to load the deletion report.";
   }
   intel.loadedAt = Date.now();
   intel.loading = false;
@@ -53,11 +53,11 @@ export function renderIntelligenceView(host, ctx) {
   const data = intel.data || {};
 
   if (intel.loading && !intel.data) {
-    host.append(el("p", { class: "v6-panel__empty", text: "Memuat data Library Intelligence..." }));
+    host.append(el("p", { class: "v6-panel__empty", text: "Loading Library Intelligence..." }));
     return;
   }
   if (intel.error) {
-    host.append(emptyState("Library Intelligence tidak dapat dimuat", intel.error));
+    host.append(emptyState("Library Intelligence could not load", intel.error));
     return;
   }
 
@@ -68,16 +68,17 @@ export function renderIntelligenceView(host, ctx) {
     id: "intel-tag-chips",
   });
   tags.forEach((entry) => tagChips.append(el("button", {
-    class: "v6-chip", type: "button", title: `Tampilkan ${entry.count} video dengan tag ${entry.tag}`,
+    class: "v6-chip", type: "button", title: `Show ${numberLabel(entry.count)} videos tagged ${entry.tag}`,
     onclick: () => openLibrarySearch(ctx, entry.tag),
   }, `${entry.tag} (${numberLabel(entry.count)})`)));
 
-  // On a phone the chip wall is taller than the panel it lives in, and a
-  // sideways scroll with a hidden scrollbar hides 76 of 80 tags. Two rows plus
-  // an explicit "Lihat semua" keeps every tag one tap away.
+  // The tag wall is the densest block on Intelligence. It stays clamped on
+  // every viewport so the deletion report leads the page, and an explicit
+  // expand control keeps every tag one tap away instead of hiding them behind
+  // a silent sideways scroll.
   const tagPanelBody = el("div", { class: "v6-chips-wrap" }, tagChips);
   if (clampTags) {
-    const expandLabel = `Lihat semua (${numberLabel(tags.length)})`;
+    const expandLabel = `Show all tags (${numberLabel(tags.length)})`;
     const tagExpand = el("button", {
       class: "v6-chip v6-chip--more",
       type: "button",
@@ -88,7 +89,7 @@ export function renderIntelligenceView(host, ctx) {
     tagExpand.addEventListener("click", () => {
       const expanded = tagChips.classList.toggle("is-expanded");
       tagExpand.setAttribute("aria-expanded", String(expanded));
-      tagExpand.textContent = expanded ? "Lebih sedikit" : expandLabel;
+      tagExpand.textContent = expanded ? "Show fewer tags" : expandLabel;
       if (!expanded) tagExpand.scrollIntoView({ block: "nearest" });
     });
     tagPanelBody.append(tagExpand);
@@ -98,12 +99,12 @@ export function renderIntelligenceView(host, ctx) {
   const searchRows = searches.map((entry, index) => {
     const node = row(
       `${index + 1}. ${entry.keyword}`,
-      `${numberLabel(entry.search_count || 1)} pencarian · terakhir dari ${entry.last_source || "library"}`,
+      `${numberLabel(entry.search_count || 1)} searches · last from ${entry.last_source || "library"}`,
       pill(entry.search_count || 1)
     );
     node.tabIndex = 0;
     node.setAttribute("role", "button");
-    node.setAttribute("aria-label", `Ulangi pencarian ${entry.keyword}`);
+    node.setAttribute("aria-label", `Repeat search ${entry.keyword}`);
     node.style.cursor = "pointer";
     node.addEventListener("click", () => openLibrarySearch(ctx, entry.keyword));
     node.addEventListener("keydown", (event) => {
@@ -116,10 +117,10 @@ export function renderIntelligenceView(host, ctx) {
 
   const related = (data.related || []).slice(0, 20);
   const relatedRows = related.map((entry) => row(
-    `${entry.title || entry.series_title || "Tanpa judul"}${entry.year ? ` (${entry.year})` : ""}`,
-    entry.shared_tag ? `Kemiripan: ${entry.shared_tag}` : (entry.genres || []).slice(0, 3).join(" · "),
+    `${entry.title || entry.series_title || "Untitled"}${entry.year ? ` (${entry.year})` : ""}`,
+    entry.shared_tag ? `Shared tag: ${entry.shared_tag}` : (entry.genres || []).slice(0, 3).join(" · "),
     el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: "Buka",
+      class: "v6-btn v6-btn--sm", type: "button", text: "Open",
       onclick: () => {
         const item = state.items.find((x) => Number(x.id) === Number(entry.id));
         if (item) openMediaDetail(item);
@@ -134,7 +135,7 @@ export function renderIntelligenceView(host, ctx) {
   const periodDays = deletionData.window_days || 7;
   const recentDeletions = (deletionData.recent || []).slice(0, 20);
   const tombstoneFailures = (deletionData.tombstone_failures || []).slice(0, 10);
-  const storageLabel = (value) => (value === "local" ? "Local Disk" : value === "cloud" ? "TorBox Cloud" : "Sumber tidak dikenal");
+  const storageLabel = (value) => (value === "local" ? "Local Disk" : value === "cloud" ? "TorBox Cloud" : "Unknown source");
   const deletionRows = recentDeletions.map((entry) => {
     const status = ["deleted", "skipped", "failed"].includes(entry.status) ? entry.status : "failed";
     const detail = [
@@ -151,94 +152,96 @@ export function renderIntelligenceView(host, ctx) {
   });
   const sourceRows = (deletionData.by_source || []).map((entry) => row(
     storageLabel(entry.source),
-    `${numberLabel(entry.deleted)} dihapus · ${numberLabel(entry.skipped)} dilewati · ${numberLabel(entry.failed)} gagal`,
+    `${numberLabel(entry.deleted)} deleted · ${numberLabel(entry.skipped)} skipped · ${numberLabel(entry.failed)} failed`,
     el("span", { class: "v6-row__sub", text: numberLabel(entry.total) })
   ));
   const failureRows = tombstoneFailures.map((entry) => row(
     entry.title || entry.file_name || `Media #${entry.media_id || "?"}`,
-    `${discoveryDateLabel(entry.created_at)} · ${entry.error || "Tombstone tidak tersimpan"}`,
+    `${discoveryDateLabel(entry.created_at)} · ${entry.error || "Tombstone not saved"}`,
     el("span", { class: "v6-pill v6-pill--failed", text: "TOMBSTONE" })
   ));
   const tombstoneRecent = (deletionData.tombstone_recent || []).slice(0, 10);
   const tombstoneRows = tombstoneRecent.map((entry) => row(
-    entry.title || entry.file_name || "Tanpa judul",
+    entry.title || entry.file_name || "Untitled",
     [
       storageLabel(entry.source_type),
       discoveryRemovalReason(entry.delete_reason),
       discoveryDateLabel(entry.deleted_at),
     ].filter(Boolean).join(" · "),
-    el("span", { class: "v6-pill v6-pill--deleted", text: "RIWAYAT" })
+    el("span", { class: "v6-pill v6-pill--deleted", text: "HISTORY" })
   ));
+
+  const deletionPanel = panel("Deletion report", [], el("div", null,
+    miniStats(
+      miniStat(numberLabel(deleteTotals.deleted), "Files deleted", "this period"),
+      miniStat(numberLabel(deleteTotals.skipped), "Skipped", "storage not selected"),
+      miniStat(numberLabel(deleteTotals.failed), "Failed", "delete incomplete")
+    ),
+    el("p", { class: "v6-panel__note", style: "margin:10px 0 0", text: `${numberLabel(deleteTotals.tombstone_failed)} tombstones failed · ${numberLabel(tombstoneStats.total)} tombstones stored` }),
+    sourceRows.length
+      ? el("div", { class: "v6-rowlist", style: "margin-top:8px" }, ...sourceRows)
+      : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "No media deletion activity in this period." })
+  ), `${numberLabel(deleteTotals.total)} actions`);
 
   host.append(dashWrap(
     dashHead(
       "Library Intelligence",
-      `Tag, pencarian teratas, dan laporan penghapusan ${numberLabel(periodDays)} hari terakhir.`,
+      `Tags, top searches, and the deletion report for the last ${numberLabel(periodDays)} days.`,
       [
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Segarkan", disabled: intel.loading, onclick: async (e) => {
-          await runAsyncAction(e.currentTarget, () => loadIntelligenceView(ctx, true), { busyText: "Memuat..." });
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Refresh", disabled: intel.loading, onclick: async (e) => {
+          await runAsyncAction(e.currentTarget, () => loadIntelligenceView(ctx, true), { busyText: "Loading..." });
         } }),
         el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Hapus riwayat",
+          class: "v6-btn v6-btn--sm", type: "button", text: "Clear history",
           disabled: !(data.searches || []).length,
            onclick: async (e) => {
             if (!await confirmDialog({
-              title: "Hapus riwayat pencarian",
-              message: "Hapus seluruh riwayat pencarian?",
-              confirmLabel: "Hapus riwayat",
+              title: "Clear search history",
+              message: "Clear all search history?",
+              confirmLabel: "Clear history",
             })) return;
              try {
                await runAsyncAction(e.currentTarget, async () => {
                  await api("/api/library-intelligence/searches", { method: "DELETE" });
                  await loadIntelligenceView(ctx, true);
-                 toast("Riwayat pencarian dihapus");
-               }, { busyText: "Menghapus..." });
+                 toast("Search history cleared");
+               }, { busyText: "Deleting..." });
              } catch (err) { toast(err.message); }
           },
         }),
       ]
     ),
     miniStats(
-      miniStat(numberLabel(tags.length), "Tag genre", "dari metadata"),
-      miniStat(numberLabel(searches.length), "Kata kunci", "riwayat pencarian"),
-      miniStat(numberLabel(related.length), "Terkait", "rekomendasi"),
-      miniStat(numberLabel(deleteTotals.total), "File dihapus", `${numberLabel(periodDays)} hari`)
+      miniStat(numberLabel(tags.length), "Genre tags", "from metadata"),
+      miniStat(numberLabel(searches.length), "Keywords", "search history"),
+      miniStat(numberLabel(related.length), "Related", "recommendations"),
+      miniStat(numberLabel(deleteTotals.total), "Files deleted", `${numberLabel(periodDays)} days`)
     ),
     dashGrid(
       dashCol(
-        panel("Tag genre", [], tagChips.childElementCount
-          ? tagPanelBody
-          : el("p", { class: "v6-panel__empty", text: "Belum ada tag genre pada metadata library." }), `${numberLabel(tags.length)} tag`),
-        panel("Terkait di Library", [], relatedRows.length
-          ? el("div", { class: "v6-rowlist" }, ...relatedRows)
-          : el("p", { class: "v6-panel__empty", text: "Belum ada rekomendasi terkait." }), `${numberLabel(related.length)} item`)
-      ),
-      dashCol(
-        panel("Pencarian teratas", [], searchRows.length
-          ? el("div", { class: "v6-rowlist" }, ...searchRows)
-          : el("p", { class: "v6-panel__empty", text: "Riwayat akan terisi saat Anda mencari dari Library, Discovery, atau Roxxy." }), `${numberLabel(searches.length)} kata kunci`),
-        panel("Laporan penghapusan media", [], el("div", null,
-          miniStats(
-            miniStat(numberLabel(deleteTotals.deleted), "File dihapus", "periode ini"),
-            miniStat(numberLabel(deleteTotals.skipped), "Dilewati", "storage tidak dipilih"),
-            miniStat(numberLabel(deleteTotals.failed), "Gagal", "hapus tidak tuntas")
-          ),
-          el("p", { class: "v6-panel__note", style: "margin:10px 0 0", text: `${numberLabel(deleteTotals.tombstone_failed)} tombstone gagal · ${numberLabel(tombstoneStats.total)} tombstone tersimpan` }),
-          sourceRows.length
-            ? el("div", { class: "v6-rowlist", style: "margin-top:8px" }, ...sourceRows)
-            : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "Belum ada aktivitas hapus media pada periode ini." })
-        ), `${numberLabel(deleteTotals.total)} aktivitas`)
-      ),
-      dashCol(
-        panel("Penghapusan terbaru", [], recentDeletions.length
+        deletionPanel,
+        panel("Recent deletions", [], recentDeletions.length
           ? el("div", { class: "v6-rowlist" }, ...deletionRows)
-          : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "Riwayat terisi setelah Anda menghapus file." }), `${numberLabel(recentDeletions.length)} terbaru`),
-        panel("Riwayat tombstone terbaru", [], tombstoneRows.length
-          ? el("div", { class: "v6-rowlist" }, ...tombstoneRows)
-          : el("p", { class: "v6-panel__empty", text: "Belum ada riwayat tombstone." }), `${numberLabel(tombstoneStats.total)} tersimpan`),
-        panel("Kegagalan tombstone", [], tombstoneFailures.length
+          : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "History fills in after you delete files." }), `${numberLabel(recentDeletions.length)} recent`)
+      ),
+      dashCol(
+        panel("Tombstone failures", [], tombstoneFailures.length
           ? el("div", { class: "v6-rowlist" }, ...failureRows)
-          : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "Tidak ada kegagalan tombstone." }), `${numberLabel(tombstoneFailures.length)} terbaru`)
+          : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "No tombstone failures." }), `${numberLabel(tombstoneFailures.length)} recent`),
+        panel("Recent tombstone history", [], tombstoneRows.length
+          ? el("div", { class: "v6-rowlist" }, ...tombstoneRows)
+          : el("p", { class: "v6-panel__empty", text: "No tombstone history yet." }), `${numberLabel(tombstoneStats.total)} stored`),
+        panel("Related in Library", [], relatedRows.length
+          ? el("div", { class: "v6-rowlist" }, ...relatedRows)
+          : el("p", { class: "v6-panel__empty", text: "No related recommendations yet." }), `${numberLabel(related.length)} items`)
+      ),
+      dashCol(
+        panel("Top searches", [], searchRows.length
+          ? el("div", { class: "v6-rowlist" }, ...searchRows)
+          : el("p", { class: "v6-panel__empty", text: "History fills in as you search from Library, Discovery, or Roxxy." }), `${numberLabel(searches.length)} keywords`),
+        panel("Genre tags", [], tagChips.childElementCount
+          ? tagPanelBody
+          : el("p", { class: "v6-panel__empty", text: "No genre tags in the library metadata yet." }), `${numberLabel(tags.length)} tags`)
       )
     )
   ));

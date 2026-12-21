@@ -14,7 +14,45 @@ function playlistStorageLabel(item) {
     if (kind === "webdl") return "TorBox WebDL";
     return "TorBox Torrent";
   }
-  return "Sumber tidak dikenal";
+  return "Unknown source";
+}
+
+function playlistSourceSummary(items) {
+  let local = 0;
+  let cloud = 0;
+  for (const item of items) {
+    const source = String(item.source_type || "").toLowerCase();
+    if (source === "local") local += 1;
+    else if (source === "cloud") cloud += 1;
+  }
+  return [local ? "Local Disk" : "", cloud ? "TorBox Cloud" : ""].filter(Boolean).join(" + ");
+}
+
+// F18: a bare list of names made every playlist look identical. Three mini
+// posters give each row an identity; adult covers follow the same hover-reveal
+// policy as the library cards. An empty playlist still keeps its placeholder.
+function playlistPreview(ctx, items) {
+  const { el, posterUrl, initials, HOVER_REVEAL_CATEGORIES } = ctx;
+  const box = el("div", { class: "v6-pl-preview", "aria-hidden": "true" });
+  const sample = items.slice(0, 3);
+  if (!sample.length) {
+    box.classList.add("v6-pl-preview--empty");
+    box.append(el("span", { class: "v6-pl-preview__none", text: "\u2014" }));
+    return box;
+  }
+  for (const item of sample) {
+    const url = posterUrl(item);
+    const reveal = HOVER_REVEAL_CATEGORIES
+      && HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase());
+    const cell = el("span", { class: "v6-pl-preview__item" + (reveal ? " v6-pl-preview__item--reveal" : "") });
+    if (url) {
+      cell.append(el("img", { src: url, alt: "", loading: "lazy" }));
+    } else {
+      cell.append(el("span", { class: "v6-pl-preview__fallback", text: initials(item.title || item.file_name || "?") }));
+    }
+    box.append(cell);
+  }
+  return box;
 }
 
 function openPlaylistManager(ctx, pl) {
@@ -36,14 +74,14 @@ function openPlaylistManager(ctx, pl) {
     return kind === "local" ? source === "local" : source === "cloud";
   }).length;
 
-  const localBox = el("input", { type: "checkbox", checked: true, "aria-label": "Hapus file fisik di Local Disk" });
-  const remoteBox = el("input", { type: "checkbox", checked: true, "aria-label": "Hapus file fisik di TorBox Cloud" });
+  const localBox = el("input", { type: "checkbox", checked: true, "aria-label": "Delete physical files on Local Disk" });
+  const remoteBox = el("input", { type: "checkbox", checked: true, "aria-label": "Delete physical files on TorBox Cloud" });
   const localLabel = el("span");
   const remoteLabel = el("span");
-  const selectAllBtn = el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Pilih semua" });
+  const selectAllBtn = el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Select all" });
   const selectionNote = el("span", { class: "v6-panel__count" });
   const deleteBtn = el("button", {
-    class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Hapus file terpilih",
+    class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Delete selected files",
   });
 
   const selectedItems = () => items.filter((item) => selection.has(Number(item.id)));
@@ -51,20 +89,20 @@ function openPlaylistManager(ctx, pl) {
   const syncToolbar = () => {
     const selected = selectedItems().length;
     const allSelected = items.length > 0 && selected === items.length;
-    selectionNote.textContent = `${numberLabel(selected)} dari ${numberLabel(items.length)} dipilih`;
-    selectAllBtn.textContent = allSelected ? "Bersihkan pilihan" : "Pilih semua";
+    selectionNote.textContent = `${numberLabel(selected)} of ${numberLabel(items.length)} selected`;
+    selectAllBtn.textContent = allSelected ? "Clear selection" : "Select all";
     selectAllBtn.disabled = busy || items.length === 0;
     localBox.disabled = busy;
     remoteBox.disabled = busy;
     deleteBtn.disabled = busy || selected === 0;
-    deleteBtn.textContent = busy ? "Menghapus..." : "Hapus file terpilih";
+    deleteBtn.textContent = busy ? "Deleting..." : "Delete selected files";
     localLabel.textContent = `Local Disk (${numberLabel(sourceCount("local"))})`;
     remoteLabel.textContent = `TorBox Cloud (${numberLabel(sourceCount("cloud"))})`;
   };
 
   const renderList = () => {
     if (!items.length) {
-      listHost.replaceChildren(el("p", { class: "v6-panel__empty", text: "Playlist ini belum berisi item." }));
+      listHost.replaceChildren(el("p", { class: "v6-panel__empty", text: "This playlist has no items yet." }));
       syncToolbar();
       return;
     }
@@ -74,7 +112,7 @@ function openPlaylistManager(ctx, pl) {
         type: "checkbox",
         class: "v6-row__check",
         checked: selection.has(idNum),
-        "aria-label": `Pilih ${item.title || item.file_name || "media"}`,
+        "aria-label": `Select ${item.title || item.file_name || "media"}`,
         onchange: (e) => {
           if (e.currentTarget.checked) selection.add(idNum);
           else selection.delete(idNum);
@@ -82,10 +120,10 @@ function openPlaylistManager(ctx, pl) {
         },
       });
       const removeBtn = el("button", {
-        class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Keluarkan",
+        class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Remove",
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
           await api(`/api/playlists/${pl.id}/items/${item.id}`, { method: "DELETE" });
-          toast("Item dikeluarkan dari playlist tanpa menghapus file fisik");
+          toast("Item removed from the playlist without deleting the physical file");
           selection.delete(idNum);
           await reloadItems();
           renderList();
@@ -101,7 +139,7 @@ function openPlaylistManager(ctx, pl) {
           playlistStorageLabel(item),
         ].filter(Boolean).join(" · "),
         [
-          el("label", { class: "v6-check", title: "Pilih untuk hapus file fisik" }, select),
+          el("label", { class: "v6-check", title: "Select to delete physical files" }, select),
           removeBtn,
         ]
       );
@@ -121,11 +159,11 @@ function openPlaylistManager(ctx, pl) {
     const results = Array.isArray(data.results) ? data.results : [];
     const skipped = results.filter((entry) => !entry.ok && entry.skipped);
     const failed = results.filter((entry) => !entry.ok && !entry.skipped);
-    const parts = [`${numberLabel(Number(data.deleted_count) || 0)} dihapus`];
-    if (skipped.length) parts.push(`${numberLabel(skipped.length)} dilewati`);
-    if (failed.length) parts.push(`${numberLabel(failed.length)} gagal`);
-    const notes = [`Hasil hapus fisik: ${parts.join(" · ")}.`];
-    if (data.m3u_regenerated) notes.push("M3U playlist sudah diperbarui.");
+    const parts = [`${numberLabel(Number(data.deleted_count) || 0)} deleted`];
+    if (skipped.length) parts.push(`${numberLabel(skipped.length)} skipped`);
+    if (failed.length) parts.push(`${numberLabel(failed.length)} failed`);
+    const notes = [`Physical delete result: ${parts.join(" · ")}.`];
+    if (data.m3u_regenerated) notes.push("M3U playlist updated.");
     if (data.m3u_error) notes.push(data.m3u_error);
     resultHost.replaceChildren(
       el("p", { class: "v6-panel__note", text: notes.join(" ") }),
@@ -133,7 +171,7 @@ function openPlaylistManager(ctx, pl) {
         ? [el("div", { class: "v6-rowlist" },
           ...skipped.concat(failed).map((entry) => row(
             entry.title || `Media ${entry.media_id}`,
-            entry.error || entry.remote_skipped_reason || "Tidak dihapus.",
+            entry.error || entry.remote_skipped_reason || "Not deleted.",
             pill(entry.skipped ? "idle" : "failed")
           ))
         )]
@@ -157,24 +195,24 @@ function openPlaylistManager(ctx, pl) {
     const selectedLocal = chosen.filter(isLocal).length;
     const selectedCloud = chosen.filter(isCloud).length;
     const scopes = [];
-    if (localBox.checked && selectedLocal) scopes.push(`Local Disk (${numberLabel(selectedLocal)} item)`);
-    if (remoteBox.checked && selectedCloud) scopes.push(`TorBox Cloud (${numberLabel(selectedCloud)} item)`);
+    if (localBox.checked && selectedLocal) scopes.push(`Local Disk (${numberLabel(selectedLocal)} items)`);
+    if (remoteBox.checked && selectedCloud) scopes.push(`TorBox Cloud (${numberLabel(selectedCloud)} items)`);
     if (!scopes.length) {
-      toast("Item terpilih tidak cocok dengan lokasi penyimpanan yang dipilih.");
+      toast("Selected items do not match the chosen storage location.");
       return;
     }
     const preview = chosen.slice(0, 3)
       .map((item) => item.title || item.file_name || `Media ${item.id}`)
       .join(", ");
-    const more = chosen.length > 3 ? `, +${numberLabel(chosen.length - 3)} lainnya` : "";
+    const more = chosen.length > 3 ? `, +${numberLabel(chosen.length - 3)} more` : "";
     if (!await confirmDialog({
-      title: "Hapus file fisik playlist",
+      title: "Delete playlist physical files",
       message:
-        `Hapus permanen file fisik untuk ${numberLabel(chosen.length)} item playlist?\n` +
-        `Target: ${scopes.join(" + ")}.\n` +
+        `Permanently delete physical files for ${numberLabel(chosen.length)} playlist items?\n` +
+        `Targets: ${scopes.join(" + ")}.\n` +
         `${preview}${more}\n\n` +
-        "File pada penyimpanan terpilih dan record Library akan dihapus. Tindakan ini tidak bisa dibatalkan.",
-      confirmLabel: "Hapus permanen",
+        "Files on the selected storage and the Library record will be deleted. This cannot be undone.",
+      confirmLabel: "Delete permanently",
     })) return;
 
     resultHost.replaceChildren();
@@ -191,7 +229,7 @@ function openPlaylistManager(ctx, pl) {
         renderDeleteResults(data);
         const detailErrors = (Array.isArray(data.results) ? data.results : [])
           .filter((entry) => !entry.ok)
-          .map((entry) => `${entry.title || `Media ${entry.media_id}`}: ${entry.error || "alasan tidak tersedia"}`);
+          .map((entry) => `${entry.title || `Media ${entry.media_id}`}: ${entry.error || "reason unavailable"}`);
         if (detailErrors.length) toast(detailErrors.join(" | "), "error");
         await reloadItems();
         const failing = new Set(
@@ -204,8 +242,8 @@ function openPlaylistManager(ctx, pl) {
           .filter((id) => failing.has(id)));
         renderList();
         render();
-        toast(data.message || "Hapus fisik selesai.");
-      }, { busyText: "Menghapus..." });
+        toast(data.message || "Physical delete complete.");
+      }, { busyText: "Deleting..." });
     } catch (err) {
       toast(err.message);
     } finally {
@@ -224,7 +262,7 @@ function openPlaylistManager(ctx, pl) {
       el("label", { class: "v6-check" }, remoteBox, remoteLabel),
       deleteBtn
     ),
-    el("p", { class: "v6-panel__note", text: "Pilih item lalu tentukan target hapus fisik. Item dari Local Disk hanya terpengaruh opsi Local Disk, item TorBox hanya terpengaruh opsi TorBox Cloud." }),
+    el("p", { class: "v6-panel__note", text: "Select items then choose the physical delete targets. Local Disk items are only affected by the Local Disk option; TorBox items only by the TorBox Cloud option." }),
     resultHost,
     listHost
   );
@@ -237,63 +275,69 @@ export function renderPlaylistsView(host, ctx) {
   const {
     state, el, row, emptyState, api, jsonBody, toast,
     confirmDialog, refreshBootstrap, render, numberLabel, runAsyncAction,
+    posterUrl, initials, HOVER_REVEAL_CATEGORIES,
   } = ctx;
 
   host.append(el("div", { class: "v6-section-head v6-page-header" },
-    el("h2", { class: "v6-section-title", text: `Playlist (${numberLabel(state.playlists.length)})` }),
-    el("span", { class: "v6-panel__note", text: "Playlist dikelola dari sini dan dari Katalog (pilih item lalu buat playlist)." })
+    el("h2", { class: "v6-section-title", text: `Playlists (${numberLabel(state.playlists.length)})` }),
+    el("span", { class: "v6-panel__note", text: "Manage playlists here or from Catalog (select items, then create a playlist)." })
   ));
   if (!state.playlists.length) {
-    host.append(emptyState("Belum ada playlist", "Buka Katalog, aktifkan Pilih item, lalu buat playlist dari item yang dipilih."));
+    host.append(emptyState("No playlists yet", "Open Catalog, select items, then create a playlist from the selection."));
     return;
   }
   const list = el("div", { class: "v6-rowlist" });
   state.playlists.forEach((pl) => {
-    const count = Array.isArray(pl.items) ? pl.items.length : Number(pl.item_count) || 0;
-    const name = pl.name || "Tanpa Nama";
-    const fileLabel = pl.file_name || "M3U belum dibuat";
+    const items = Array.isArray(pl.items) ? pl.items : [];
+    const count = items.length || Number(pl.item_count) || 0;
+    const name = pl.name || "Untitled";
+    const fileLabel = pl.file_name || "M3U not generated yet";
+    const sources = playlistSourceSummary(items);
+    const subText = `${numberLabel(count)} ${count === 1 ? "item" : "items"}${sources ? ` · ${sources}` : ""}`;
     // #28: four stacked buttons made a phone row ~190px tall and the technical
     // file name filled the subtitle. Keep the two frequent actions inline, fold
     // the rest into a menu, and move the file name into the subtitle tooltip.
-    const node = row(name, `${numberLabel(count)} item`, [
+    const node = row(name, subText, [
       el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Kelola",
+        class: "v6-btn v6-btn--sm", type: "button", text: "Manage",
         onclick: () => openPlaylistManager(ctx, pl),
       }),
       el("button", {
-        class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Putar",
+        class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Play",
         disabled: count === 0,
+        title: count === 0 ? "This playlist is empty" : `Play ${name}`,
         onclick: async () => {
+          if (count === 0) return;
           try {
             const res = await api(`/api/playlists/${pl.id}/play`, jsonBody({}));
-            toast(res.message || "Memutar playlist");
+            toast(res.message || "Playing playlist");
           } catch (err) { toast(err.message); }
         },
       }),
       el("details", { class: "v6-row__more" },
         el("summary", {
-          title: `Aksi lain untuk ${name}`,
-          "aria-label": `Aksi lain untuk ${name}`,
+          title: `More actions for ${name}`,
+          "aria-label": `More actions for ${name}`,
           text: "\u22EF",
         }),
         el("div", { class: "v6-row__more-menu" },
           el("a", {
             class: "v6-btn v6-btn--sm",
             href: `/api/playlists/${pl.id}/download`,
-            text: "Unduh M3U",
+            text: "Download M3U",
             title: fileLabel,
           }),
           el("button", {
-            class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Hapus playlist",
+            class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Delete playlist",
             onclick: async () => {
               if (!await confirmDialog({
-                title: "Hapus playlist",
-                message: `Hapus playlist "${pl.name}"?`,
-                confirmLabel: "Hapus playlist",
+                title: "Delete playlist",
+                message: `Delete playlist "${name}"?`,
+                confirmLabel: "Delete playlist",
               })) return;
               try {
                 await api(`/api/playlists/${pl.id}`, { method: "DELETE" });
-                toast("Playlist dihapus");
+                toast("Playlist deleted");
                 await refreshBootstrap(false);
                 render();
               } catch (err) { toast(err.message); }
@@ -305,6 +349,7 @@ export function renderPlaylistsView(host, ctx) {
     const sub = node.querySelector(".v6-row__sub");
     if (sub) sub.title = fileLabel;
     node.classList.add("v6-row--playlist");
+    node.prepend(playlistPreview(ctx, items));
     list.append(node);
   });
   host.append(list);
