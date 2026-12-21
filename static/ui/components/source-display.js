@@ -20,8 +20,8 @@ export function sourceFacts(raw, { bytesLabel, numberLabel } = {}) {
   const card = sourceCard(raw);
   const facts = [
     card.filename ? `File: ${card.filename}` : "",
-    card.size_bytes && bytesLabel ? `Ukuran: ${bytesLabel(card.size_bytes)}` : "",
-    card.quality ? `Kualitas: ${card.quality}` : "",
+    card.size_bytes && bytesLabel ? `Size: ${bytesLabel(card.size_bytes)}` : "",
+    card.quality ? `Quality: ${card.quality}` : "",
     card.subtitle_languages.length ? `Subtitle: ${card.subtitle_languages.join(", ")}` : "",
   ];
   if (card.type === "torrent") {
@@ -59,12 +59,12 @@ export function capabilityNote(raw) {
   if (card.type === "direct" || card.type === "webdl") {
     // One place states whether the host is sendable: the source card. The
     // catalogue cards only show a positive WebDL label.
-    if (card.webdl_supported === false) return card.webdl_note || "Website ini tidak didukung TorBox WebDL.";
-    if (card.webdl_supported === true) return card.webdl_note || "Website ini didukung TorBox WebDL.";
-    return "Dukungan TorBox WebDL belum diverifikasi.";
+    if (card.webdl_supported === false) return card.webdl_note || "This website is not supported by TorBox WebDL.";
+    if (card.webdl_supported === true) return card.webdl_note || "This website is supported by TorBox WebDL.";
+    return "TorBox WebDL support has not been verified.";
   }
   if (card.capabilities?.browser) return "";
-  return "Play langsung belum tersedia: kirim sumber ini ke TorBox terlebih dahulu.";
+  return "Direct play is not available yet: send this source to TorBox first.";
 }
 
 function groupKey(raw) {
@@ -116,7 +116,7 @@ export function groupedSourceNodes(rows, render, { includeEmpty = false } = {}) 
   const labels = {
     direct: "Direct Link",
     "torrent-cached": "Torrents · Cached TorBox",
-    "torrent-uncached": "Torrents · Uncached · Health terbaik",
+    "torrent-uncached": "Torrents · Uncached · Best health",
     nzb: "NZB",
     local: "yt-dlp / aria2c",
   };
@@ -140,7 +140,7 @@ export function groupedSourceNodes(rows, render, { includeEmpty = false } = {}) 
       cached.length ? sourceGroupNode(labels["torrent-cached"], cached.map((row) => render(row, "torrent-cached")), { count: cached.length, open: true }) : null,
       uncached.length ? sourceGroupNode(labels["torrent-uncached"], uncached.map((row) => render(row, "torrent-uncached")), { count: uncached.length, open: true }) : null,
     ];
-    nodes.push(sourceGroupNode("Sumber Torrents", torrentChildren, {
+    nodes.push(sourceGroupNode("Torrent sources", torrentChildren, {
       count: cached.length + uncached.length, open: true, className: "source-group--torrent",
     }));
   }

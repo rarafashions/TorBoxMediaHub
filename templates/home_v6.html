@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id" data-app-version="{{ asset_version }}">
+<html lang="en" data-app-version="{{ asset_version }}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -11,52 +11,92 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='your-videos/your-videos.css') }}?v={{ asset_version }}">
 </head>
 <body class="v6-body">
-  <a class="v6-skip" href="#v6-main">Lewati ke konten utama</a>
+  <a class="v6-skip" href="#v6-main">Skip to main content</a>
   <div class="v6-shell">
     <header class="v6-header">
-      <a class="v6-brand" href="/">
+      <a class="v6-brand" href="/" data-v6-home="1">
         <img src="{{ url_for('static', filename='logo.png') }}" alt="">
         <span>TorBox <span style="color:var(--v6-accent)">Media Hub</span></span>
         <span class="v6-pill-badge">GUI-v6</span>
       </a>
 
-      <nav class="v6-nav" aria-label="Navigasi GUI v6">
-        <button type="button" class="v6-nav__btn is-active" data-v6-view="home">Beranda</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="library">Katalog</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="yourvideos">Video Saya</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="series">Serial</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="discover">Jelajahi</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="trakt">Trakt</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="roxxy">Feed Video</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="playlists">Playlist</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="downloads">Unduhan</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="intelligence">Intelligence</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="stats">Statistik</button>
-        <button type="button" class="v6-nav__btn" data-v6-view="settings">Pengaturan</button>
-      </nav>
+      <div class="v6-navwrap">
+        <nav class="v6-nav" id="v6-nav" aria-label="Main navigation">
+          <a class="v6-nav__btn is-active" href="/" data-v6-view="home" aria-current="page">Home</a>
+
+          <div class="v6-nav__group" data-nav-group="catalog">
+            <div class="v6-nav__split">
+              <a class="v6-nav__btn" href="/library" data-v6-view="library">Catalog</a>
+              <button type="button" class="v6-nav__caret" aria-expanded="false" aria-controls="v6-menu-catalog" aria-label="Catalog menu" data-nav-toggle>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+            <div class="v6-menu-panel" id="v6-menu-catalog" hidden>
+              <a class="v6-menu-link" href="/yourvideos" data-v6-view="yourvideos">Your videos</a>
+              <a class="v6-menu-link" href="/series" data-v6-view="series">Series</a>
+              <a class="v6-menu-link" href="/playlists" data-v6-view="playlists">Playlists</a>
+            </div>
+          </div>
+
+          <div class="v6-nav__group" data-nav-group="discover">
+            <div class="v6-nav__split">
+              <a class="v6-nav__btn" href="/discover" data-v6-view="discover">Discovery</a>
+              <button type="button" class="v6-nav__caret" aria-expanded="false" aria-controls="v6-menu-discovery" aria-label="Discovery menu" data-nav-toggle>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+            <div class="v6-menu-panel" id="v6-menu-discovery" hidden>
+              <a class="v6-menu-link" href="/feed-video" data-v6-view="roxxy">Video feeds</a>
+              <a class="v6-menu-link" href="/trakt" data-v6-view="trakt">Trakt</a>
+            </div>
+          </div>
+
+          <div class="v6-nav__group" data-nav-group="system">
+            <button type="button" class="v6-nav__btn v6-nav__groupbtn" aria-expanded="false" aria-controls="v6-menu-system" data-nav-toggle>
+              System
+              <svg class="v6-nav__chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="v6-menu-panel" id="v6-menu-system" hidden>
+              <a class="v6-menu-link" href="/downloads" data-v6-view="downloads">Download monitor</a>
+              <a class="v6-menu-link" href="/intelligence" data-v6-view="intelligence">Intelligence</a>
+              <a class="v6-menu-link" href="/stats" data-v6-view="stats">Statistics</a>
+            </div>
+          </div>
+
+          <a class="v6-nav__btn" href="/settings" data-v6-view="settings">Settings</a>
+        </nav>
+
+        <button type="button" class="v6-more" id="v6-more-btn" aria-expanded="false" aria-controls="v6-nav" aria-label="Open menu">
+          Menu
+          <svg class="v6-more__chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </div>
 
       <div class="v6-tools">
-        <label class="v6-search" for="v6-search-input">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-          <input id="v6-search-input" type="search" placeholder="Cari film, serial, kode JAV, genre..." autocomplete="off" aria-label="Cari katalog">
-        </label>
+        <div class="v6-search" role="search">
+          <button type="button" class="v6-search__toggle" id="v6-search-toggle" aria-expanded="false" aria-controls="v6-search-input" aria-label="Search catalog">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+          </button>
+          <input id="v6-search-input" type="search" placeholder="Search movies, series, JAV codes, genres..." autocomplete="off" aria-label="Search catalog">
+          <button type="button" class="v6-search__cancel" id="v6-search-cancel">Cancel</button>
+        </div>
 
         <div class="v6-actions">
-          <button type="button" class="v6-task-chip" id="v6-task-chip" hidden role="status" aria-live="polite" aria-atomic="true">Memuat tugas...</button>
-          <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sinkronkan TorBox Cloud">Sinkronkan Cloud</button>
-          <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Pindai folder lokal">Pindai Lokal</button>
+          <button type="button" class="v6-task-chip" id="v6-task-chip" hidden role="status" aria-live="polite" aria-atomic="true">Loading tasks...</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sync TorBox Cloud">Sync Cloud</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Scan local folders">Scan local</button>
         </div>
       </div>
     </header>
 
     <main class="v6-main" id="v6-main" role="main" tabindex="-1">
-      <p style="color:var(--v6-text-muted)">Memuat katalog TorBox Media Hub...</p>
+      <p style="color:var(--v6-text-muted)">Loading TorBox Media Hub catalog...</p>
     </main>
 
     <footer class="v6-footer">
       <div class="v6-footer__info">
-        <span>TorBox Media Hub · GUI v6 Modern Cinema Catalog {{ app_version }}</span>
-        <span>TorBox Cloud + Lokal · HTML5 Player + VLC/MPV</span>
+        <span>TorBox Media Hub · GUI v6 modern cinema catalog {{ app_version }}</span>
+        <span>TorBox Cloud + Local · HTML5 player + VLC/MPV</span>
       </div>
     </footer>
   </div>

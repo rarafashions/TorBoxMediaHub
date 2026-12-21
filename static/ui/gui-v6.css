@@ -30,7 +30,7 @@
   --v6-border-strong: var(--v6-white-a150);
   --v6-text: #f3f6fb;
   --v6-text-muted: #93a1b7;
-  --v6-text-dim: #6b7a90;
+  --v6-text-dim: #7d8ca3;
   --v6-accent: #00a8e1;
   --v6-accent-strong: #22c3f5;
   --v6-accent-soft: var(--v6-accent-a140);
@@ -273,15 +273,16 @@ h1, h2, h3, h4 {
   border: 1px solid rgba(0, 168, 225, 0.34);
 }
 
-/* Three-cell header grid: brand | nav | tools. The nav is centred inside the
-   flexible middle cell, so leftover space no longer pushes it toward the
-   search/tools group and it stays visually balanced on wide screens. */
+/* Three-cell header grid: brand | navwrap | tools. The nav pill is centred
+   inside the flexible middle cell, so leftover space no longer pushes it
+   toward the search/tools group and it stays balanced on wide screens. */
 .v6-nav {
   justify-self: center;
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
+  justify-content: safe center;
   max-width: 100%;
   gap: 2px;
   background: var(--v6-white-a035);
@@ -289,47 +290,17 @@ h1, h2, h3, h4 {
   border-radius: 14px;
   border: 1px solid var(--v6-border);
   min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
 
-.v6-nav::-webkit-scrollbar {
-  display: none;
-}
-
-/* Twelve view tabs are wider than the middle header cell below ~1750px, and
-   D-18 forbids a second header row. The rail therefore scrolls: the active tab
-   is always scrolled into view, snap keeps a label from resting half-cut, and
-   the edge that still hides tabs fades so the overflow is discoverable. */
-.v6-nav {
-  scroll-snap-type: x proximity;
-  scroll-behavior: smooth;
-  overscroll-behavior-x: contain;
-}
-
-.v6-nav__btn {
-  scroll-snap-align: center;
-}
-
-.v6-nav.is-overflow-start {
-  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 42px);
-  mask-image: linear-gradient(90deg, transparent 0, #000 42px);
-}
-
-.v6-nav.is-overflow-end {
-  -webkit-mask-image: linear-gradient(270deg, transparent 0, #000 42px);
-  mask-image: linear-gradient(270deg, transparent 0, #000 42px);
-}
-
-.v6-nav.is-overflow-both {
-  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 42px,
-    #000 calc(100% - 42px), transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0, #000 42px,
-    #000 calc(100% - 42px), transparent 100%);
-}
+/* Six primary views and one "Lainnya" button fit the middle cell at every
+   desktop width, so the old scrolling rail and its edge masks are gone. */
 
 .v6-nav__btn {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
   white-space: nowrap;
   background: transparent;
   border: 0;
@@ -369,6 +340,144 @@ h1, h2, h3, h4 {
   box-shadow: 0 6px 18px -6px rgba(0, 168, 225, 0.75);
 }
 
+.v6-navwrap {
+  position: relative;
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.v6-nav__group {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.v6-nav__split { display: flex; align-items: center; }
+
+.v6-nav__caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  min-height: 36px;
+  margin-left: -5px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--v6-text-dim);
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease;
+}
+
+.v6-nav__caret:hover,
+.v6-nav__caret[aria-expanded="true"] {
+  color: var(--v6-text);
+  background: var(--v6-white-a070);
+}
+
+.v6-nav__caret svg,
+.v6-nav__chev { transition: transform 0.16s ease; }
+
+.v6-nav__caret[aria-expanded="true"] svg,
+.v6-nav__groupbtn[aria-expanded="true"] .v6-nav__chev {
+  transform: rotate(180deg);
+}
+
+.v6-nav__groupbtn { gap: 5px; }
+
+/* A group whose child view is open keeps a quiet highlight on its own button
+   (System has no destination page of its own). */
+.v6-nav__group.is-active > .v6-nav__groupbtn {
+  color: var(--v6-accent-strong);
+  background: var(--v6-accent-a140);
+}
+
+.v6-nav__group.is-active > .v6-nav__split > .v6-nav__caret {
+  color: var(--v6-accent-strong);
+}
+
+/* The phone-only Menu button; desktop navigation is the pill itself. */
+.v6-more {
+  flex: 0 0 auto;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--v6-border);
+  background: var(--v6-white-a035);
+  color: var(--v6-text-muted);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.v6-more:hover,
+.v6-more[aria-expanded="true"] {
+  color: var(--v6-text);
+  background: var(--v6-white-a070);
+  border-color: var(--v6-border-strong);
+}
+
+.v6-more__chev { transition: transform 0.16s ease; }
+.v6-more[aria-expanded="true"] .v6-more__chev { transform: rotate(180deg); }
+
+.v6-menu-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  z-index: 60;
+  min-width: 220px;
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid var(--v6-border-strong);
+  /* Solid, not translucent: the panel sits over dense dashboards and any
+     bleed-through made labels overlap the page behind it. */
+  background: #0b111c;
+  box-shadow: var(--v6-shadow);
+}
+
+.v6-menu-link {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  color: var(--v6-text-muted);
+  font-size: var(--v6-text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 0.16s ease, background 0.16s ease;
+}
+
+.v6-menu-link:hover {
+  color: var(--v6-text);
+  background: var(--v6-white-a070);
+}
+
+.v6-menu-link.is-active {
+  color: #04121a;
+  background: linear-gradient(180deg, var(--v6-accent-strong), var(--v6-accent));
+  font-weight: 650;
+}
+
+.v6-nav__caret:focus-visible,
+.v6-more:focus-visible,
+.v6-menu-link:focus-visible {
+  outline: 2px solid var(--v6-accent-strong);
+  outline-offset: 2px;
+}
+
 .v6-search {
   flex: 0 1 220px;
   min-width: 0;
@@ -405,6 +514,25 @@ h1, h2, h3, h4 {
   color: var(--v6-text-dim);
   flex: 0 0 auto;
 }
+
+.v6-search__toggle,
+.v6-search__cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--v6-text-dim);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-xs);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.v6-search__toggle { flex: 0 0 auto; width: 28px; height: 28px; margin-left: -6px; }
+.v6-search__toggle:hover { color: var(--v6-text); }
+.v6-search__cancel { display: none; }
 
 .v6-search input {
   width: 100%;
@@ -658,6 +786,19 @@ h1, h2, h3, h4 {
   margin-bottom: 14px;
 }
 
+/* Buttons placed in a chip row (Downloads task launchers) must keep their
+   intrinsic width instead of shrinking until labels overprint. */
+.v6-chips > .v6-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Task launchers get a two-column grid on a phone so every label stays
+   readable without a sideways scroll inside the panel. */
+.v6-chips--tasks > .v6-btn {
+  white-space: normal;
+}
+
 .v6-chip {
   background: var(--v6-white-a040);
   border: 1px solid var(--v6-border);
@@ -687,14 +828,26 @@ h1, h2, h3, h4 {
   box-shadow: none;
 }
 
-/* Clamped chip wall (Intelligence tag panel). On a phone the panel keeps two
-   rows and offers an explicit expand control, instead of a silent sideways
-   scroll that hides most of the tags. */
+/* Clamped chip wall (Intelligence tag panel). The wall stays two rows on
+   every viewport and offers an explicit expand control, so it never buries
+   the deletion report. Touch gets the 86px two-row height from the touch
+   media query below. */
 .v6-chips-wrap {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
+}
+
+.v6-chips--clamp {
+  flex-wrap: wrap;
+  overflow: hidden;
+  max-height: 66px;
+}
+
+.v6-chips--clamp.is-expanded {
+  max-height: none;
+  overflow: visible;
 }
 
 .v6-chip--more {
@@ -751,6 +904,62 @@ h1, h2, h3, h4 {
 .v6-channel-tab.is-active {
   color: var(--v6-accent-strong);
   border-bottom-color: var(--v6-accent);
+}
+
+/* Channel navigation: the row scrolls sideways on a phone, so edge buttons
+   stay visible while more channels are off-screen. The wrapper owns the
+   spacing that used to live on the scrolling row. */
+.v6-channel-tabs-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+
+.v6-channel-tabs-wrap > .v6-channel-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.v6-channel-scroll {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  align-self: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--v6-border);
+  border-radius: 50%;
+  background: var(--v6-bg-elevated);
+  color: var(--v6-text-muted);
+  font-family: var(--v6-font);
+  font-size: var(--v6-text-lg);
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.v6-channel-tabs-wrap.is-scrollable .v6-channel-scroll {
+  display: inline-flex;
+}
+
+.v6-channel-scroll:hover:not(:disabled),
+.v6-channel-scroll:focus-visible {
+  color: var(--v6-text);
+  border-color: var(--v6-border-strong);
+}
+
+.v6-channel-scroll:focus-visible {
+  outline: 2px solid var(--v6-accent);
+  outline-offset: 2px;
+}
+
+.v6-channel-scroll:disabled {
+  opacity: 0.32;
+  cursor: default;
 }
 
 /* One quiet glass surface groups type, sort, search and the Library toggle. */
@@ -861,6 +1070,19 @@ h1, h2, h3, h4 {
   pointer-events: none;
 }
 
+/* Visually hidden text for live regions: announcements without visual noise. */
+.v6-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* Compact search capsule: icon + input + clear + Cari share one shape and
    widen only while focused, keeping the 1280px toolbar on one line. */
 .v6-discover-search {
@@ -883,6 +1105,16 @@ h1, h2, h3, h4 {
   border-color: var(--v6-accent-a600);
   background: rgba(255, 255, 255, 0.07);
   box-shadow: 0 0 0 3px var(--v6-accent-a140);
+}
+
+/* The debounce window before a new query fires: a quiet accent ring and a
+   pulsing magnifier say "a search is about to run" without moving focus. */
+.v6-discover-search.is-pending {
+  border-color: var(--v6-accent-a450);
+}
+
+.v6-discover-search.is-pending .v6-discover-search__icon {
+  animation: v6-hcar-pulse 1s ease-in-out infinite;
 }
 
 /* A background repaint rebuilds the field; the focused width must land in one
@@ -1551,23 +1783,146 @@ h1, h2, h3, h4 {
   opacity: 0.9;
 }
 
-/* -------------------------- Smart Engine (local) ------------------------- */
+/* --------------------------- Card variants ------------------------------ */
 
-.v6-smart-prefs {
-  border: 1px solid var(--v6-border);
-  border-radius: 14px;
-  background: var(--v6-bg-elevated);
-  padding: 14px 16px;
-  margin-bottom: 14px;
+/* A variant only changes proportions and density; the slot order, badges,
+   focus ring, and hover lift stay owned by `.v6-card`. */
+.v6-card--poster .v6-card__media {
+  aspect-ratio: 2 / 3;
 }
 
-.v6-smart-prefs__row {
+.v6-card--landscape .v6-card__media {
+  aspect-ratio: 16 / 9;
+}
+
+/* Release rows: indexer results read as a list, not a poster wall. The media
+   shrinks to a monogram tile and the title gets two lines, so two NZB
+   releases no longer look like the same clipped `AdultTime.20.08...` tile. */
+.v6-release-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(480px, 100%), 1fr));
+  gap: 10px;
+}
+
+.v6-card--release {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.v6-card--release:hover {
+  transform: translateY(-2px);
+}
+
+/* Three classes so the adult poster ratio (16/10) cannot win: the release
+   media is a fixed tile, not artwork, and an aspect ratio would make the
+   tile wider than its grid column. */
+.v6-card.v6-card--release .v6-card__media {
+  aspect-ratio: auto;
+  min-height: 96px;
+  border-right: 1px solid var(--v6-border);
+}
+
+.v6-card__media--release .v6-card__fallback {
+  font-size: var(--v6-text-xl);
+  padding: 8px;
+  letter-spacing: 0.02em;
+}
+
+.v6-card__media--release .v6-card__fallback__label {
+  font-size: 10px;
+}
+
+.v6-card__media--release .v6-card__badges {
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  gap: 3px;
+}
+
+.v6-card__media--release .v6-card__badges .v6-badge {
+  font-size: 10px;
+  padding: 2px 5px;
+}
+
+.v6-card__media--release .v6-card__badges .v6-badge--icon {
+  width: 21px;
+  height: 21px;
+}
+
+.v6-card--release .v6-card__body {
+  justify-content: center;
+  padding: 10px 14px;
+  gap: 5px;
+}
+
+.v6-card__title--release {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow: hidden;
+  font-size: var(--v6-text-sm);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.v6-card__facts {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  gap: 2px 8px;
+  font-size: var(--v6-text-xs);
+  font-weight: 500;
+  color: var(--v6-text-dim);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.v6-card__facts > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.v6-card__facts > span + span::before {
+  content: "·";
+  margin-right: 8px;
+  color: var(--v6-text-dim);
+}
+
+.v6-card__actions {
+  display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 2px;
 }
+
+.v6-card__actions .v6-btn {
+  text-decoration: none;
+}
+
+@media (max-width: 700px) {
+  .v6-card--release {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+
+  .v6-card__media--release {
+    min-height: 88px;
+  }
+
+  .v6-card__actions .v6-btn {
+    min-height: 40px;
+  }
+}
+
+.v6-skeleton--release {
+  height: 96px;
+}
+
+/* -------------------------- Smart Engine (local) ------------------------- */
 
 .v6-related-grid {
   display: grid;
@@ -1945,6 +2300,9 @@ h1, h2, h3, h4 {
   line-height: 1.15;
   letter-spacing: var(--v6-track-tight);
   text-wrap: balance;
+  /* Release names are dot-separated with no spaces; without this they cannot
+     break and a phone gives the dialog a horizontal scrollbar. */
+  overflow-wrap: anywhere;
 }
 
 .v6-episode-list {
@@ -2002,6 +2360,10 @@ h1, h2, h3, h4 {
 .v6-modal {
   position: relative;
   width: min(860px, 100%);
+  /* As a flex child the sheet's automatic min-width resolves to its content;
+     one long release name could then push the dialog wider than a phone and
+     clip the title on both sides. Width and wrapping own the size instead. */
+  min-width: 0;
   max-height: 90vh;
   overflow-y: auto;
   background: #10141f;
@@ -2057,6 +2419,7 @@ h1, h2, h3, h4 {
   font-size: var(--v6-text-xl);
   font-weight: 700;
   letter-spacing: var(--v6-track-tight);
+  overflow-wrap: anywhere;
 }
 
 /* Keep the title and the Tutup button reachable however far the toolbox scrolls. */
@@ -2512,6 +2875,69 @@ h1, h2, h3, h4 {
   box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.85);
 }
 .v6-row__more-menu .v6-btn { justify-content: flex-start; white-space: nowrap; }
+
+/* F18: playlist identity strip. Three mini posters follow the same adult
+   hover-reveal policy as library cards; a missing poster falls back to two
+   initials. */
+.v6-pl-preview {
+  display: flex;
+  gap: 4px;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.v6-pl-preview__item {
+  width: 36px;
+  height: 54px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--v6-border);
+  background: var(--v6-white-a060);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.v6-pl-preview__item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.v6-pl-preview__item--reveal img {
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.v6-row--playlist:hover .v6-pl-preview__item--reveal img,
+.v6-row--playlist:focus-within .v6-pl-preview__item--reveal img {
+  opacity: 1;
+}
+
+.v6-pl-preview__fallback {
+  font-size: var(--v6-text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--v6-text-dim);
+}
+
+.v6-pl-preview--empty .v6-pl-preview__item,
+.v6-pl-preview__none {
+  width: 36px;
+  height: 54px;
+  border-radius: 6px;
+  border: 1px dashed var(--v6-border);
+  color: var(--v6-text-dim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (hover: none) {
+  .v6-pl-preview__item--reveal img { opacity: 1; }
+}
+
 .v6-row__meter { display: flex; align-items: center; gap: 8px; min-width: 120px; flex-wrap: wrap; }
 
 .v6-meter {
@@ -2723,6 +3149,49 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .v6-stat__label { font-size: var(--v6-text-xs); font-weight: 600; color: var(--v6-text-muted); }
 .v6-stat__note { font-size: var(--v6-text-xs); color: var(--v6-text-dim); }
 
+/* F22: four primary metrics carry a share bar (storage mix on Total, catalog
+   share on Cloud/Local/Watched) instead of six equal tiles. */
+.v6-stat-grid--primary { margin-bottom: 10px; }
+
+.v6-stat--primary { padding: 18px; gap: 4px; }
+.v6-stat--primary .v6-stat__value { font-size: var(--v6-text-3xl); line-height: 1.05; }
+.v6-stat--primary .v6-meter {
+  flex: 0 0 auto;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.v6-stat__mix {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  margin-top: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--v6-white-a120);
+}
+
+.v6-stat__mix-part {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--v6-accent), var(--v6-cyan));
+}
+
+.v6-stat__mix-part--alt { background: var(--v6-text-dim); }
+
+.v6-stat-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 20px;
+  margin: 0 0 16px;
+  font-size: var(--v6-text-xs);
+  color: var(--v6-text-muted);
+}
+
+.v6-stat-fact { display: inline-flex; align-items: baseline; gap: 6px; }
+.v6-stat-fact strong { color: var(--v6-text); font-size: var(--v6-text-sm); font-weight: 700; }
+
 .v6-stats-wrap {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -2829,6 +3298,12 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-dash__col--wide { grid-column: 1 / -1; }
 }
 
+/* Desktop keeps one scroll owner: the page. Capping the dashboard as a second
+   scroller produced two scrollbars side by side on Settings/Intelligence. */
+@media (min-width: 1100px) {
+  .v6-dash { max-height: none; overflow: visible; }
+}
+
 @media (max-width: 820px) {
   .v6-dash__grid { grid-template-columns: minmax(0, 1fr); }
   .v6-dash__col--wide { grid-column: auto; }
@@ -2906,11 +3381,12 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 32px;
   font-size: var(--v6-text-xs);
   font-weight: 650;
   color: var(--v6-accent-strong);
   text-decoration: none;
-  padding: 2px 7px;
+  padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--v6-accent-a320);
   background: var(--v6-accent-a080);
@@ -2957,6 +3433,9 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   background: var(--v6-white-a015);
 }
 .v6-settings-guide__summary {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
   cursor: pointer;
   font-size: var(--v6-text-xs);
   font-weight: 700;
@@ -3222,6 +3701,12 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   color: var(--v6-text-muted);
 }
 .v6-kv strong { color: var(--v6-text); font-weight: 600; overflow-wrap: anywhere; }
+.v6-kv a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  overflow-wrap: anywhere;
+}
 
 /* ----------------------------- Adult Discovery -------------------------- */
 
@@ -3239,9 +3724,15 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   text-align: center;
 }
 
-/* Fase 6 — DrunkenSlug tab: key status box + shared browse surface. */
+/* Fase 6 — DrunkenSlug tab: standalone key status box + browse surface. */
 .v6-ds-head { margin: 0 0 10px; }
-.v6-ds-status { padding: 10px 14px; margin-bottom: 10px; }
+.v6-ds-status {
+  border: 1px solid var(--v6-border);
+  border-radius: 14px;
+  background: var(--v6-bg-elevated);
+  padding: 10px 14px;
+  margin-bottom: 10px;
+}
 .v6-ds-status .v6-key-field__top { margin-bottom: 6px; }
 .v6-ds-status .v6-panel__note:last-child { margin-bottom: 0; }
 .v6-finder-browse .v6-panel__note:last-child { margin-bottom: 0; }
@@ -3634,6 +4125,116 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 }
 .v6-detail__info { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 
+/* Tabbed source groups inside a detail sheet. */
+.v6-detail-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.v6-detail-tabs__list {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--v6-border);
+}
+
+.v6-detail-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: 10px 10px 0 0;
+  background: transparent;
+  color: var(--v6-text-muted);
+  font: inherit;
+  font-size: var(--v6-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.v6-detail-tab:hover {
+  color: var(--v6-text);
+  background: var(--v6-white-a050);
+}
+
+.v6-detail-tab:focus-visible {
+  outline: 2px solid var(--v6-accent);
+  outline-offset: -2px;
+}
+
+.v6-detail-tab.is-active {
+  color: var(--v6-text);
+  background: var(--v6-bg-card);
+  border-color: var(--v6-border);
+  border-bottom-color: var(--v6-bg-card);
+  box-shadow: inset 0 2px 0 var(--v6-accent);
+  margin-bottom: -1px;
+}
+
+.v6-detail-tab__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--v6-white-a080);
+  color: var(--v6-text-muted);
+  font-size: var(--v6-text-2xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.v6-detail-tab.is-active .v6-detail-tab__count {
+  background: var(--v6-accent-a180);
+  color: var(--v6-accent-strong);
+}
+
+.v6-detail-tabs__panels {
+  min-width: 0;
+}
+
+.v6-detail-tabs__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.v6-detail-tabs__panel[hidden] {
+  display: none;
+}
+
+.v6-tabs-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (max-width: 700px) {
+  .v6-modal-backdrop { padding: 10px; }
+  .v6-modal { padding: 16px; }
+  .v6-modal--wide { padding: 0 16px 16px; }
+  .v6-modal--wide .v6-modal__head {
+    margin: 0 -16px 12px;
+    padding: 14px 16px 10px;
+  }
+  .v6-detail-tab {
+    min-height: 42px;
+    padding: 8px 12px;
+  }
+}
+
 /* Availability resolver inside the Adults Media Finder modal. */
 .v6-availability {
   display: flex;
@@ -3669,6 +4270,7 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 }
 .v6-availability__copy { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .v6-availability__title {
+  overflow-wrap: anywhere;
   font-size: var(--v6-text-xs);
   line-height: 1.4;
   font-weight: 600;
@@ -4656,12 +5258,13 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   }
   .v6-brand { grid-column: 1; grid-row: 1; }
   .v6-tools { grid-column: 2; grid-row: 1; justify-self: end; }
-  .v6-nav {
+  .v6-navwrap {
     grid-column: 1 / -1;
     grid-row: 2;
-    width: 100%;
-    max-width: none;
     justify-self: stretch;
+    justify-content: flex-start;
+  }
+  .v6-nav {
     justify-content: flex-start;
   }
   .v6-nav__btn { padding: 7px 10px; font-size: var(--v6-text-xs); }
@@ -4675,17 +5278,140 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 }
 
 @media (max-width: 640px) {
-  .v6-header { padding: 10px 14px; }
-  /* The wordmark eats the width the search needs on a phone; the logo alone
-     stays as the way home, and the field keeps enough room to read the
-     placeholder. */
+  /* One row: logo | (spacer) | search icon + Menu. The pill is hidden and the
+     Menu button opens the same navigation as a sheet with every group shown. */
+  .v6-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+  /* The wordmark eats the width the tools need on a phone; the logo alone
+     stays as the way home. */
   .v6-brand > span:not(.v6-pill-badge) { display: none; }
   .v6-brand { gap: 0; min-height: 40px; }
-  .v6-tools { gap: 6px; flex: 1 1 auto; min-width: 0; justify-self: stretch; }
-  .v6-search { flex: 1 1 auto; min-width: 0; max-width: none; height: 40px; }
-  .v6-search input { height: 100%; }
-  .v6-actions .v6-btn { padding: 7px 9px; font-size: var(--v6-text-xs); }
   .v6-pill-badge { display: none; }
+  .v6-tools {
+    order: 1;
+    margin-left: auto;
+    gap: 6px;
+    flex: 0 0 auto;
+    min-width: 0;
+    justify-self: auto;
+  }
+  .v6-navwrap { order: 2; margin-left: 0; }
+  .v6-nav { display: none; }
+  .v6-more { display: inline-flex; min-height: 40px; padding: 0 12px; }
+  /* Sync/scan live in the Download monitor task panel; the header keeps one row. */
+  .v6-actions { display: none; }
+  .v6-search {
+    flex: 0 0 auto;
+    width: 42px;
+    height: 42px;
+    max-width: none;
+    padding: 0;
+    justify-content: center;
+  }
+  .v6-search input {
+    position: absolute;
+    width: 0;
+    height: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* The whole 42px capsule is the icon's hit area while collapsed. */
+  .v6-search__toggle { width: 40px; height: 40px; margin-left: 0; }
+  .v6-header.is-searching .v6-search__toggle {
+    width: 28px;
+    height: 28px;
+    flex: 0 0 auto;
+    margin-left: -4px;
+  }
+  /* Search mode replaces the row with a full-width field + "Batal". */
+  .v6-header.is-searching .v6-brand,
+  .v6-header.is-searching .v6-navwrap { display: none; }
+  .v6-header.is-searching .v6-tools { flex: 1 1 auto; margin-left: 0; }
+  .v6-header.is-searching .v6-search {
+    flex: 1 1 auto;
+    width: auto;
+    padding: 0 6px 0 10px;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .v6-header.is-searching .v6-search input {
+    position: static;
+    flex: 1 1 auto;
+    width: auto;
+    height: 100%;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .v6-header.is-searching .v6-search__cancel {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 8px;
+    color: var(--v6-text-muted);
+  }
+  /* The menu sheet reuses the pill: same anchors, stacked with their groups
+     open so every destination is one tap away. */
+  .v6-header.is-menu-open .v6-nav {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    position: fixed;
+    top: calc(var(--v6-header-h, 56px) + 6px);
+    left: 10px;
+    right: auto;
+    /* A fixed box that is also a former flex/grid item can shrink to its
+       content width; pin it to the viewport instead of trusting insets. */
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    max-height: calc(100dvh - var(--v6-header-h, 56px) - 20px);
+    overflow-y: auto;
+    padding: 8px;
+    border: 1px solid var(--v6-border-strong);
+    border-radius: 14px;
+    background: #0b111c;
+    box-shadow: var(--v6-shadow);
+    z-index: 60;
+    justify-content: flex-start;
+    justify-self: auto;
+    gap: 2px;
+  }
+  .v6-header.is-menu-open .v6-nav__group {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .v6-header.is-menu-open .v6-nav__split { width: 100%; }
+  .v6-header.is-menu-open .v6-nav__btn {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+  }
+  .v6-header.is-menu-open .v6-nav__groupbtn {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .v6-header.is-menu-open .v6-nav__caret {
+    width: 40px;
+    min-height: 40px;
+    margin-left: 0;
+  }
+  .v6-header.is-menu-open .v6-nav__groupbtn .v6-nav__chev {
+    margin-right: 12px;
+  }
+  .v6-header.is-menu-open .v6-menu-panel {
+    position: static;
+    min-width: 0;
+    width: auto;
+    margin: 2px 0 6px;
+    padding: 2px 0 2px 12px;
+    border: 0;
+    border-left: 1px solid var(--v6-border);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
 }
 
 /* A long row of category chips scrolls sideways on a phone instead of
@@ -4704,6 +5430,22 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 
   .v6-chips > .v6-chip {
     flex: 0 0 auto;
+  }
+
+  /* Task launchers are a grid, not a strip: two readable columns. */
+  .v6-chips--tasks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow-x: visible;
+    padding-bottom: 0;
+  }
+
+  .v6-chips--tasks > .v6-btn {
+    width: 100%;
+    min-width: 0;
+    padding-block: 6px;
+    line-height: 1.25;
+    text-align: center;
   }
 }
 
@@ -4733,6 +5475,9 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-trakt-summary__item { padding: 10px; }
   .v6-trakt-search__row { grid-template-columns: minmax(0, 1fr) 104px 76px; }
   .v6-home-statstrip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Keep dashboard mini tiles at 2×2 on phones: 3+1 left the fourth tile
+     orphaned and squeezed labels into ellipses. */
+  .v6-mini-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .v6-chip--stat { padding: 10px 12px; gap: 9px; }
   .v6-chip__value { font-size: var(--v6-text-xl); }
   .v6-chip__note { display: none; }
@@ -4753,6 +5498,10 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
      secondary actions instead of a fourth stacked button. */
   .v6-row--playlist { align-items: center; }
   .v6-row--playlist .v6-row__actions { flex-direction: row; align-items: center; }
+  /* One preview thumb frees the title column on a phone. */
+  .v6-pl-preview__item,
+  .v6-pl-preview__none { width: 30px; height: 45px; }
+  .v6-pl-preview__item:nth-child(n+2) { display: none; }
 }
 
 @media (max-width: 520px) {
@@ -5161,34 +5910,54 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   position: absolute;
   z-index: 4;
   left: clamp(28px, 4.4vw, 60px);
-  bottom: 22px;
+  bottom: 8px;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
+/* A 4px bar is not a target. The button keeps a 32px-tall invisible hit box
+   and draws the thin bar with ::before, matching the touch rules below. */
 .v6-hcar__dot {
   position: relative;
   width: 30px;
-  height: 4px;
+  height: 32px;
   padding: 0;
   border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+  cursor: pointer;
+  transition: width 0.25s ease;
+}
+
+.v6-hcar__dot::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 14px;
+  height: 4px;
   border-radius: 999px;
   background: var(--v6-white-a240);
-  overflow: hidden;
-  cursor: pointer;
-  transition: width 0.25s ease, background 0.25s ease;
+  transition: background 0.25s ease;
 }
 
 .v6-hcar__dot.is-active {
   width: 64px;
+}
+
+.v6-hcar__dot.is-active::before {
   background: var(--v6-white-a160);
 }
 
 .v6-hcar__dot-fill {
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
+  left: 0;
+  right: 0;
+  top: 14px;
+  height: 4px;
+  border-radius: 999px;
   background: var(--hc-accent);
   transform: scaleX(0);
   transform-origin: left center;
@@ -5282,6 +6051,9 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   .v6-poster-card:hover,
   .v6-poster-card:focus-visible {
     transform: none;
+  }
+  .v6-discover-search.is-pending .v6-discover-search__icon {
+    animation: none;
   }
   .v6-card:hover .v6-card__media img,
   .v6-card:focus-within .v6-card__media img,
@@ -5414,6 +6186,55 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   }
 }
 
+/* F20: on a phone the sort dropdown is clipped at the end of the scrolling
+   type row. Pin it to the right as a native select and let the segmented
+   type control take the remaining width and scroll inside its pill. */
+@media (max-width: 480px) {
+  .v6-discover-toolbar .v6-toolbar__lead {
+    overflow: visible;
+  }
+
+  .v6-toolbar__lead > .v6-segmented {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .v6-toolbar__lead > .v6-segmented::-webkit-scrollbar {
+    display: none;
+  }
+
+  .v6-toolbar__lead > .v6-segmented > .v6-segmented__btn {
+    flex: 0 0 auto;
+  }
+
+  .v6-discover-toolbar .v6-sort {
+    flex: 0 0 auto;
+    margin-left: auto;
+  }
+
+  .v6-discover-toolbar .v6-sort__label {
+    display: none;
+  }
+
+  .v6-discover-toolbar .v6-sort__select {
+    -webkit-appearance: auto;
+    appearance: auto;
+    max-width: 128px;
+    min-height: 40px;
+    padding: 0 10px;
+    border: 1px solid var(--v6-border);
+    border-radius: 999px;
+    background: var(--v6-white-a055);
+    text-overflow: ellipsis;
+  }
+
+  .v6-discover-toolbar .v6-sort__caret {
+    display: none;
+  }
+}
+
 /* ------------------------------ Touch sizes ------------------------------ */
 /* A mouse can hit a 32px control; a thumb cannot. Coarse pointers get the
    40px target back, and the header search grows with it. A narrow viewport
@@ -5434,10 +6255,33 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
     min-height: 40px;
   }
 
+  /* A short one-word chip ("All", "JAV") still has to be thumb-sized. */
+  .v6-chip {
+    min-width: 40px;
+  }
+
   /* The small variant is a density choice for a mouse, not for a phone. */
   .v6-btn--sm {
     min-height: 40px;
     min-width: 40px;
+  }
+
+  /* Filter fields clamp their controls to 30px for density; on a phone that
+     still has to clear the thumb target (Roxxy source/catalog/sort). */
+  .v6-filter .v6-input,
+  .v6-filter .v6-select {
+    min-height: 40px;
+  }
+
+  /* Two stacked rows of 40px chips plus the 6px gap. The 66px desktop clamp
+     would cut the second row through the glyphs. */
+  .v6-chips--clamp {
+    max-height: 86px;
+  }
+
+  .v6-channel-scroll {
+    width: 40px;
+    height: 40px;
   }
 
   /* An icon-only brand link is narrower than a thumb. */
@@ -5453,8 +6297,16 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
   }
 
   .v6-key-link,
-  .v6-task-chip {
+  .v6-kv a,
+  .v6-task-chip,
+  .v6-more,
+  .v6-menu-link {
     min-height: 40px;
+  }
+
+  /* Menu rows are a list, not a toolbar; give them a thumb-sized row. */
+  .v6-menu-link {
+    min-height: 44px;
   }
 
   /* 42px outer keeps the field itself at 40px inside the 1px border. */

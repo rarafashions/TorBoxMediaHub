@@ -24,8 +24,8 @@ export function providerNote(providers) {
   if (!failed.length) return null;
   return el("p", {
     class: "v6-panel__note",
-    text: `Sebagian sumber tidak dapat dimuat: ${failed
-      .map((row) => `${row.label || row.id || "sumber"} (${row.status})`)
+    text: `Some sources failed to load: ${failed
+      .map((row) => `${row.label || row.id || "source"} (${row.status})`)
       .join(", ")}.`,
   });
 }
@@ -33,7 +33,7 @@ export function providerNote(providers) {
 function moreBlock(spec) {
   const button = el("button", {
     class: "v6-btn", type: "button",
-    text: spec.moreLoading ? (spec.moreLoadingText || "Memuat...") : spec.moreLabel,
+    text: spec.moreLoading ? (spec.moreLoadingText || "Loading...") : spec.moreLabel,
     disabled: Boolean(spec.moreDisabled || spec.moreLoading),
     onclick: spec.onMore,
   });
@@ -73,11 +73,11 @@ export function renderCatalog(host, spec) {
 
   if (s.intro) host.append(s.intro);
   if (s.error) {
-    host.append(emptyState(s.errorTitle || "Gagal memuat", s.error, s.errorActions || []));
+    host.append(emptyState(s.errorTitle || "Failed to load", s.error, s.errorActions || []));
     return false;
   }
   if (s.loading && !items.length) {
-    host.append(el("p", { class: "v6-panel__empty", text: s.loadingText || "Memuat..." }));
+    host.append(el("p", { class: "v6-panel__empty", text: s.loadingText || "Loading..." }));
     return false;
   }
   if (s.filters) host.append(s.filters);

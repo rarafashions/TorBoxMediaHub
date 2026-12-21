@@ -10,7 +10,7 @@ export function toast(msg, kind) {
   }
   const tone = kind === "error" || kind === "warn" || kind === "ok"
     ? kind
-    : (/gagal|error|ditolak|tidak valid|terputus/i.test(String(msg || "")) ? "error" : "ok");
+    : (/gagal|failed|error|ditolak|rejected|tidak valid|invalid|terputus|disconnected/i.test(String(msg || "")) ? "error" : "ok");
   const node = el("div", { class: `v6-toast v6-toast--${tone}`, text: msg });
   toastHost.append(node);
   setTimeout(() => {
@@ -37,10 +37,18 @@ export function skeletonGrid(count, withHero) {
   const cards = Array.from({ length: count || 6 }, () =>
     el("div", { class: "v6-skeleton v6-skeleton--card", "aria-hidden": "true" })
   );
-  return el("div", { "aria-busy": "true", "aria-label": "Memuat katalog..." },
+  return el("div", { "aria-busy": "true", "aria-label": "Loading catalog..." },
     withHero ? el("div", { class: "v6-skeleton v6-skeleton--hero", "aria-hidden": "true" }) : null,
     el("div", { class: "v6-grid" }, ...cards)
   );
+}
+
+/** Release rows placeholders for indexer results, matching releaseCard(). */
+export function skeletonReleaseList(count) {
+  const rows = Array.from({ length: count || 6 }, () =>
+    el("div", { class: "v6-skeleton v6-skeleton--release", "aria-hidden": "true" })
+  );
+  return el("div", { class: "v6-release-list", "aria-busy": "true", "aria-label": "Loading releases..." }, ...rows);
 }
 
 export function createConfirmDialog(openModal) {
@@ -64,16 +72,16 @@ export function createConfirmDialog(openModal) {
         el("div", { class: "v6-inline", style: "justify-content:flex-end" },
           el("button", {
             class: "v6-btn v6-btn--sm", type: "button",
-            text: opts.cancelLabel || "Batal", onclick: () => finish(false),
+            text: opts.cancelLabel || "Cancel", onclick: () => finish(false),
           }),
           el("button", {
             class: "v6-btn v6-btn--sm " + (opts.danger === false ? "v6-btn--primary" : "v6-btn--danger"),
-            type: "button", text: opts.confirmLabel || "Lanjutkan",
+            type: "button", text: opts.confirmLabel || "Continue",
             onclick: () => finish(true),
           })
         )
       );
-      dialog = openModal(opts.title || "Konfirmasi", body, () => {
+      dialog = openModal(opts.title || "Confirm", body, () => {
         if (!settled) {
           settled = true;
           resolve(false);

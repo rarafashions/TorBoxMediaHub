@@ -20,7 +20,7 @@ function countSuffix(count) {
 
 // Accept either an ISO timestamp (from tombstones) or an already formatted
 // date so every "WAS IN LIBRARY" badge reads the same. Before this, discovery
-// surfaces appended a raw ISO string while Roxxy formatted id-ID.
+// surfaces appended a raw ISO string while Roxxy formatted its own dates.
 export function formatStatusDate(value, options = {}) {
   if (!value) return "";
   const text = String(value);
@@ -28,22 +28,22 @@ export function formatStatusDate(value, options = {}) {
   const date = new Date(text.replace(" ", "T"));
   if (Number.isNaN(date.getTime())) return text;
   // A card badge carries the day only; the clock time stays in the hint and
-  // aria text where there is room for it. "WAS IN LIBRARY · 13 Des 2026,
-  // 01.01" was wider than the poster and got clipped at the card edge.
+  // aria text where there is room for it. "WAS IN LIBRARY · 13 Dec 2026,
+  // 01:01" was wider than the poster and got clipped at the card edge.
   if (options.dateOnly) {
-    return date.toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+    return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   }
-  return date.toLocaleString("id-ID", { dateStyle: "medium", timeStyle: "short" });
+  return date.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
 // Removal audit reason. Shared by discovery badges, Roxxy history, and the
-// library intelligence view so "file dihapus" always means the same thing.
+// library intelligence view so "file deleted" always means the same thing.
 export function removalReasonLabel(reason) {
-  if (reason === "physical_delete") return "file dihapus";
-  if (reason === "missing_local_file") return "file lokal hilang atau mungkin dipindahkan";
-  if (reason === "missing_cloud_file") return "file sudah tidak ada di TorBox Cloud";
-  if (reason === "record_delete") return "record dihapus dari Library";
-  return "pernah ada di Library";
+  if (reason === "physical_delete") return "File deleted";
+  if (reason === "missing_local_file") return "Local file is missing or may have moved";
+  if (reason === "missing_cloud_file") return "File is no longer in TorBox Cloud";
+  if (reason === "record_delete") return "Record deleted from Library";
+  return "Previously in Library";
 }
 
 /* ------------------------------- library -------------------------------- */
@@ -55,12 +55,14 @@ export const LIBRARY_STATUS = Object.freeze({
     label: ({ count = 0 } = {}) => `IN LIBRARY${countSuffix(count)}`,
     hint: ({ count = 0, title = "" } = {}) => (
       Number(count) > 1
-        ? `Sudah ada di Library (${count} item)`
+        ? `Already in Library (${count} items)`
         : title
-          ? `Sudah ada di Library: ${title}`
-          : "Sudah ada di Library"
+          ? `Already in Library: ${title}`
+          : "Already in Library"
     ),
-    aria: ({ count = 0 } = {}) => `${Number(count) || 1} salinan sudah ada di Library`,
+    aria: ({ count = 0 } = {}) => (
+      `${Number(count) || 1} ${Number(count) > 1 ? "copies" : "copy"} already in Library`
+    ),
   }),
   [LIBRARY_STATES.WAS]: Object.freeze({
     tone: "was",
@@ -72,19 +74,19 @@ export const LIBRARY_STATUS = Object.freeze({
     hint: ({ count = 0, date = "", reason = "" } = {}) => {
       const shown = formatStatusDate(date);
       const base = removalReasonLabel(reason);
-      return `${base}${shown ? ` · ${shown}` : ""}${Number(count) > 1 ? ` · ${count} item` : ""}`;
+      return `${base}${shown ? ` · ${shown}` : ""}${Number(count) > 1 ? ` · ${count} items` : ""}`;
     },
     aria: ({ count = 0, date = "" } = {}) => {
       const shown = formatStatusDate(date);
-      return `Pernah ada di Library${Number(count) > 1 ? ` (${count} item)` : ""}${shown ? `, dihapus ${shown}` : ""}`;
+      return `Previously in Library${Number(count) > 1 ? ` (${count} items)` : ""}${shown ? `, removed ${shown}` : ""}`;
     },
   }),
   [LIBRARY_STATES.NOT]: Object.freeze({
     tone: "",
     icon: "",
     label: () => "NOT IN LIBRARY",
-    hint: () => "Belum ada di Library",
-    aria: () => "Belum ada di Library",
+    hint: () => "Not in Library",
+    aria: () => "Not in Library",
   }),
 });
 
@@ -105,17 +107,17 @@ const OPERATION_ALIASES = Object.freeze({
 });
 
 export const OPERATION_STATUS = Object.freeze({
-  queued: { tone: "queued", icon: "clock", hint: "Menunggu antrean" },
-  downloading: { tone: "downloading", icon: "download", hint: "Sedang diunduh" },
-  running: { tone: "running", icon: "play", hint: "Sedang berjalan" },
-  starting: { tone: "starting", icon: "play", hint: "Sedang dimulai" },
-  completed: { tone: "completed", icon: "check", hint: "Selesai" },
-  ok: { tone: "ok", icon: "check", hint: "Berhasil" },
-  failed: { tone: "failed", icon: "x", hint: "Gagal" },
-  cancelled: { tone: "cancelled", icon: "x", hint: "Dibatalkan" },
-  skipped: { tone: "skipped", icon: "minus", hint: "Dilewati" },
-  deleted: { tone: "deleted", icon: "trash", hint: "Dihapus" },
-  idle: { tone: "idle", icon: "", hint: "Tidak ada aktivitas" },
+  queued: { tone: "queued", icon: "clock", hint: "Waiting in queue" },
+  downloading: { tone: "downloading", icon: "download", hint: "Downloading" },
+  running: { tone: "running", icon: "play", hint: "Running" },
+  starting: { tone: "starting", icon: "play", hint: "Starting" },
+  completed: { tone: "completed", icon: "check", hint: "Completed" },
+  ok: { tone: "ok", icon: "check", hint: "Succeeded" },
+  failed: { tone: "failed", icon: "x", hint: "Failed" },
+  cancelled: { tone: "cancelled", icon: "x", hint: "Cancelled" },
+  skipped: { tone: "skipped", icon: "minus", hint: "Skipped" },
+  deleted: { tone: "deleted", icon: "trash", hint: "Deleted" },
+  idle: { tone: "idle", icon: "", hint: "No activity" },
 });
 
 export function normalizeOperationStatus(status) {
@@ -139,10 +141,10 @@ export function operationStatusLabel(status) {
 
 // Audit/verification states used by library intelligence and subtitle audits.
 export const AUDIT_STATUS = Object.freeze({
-  verified: { tone: "ok", icon: "check", label: "TERVERIFIKASI", hint: "Track terverifikasi ada di file" },
-  flagged: { tone: "warn", icon: "flag", label: "FLAG SAJA", hint: "DB menandai subtitle, tetapi track belum terverifikasi" },
-  missing: { tone: "warn", icon: "minus", label: "BELUM ADA", hint: "Belum ada subtitle terdeteksi" },
-  failed: { tone: "fail", icon: "x", label: "GAGAL", hint: "Pemeriksaan gagal" },
+  verified: { tone: "ok", icon: "check", label: "VERIFIED", hint: "Verified track exists in the file" },
+  flagged: { tone: "warn", icon: "flag", label: "FLAG ONLY", hint: "DB flags a subtitle, but the track is not verified" },
+  missing: { tone: "warn", icon: "minus", label: "MISSING", hint: "No subtitle detected" },
+  failed: { tone: "fail", icon: "x", label: "FAILED", hint: "Check failed" },
 });
 
 export function auditStatusMeta(status) {
@@ -152,12 +154,12 @@ export function auditStatusMeta(status) {
 /* ------------------------------- subtitles ------------------------------- */
 
 // Fase 11.11 — subtitle honesty. A language may have a forced-only track; that
-// is not the same as "subtitle tersedia". Provider states separate "kosong"
-// from "provider sedang error" or "jeda setelah limit".
+// is not the same as "subtitle available". Provider states separate "empty"
+// from "provider is erroring" or "cooldown after a limit".
 export const SUBTITLE_KIND = Object.freeze({
-  full: { label: "Lengkap", short: "FULL", hint: "Mencakup seluruh dialog" },
-  sdh: { label: "SDH/CC", short: "SDH", hint: "Termasuk keterangan suara dan musik" },
-  forced: { label: "Forced", short: "FORCED", hint: "Hanya dialog asing di adegan berbahasa lain" },
+  full: { label: "Full", short: "FULL", hint: "Covers all dialogue" },
+  sdh: { label: "SDH/CC", short: "SDH", hint: "Includes sound and music descriptions" },
+  forced: { label: "Forced", short: "FORCED", hint: "Only foreign dialogue in scenes spoken in another language" },
 });
 
 export function subtitleKindMeta(kind) {
@@ -165,10 +167,10 @@ export function subtitleKindMeta(kind) {
 }
 
 export const SUBTITLE_PROVIDER_STATE = Object.freeze({
-  ok: { tone: "ok", label: "Siap" },
+  ok: { tone: "ok", label: "Ready" },
   error: { tone: "warn", label: "Error" },
-  cooling_down: { tone: "warn", label: "Jeda" },
-  unknown: { tone: "", label: "Belum dipakai" },
+  cooling_down: { tone: "warn", label: "Cooldown" },
+  unknown: { tone: "", label: "Not used yet" },
 });
 
 export function subtitleProviderStateMeta(state) {
@@ -180,7 +182,7 @@ export function subtitleProviderStateText(provider) {
   const name = provider?.label || provider?.provider || "Provider";
   if (meta.tone === "warn" && provider?.status === "cooling_down") {
     const seconds = Number(provider?.retry_after_seconds) || 0;
-    return `${name}: jeda ${seconds >= 60 ? `${Math.ceil(seconds / 60)} mnt` : `${seconds} dtk`}`;
+    return `${name}: cooldown ${seconds >= 60 ? `${Math.ceil(seconds / 60)} min` : `${seconds}s`}`;
   }
   if (provider?.status === "error") {
     const http = provider?.http_status ? ` (HTTP ${provider.http_status})` : "";

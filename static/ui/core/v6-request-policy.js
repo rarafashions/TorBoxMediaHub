@@ -46,10 +46,10 @@ export function requestMayRetry(opts) {
 
 export function apiTimeoutLabel(url) {
   const path = String(url || "");
-  if (/\/poster/.test(path)) return "Server gambar";
-  if (/curated/.test(path)) return "Kurasi katalog";
-  if (/adult|roxxy/.test(path)) return "Sumber media";
-  if (/enrich|subtitle/.test(path)) return "Proses metadata/subtitle";
+  if (/\/poster/.test(path)) return "Image server";
+  if (/curated/.test(path)) return "Catalog curation";
+  if (/adult|roxxy/.test(path)) return "Media source";
+  if (/enrich|subtitle/.test(path)) return "Metadata/subtitle processing";
   if (/torbox|webdl/.test(path)) return "TorBox";
   return "Server";
 }

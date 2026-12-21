@@ -72,7 +72,7 @@ export function markCoverMissing(media) {
   if (fallback) {
     fallback.append(el("span", {
       class: "v6-card__fallback__label",
-      text: "Poster belum tersedia",
+      text: "Poster not available yet",
     }));
   }
 }
@@ -99,6 +99,7 @@ export function subRow(values) {
  *  mediaPre         node[] between the cover and the badge row (scrim, overlay)
  *  mediaNodes       node[] after badges (progress, selection checkbox, ...)
  *  cardClass        default "v6-card"
+ *  variant          adds `v6-card--<variant>` (poster, landscape, release)
  *  tabindex, role, ariaLabel, titleAttr, dataset
  *  onOpen, onKeydown  default keyboard handler opens on Enter/Space
  *  guardTarget      ignore keys that bubbled from a child control
@@ -110,7 +111,7 @@ export function subRow(values) {
 export function videoCard(item, spec = {}) {
   const row = item || {};
   const s = spec;
-  const title = s.title != null ? s.title : (row.title || "Tanpa judul");
+  const title = s.title != null ? s.title : (row.title || "Untitled");
   const aria = s.ariaLabel || title;
 
   const media = el("div", { class: s.mediaClass || "v6-card__media" });
@@ -145,8 +146,11 @@ export function videoCard(item, spec = {}) {
     ...(s.bodyNodes || []).filter(Boolean)
   );
 
+  // Variants are additive: a surface keeps its own extra classes (adult,
+  // hover-cover, is-selected) and the builder appends the shared one.
+  const variantClass = s.variant ? ` v6-card--${String(s.variant).trim()}` : "";
   const props = {
-    class: s.cardClass || "v6-card",
+    class: (s.cardClass || "v6-card") + variantClass,
     tabindex: s.tabindex === undefined ? "0" : s.tabindex,
     role: s.role === undefined ? "button" : s.role,
     "aria-label": aria,
@@ -156,4 +160,64 @@ export function videoCard(item, spec = {}) {
   if (s.titleAttr !== undefined) props.title = s.titleAttr;
   if (s.dataset) props.dataset = s.dataset;
   return el("article", props, media, body);
+}
+
+/**
+ * Release row for indexer results (DrunkenSlug, Adults Media Finder,
+ * Selected Adults Media).
+ *
+ * A poster grid reads badly for NZB releases: the artwork is often absent or
+ * an identical provider thumbnail, and a long `AdultTime.20.08.19.Scene.Name`
+ * title is clipped to the same few words on every card. The release variant
+ * keeps the same media → title → body slot order as every other card, but the
+ * media is a small monogram tile and the body carries the full release name
+ * (two lines) plus a real action row, so rows are distinguishable and the
+ * buttons are reachable on a phone.
+ *
+ * spec (in addition to the videoCard fields):
+ *  facts            string[] rendered as one `|`-separated line
+ *  actions          node[] rendered in a row that never triggers onOpen
+ */
+export function releaseCard(item, spec = {}) {
+  const s = spec || {};
+  const row = item || {};
+  const title = s.title != null ? s.title : (row.title || "Untitled");
+  const facts = (s.facts || []).filter((fact) => fact != null && fact !== "");
+  const actions = (s.actions || []).filter(Boolean);
+
+  const bodyNodes = [];
+  if (facts.length) {
+    bodyNodes.push(el(
+      "div",
+      { class: "v6-card__facts" },
+      ...facts.map((fact) => el("span", { text: fact })),
+    ));
+  }
+  if (actions.length) {
+    bodyNodes.push(el(
+      "div",
+      { class: "v6-card__actions", onclick: (event) => event.stopPropagation() },
+      ...actions,
+    ));
+  }
+  bodyNodes.push(...(s.bodyNodes || []).filter(Boolean));
+
+  return videoCard(row, {
+    title,
+    fallbackText: s.fallbackText != null ? s.fallbackText : title,
+    initials: s.initials,
+    mediaClass: "v6-card__media v6-card__media--release",
+    badges: s.badges || null,
+    badgesClass: "v6-card__badges v6-card__badges--release",
+    cardClass: s.cardClass || "v6-card",
+    variant: "release",
+    ariaLabel: s.ariaLabel || `Open ${title}`,
+    titleAttr: s.titleAttr || title,
+    titleClass: "v6-card__title v6-card__title--release",
+    tabindex: s.tabindex,
+    dataset: s.dataset,
+    onOpen: s.onOpen,
+    guardTarget: true,
+    bodyNodes,
+  });
 }

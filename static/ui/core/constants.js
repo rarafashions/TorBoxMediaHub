@@ -1,14 +1,14 @@
-/* TorBox Media Hub - module: core/constants.js (dipisah dari home.js) */
+/* TorBox Media Hub - module: core/constants.js (split from home.js) */
 const CATEGORY_LABEL = {
-    general_movie: "Film",
-    tv_show: "Serial TV",
+    general_movie: "Movies",
+    tv_show: "TV series",
     anime: "Anime",
     donghua: "Donghua",
     jav: "JAV",
     english_adult: "Adult",
     indo: "Indonesia",
     indo_movie: "Indonesia Movies",
-    uncategorized: "Belum Dikategorikan",
+    uncategorized: "Uncategorized",
   };
 
 const CATEGORY_ORDER = [
@@ -26,26 +26,26 @@ const CATEGORY_ORDER = [
 const SERIES_CATEGORIES = new Set(["tv_show", "anime", "donghua"]);
 
 const SORT_LABEL = {
-    newest: "Terbaru",
-    oldest: "Terlama",
-    title: "Judul A-Z",
-    rating: "Rating tertinggi",
-    year: "Tahun terbaru",
-    size: "Ukuran terbesar",
-    episodes: "Episode terbanyak",
-    progress: "Progres terendah",
+    newest: "Newest",
+    oldest: "Oldest",
+    title: "Title A-Z",
+    rating: "Highest rating",
+    year: "Newest year",
+    size: "Largest size",
+    episodes: "Most episodes",
+    progress: "Lowest progress",
   };
 
 const VIEW_TITLE = {
-    home: "Beranda",
+    home: "Home",
     discover: "Discovery",
     library: "Library",
     intelligence: "Library Intelligence",
-    series: "Serial",
-    playlists: "Playlist",
-    downloads: "Unduhan",
-    stats: "Statistik",
-    settings: "Pengaturan",
+    series: "Series",
+    playlists: "Playlists",
+    downloads: "Downloads",
+    stats: "Stats",
+    settings: "Settings",
   };
 
 const QUALITY_TOKENS = [
@@ -71,8 +71,8 @@ const QUALITY_LABEL = {
 
 const SUBTITLE_EXEMPT_CATEGORIES = new Set(["indo", "indo_movie", "english_adult"]);
 
-/* Panel unduhan bisa memuat puluhan riwayat; tampilkan sebagian agar
-     halaman tetap terbaca, sisanya diberi catatan jumlah. */
+/* The download panel can hold dozens of history rows; show a subset so the
+     page stays readable and note the remaining count. */
   const ROW_LIMIT = 8;
 
 /* ------------------------------ Settings ------------------------------ */
@@ -85,28 +85,28 @@ const SECRET_FIELDS = [
       setting: "torbox_api_key",
       flag: "has_torbox_api_key",
       label: "TorBox API Key",
-      hint: "Dipakai untuk sinkronisasi TorBox Cloud dan unduhan.",
+      hint: "Used for TorBox Cloud sync and downloads.",
     },
     {
       draft: "tpdb",
       setting: "tpdb_api_key",
       flag: "has_tpdb_api_key",
       label: "ThePornDB API Key",
-      hint: "Fallback metadata English Adult dan JAV.",
+      hint: "Metadata fallback for English Adult and JAV.",
     },
     {
       draft: "nzbgeek",
       setting: "nzbgeek_api_key",
       flag: "has_nzbgeek_api_key",
       label: "NZBGeek API Key (premium)",
-      hint: "Indexer NZB berbayar untuk pencarian episode baru. Opsional; tanpa key, pencarian hanya memakai NZB gratis.",
+      hint: "Paid NZB indexer for finding new episodes. Optional; without a key, search only uses free NZB sources.",
     },
     {
       draft: "opensubtitles",
       setting: "opensubtitles_api_key",
       flag: "has_opensubtitles_api_key",
       label: "OpenSubtitles API Key",
-      hint: "Opsional. Dicoba setelah SubtitleDB bila subtitle EN/ID tidak ditemukan.",
+      hint: "Optional. Tried after SubtitleDB when EN/ID subtitles are not found.",
     },
   ];
 
@@ -119,25 +119,25 @@ const KEY_FORMAT = {
 /* ----------------------------- Discovery v2 ---------------------------- */
 
   const DISCOVER_CATEGORIES = [
-    { id: "general_movie", label: "Film" },
-    { id: "tv_show", label: "Serial TV" },
+    { id: "general_movie", label: "Movies" },
+    { id: "tv_show", label: "TV series" },
     { id: "anime", label: "Anime" },
     { id: "donghua", label: "Donghua" },
   ];
 
 const DISCOVER_FEEDS = [
     { id: "trending", label: "Trending" },
-    { id: "popular", label: "Populer" },
+    { id: "popular", label: "Popular" },
     { id: "top_rated", label: "Rating" },
   ];
 
 const ADULT_STATUS_LABEL = {
-    ok: "aktif",
-    cooldown: "jeda sementara",
-    blocked: "terblokir",
-    search_only: "hanya pencarian",
-    disabled: "nonaktif",
-    mode_unsupported: "mode tidak didukung",
+    ok: "active",
+    cooldown: "temporary cooldown",
+    blocked: "blocked",
+    search_only: "search only",
+    disabled: "disabled",
+    mode_unsupported: "mode unsupported",
   };
 
 const ADULT_GATE_KEY = "tbh_adult_v2_gate";

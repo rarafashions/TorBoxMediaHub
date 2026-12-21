@@ -44,7 +44,7 @@ export function groupSeriesItems(items, posterUrl) {
     if (!group) {
       group = {
         key,
-        title: String(item.series_title || item.title || item.file_name || "Tanpa Judul").trim(),
+        title: String(item.series_title || item.title || item.file_name || "Untitled").trim(),
         category: item.content_category,
         items: [],
         seasons: new Map(),

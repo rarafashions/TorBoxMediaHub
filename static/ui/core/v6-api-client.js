@@ -21,7 +21,7 @@ export function createV6ApiClient({ onBusy = () => {}, onActivity = () => {} } =
   const api = async (url, opts) => {
     const options = opts || {};
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      throw new Error("Tidak ada koneksi jaringan. Periksa koneksi internet lalu coba lagi.");
+      throw new Error("No network connection. Check your internet connection and try again.");
     }
     const { timeout: _timeout, retry: _retry, ...init } = options;
     const timeoutMs = requestTimeoutMs(url, options);
@@ -50,32 +50,32 @@ export function createV6ApiClient({ onBusy = () => {}, onActivity = () => {} } =
           });
         } catch (error) {
           if (externalSignal && externalSignal.aborted) {
-            lastError = new Error("Permintaan dibatalkan.");
+            lastError = new Error("Request cancelled.");
             lastError.cancelled = true;
             lastError.code = "cancelled";
             lastError.operationState = "cancelled";
           } else if (controller && controller.signal.aborted && !timedOut) {
-            lastError = new Error("Permintaan dibatalkan.");
+            lastError = new Error("Request cancelled.");
             lastError.cancelled = true;
             lastError.code = "cancelled";
             lastError.operationState = "cancelled";
           } else if (typeof navigator !== "undefined" && navigator.onLine === false) {
-            lastError = new Error("Koneksi terputus. Periksa jaringan lalu coba lagi.");
+            lastError = new Error("Connection lost. Check your network and try again.");
             lastError.code = "offline";
             lastError.operationState = "failed";
           } else if (timedOut) {
             const seconds = Math.max(1, Math.round(timeoutMs / 1000));
-            const tries = attempts > 1 ? ` setelah ${attempts} percobaan` : "";
+            const tries = attempts > 1 ? ` after ${attempts} attempts` : "";
             lastError = new Error(
-              `${apiTimeoutLabel(url)} tidak merespons dalam ${seconds} detik${tries}. ` +
-              "Periksa koneksi, lalu coba lagi."
+              `${apiTimeoutLabel(url)} did not respond within ${seconds} seconds${tries}. ` +
+              "Check the connection, then try again."
             );
             lastError.timedOut = true;
             lastError.code = "timeout";
             lastError.operationState = "failed";
           } else {
             lastError = new Error(
-              `Jaringan gagal menghubungi server: ${(error && error.message) || "permintaan gagal"}`
+              `Failed to reach the server: ${(error && error.message) || "request failed"}`
             );
             lastError.code = "network_error";
             lastError.operationState = "failed";
@@ -94,7 +94,7 @@ export function createV6ApiClient({ onBusy = () => {}, onActivity = () => {} } =
       if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, 500));
     }
 
-    if (!response) throw lastError || new Error("Permintaan gagal.");
+    if (!response) throw lastError || new Error("Request failed.");
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.ok === false) {
       const error = new Error(data.error || `HTTP ${response.status}`);

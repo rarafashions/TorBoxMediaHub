@@ -114,6 +114,96 @@ export function detailSection(title, nodes, { actions, tag = "section" } = {}) {
   );
 }
 
+let detailTabsSeq = 0;
+
+/**
+ * Accessible tab strip for a detail sheet's source groups.
+ *
+ * tabs: [{ id, label, count, node }]. The first tab is active unless
+ * `active` matches one; every panel stays in the DOM so async analyses keep
+ * running while hidden. ArrowLeft/ArrowRight/Home/End move focus and
+ * selection, matching the WAI-ARIA tabs pattern.
+ */
+export function detailTabs(tabs, { ariaLabel = "Download sources", active = "", className = "", onSelect = null } = {}) {
+  const list = (tabs || []).filter((tab) => tab && tab.node);
+  if (!list.length) return null;
+  const group = `v6-tabs-${++detailTabsSeq}`;
+  const buttons = [];
+  const panels = [];
+  let current = list.some((tab) => tab.id === active) ? active : list[0].id;
+
+  const select = (id, focus) => {
+    current = id;
+    list.forEach((tab, index) => {
+      const selected = tab.id === id;
+      const button = buttons[index];
+      const panel = panels[index];
+      button.classList.toggle("is-active", selected);
+      button.setAttribute("aria-selected", selected ? "true" : "false");
+      button.tabIndex = selected ? 0 : -1;
+      panel.hidden = !selected;
+      panel.classList.toggle("is-active", selected);
+      if (selected && focus) button.focus();
+    });
+    if (typeof onSelect === "function") onSelect(id);
+  };
+
+  const tablist = el("div", {
+    class: "v6-detail-tabs__list",
+    role: "tablist",
+    "aria-label": ariaLabel,
+  });
+  const panelsHost = el("div", { class: "v6-detail-tabs__panels" });
+
+  list.forEach((tab, index) => {
+    const tabId = `${group}-tab-${tab.id}`;
+    const panelId = `${group}-panel-${tab.id}`;
+    const button = el("button", {
+      class: "v6-detail-tab",
+      type: "button",
+      role: "tab",
+      id: tabId,
+      "aria-controls": panelId,
+      "aria-selected": "false",
+      tabindex: "-1",
+      onclick: () => select(tab.id, false),
+    },
+      el("span", { class: "v6-detail-tab__label", text: tab.label || tab.id }),
+      tab.count != null
+        ? el("span", { class: "v6-detail-tab__count", text: String(tab.count) })
+        : null
+    );
+    const panel = el("div", {
+      class: "v6-detail-tabs__panel",
+      role: "tabpanel",
+      id: panelId,
+      "aria-labelledby": tabId,
+      tabindex: "0",
+      hidden: true,
+    }, tab.node);
+    buttons.push(button);
+    panels.push(panel);
+    tablist.append(button);
+    panelsHost.append(panel);
+  });
+
+  tablist.addEventListener("keydown", (event) => {
+    const index = buttons.indexOf(document.activeElement);
+    if (index < 0) return;
+    let next = null;
+    if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = buttons.length - 1;
+    if (next == null) return;
+    event.preventDefault();
+    select(list[next].id, true);
+  });
+
+  select(current, false);
+  return el("section", { class: `v6-detail-tabs ${className}`.trim() }, tablist, panelsHost);
+}
+
 /**
  * "Cari cover" control for a detail sheet.
  *
@@ -122,7 +212,7 @@ export function detailSection(title, nodes, { actions, tag = "section" } = {}) {
  * sends. A found cover is applied through `setDetailCover`, which keeps the
  * TMDb-direct / proxy-everything-else policy.
  */
-export function coverSearchNode(item, { request, onResolved, label = "Cari cover" } = {}) {
+export function coverSearchNode(item, { request, onResolved, label = "Find cover" } = {}) {
   const status = el("span", { class: "v6-panel__note" });
   const button = el("button", {
     class: "v6-btn v6-btn--sm", type: "button", text: label,
@@ -130,19 +220,19 @@ export function coverSearchNode(item, { request, onResolved, label = "Cari cover
   button.addEventListener("click", async () => {
     if (button.disabled) return;
     button.disabled = true;
-    status.textContent = "Mencari cover...";
+    status.textContent = "Searching for a cover...";
     try {
       const data = await request(item);
       if (data && data.url) {
         const poster = button.closest(".v6-detail")?.querySelector(".v6-detail__poster");
         if (poster) setDetailCover(poster, data.url, { removeFallback: true });
-        status.textContent = `Cover ditemukan (${data.source || "sumber"}).`;
+        status.textContent = `Cover found (${data.source || "source"}).`;
         if (onResolved) onResolved(data);
       } else {
-        status.textContent = "Tidak ada cover baru yang ditemukan.";
+        status.textContent = "No new cover was found.";
       }
     } catch (err) {
-      status.textContent = `Gagal mencari cover: ${err.message}`;
+      status.textContent = `Cover search failed: ${err.message}`;
     } finally {
       button.disabled = false;
     }
