@@ -633,17 +633,17 @@ def _recency(published: Any) -> Tuple[float, str]:
         return 0.25, ""
     days = (date.today() - when).days
     if days < 0:
-        return 0.55, "mendatang"
+        return 0.55, "upcoming"
     if days <= 7:
-        return 1.0, "baru"
+        return 1.0, "new"
     if days <= 30:
-        return 0.9, "baru"
+        return 0.9, "new"
     if days <= 90:
-        return 0.72, "3 bulan"
+        return 0.72, "3 months"
     if days <= 365:
-        return 0.5, "tahun ini"
+        return 0.5, "this year"
     if days <= 730:
-        return 0.3, "2 tahun"
+        return 0.3, "2 years"
     return 0.15, str(match.group(1))
 
 
@@ -674,7 +674,7 @@ def _availability(item: Dict[str, Any]) -> Tuple[float, str]:
     if webdl == "conditional":
         return 0.65, "WebDL?"
     if webdl == "unsupported":
-        return 0.15, "tanpa WebDL"
+        return 0.15, "no WebDL"
     return 0.25, ""
 
 
@@ -765,7 +765,7 @@ def _relevance(
         phrase = f" {' '.join(terms)} " in text
         score = 0.75 * coverage + (0.25 if phrase else 0.0)
         if hits:
-            reasons.append(f"cocok {len(hits)}/{len(terms)} kata")
+            reasons.append(f"matched {len(hits)}/{len(terms)} words")
     else:
         score = 0.55
     indo = item.get("indo_match") or {}
@@ -778,7 +778,7 @@ def _relevance(
         published_year = _first_year(item.get("published"))
         if title_year == intent["year"] or published_year == intent["year"]:
             score += 0.05
-            reasons.append(f"tahun {intent['year']}")
+            reasons.append(f"year {intent['year']}")
         elif title_year or published_year:
             score -= 0.04
     for genre in intent.get("genres") or []:
@@ -789,7 +789,7 @@ def _relevance(
     if actress:
         if details.get("actress"):
             score += 0.08
-            reasons.append(f"aktris {actress['name']}")
+            reasons.append(f"actress {actress['name']}")
         else:
             score -= 0.05
     duration = intent.get("duration") or {}
@@ -821,11 +821,11 @@ def score_item(
         + 0.12 * host_score
         + 0.08 * availability_score
     )
-    reasons.insert(0, f"relevansi {relevance_score:.2f}")
+    reasons.insert(0, f"relevance {relevance_score:.2f}")
     if quality:
         reasons.append(quality)
     if recency_label:
-        reasons.append(f"kebaruan {recency_label}")
+        reasons.append(f"recency {recency_label}")
     if host_status:
         reasons.append(f"host {host_status}")
     if availability_label:
@@ -866,7 +866,7 @@ def apply_link_status(item: Dict[str, Any], status: str) -> None:
         item["finder_score"] = round(max(0.0, float(item.get("finder_score") or 0) - 0.35), 3)
         reasons = item.get("finder_reasons")
         if isinstance(reasons, list):
-            reasons.insert(0, "link mati")
+            reasons.insert(0, "dead link")
             item["finder_reasons"] = reasons[:6]
     elif status == "alive":
         item["finder_score"] = round(min(1.0, float(item.get("finder_score") or 0) + 0.03), 3)

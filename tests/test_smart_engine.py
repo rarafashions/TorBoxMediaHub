@@ -163,7 +163,7 @@ class RecommendationTests(unittest.TestCase):
         empty = smart_engine.build_profile([])
         payload = smart_engine.home_payload(empty, [])
         self.assertEqual(payload["rails"], [])
-        self.assertIn("belum punya cukup sinyal", payload["message"])
+        self.assertIn("not have enough signals", payload["message"])
 
     def test_rank_catalog_boosts_tags_performers_and_sites_but_keeps_order(self):
         rows = [
@@ -408,7 +408,7 @@ class IndoSmartSortTests(unittest.TestCase):
         ):
             result = finder.find(sort="smart")
         self.assertFalse(result["smart_applied"])
-        self.assertIn("Belum cukup sinyal", result["smart_message"])
+        self.assertIn("Not enough adult signals", result["smart_message"])
 
 
 if __name__ == "__main__":

@@ -92,7 +92,7 @@ def _torbox_webdl_hosters(force: bool = False) -> Dict[str, Any]:
             _WEB_DL_HOSTERS_CACHE.update(fresh)
         return fresh
     except Exception as exc:
-        snapshot["error"] = f"Daftar hoster TorBox gagal dimuat: {exc}"
+        snapshot["error"] = f"TorBox hoster list failed to load: {exc}"
         return snapshot
 
 
@@ -104,12 +104,12 @@ def _webdl_submit_guard(url: str) -> Optional[str]:
         while _WEB_DL_SUBMIT_TIMES and _WEB_DL_SUBMIT_TIMES[0] < cutoff:
             _WEB_DL_SUBMIT_TIMES.pop(0)
         if len(_WEB_DL_SUBMIT_TIMES) >= _WEB_DL_SUBMIT_PER_HOUR:
-            return "Batas 60 pengiriman WebDL per jam tercapai. Coba lagi nanti."
+            return "The hourly limit of 60 WebDL submissions was reached. Try again later."
         for old_url, added_at in list(_WEB_DL_RECENT_LINKS.items()):
             if now - added_at > _WEB_DL_DEDUPE_SECONDS:
                 del _WEB_DL_RECENT_LINKS[old_url]
         if url in _WEB_DL_RECENT_LINKS:
-            return "Link ini baru saja dikirim ke TorBox. Tunggu sekitar 15 menit sebelum mengulang."
+            return "This link was just sent to TorBox. Wait about 15 minutes before retrying."
     return None
 
 
@@ -127,15 +127,15 @@ def _webdl_api_error(detail: Any, status_code: int) -> str:
     lower = text.lower()
     if "not supported" in lower:
         return (
-            "TorBox tidak mendukung link ini sebagai WebDL. Gunakan halaman resmi "
-            "hoster/video, atau unduh lewat Local Engine."
+            "TorBox does not support this link as WebDL. Use the official "
+            "hoster/video page, or download via Local Engine."
         )
     if "paid" in lower and ("plan" in lower or "subscription" in lower):
-        return "WebDL TorBox hanya tersedia untuk plan berbayar."
+        return "TorBox WebDL is only available on paid plans."
     if "100" in lower and "gb" in lower:
-        return "Ukuran download melebihi batas 100 GB per item TorBox WebDL."
+        return "The download size exceeds the 100 GB limit per TorBox WebDL item."
     if "limit" in lower and "download" in lower:
-        return "Batas download TorBox tercapai. Coba lagi nanti atau hapus item lama."
+        return "TorBox download limit reached. Try again later or remove old items."
     return text or f"TorBox API HTTP {status_code}"
 
 
@@ -179,8 +179,8 @@ def _webdl_submit(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
             {
                 "ok": False,
                 "error": (
-                    f"Provider '{provider}' belum punya pola URL WebDL yang terverifikasi. "
-                    "Tempel link halaman secara manual."
+                    f"Provider '{provider}' has no verified WebDL URL pattern yet. "
+                    "Paste the page link manually."
                 ),
             },
             400,
@@ -257,11 +257,11 @@ def _webdl_submit(payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
                 )
                 _record_webdl_submit(url)
 
-            detail_msg = str(body.get("detail") or "").strip() or "Link dikirim ke TorBox WebDL."
+            detail_msg = str(body.get("detail") or "").strip() or "Link sent to TorBox WebDL."
             return {
                 "ok": True,
                 "tracked_id": created_id,
-                "message": f"{detail_msg} — Auto-monitoring aktif.",
+                "message": f"{detail_msg} — Auto-monitoring is active.",
             }, 200
 
         err_detail = body.get("detail") or body.get("error")

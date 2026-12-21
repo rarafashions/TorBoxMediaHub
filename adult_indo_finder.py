@@ -28,11 +28,11 @@ import smart_engine
 from indo_keyword_engine import DEFAULT_KEYWORDS, classify_indo, normalize_text
 
 SORTS: Tuple[Tuple[str, str], ...] = (
-    ("relevance", "Relevan"),
-    ("smart", "Untuk Anda"),
-    ("duration", "Durasi"),
-    ("size", "Ukuran"),
-    ("quality", "Kualitas"),
+    ("relevance", "Relevance"),
+    ("smart", "For you"),
+    ("duration", "Duration"),
+    ("size", "Size"),
+    ("quality", "Quality"),
 )
 _SORT_IDS = frozenset(item for item, _label in SORTS)
 
@@ -82,7 +82,7 @@ def _normalise_sort(value: Any) -> str:
     sort = str(value or "relevance").strip().lower()
     if sort not in _SORT_IDS:
         labels = ", ".join(item for item, _label in SORTS)
-        raise IndoFinderError(f"Urutan tidak dikenal. Pilih: {labels}.")
+        raise IndoFinderError(f"Unknown sort. Choose: {labels}.")
     return sort
 
 
@@ -126,7 +126,7 @@ def _query_plan(raw_query: Any, profile: Optional[Dict[str, Any]]) -> Dict[str, 
             "terms": (),
         }
     if len(custom) < MIN_QUERY_LEN:
-        raise IndoFinderError(f"Kata kunci minimal {MIN_QUERY_LEN} karakter.")
+        raise IndoFinderError(f"Enter at least {MIN_QUERY_LEN} characters.")
 
     intent = smart.parse_intent(custom, _known_performers(profile))
     base = str(intent.get("search_query") or "").strip() or custom
@@ -191,7 +191,7 @@ def _collect_sites(
                     {
                         "provider": "indo_sites",
                         "code": "query_failed",
-                        "message": f"Kata kunci '{query}' gagal dimuat: {exc}",
+                        "message": f"Could not load keyword '{query}': {exc}",
                     }
                 )
 
@@ -319,7 +319,7 @@ def _match(item: Dict[str, Any], allow_relaxed: bool) -> Optional[Dict[str, Any]
         return None
     verdict["is_indo"] = True
     verdict["category"] = "indo"
-    verdict["finder_reason"] = f"judul:{title_hits[0]}"
+    verdict["finder_reason"] = f"title:{title_hits[0]}"
     verdict["finder_relaxed"] = True
     return verdict
 
@@ -476,7 +476,7 @@ def _sort_items(
         return (
             _hybrid_order(items),
             False,
-            "Belum cukup sinyal dewasa untuk personalisasi; hasil diurutkan relevan.",
+            "Not enough adult signals for personalization yet; results are sorted by relevance.",
         )
 
     indexed = list(enumerate(items))
@@ -538,8 +538,8 @@ def feeders_payload() -> Dict[str, Any]:
         "sites": snapshot["sites"],
         "count": snapshot["count"],
         "note": (
-            "Smart Indo Finder diisolasi ke situs video Indonesia terdaftar. "
-            "English Adult memiliki tab pencariannya sendiri."
+            "Smart Indo Finder is isolated to registered Indonesian video sites. "
+            "English Adult has its own search tab."
         ),
     }
 
@@ -556,7 +556,7 @@ def find(
     page_number = _normalise_page(page)
     custom = _clean_query(query)
     if custom and len(custom) < MIN_QUERY_LEN:
-        raise IndoFinderError(f"Kata kunci minimal {MIN_QUERY_LEN} karakter.")
+        raise IndoFinderError(f"Enter at least {MIN_QUERY_LEN} characters.")
     profile = _profile() if sort_key == "smart" or custom else None
     plan = _query_plan(query, profile)
     queries = plan["queries"]
@@ -573,7 +573,7 @@ def find(
         and site_payload.get("requests")
         and int(site_payload.get("request_errors") or 0) >= int(site_payload["requests"])
     ):
-        raise IndoFinderError(site_warnings[0]["message"] if site_warnings else "Situs Indo tidak merespons.")
+        raise IndoFinderError(site_warnings[0]["message"] if site_warnings else "The Indo site did not respond.")
 
     merged = _dedupe(collected)
     matched, available = _decorate(merged, plan["allow_relaxed"])
@@ -638,8 +638,8 @@ def find(
             "enabled": True,
             "category": "indo",
             "note": (
-                "Unduhan dari Smart Indo Finder otomatis ditambahkan ke Library "
-                "dengan kategori Indo."
+                "Downloads from Smart Indo Finder are added to the Library "
+                "under the Indo category."
             ),
         },
     }

@@ -156,7 +156,7 @@ class DeletionAuditTests(unittest.TestCase):
         report = self._report()
         self.assertEqual(report["totals"]["failed"], 1)
         self.assertEqual(report["totals"]["tombstone_failed"], 0)
-        self.assertIn("Path file lokal kosong", report["recent"][0]["error"])
+        self.assertIn("Local file path is empty", report["recent"][0]["error"])
         self.assertEqual(report["tombstones"]["total"], 0)
 
     def test_tombstone_failure_is_reported_separately(self):
@@ -212,7 +212,7 @@ class DeletionAuditTests(unittest.TestCase):
         by_status = {entry["status"]: entry for entry in report["recent"]}
         self.assertEqual(by_status["skipped"]["playlist_id"], playlist["id"])
         self.assertEqual(by_status["skipped"]["source_type"], "cloud")
-        self.assertIn("TorBox Cloud tidak dipilih", by_status["skipped"]["error"])
+        self.assertIn("TorBox Cloud option was not selected", by_status["skipped"]["error"])
 
 
 if __name__ == "__main__":

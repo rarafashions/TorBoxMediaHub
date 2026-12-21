@@ -37,15 +37,15 @@ ADULT_CATEGORIES = frozenset({"jav", "english_adult", "indo"})
 SERIES_CATEGORIES = frozenset({"tv_show", "anime", "donghua"})
 
 CATEGORY_LABELS: Dict[str, str] = {
-    "general_movie": "Film",
-    "tv_show": "Serial",
+    "general_movie": "Movie",
+    "tv_show": "TV series",
     "anime": "Anime",
     "donghua": "Donghua",
     "jav": "JAV",
-    "english_adult": "English Adult",
+    "english_adult": "English adult",
     "indo": "Indo",
-    "indo_movie": "Film Indo",
-    "uncategorized": "Belum diklasifikasi",
+    "indo_movie": "Indo movie",
+    "uncategorized": "Uncategorized",
 }
 
 # Tags that describe encoding rather than taste.  They must never become a
@@ -427,7 +427,7 @@ def recommend_library(
         category_score = categories.get(item_category, 0.0)
         if category_score:
             score += category_score * 0.012
-            reasons.append((category_score, f"Kategori {CATEGORY_LABELS.get(item_category, item_category)}"))
+            reasons.append((category_score, f"Category {CATEGORY_LABELS.get(item_category, item_category)}"))
         genre_hits = sorted(
             ((genre_scores[name], name) for name in item_genres if genre_scores.get(name)),
             reverse=True,
@@ -444,13 +444,13 @@ def recommend_library(
         keyword_hits = [(key, count) for key, count in keywords if key in text]
         for key, count in keyword_hits[:2]:
             score += 0.25 * min(3, count)
-            reasons.append((0.25 * min(3, count), f"Pencarian {key}"))
+            reasons.append((0.25 * min(3, count), f"Search {key}"))
         star = min(5, max(0, _as_int(item.get("rating_star"))))
         score += star * 0.05
         score += min(10.0, max(0.0, _as_float(item.get("rating")))) * 0.02
         if not reasons:
             score += 0.05
-            reasons.append((0.05, "Baru di Library"))
+            reasons.append((0.05, "New in library"))
         reasons.sort(key=lambda row: row[0], reverse=True)
         reason = " · ".join(dict.fromkeys(label for _weight, label in reasons[:2]))
         ranked.append((score, str(item.get("updated_at") or ""), _safe_card(item, score, reason)))
@@ -477,8 +477,8 @@ def home_payload(
         rails.append(
             {
                 "id": "for_you",
-                "title": "Untuk Anda",
-                "note": "Dari kategori, genre, studio, rating, pencarian, dan klasifikasi manual.",
+                "title": "For you",
+                "note": "From categories, genres, studios, ratings, searches, and manual classification.",
                 "items": for_you,
             }
         )
@@ -491,8 +491,8 @@ def home_payload(
             rails.append(
                 {
                     "id": "favourite_genre",
-                    "title": f"Karena Anda suka {genre}",
-                    "note": "Genre paling sering muncul pada tontonan dan rating Anda.",
+                    "title": f"Because you like {genre}",
+                    "note": "The genre that shows up most in your viewing and ratings.",
                     "items": rows,
                 }
             )
@@ -505,8 +505,8 @@ def home_payload(
             rails.append(
                 {
                     "id": "favourite_studio",
-                    "title": f"Dari {studio}",
-                    "note": "Studio yang paling sering Anda tonton atau beri rating.",
+                    "title": f"From {studio}",
+                    "note": "The studio you watch or rate most often.",
                     "items": rows,
                 }
             )
@@ -519,8 +519,8 @@ def home_payload(
             rails.append(
                 {
                     "id": "favourite_category",
-                    "title": f"Kategori favorit: {CATEGORY_LABELS.get(category, category)}",
-                    "note": "Kategori dengan sinyal keterlibatan tertinggi.",
+                    "title": f"Favorite category: {CATEGORY_LABELS.get(category, category)}",
+                    "note": "The category with the strongest engagement signals.",
                     "items": rows,
                 }
             )
@@ -531,7 +531,7 @@ def home_payload(
         "message": (
             ""
             if rails
-            else "Smart Engine belum punya cukup sinyal. Tonton, beri rating, atau klasifikasi beberapa video lebih dulu."
+            else "Smart Engine does not have enough signals yet. Watch, rate, or classify a few videos first."
         ),
     }
 
@@ -592,7 +592,7 @@ def adult_favorites(profile: Dict[str, Any], limit: int = 5) -> Dict[str, Any]:
                 matched[public["id"]] = {
                     **public,
                     "score": round(score, 1),
-                    "reason": f"Studio favorit: {name}",
+                    "reason": f"Favorite studio: {name}",
                 }
     sites = sorted(
         matched.values(),
@@ -674,7 +674,7 @@ def rank_catalog_items(
         if performer_hits:
             value, display = max(performer_hits)
             score += 4.0 * (value / 100.0)
-            reasons.append((value, f"Pemain {display}"))
+            reasons.append((value, f"Performer {display}"))
 
         site_names = [item.get("site"), item.get("site_label"), item.get("provider"), item.get("network")]
         best_site = 0.0
@@ -704,7 +704,7 @@ def rank_catalog_items(
         keyword_hits = [(key, count) for key, count in keywords if key.casefold() in text]
         for key, count in keyword_hits[:2]:
             score += 0.5 * min(3, count)
-            reasons.append((0.5 * min(3, count), f"Pencarian {key}"))
+            reasons.append((0.5 * min(3, count), f"Search {key}"))
 
         item["smart_score"] = round(score, 3)
         item["smart_reason"] = _catalog_reason(score, reasons)
@@ -787,7 +787,7 @@ def related_items(
             reasons.append((min(2, len(shared_genres)) * 2.0, f"Genre {shared_genres[0].title()}"))
         if shared_cast:
             score += min(2, len(shared_cast)) * 2.5
-            reasons.append((min(2, len(shared_cast)) * 2.5, f"Pemain {shared_cast[0].title()}"))
+            reasons.append((min(2, len(shared_cast)) * 2.5, f"Performer {shared_cast[0].title()}"))
         candidate_studio = _norm(candidate.get("studio"))
         if seed_studio and candidate_studio == seed_studio:
             score += 2.5
@@ -795,7 +795,7 @@ def related_items(
         if seed_category and category == seed_category:
             score += 0.75
             if not reasons:
-                reasons.append((0.75, f"Kategori {CATEGORY_LABELS.get(category, category)}"))
+                reasons.append((0.75, f"Category {CATEGORY_LABELS.get(category, category)}"))
         candidate_year = _as_int(candidate.get("year"))
         if seed_year and candidate_year and abs(seed_year - candidate_year) <= 3:
             score += 0.4
@@ -838,7 +838,7 @@ def catalog_related_plan(seed: Dict[str, Any]) -> Dict[str, Any]:
     for tag in _as_list(seed.get("genres"))[:2]:
         queries.append({"query": tag, "reason": f"Tag {tag}", "kind": "tag"})
     for performer in _as_list(seed.get("actresses"))[:1]:
-        queries.append({"query": performer, "reason": f"Pemain {performer}", "kind": "performer"})
+        queries.append({"query": performer, "reason": f"Performer {performer}", "kind": "performer"})
     if not queries and site is not None:
         queries.append({"query": "", "reason": f"Studio {site['label']}", "kind": "site"})
     return {

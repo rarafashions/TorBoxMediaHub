@@ -81,8 +81,8 @@ MAIN_CATEGORIES: Tuple[Dict[str, Any], ...] = (
         "id": "general_movies",
         "title": "General Movies",
         "subtitle": (
-            "Film umum pilihan Letterboxd dan Taste.io - superhero, sci-fi, dan "
-            "500 film terbaik sepanjang masa."
+            "Mainstream films curated by Letterboxd and Taste.io - superhero, sci-fi, and "
+            "the 500 best films of all time."
         ),
         "category": "general_movie",
     },
@@ -90,8 +90,8 @@ MAIN_CATEGORIES: Tuple[Dict[str, Any], ...] = (
         "id": "sexiest_all_time",
         "title": "Sexiest Movies of all time",
         "subtitle": (
-            "Kurasi Rotten Tomatoes serta daftar film dewasa pemenang penghargaan; "
-            "tersedia versi Soft, Hard, dan Porn DB."
+            "Rotten Tomatoes curation plus award-winning adult film lists; "
+            "available in Soft, Hard, and Porn DB versions."
         ),
         "category": "english_adult",
     },
@@ -770,7 +770,7 @@ def _collect_imdb(url: str, label: str) -> Tuple[List[Dict[str, Any]], Dict[str,
         "status": status,
         "count": 0,
         "pages": 0,
-        "note": err or "IMDb menolak akses otomatis (HTTP 202 tanpa konten).",
+        "note": err or "IMDb blocked automated access (HTTP 202 with no content).",
     }
 
 
@@ -1001,7 +1001,7 @@ def _crawl_paged_sub(
         raw_rows, provider = _collect_film_adult_pages(next_page, CRAWL_BATCH_PAGES)
         rows = _normalise_rows(sub, raw_rows)
         if not rows:
-            db.mark_curated_feed_error(sub["id"], "Halaman berikut tidak mengembalikan film.")
+            db.mark_curated_feed_error(sub["id"], "The next page returned no films.")
             return
         _store_paged(sub, rows, [provider])
         return
@@ -1025,7 +1025,7 @@ def sub_definition(sub_id: Any) -> Dict[str, Any]:
     key = str(sub_id or "").strip().lower()
     sub = _SUB_INDEX.get(key)
     if not sub:
-        raise CuratedFeedError("Sub-kategori film tidak dikenal.", 404)
+        raise CuratedFeedError("Unknown film sub-category.", 404)
     return sub
 
 
@@ -1107,25 +1107,25 @@ def _label_for(sub: Dict[str, Any], row: Dict[str, Any]) -> str:
         "rottentomatoes": "Rotten Tomatoes",
         "film_adult": "film-adult.video",
         "thelordofporn": "TheLordOfPorn",
-    }.get(source, sub.get("label") or "Kurasi")
+    }.get(source, sub.get("label") or "Curated")
 
 
 def _build_sub(sub: Dict[str, Any]) -> List[Dict[str, Any]]:
     builder = _BUILDERS.get(sub["id"])
     if not builder:
-        raise CuratedFeedError("Sub-kategori tidak memiliki pembangun.", 404)
+        raise CuratedFeedError("Sub-category has no builder.", 404)
     try:
         raw_rows, providers = builder()
     except Exception as exc:  # defensive: a scraper bug must not kill the tab
         db.mark_curated_feed_error(sub["id"], f"{type(exc).__name__}: {exc}")
         raise CuratedFeedError(
-            "Sumber kurasi tidak dapat dibaca saat ini. Coba lagi nanti.", 502
+            "The curated source could not be read right now. Try again later.", 502
         )
     rows = _normalise_rows(sub, raw_rows)
     if not rows:
-        db.mark_curated_feed_error(sub["id"], "Tidak ada film yang berhasil dibaca.")
+        db.mark_curated_feed_error(sub["id"], "No films could be read.")
         raise CuratedFeedError(
-            "Sumber kurasi tidak mengembalikan film. Coba lagi nanti.", 502
+            "The curated source returned no films. Try again later.", 502
         )
     _store(sub, rows, providers)
     return rows
@@ -1253,7 +1253,7 @@ def feed_payload(
     providers = [
         {
             "id": str(row.get("id") or ""),
-            "label": str(row.get("label") or row.get("id") or "Sumber"),
+            "label": str(row.get("label") or row.get("id") or "Source"),
             "status": str(row.get("status") or "unknown"),
             "count": _as_int(row.get("count")),
         }
@@ -1266,13 +1266,13 @@ def feed_payload(
     has_more = paged and not crawl_complete
     if paged:
         msg = (
-            f"halaman {crawl_page}/{crawl_total} - {stored_total} film tersimpan. "
-            "Pilih satu film untuk memeriksa sumber unduhan."
+            f"page {crawl_page}/{crawl_total} - {stored_total} films stored. "
+            "Select a film to check download sources."
         )
     else:
         msg = (
-            f"{stored_total} film dari {sub['label']}. Pilih satu film untuk memeriksa "
-            "sumber unduhan."
+            f"{stored_total} films from {sub['label']}. Select a film to check "
+            "download sources."
         )
     main = _MAIN_INDEX.get(sub["main"]) or {}
     return {
@@ -1315,7 +1315,7 @@ def get_item(sub_id: Any, film_key: Any) -> Dict[str, Any]:
     sub = sub_definition(sub_id)
     key = str(film_key or "").strip()
     if not key:
-        raise CuratedFeedError("Item film tidak valid.", 400)
+        raise CuratedFeedError("Invalid movie item.", 400)
     row = db.get_curated_film(sub["id"], key)
     if row:
         return _db_row_to_item(sub, row)
@@ -1323,7 +1323,7 @@ def get_item(sub_id: Any, film_key: Any) -> Dict[str, Any]:
     ensure_sub(sub["id"])
     row = db.get_curated_film(sub["id"], key)
     if not row:
-        raise CuratedFeedError("Item film tidak ditemukan. Muat ulang feed.", 404)
+        raise CuratedFeedError("Movie item not found. Reload the feed.", 404)
     return _db_row_to_item(sub, row)
 
 
@@ -1341,7 +1341,7 @@ def _mainstream_sources(item: Dict[str, Any], api_key: str, tmdb_key: str, inclu
         "page_url": item.get("page_url") or "",
         "title": item["title"],
         "thumb": item.get("thumb") or "",
-        "site_label": item.get("site_label") or "Kurasi",
+        "site_label": item.get("site_label") or "Curated",
         "year": _as_int(item.get("year")),
         "overview": item.get("overview") or "",
         "media_type": "movie",
@@ -1352,17 +1352,17 @@ def _mainstream_sources(item: Dict[str, Any], api_key: str, tmdb_key: str, inclu
     )
     links: List[Dict[str, str]] = []
     if item.get("page_url"):
-        links.append({"label": item.get("site_label") or "Sumber kurasi", "url": item["page_url"]})
+        links.append({"label": item.get("site_label") or "Curated source", "url": item["page_url"]})
     for link in payload.get("links") or []:
         if link.get("url") and all(link["url"] != row["url"] for row in links):
             links.append(link)
     payload["links"] = links
     payload["feed"] = item["feed"]
     payload["category"] = "general_movie"
-    payload["site_label"] = item.get("site_label") or "Kurasi"
+    payload["site_label"] = item.get("site_label") or "Curated"
     if not payload.get("release_page_url"):
         payload["release_page_url"] = item.get("page_url") or ""
-    payload["release_page_label"] = "Buka halaman rilis"
+    payload["release_page_label"] = "Open release page"
     if not payload.get("overview"):
         payload["overview"] = item.get("overview") or ""
     if not payload.get("poster_url"):
@@ -1401,7 +1401,7 @@ def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dic
     release = {
         "id": item["id"],
         "title": item["title"],
-        "site": item.get("site_label") or "Kurasi dewasa",
+        "site": item.get("site_label") or "Adult curation",
         "network": "",
         "date": "",
         "external_id": "",
@@ -1419,30 +1419,30 @@ def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dic
             availability = _empty_adult_availability(str(exc), configured=True)
         except Exception as exc:  # defensive
             availability = _empty_adult_availability(
-                f"Pemeriksaan ketersediaan gagal ({type(exc).__name__}).",
+                f"Availability check failed ({type(exc).__name__}).",
                 configured=True,
             )
     else:
         availability = _empty_adult_availability(
-            "TorBox API Key belum diatur di Settings.", configured=False
+            "TorBox API Key is not set in Settings.", configured=False
         )
     links: List[Dict[str, str]] = []
     if item.get("page_url"):
-        links.append({"label": item.get("site_label") or "Sumber kurasi", "url": item["page_url"]})
+        links.append({"label": item.get("site_label") or "Curated source", "url": item["page_url"]})
     return {
         **item,
         "ok": True,
         "original_url": item.get("page_url") or "",
         "release_page_url": item.get("page_url") or "",
-        "release_page_label": "Buka halaman rilis",
+        "release_page_label": "Open release page",
         "availability": availability,
         "streams": [],
         "stream_warnings": [
             {
                 "code": "streams_unsupported",
                 "message": (
-                    "Sumber langsung tidak diambil untuk film kurasi dewasa; "
-                    "gunakan torrent, NZB, atau buka halaman asli."
+                    "Direct sources are not fetched for adult curated films; "
+                    "use torrent, NZB, or open the original page."
                 ),
             }
         ],
@@ -1456,8 +1456,8 @@ def _adult_sources(item: Dict[str, Any], api_key: str, include_nzb: bool) -> Dic
         "auto_add": {
             "enabled": True,
             "note": (
-                "Torrent/NZB yang dikirim ke TorBox dipantau otomatis dan diimpor "
-                "ke Library setelah unduhan selesai."
+                "Torrents/NZBs sent to TorBox are monitored automatically and imported "
+                "into the Library after the download finishes."
             ),
         },
         "metadata_status": {"source": "ok" if item.get("page_url") else "partial"},
@@ -1477,7 +1477,7 @@ def bulk_enrich_film_adult() -> int:
     state = db.get_curated_feed_state(sub["id"]) or {}
     if not bool(_as_int(state.get("crawl_complete"))):
         raise CuratedFeedError(
-            "Selesaikan crawl film-adult sampai EOF sebelum menjalankan enrich metadata.",
+            "Complete the film-adult crawl to EOF before running metadata enrichment.",
             409,
         )
     rows = db.query_curated_films(sub["id"])

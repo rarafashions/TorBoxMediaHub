@@ -272,14 +272,14 @@ class ProviderFailureTests(AdultDiscoveryTestBase):
         with patch.object(adult_disc.HTTP_SESSION, "get", return_value=limited):
             result = adult_disc.feed("eporner", "popular", 1)
         self.assertEqual(result["warnings"][0]["code"], "rate_limited")
-        self.assertIn("membatasi", result["warnings"][0]["message"])
+        self.assertIn("rate-limiting", result["warnings"][0]["message"])
 
     def test_invalid_json_is_parse_error(self):
         broken = FakeResponse(status=200, text="<html>changed</html>", content_type="text/html")
         with patch.object(adult_disc.HTTP_SESSION, "get", return_value=broken):
             result = adult_disc.feed("eporner", "popular", 1)
         self.assertEqual(result["warnings"][0]["code"], "parse_error")
-        self.assertIn("berubah", result["warnings"][0]["message"])
+        self.assertIn("changed", result["warnings"][0]["message"])
 
     def test_http_error_carries_status_only(self):
         failed = FakeResponse(status=500, text="{}")
@@ -400,7 +400,7 @@ class AdultEndpointTests(AdultDiscoveryTestBase):
     def test_search_endpoint_rejects_short_query(self):
         response = self.client.get("/api/adult/search?q=a")
         self.assertEqual(response.status_code, 400)
-        self.assertIn("minimal", response.get_json()["error"])
+        self.assertIn("at least", response.get_json()["error"])
 
     def test_search_endpoint_returns_results(self):
         payload = pornhub_payload([pornhub_item()])
@@ -1023,7 +1023,7 @@ class AdultWebdlTests(AdultDiscoveryTestBase):
         ), patch.object(app_module.meta_eng.HTTP_SESSION, "post") as mocked_post:
             response = self.client.post("/api/adult/webdl", json={"url": url})
         self.assertEqual(response.status_code, 429)
-        self.assertIn("baru saja dikirim", response.get_json()["error"])
+        self.assertIn("was just sent", response.get_json()["error"])
         mocked_post.assert_not_called()
 
 

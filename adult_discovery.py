@@ -80,18 +80,18 @@ _DISABLED_LOCK = threading.Lock()
 _TOGGLE_LOCK = threading.Lock()
 
 _ERROR_MESSAGES = {
-    "blocked": "{label} memblokir permintaan otomatis. Buka manual di browser lalu tempel URL-nya.",
-    "rate_limited": "{label} membatasi permintaan. Coba lagi dalam beberapa menit.",
-    "timeout": "{label} tidak merespons dalam 8 detik.",
-    "network": "Koneksi ke {label} gagal.",
-    "ssl_error": "Sertifikat HTTPS {label} tidak dapat diverifikasi. Periksa sertifikat situs atau pemfilteran jaringan; koneksi aman tidak dilanjutkan.",
-    "parse_error": "Struktur data {label} berubah; hasil dilewati.",
-    "http_error": "{label} mengembalikan HTTP {status}.",
-    "too_large": "Respons {label} terlalu besar untuk diproses.",
-    "cooldown": "{label} sedang dibatasi. Coba lagi dalam {seconds} detik.",
-    "mode_unsupported": "Mode katalog ini tidak tersedia di {label}.",
-    "unknown_provider": "Sumber '{provider}' tidak dikenal dan dilewati.",
-    "dropped_invalid": "{label}: {count} kartu dilewati karena URL halaman atau metadata tidak valid.",
+    "blocked": "{label} blocked automated requests. Open it manually in a browser and paste the URL.",
+    "rate_limited": "{label} is rate-limiting requests. Try again in a few minutes.",
+    "timeout": "{label} did not respond within 8 seconds.",
+    "network": "Could not connect to {label}.",
+    "ssl_error": "The HTTPS certificate for {label} could not be verified. Check the site certificate or network filtering; the secure connection was not continued.",
+    "parse_error": "{label} changed its data structure; results were skipped.",
+    "http_error": "{label} returned HTTP {status}.",
+    "too_large": "The response from {label} is too large to process.",
+    "cooldown": "{label} is rate-limited. Try again in {seconds} seconds.",
+    "mode_unsupported": "This catalog mode is not available on {label}.",
+    "unknown_provider": "Source '{provider}' is unknown and was skipped.",
+    "dropped_invalid": "{label}: {count} cards skipped due to an invalid page URL or metadata.",
 }
 
 _MONTHS = {
@@ -193,9 +193,9 @@ def set_provider_enabled(provider: Any, enabled: bool) -> Dict[str, Any]:
     key = str(provider or "").strip().lower()
     spec = providers.get_spec(key)
     if spec is None:
-        raise AdultDiscoveryError("Sumber tidak dikenal.", 404)
+        raise AdultDiscoveryError("Unknown source.", 404)
     if not spec.get("enabled"):
-        raise AdultDiscoveryError("Sumber ini tidak mendukung katalog otomatis.", 400)
+        raise AdultDiscoveryError("This source does not support automatic catalogs.", 400)
     with _TOGGLE_LOCK:
         current = set(_user_disabled_keys())
         if enabled:
@@ -208,7 +208,7 @@ def set_provider_enabled(provider: Any, enabled: bool) -> Dict[str, Any]:
             db.save_settings({DISABLED_SETTING_KEY: sorted(current)})
         except Exception as exc:
             LOGGER.warning("adult provider toggle failed: %s", type(exc).__name__)
-            raise AdultDiscoveryError("Pengaturan sumber gagal disimpan.", 500)
+            raise AdultDiscoveryError("Could not save the source settings.", 500)
         _store_user_disabled_keys(current)
     return _provider_row(key)
 
@@ -1775,7 +1775,7 @@ def _gather(
 
 
 def _message(code: str, label: str, **extra: Any) -> str:
-    template = _ERROR_MESSAGES.get(code, "{label} gagal dimuat.")
+    template = _ERROR_MESSAGES.get(code, "{label} failed to load.")
     return template.format(label=label, **extra)
 
 
@@ -1986,34 +1986,34 @@ def _manual_page_url(raw: Any, provider: str) -> str:
     label = providers.PROVIDERS[provider]["label"]
     text = str(raw or "").strip()
     if not text:
-        raise AdultDiscoveryError("Tempel URL halaman video terlebih dahulu.")
+        raise AdultDiscoveryError("Paste the video page URL first.")
     if len(text) > 2048:
-        raise AdultDiscoveryError("URL terlalu panjang.")
+        raise AdultDiscoveryError("URL is too long.")
     if text.startswith("//"):
         text = "https:" + text
     if text.lower().startswith("http://"):
         text = "https://" + text[len("http://"):]
     if not text.lower().startswith("https://"):
-        raise AdultDiscoveryError("Hanya URL https:// yang diterima.")
+        raise AdultDiscoveryError("Only https:// URLs are accepted.")
     try:
         url = _safe_page_url(text, provider)
     except ValueError:
         url = ""
     if not url:
-        raise AdultDiscoveryError(f"URL bukan halaman dari {label}.")
+        raise AdultDiscoveryError(f"URL is not a page from {label}.")
     url = _strip_tracking(url)
     parts = urlsplit(url)
     path = parts.path.strip("/")
     if not path:
-        raise AdultDiscoveryError("URL mengarah ke halaman daftar, bukan halaman video.")
+        raise AdultDiscoveryError("The URL points to a listing page, not a video page.")
     if path.split("/")[0].lower() in _LISTING_SEGMENTS:
         raise AdultDiscoveryError(
-            "URL ini halaman daftar atau pencarian. Buka halaman videonya lalu tempel URL itu."
+            "This URL is a listing or search page. Open the video page and paste that URL."
         )
     query_keys = {key.lower() for key, _ in parse_qsl(parts.query, keep_blank_values=True)}
     if query_keys & _QUERY_LISTING_KEYS:
         raise AdultDiscoveryError(
-            "URL ini halaman daftar atau pencarian. Buka halaman videonya lalu tempel URL itu."
+            "This URL is a listing or search page. Open the video page and paste that URL."
         )
     return url
 
@@ -2026,9 +2026,9 @@ def link(raw_url: Any) -> Dict[str, Any]:
     """
     text = str(raw_url or "").strip()
     if not text:
-        raise AdultDiscoveryError("Tempel URL halaman video terlebih dahulu.")
+        raise AdultDiscoveryError("Paste the video page URL first.")
     if len(text) > 2048:
-        raise AdultDiscoveryError("URL terlalu panjang.")
+        raise AdultDiscoveryError("URL is too long.")
     if text.startswith("//"):
         text = "https:" + text
     try:
@@ -2038,7 +2038,7 @@ def link(raw_url: Any) -> Dict[str, Any]:
     provider_key = providers.provider_for_host(host)
     if not provider_key:
         raise AdultDiscoveryError(
-            "Host tidak dikenal. Tempel halaman dari salah satu sumber yang terdaftar."
+            "Unknown host. Paste a page from one of the registered sources."
         )
     spec = providers.PROVIDERS[provider_key]
     page_url = _manual_page_url(text, provider_key)
@@ -2075,7 +2075,7 @@ def link(raw_url: Any) -> Dict[str, Any]:
             "webdl_supported": str(spec.get("webdl") or "unsupported") == "ok",
             "webdl_note": str(spec.get("webdl_note") or spec.get("note") or ""),
         },
-        "note": "TorBox WebDL mengambil halaman ini; metadata terisi setelah unduhan.",
+        "note": "TorBox WebDL fetches this page; metadata is filled in after download.",
     }
 
 
@@ -2083,32 +2083,32 @@ def feed(provider: Any, mode: Any, page: Any = 1) -> Dict[str, Any]:
     """Return a browse page for one provider or for every enabled provider."""
     mode_key = str(mode or "popular").strip().lower()
     if mode_key not in providers.MODES:
-        raise AdultDiscoveryError("Mode katalog tidak dikenal.")
+        raise AdultDiscoveryError("Unknown catalog mode.")
     page_number = _normalise_page(page)
     provider_key = str(provider or "all").strip().lower()
 
     if provider_key == "all":
         keys = active_keys()
         if not keys:
-            raise AdultDiscoveryError("Belum ada sumber yang aktif.", 503)
+            raise AdultDiscoveryError("No active sources yet.", 503)
         supported = tuple(key for key in keys if mode_key in providers.PROVIDERS[key]["modes"])
         skipped = [key for key in keys if key not in supported]
         if not supported:
-            raise AdultDiscoveryError("Belum ada sumber dengan mode katalog ini.", 503)
+            raise AdultDiscoveryError("No source supports this catalog mode yet.", 503)
     else:
         spec = providers.get_spec(provider_key)
         if not spec:
-            raise AdultDiscoveryError("Sumber tidak dikenal.")
+            raise AdultDiscoveryError("Unknown source.")
         label = spec.get("label") or provider_key
         if not spec.get("enabled"):
-            raise AdultDiscoveryError(f"Sumber {label} belum diaktifkan.", 503)
+            raise AdultDiscoveryError(f"Source {label} is not enabled yet.", 503)
         if provider_key in _user_disabled_keys():
             raise AdultDiscoveryError(
-                f"Sumber {label} dinonaktifkan. Aktifkan kembali dari panel kesehatan.", 503
+                f"Source {label} is disabled. Enable it again from the health panel.", 503
             )
         if mode_key not in spec["modes"]:
             raise AdultDiscoveryError(
-                f"Mode {providers.MODE_LABELS[mode_key]} tidak tersedia di {label}."
+                f"The {providers.MODE_LABELS[mode_key]} mode is not available on {label}."
             )
         supported = (provider_key,)
         skipped = []
@@ -2123,7 +2123,7 @@ def search(query: Any, provider_filter: Any = "", page: Any = 1) -> Dict[str, An
     """Search one or more providers for ``query``."""
     cleaned = _clean_query(query)
     if len(cleaned) < MIN_QUERY_LEN:
-        raise AdultDiscoveryError(f"Kata kunci minimal {MIN_QUERY_LEN} karakter.")
+        raise AdultDiscoveryError(f"The keyword needs at least {MIN_QUERY_LEN} characters.")
     page_number = _normalise_page(page)
 
     enabled = list(active_keys())
@@ -2146,16 +2146,16 @@ def search(query: Any, provider_filter: Any = "", page: Any = 1) -> Dict[str, An
                 )
                 continue
             if not spec.get("enabled") or key not in providers.enabled_keys():
-                raise AdultDiscoveryError(f"Sumber {spec.get('label') or key} belum diaktifkan.", 503)
+                raise AdultDiscoveryError(f"Source {spec.get('label') or key} is not enabled yet.", 503)
             if key not in enabled:
                 disabled_keys = _user_disabled_keys()
                 if key in disabled_keys:
                     raise AdultDiscoveryError(
-                        f"Sumber {spec.get('label') or key} dinonaktifkan. "
-                        "Aktifkan kembali dari panel kesehatan.",
+                        f"Source {spec.get('label') or key} is disabled. "
+                        "Enable it again from the health panel.",
                         503,
                     )
-                raise AdultDiscoveryError(f"Sumber {spec.get('label') or key} belum diaktifkan.", 503)
+                raise AdultDiscoveryError(f"Source {spec.get('label') or key} is not enabled yet.", 503)
             if not _supports_search(spec):
                 warnings.append(
                     {
@@ -2167,12 +2167,12 @@ def search(query: Any, provider_filter: Any = "", page: Any = 1) -> Dict[str, An
                 continue
             keys.append(key)
         if not keys:
-            raise AdultDiscoveryError("Tidak ada sumber valid untuk pencarian.")
+            raise AdultDiscoveryError("No valid sources for search.")
     else:
         keys = enabled
 
     if not keys:
-        raise AdultDiscoveryError("Belum ada sumber yang aktif.", 503)
+        raise AdultDiscoveryError("No active sources yet.", 503)
 
     results = _gather(tuple(keys), "", page_number, cleaned, True)
     payload = _assemble(results, page_number, extra_warnings=warnings)

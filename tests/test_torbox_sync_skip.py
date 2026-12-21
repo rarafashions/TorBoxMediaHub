@@ -58,7 +58,7 @@ class TorboxSyncSkipTests(unittest.TestCase):
             [{"short_name": "Avengers Doomsday (2026) 1080p AMZN WEB-DL DDP5 1 H 264-FLUX.exe"}],
         )
         self.assertIn(".exe", message)
-        self.assertIn("Tidak diimpor", message)
+        self.assertIn("Not imported", message)
         self.assertIn("Avengers Doomsday", message)
 
     def test_archive_download_lists_the_unsupported_extensions(self):
@@ -72,8 +72,8 @@ class TorboxSyncSkipTests(unittest.TestCase):
 
     def test_no_extension_is_still_explained(self):
         message = _unsupported_video_message("", [{"short_name": "payload"}])
-        self.assertIn("tanpa ekstensi", message)
-        self.assertIn("item TorBox", message)
+        self.assertIn("no extension", message)
+        self.assertIn("TorBox item", message)
 
 
 class TorboxSyncWorkerSkipTests(unittest.TestCase):

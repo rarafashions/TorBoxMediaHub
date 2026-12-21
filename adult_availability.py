@@ -140,14 +140,14 @@ def validate_query(value: Any, limit: int = MAX_QUERY_LEN) -> str:
     """Normalize a manual availability query and reject URLs/control chars."""
     raw = str(value or "")
     if _CONTROL_CHARS.search(raw):
-        raise AvailabilityError("Kata kunci mengandung karakter tidak valid.", 400)
+        raise AvailabilityError("Keyword contains invalid characters.", 400)
     if len(raw.strip()) > limit:
-        raise AvailabilityError(f"Kata kunci maksimal {limit} karakter.", 400)
+        raise AvailabilityError(f"Keyword is longer than {limit} characters.", 400)
     text = _safe_text(raw, limit)
     if len(text) < MIN_QUERY_LEN:
-        raise AvailabilityError("Kata kunci minimal 2 karakter.", 400)
+        raise AvailabilityError("Enter a keyword with at least 2 characters.", 400)
     if _looks_like_url(text):
-        raise AvailabilityError("Masukkan judul atau kode rilis, bukan URL.", 400)
+        raise AvailabilityError("Enter a title or release code, not a URL.", 400)
     return text
 
 
@@ -161,7 +161,7 @@ def manual_release(query: Any, content: Any = "all") -> Dict[str, Any]:
     text = validate_query(query)
     selected = str(content or "all").strip().lower() or "all"
     if selected not in MANUAL_CONTENTS:
-        raise AvailabilityError("Jenis konten tidak dikenal.", 400)
+        raise AvailabilityError("Unknown content type.", 400)
     code = jav_code(text)
     if selected == "all":
         category = "jav" if code else "english_adult"
@@ -176,7 +176,7 @@ def manual_release(query: Any, content: Any = "all") -> Dict[str, Any]:
     return {
         "id": f"manual-{ident}",
         "title": text,
-        "site": "Pencarian manual",
+        "site": "Manual search",
         "network": "",
         "date": "",
         "external_id": external_id,
@@ -633,21 +633,21 @@ def resolve(
     Prowlarr/Jackett query from the public indexers so the UI can render early.
     """
     if not str(api_key or "").strip():
-        raise AvailabilityError("TorBox API Key belum diatur di Settings.", 400)
+        raise AvailabilityError("TorBox API key is not set in Settings.", 400)
     if not isinstance(item, dict):
-        raise AvailabilityError("Rilis tidak valid.", 400)
+        raise AvailabilityError("Invalid release.", 400)
     stage = str(stage or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
-        raise AvailabilityError("Tahap pencarian tidak dikenal.", 400)
+        raise AvailabilityError("Unknown search stage.", 400)
     query = release_query(item)
     if len(query) < MIN_QUERY_LEN:
-        raise AvailabilityError("Judul rilis terlalu pendek untuk mencari sumber.", 400)
+        raise AvailabilityError("The release title is too short to search sources.", 400)
 
     started = time.monotonic()
     search_errors: List[Dict[str, str]] = []
     variants = query_variants(item) if broaden else [query]
     if not variants:
-        raise AvailabilityError("Judul rilis terlalu pendek untuk mencari sumber.", 400)
+        raise AvailabilityError("The release title is too short to search sources.", 400)
 
     torrent_payload: Dict[str, Any] = {}
     nzb_payload: Dict[str, Any] = {}
@@ -707,7 +707,7 @@ def resolve(
 
     if search_errors and not any_search_ok:
         raise AvailabilityError(
-            "Indexer torrent dan NZB tidak dapat diakses saat ini. Coba lagi nanti.",
+            "Torrent and NZB indexers are unavailable right now. Try again later.",
             502,
         )
 
@@ -746,23 +746,23 @@ def resolve(
     message = ""
     if not torrents and not nzbs:
         message = (
-            "Tidak ada sumber yang cocok dengan judul rilis di indexer publik. "
-            "Coba lagi nanti atau gunakan pencarian kata kunci manual."
+            "No sources match the release title on public indexers. "
+            "Try again later or use a manual keyword search."
         )
         if len(query_attempts) > 1:
             message = (
-                "Tidak ada sumber yang cocok, termasuk setelah mencoba variasi kata "
-                "kunci yang lebih longgar. Coba lagi nanti atau ubah kata kunci."
+                "No sources match, even after trying looser keyword variants. "
+                "Try again later or change the keyword."
             )
     elif matched_query != query:
-        message = f"Sumber ditemukan dengan variasi kata kunci: «{matched_query}»."
+        message = f"Source found with keyword variant: «{matched_query}»."
     if search_errors or failed_states:
         prefix = (
-            "Sebagian indexer tidak dapat diakses; hasil dari sumber lain tetap ditampilkan."
+            "Some indexers could not be reached; results from other sources are still shown."
         )
         message = f"{prefix} {message}".strip()
     if not cache_info.get("ok") and torrents:
-        cache_note = "Status cache TorBox tidak dapat diverifikasi; torrent ditampilkan sebagai unknown."
+        cache_note = "TorBox cache status could not be verified; torrents are shown as unknown."
         message = f"{message} {cache_note}".strip()
 
     release = release_public(item)
@@ -778,7 +778,7 @@ def resolve(
         "stage2": configured_stage_summary(),
         "release": release,
         "release_page_url": release.get("url") or "",
-        "release_page_label": "Buka halaman rilis",
+        "release_page_label": "Open release page",
         "webdl": webdl_state,
         "webdl_supported": source_priority.webdl_supported(webdl_state),
         "query": query,
@@ -827,10 +827,10 @@ def resolve_cached(
     side.
     """
     if scope not in {"release", "manual", "feed"}:
-        raise AvailabilityError("Mode pencarian tidak dikenal.", 400)
+        raise AvailabilityError("Unknown search mode.", 400)
     stage = str(stage or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
-        raise AvailabilityError("Tahap pencarian tidak dikenal.", 400)
+        raise AvailabilityError("Unknown search stage.", 400)
     key = build_cache_key(item, api_key, include_nzb, scope=scope, stage=stage)
     now = _cache_now()
     if not force:

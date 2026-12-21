@@ -127,7 +127,7 @@ def start_pending(redirect_uri: str, force_login: bool = False) -> Dict[str, str
     client_id = (db.get_settings().get(SETTING_CLIENT_ID) or "").strip()
     if not client_id:
         raise TraktError(
-            "Trakt Client ID belum diatur. Buka Pengaturan > Trakt lalu simpan Client ID.",
+            "Trakt Client ID is not set. Open Settings > Trakt and save the Client ID.",
             status=400,
             code="missing_client_id",
         )
@@ -227,7 +227,7 @@ def exchange_code(code: str, verifier: str, redirect_uri: str) -> Dict[str, Any]
     settings = db.get_settings()
     client_id = (settings.get(SETTING_CLIENT_ID) or "").strip()
     if not client_id:
-        raise TraktError("Trakt Client ID belum diatur.", code="missing_client_id")
+        raise TraktError("Trakt Client ID is not set.", code="missing_client_id")
     body = {
         "code": code,
         "client_id": client_id,
@@ -238,16 +238,16 @@ def exchange_code(code: str, verifier: str, redirect_uri: str) -> Dict[str, Any]
     try:
         resp = requests.post(TOKEN_URL, json=body, headers=_headers(client_id), timeout=REQUEST_TIMEOUT)
     except requests.RequestException as exc:
-        raise TraktError(f"Tidak dapat menghubungi Trakt: {exc}", status=502, code="network") from exc
+        raise TraktError(f"Could not reach Trakt: {exc}", status=502, code="network") from exc
     if resp.status_code != 200:
         raise TraktError(
-            "Trakt menolak penukaran kode otorisasi. Coba hubungkan ulang.",
+            "Trakt rejected the authorization code exchange. Try reconnecting.",
             status=400,
             code="token_exchange_failed",
         )
     payload = resp.json() if resp.content else {}
     if not payload.get("access_token"):
-        raise TraktError("Trakt tidak mengembalikan access token.", code="token_missing")
+        raise TraktError("Trakt did not return an access token.", code="token_missing")
     _save_tokens(payload)
     return payload
 
@@ -259,7 +259,7 @@ def refresh_access_token() -> str:
     refresh = (settings.get(SETTING_REFRESH_TOKEN) or "").strip()
     redirect_uri = (settings.get(SETTING_REDIRECT_URI) or "").strip()
     if not client_id or not refresh:
-        raise TraktError("Sesi Trakt tidak dapat diperbarui; hubungkan ulang.", code="no_refresh")
+        raise TraktError("The Trakt session could not be refreshed; reconnect.", code="no_refresh")
     body = {
         "refresh_token": refresh,
         "client_id": client_id,
@@ -270,20 +270,20 @@ def refresh_access_token() -> str:
     try:
         resp = requests.post(TOKEN_URL, json=body, headers=_headers(client_id), timeout=REQUEST_TIMEOUT)
     except requests.RequestException as exc:
-        raise TraktError(f"Tidak dapat menyegarkan sesi Trakt: {exc}", status=502, code="network") from exc
+        raise TraktError(f"Could not refresh the Trakt session: {exc}", status=502, code="network") from exc
     if resp.status_code != 200:
         # A refresh token predating an auth migration is unusable; clearing
         # forces a clean reconnect instead of looping on a dead token.
         _clear_tokens()
         raise TraktError(
-            "Sesi Trakt sudah tidak valid. Silakan hubungkan ulang akun.",
+            "The Trakt session is no longer valid. Reconnect the account.",
             status=401,
             code="refresh_failed",
         )
     payload = resp.json() if resp.content else {}
     if not payload.get("access_token"):
         _clear_tokens()
-        raise TraktError("Gagal menyegarkan sesi Trakt.", status=401, code="token_missing")
+        raise TraktError("Failed to refresh the Trakt session.", status=401, code="token_missing")
     _save_tokens(payload)
     return payload["access_token"]
 
@@ -292,7 +292,7 @@ def _current_access_token(force_refresh: bool = False) -> str:
     settings = db.get_settings()
     access = (settings.get(SETTING_ACCESS_TOKEN) or "").strip()
     if not access:
-        raise TraktError("Akun Trakt belum terhubung.", status=401, code="not_connected")
+        raise TraktError("No Trakt account is connected.", status=401, code="not_connected")
     try:
         expires_at = int(settings.get(SETTING_EXPIRES_AT) or 0)
     except (TypeError, ValueError):
@@ -331,13 +331,13 @@ def api_get(path: str, params: Optional[Dict[str, Any]] = None, retry: bool = Tr
     settings = db.get_settings()
     client_id = (settings.get(SETTING_CLIENT_ID) or "").strip()
     if not client_id:
-        raise TraktError("Trakt Client ID belum diatur.", code="missing_client_id")
+        raise TraktError("Trakt Client ID is not set.", code="missing_client_id")
     token = _current_access_token()
     url = f"{API_BASE}{path}"
     try:
         resp = requests.get(url, params=params, headers=_headers(client_id, token), timeout=REQUEST_TIMEOUT)
     except requests.RequestException as exc:
-        raise TraktError(f"Tidak dapat menghubungi Trakt: {exc}", status=502, code="network") from exc
+        raise TraktError(f"Could not reach Trakt: {exc}", status=502, code="network") from exc
     if resp.status_code == 401 and retry:
         token = _current_access_token(force_refresh=True)
         try:
@@ -345,16 +345,16 @@ def api_get(path: str, params: Optional[Dict[str, Any]] = None, retry: bool = Tr
                 url, params=params, headers=_headers(client_id, token), timeout=REQUEST_TIMEOUT
             )
         except requests.RequestException as exc:
-            raise TraktError(f"Tidak dapat menghubungi Trakt: {exc}", status=502, code="network") from exc
+            raise TraktError(f"Could not reach Trakt: {exc}", status=502, code="network") from exc
     if resp.status_code == 401:
         _clear_tokens()
-        raise TraktError("Sesi Trakt sudah tidak valid. Hubungkan ulang.", status=401, code="unauthorized")
+        raise TraktError("The Trakt session is no longer valid. Reconnect.", status=401, code="unauthorized")
     if resp.status_code == 403:
-        raise TraktError("Trakt menolak permintaan (akses ditolak).", status=403, code="forbidden")
+        raise TraktError("Trakt rejected the request (access denied).", status=403, code="forbidden")
     if resp.status_code == 429:
-        raise TraktError("Terlalu banyak permintaan ke Trakt. Coba lagi sebentar.", status=429, code="rate_limited")
+        raise TraktError("Too many requests to Trakt. Try again in a moment.", status=429, code="rate_limited")
     if resp.status_code >= 400:
-        raise TraktError(f"Trakt mengembalikan status {resp.status_code}.", status=502, code="http_error")
+        raise TraktError(f"Trakt returned status {resp.status_code}.", status=502, code="http_error")
     return resp.json() if resp.content else []
 
 
@@ -363,7 +363,7 @@ def api_post(path: str, payload: Dict[str, Any], retry: bool = True) -> Any:
     settings = db.get_settings()
     client_id = (settings.get(SETTING_CLIENT_ID) or "").strip()
     if not client_id:
-        raise TraktError("Trakt Client ID belum diatur.", code="missing_client_id")
+        raise TraktError("Trakt Client ID is not set.", code="missing_client_id")
     token = _current_access_token()
     url = f"{API_BASE}{path}"
     try:
@@ -371,7 +371,7 @@ def api_post(path: str, payload: Dict[str, Any], retry: bool = True) -> Any:
             url, json=payload, headers=_headers(client_id, token), timeout=REQUEST_TIMEOUT
         )
     except requests.RequestException as exc:
-        raise TraktError(f"Tidak dapat menghubungi Trakt: {exc}", status=502, code="network") from exc
+        raise TraktError(f"Could not reach Trakt: {exc}", status=502, code="network") from exc
     if resp.status_code == 401 and retry:
         token = _current_access_token(force_refresh=True)
         try:
@@ -379,16 +379,16 @@ def api_post(path: str, payload: Dict[str, Any], retry: bool = True) -> Any:
                 url, json=payload, headers=_headers(client_id, token), timeout=REQUEST_TIMEOUT
             )
         except requests.RequestException as exc:
-            raise TraktError(f"Tidak dapat menghubungi Trakt: {exc}", status=502, code="network") from exc
+            raise TraktError(f"Could not reach Trakt: {exc}", status=502, code="network") from exc
     if resp.status_code == 401:
         _clear_tokens()
-        raise TraktError("Sesi Trakt sudah tidak valid. Hubungkan ulang.", status=401, code="unauthorized")
+        raise TraktError("The Trakt session is no longer valid. Reconnect.", status=401, code="unauthorized")
     if resp.status_code == 403:
-        raise TraktError("Trakt menolak permintaan (akses ditolak).", status=403, code="forbidden")
+        raise TraktError("Trakt rejected the request (access denied).", status=403, code="forbidden")
     if resp.status_code == 429:
-        raise TraktError("Terlalu banyak permintaan ke Trakt. Coba lagi sebentar.", status=429, code="rate_limited")
+        raise TraktError("Too many requests to Trakt. Try again in a moment.", status=429, code="rate_limited")
     if resp.status_code >= 400:
-        raise TraktError(f"Trakt mengembalikan status {resp.status_code}.", status=502, code="http_error")
+        raise TraktError(f"Trakt returned status {resp.status_code}.", status=502, code="http_error")
     return resp.json() if resp.content else {}
 
 
@@ -404,9 +404,9 @@ def search_media(query: str, media_type: str = "movie", limit: int = 20) -> List
     query = str(query or "").strip()
     media_type = str(media_type or "movie").strip().lower()
     if len(query) < 2:
-        raise TraktError("Kata pencarian Trakt minimal 2 karakter.", code="query_short")
+        raise TraktError("Trakt search term must be at least 2 characters.", code="query_short")
     if media_type not in ("movie", "show"):
-        raise TraktError("Jenis pencarian Trakt tidak dikenal.", code="invalid_type")
+        raise TraktError("Unknown Trakt search type.", code="invalid_type")
     limit = max(1, min(int(limit), 50))
     payload = api_get(
         f"/search/{media_type}",

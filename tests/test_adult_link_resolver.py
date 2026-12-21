@@ -213,7 +213,7 @@ class LinkRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         body = response.get_json()
         self.assertFalse(body["ok"])
-        self.assertIn("tidak didukung TorBox WebDL", body["error"])
+        self.assertIn("not supported by TorBox WebDL", body["error"])
 
     def test_webdl_endpoint_submits_page_url(self):
         fake_page = FakeStreamResponse(

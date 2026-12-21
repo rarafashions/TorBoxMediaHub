@@ -24,7 +24,7 @@ class TraktRouteTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
 
     def test_feeds_require_client_id(self):
-        with patch.object(trakt, "feed_rows", side_effect=trakt.TraktError("Trakt Client ID belum diatur.", status=400, code="missing_client_id")):
+        with patch.object(trakt, "feed_rows", side_effect=trakt.TraktError("Trakt Client ID is not set.", status=400, code="missing_client_id")):
             r = self.client.get("/api/trakt/feeds?feed=recommended")
         self.assertEqual(r.status_code, 400)
         self.assertIn("Client ID", r.get_json()["error"])

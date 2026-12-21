@@ -47,9 +47,9 @@ PROVIDER_ORDER: Tuple[str, ...] = (
 
 MODES: Tuple[str, ...] = ("popular", "new", "top_rated")
 MODE_LABELS: Dict[str, str] = {
-    "popular": "Populer",
-    "new": "Terbaru",
-    "top_rated": "Rating Tertinggi",
+    "popular": "Popular",
+    "new": "Newest",
+    "top_rated": "Top rated",
 }
 
 # Shared defaults; per-provider entries only override what differs.
@@ -94,7 +94,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "new": {"order": "latest"},
             "top_rated": {"order": "top-rated"},
         },
-        "note": "API v2 publik, tanpa key.",
+        "note": "Public v2 API, no key.",
     },
     "pornhub": {
         **_BASE,
@@ -114,7 +114,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "new": {"ordering": "newest"},
             "top_rated": {"ordering": "rating"},
         },
-        "note": "Endpoint webmasters publik; urutan katalog bersifat best-effort.",
+        "note": "Public webmaster endpoint; catalog order is best-effort.",
     },
     "xhamster": {
         **_BASE,
@@ -137,7 +137,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://xhamster.com/search/{query}",
             "https://xhamster.com/search/{query}?page={page}",
         ),
-        "note": "HTML; hanya sekitar 7 kartu dirender server, sisanya lazy-load.",
+        "note": "HTML; only about 7 cards are server-rendered, the rest lazy-load.",
     },
     "xvideos": {
         **_BASE,
@@ -158,7 +158,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://www.xvideos.com/?k={query}",
             "https://www.xvideos.com/?k={query}&p={page}",
         ),
-        "note": "HTML; tidak punya mode rating tertinggi.",
+        "note": "HTML; no top-rated mode.",
     },
     "xnxx": {
         **_BASE,
@@ -178,7 +178,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://www.xnxx.com/search/{query}",
             "https://www.xnxx.com/search/{query}/{page}",
         ),
-        "note": "HTML; hanya mode populer; durasi ditulis sebagai menit.",
+        "note": "HTML; popular mode only; duration is listed in minutes.",
     },
     "youporn": {
         **_BASE,
@@ -205,7 +205,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://www.youporn.com/search/?query={query}",
             "https://www.youporn.com/search/?query={query}&page={page}",
         ),
-        "note": "HTML; dapat mengalihkan ke halaman login (dilaporkan blocked).",
+        "note": "HTML; may redirect to a login page (reported as blocked).",
     },
     "youjizz": {
         **_BASE,
@@ -236,7 +236,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://www.youjizz.com/search/{query}-1.html",
             "https://www.youjizz.com/search/{query}-{page}.html",
         ),
-        "note": "HTML; rating dari select data-value.",
+        "note": "HTML; rating from the data-value select.",
     },
     "xxxymovies": {
         **_BASE,
@@ -256,7 +256,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             ),
         },
         "search_urls": ("https://xxxymovies.com/search/{query}/", None),
-        "note": "HTML; pencarian hanya halaman pertama.",
+        "note": "HTML; search covers the first page only.",
     },
     "sunporno": {
         **_BASE,
@@ -270,7 +270,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "page_size": 8,
         "container": ("a", "item"),
         "search_urls": ("https://www.sunporno.com/search/{query}/", None),
-        "note": "Hanya pencarian; sekitar 8 hasil, tanpa paginasi.",
+        "note": "Search only; about 8 results, no pagination.",
     },
     "beeg": {
         **_BASE,
@@ -285,9 +285,9 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "page_size": 24,
         "api_url": "https://store.externulls.com/tag/videos/{query}",
         "note": (
-            "API tag publik; pencarian berbasis tag, bukan teks bebas. "
-            "beeg.com terdaftar aktif sebagai hoster stream TorBox WebDL "
-            "(diverifikasi 4 Desember 2026)."
+            "Public tag API; tag-based search, not free text. "
+            "beeg.com is registered as an active TorBox WebDL stream hoster "
+            "(verified December 4, 2026)."
         ),
     },
     "spankbang": {
@@ -300,7 +300,7 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "search": False,
         "manual": True,
         "modes": (),
-        "note": "Cloudflare menolak permintaan otomatis; tempel URL halaman dari browser.",
+        "note": "Cloudflare rejects automated requests; paste the page URL from a browser.",
     },
     "redtube": {
         **_BASE,
@@ -318,9 +318,9 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "retries": 2,
         "retry_statuses": (429, 503),
         "retry_timeout": True,
-        "note": "API JSON publik; 20 item/halaman; tanpa key; retry saat 503/429.",
+        "note": "Public JSON API; 20 items per page; no key; retries on 503/429.",
         "webdl": "ok",
-        "webdl_note": "Hoster RedTube terdaftar aktif di daftar hoster TorBox WebDL.",
+        "webdl_note": "The RedTube hoster is on the active TorBox WebDL hoster list.",
     },
     "dr_tuber": {
         **_BASE,
@@ -340,9 +340,9 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://www.drtuber.com/search/videos/{query}",
             "https://www.drtuber.com/search/videos/{query}/{page}",
         ),
-        "note": "HTML; feed root dan pencarian sederhana; verifikasi WebDL.",
+        "note": "HTML; root feed and simple search; verify WebDL.",
         "webdl": "conditional",
-        "webdl_note": "Domain .com terdaftar di TorBox WebDL, tetapi situs mengalihkan ke .club.",
+        "webdl_note": "The .com domain is registered with TorBox WebDL, but the site redirects to .club.",
     },
     "porntrex": {
         **_BASE,
@@ -365,9 +365,9 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://www.porntrex.com/search/{query}/",
             "https://www.porntrex.com/search/{query}/{page}/",
         ),
-        "note": "HTML; parser video-item; dukungan WebDL terbatas.",
+        "note": "HTML; video-item parser; limited WebDL support.",
         "webdl": "unsupported",
-        "webdl_note": "porntrex.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+        "webdl_note": "porntrex.com is not on the active TorBox WebDL hoster list.",
     },
     "hdzog": {
         **_BASE,
@@ -382,9 +382,9 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
         "page_size": 24,
         "api_url": "https://www.hdzog.com/api/videos2.php",
         "search_param": "search",
-        "note": "API JSON video; pencarian berbasis parameter; tanpa key.",
+        "note": "Video JSON API; parameter-based search; no key.",
         "webdl": "unsupported",
-        "webdl_note": "hdzog.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+        "webdl_note": "hdzog.com is not on the active TorBox WebDL hoster list.",
     },
     "pornhat": {
         **_BASE,
@@ -407,9 +407,9 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://www.pornhat.com/search/{query}/",
             "https://www.pornhat.com/search/{query}/{page}/",
         ),
-        "note": "HTML; parser daftar item; dukungan WebDL terbatas.",
+        "note": "HTML; item-list parser; limited WebDL support.",
         "webdl": "unsupported",
-        "webdl_note": "pornhat.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+        "webdl_note": "pornhat.com is not on the active TorBox WebDL hoster list.",
     },
     "hqporner": {
         **_BASE,
@@ -431,9 +431,9 @@ PROVIDERS: Dict[str, Dict[str, Any]] = {
             "https://hqporner.com/?q={query}",
             None,
         ),
-        "note": "HTML; feed root/top dan pencarian tanpa paginasi; dukungan WebDL terbatas.",
+        "note": "HTML; root/top feed and search without pagination; limited WebDL support.",
         "webdl": "unsupported",
-        "webdl_note": "hqporner.com belum tercantum di daftar hoster aktif TorBox WebDL.",
+        "webdl_note": "hqporner.com is not on the active TorBox WebDL hoster list.",
         "timeout": (8, 25),
     },
 }

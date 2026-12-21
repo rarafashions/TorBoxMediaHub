@@ -229,7 +229,7 @@ class SmartIndoFinderRouteTests(unittest.TestCase):
         response = tbh.app.test_client().get("/api/adult/indo-finder?sort=views")
         self.assertEqual(response.status_code, 400)
         self.assertFalse(response.get_json()["ok"])
-        self.assertIn("Urutan tidak dikenal", response.get_json()["error"])
+        self.assertIn("Unknown sort", response.get_json()["error"])
 
 
 if __name__ == "__main__":

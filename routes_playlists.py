@@ -79,20 +79,20 @@ def api_playlist_delete_physical(playlist_id: int):
     try:
         media_ids = list(dict.fromkeys(int(x) for x in (payload.get("media_ids") or [])))
     except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "media_ids harus berupa daftar ID media."}), 400
+        return jsonify({"ok": False, "error": "media_ids must be a list of media IDs."}), 400
     media_ids = [media_id for media_id in media_ids if media_id > 0]
     if not media_ids:
-        return jsonify({"ok": False, "error": "Pilih minimal 1 item playlist."}), 400
+        return jsonify({"ok": False, "error": "Select at least 1 playlist item."}), 400
     if len(media_ids) > MAX_PLAYLIST_PHYSICAL_DELETE_BATCH:
         return jsonify({
             "ok": False,
-            "error": f"Maksimal {MAX_PLAYLIST_PHYSICAL_DELETE_BATCH} item per permintaan hapus fisik.",
+            "error": f"Up to {MAX_PLAYLIST_PHYSICAL_DELETE_BATCH} items per physical delete request.",
         }), 400
 
     delete_local = bool(payload.get("delete_local", True))
     delete_remote = bool(payload.get("delete_remote", True))
     if not delete_local and not delete_remote:
-        return jsonify({"ok": False, "error": "Pilih Local Disk, TorBox Cloud, atau keduanya."}), 400
+        return jsonify({"ok": False, "error": "Select Local Disk, TorBox Cloud, or both."}), 400
 
     members = {
         int(item["id"]): item
@@ -103,7 +103,7 @@ def api_playlist_delete_physical(playlist_id: int):
     for media_id in media_ids:
         member = members.get(media_id)
         if member is None:
-            error = "Item bukan anggota playlist ini; file tidak disentuh."
+            error = "Item is not a member of this playlist; the file was not touched."
             db.record_media_deletion_event(
                 {"id": media_id},
                 "skipped",
@@ -120,7 +120,7 @@ def api_playlist_delete_physical(playlist_id: int):
 
         source_type = str(member.get("source_type") or "").strip().lower()
         if source_type == "local" and not delete_local:
-            error = "Item lokal dilewati karena opsi Local Disk tidak dipilih."
+            error = "Local item skipped because the Local Disk option was not selected."
             db.record_media_deletion_event(
                 member,
                 "skipped",
@@ -137,7 +137,7 @@ def api_playlist_delete_physical(playlist_id: int):
             })
             continue
         if source_type == "cloud" and not delete_remote:
-            error = "Item TorBox dilewati karena opsi TorBox Cloud tidak dipilih."
+            error = "TorBox item skipped because the TorBox Cloud option was not selected."
             db.record_media_deletion_event(
                 member,
                 "skipped",
@@ -176,14 +176,18 @@ def api_playlist_delete_physical(playlist_id: int):
             _generate_m3u_file(fresh["name"], fresh.get("items") or [], existing_file_path=fresh["file_path"])
             m3u_regenerated = True
         except Exception as exc:
-            m3u_error = f"M3U playlist gagal diperbarui: {exc}"
+            m3u_error = f"M3U playlist failed to update: {exc}"
 
     if deleted and not failed:
-        message = f"{len(deleted)} file dihapus permanen."
+        message = (
+            f"{len(deleted)} file permanently deleted."
+            if len(deleted) == 1
+            else f"{len(deleted)} files permanently deleted."
+        )
     elif deleted:
-        message = f"{len(deleted)} file dihapus permanen, {len(failed)} gagal."
+        message = f"{len(deleted)} files permanently deleted, {len(failed)} failed."
     else:
-        message = "Tidak ada file yang dihapus."
+        message = "No files were deleted."
 
     return jsonify({
         # The request itself was processed. Per-item outcomes live in

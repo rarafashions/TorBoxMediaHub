@@ -33,10 +33,10 @@ CONTENT_LABELS: Dict[str, str] = {
 }
 
 KIND_LABELS: Dict[str, str] = {
-    "network": "Jaringan",
+    "network": "Network",
     "studio": "Studio",
     "platform": "Platform",
-    "tube": "Situs tube",
+    "tube": "Tube site",
 }
 
 _CONTENT_KEYS = frozenset(CONTENT_LABELS)
@@ -239,7 +239,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "tpdb_endpoint": "scenes",
         "tpdb_site_operation": "Network",
         "tags": ("platform", "studio"),
-        "note": "Platform multi-studio; metadata mengikuti judul adegan.",
+        "note": "Multi-studio platform; metadata follows the scene title.",
     },
     {
         "id": "fantasymassage",
@@ -332,7 +332,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "tpdb_endpoint": "scenes",
         "tpdb_site_operation": "Network",
         "tags": ("paysite", "fetish", "bdsm"),
-        "note": "Katalog mencakup beberapa genre: lesbian, gay, trans, dan fetish.",
+        "note": "The catalog covers several genres: lesbian, gay, trans, and fetish.",
     },
     {
         "id": "playboyplus",
@@ -359,7 +359,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "tpdb_endpoint": "scenes",
         "tpdb_site_operation": "Network",
         "tags": ("platform", "creator"),
-        "note": "Metadata per kreator bervariasi; tidak semua unggahan masuk ThePornDB.",
+        "note": "Metadata varies by creator; not every upload is in ThePornDB.",
     },
     {
         "id": "manyvids",
@@ -373,7 +373,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "tpdb_endpoint": "scenes",
         "tpdb_site_operation": "Network",
         "tags": ("platform", "creator"),
-        "note": "Metadata per kreator bervariasi; tidak semua unggahan masuk ThePornDB.",
+        "note": "Metadata varies by creator; not every upload is in ThePornDB.",
     },
     {
         "id": "scoreland",
@@ -961,28 +961,28 @@ SITES: Tuple[Dict[str, Any], ...] = (
 
 
 SOURCE_LABELS: Dict[str, str] = {
-    "direct_full": "Video penuh via halaman resmi (yt-dlp/aria2c)",
-    "trailer": "Trailer/sampel resmi + TorBox",
+    "direct_full": "Full video via the official page (yt-dlp/aria2c)",
+    "trailer": "Official trailer/sample + TorBox",
     "torbox": "TorBox cached/NZB/torrent",
-    "mixed": "TorBox + trailer resmi bila tersedia",
+    "mixed": "TorBox + official trailer when available",
 }
 
 SOURCE_NOTES: Dict[str, str] = {
     "direct_full": (
-        "Halaman resmi situs ini sudah terbukti memberi stream video penuh yang "
-        "bisa dianalisis yt-dlp. TorBox cached tetap pilihan pertama."
+        "This site's official page has been verified to provide a full video stream "
+        "that yt-dlp can analyze. Cached TorBox stays the first choice."
     ),
     "trailer": (
-        "Situs ini hanya memberi trailer/sampel resmi. Unduhan penuh bergantung "
-        "pada TorBox cached, NZB lengkap, atau torrent uncached."
+        "This site only provides an official trailer/sample. Full downloads depend on "
+        "cached TorBox, a complete NZB, or an uncached torrent."
     ),
     "torbox": (
-        "Tidak ada halaman resmi registry yang bisa diprobe. Sumber penuh "
-        "bergantung pada TorBox cached, NZB lengkap, atau torrent uncached."
+        "No registry official page can be probed. Full sources depend on cached "
+        "TorBox, a complete NZB, or an uncached torrent."
     ),
     "mixed": (
-        "Sumber penuh bergantung pada TorBox cached/NZB/torrent; trailer resmi "
-        "ditampilkan bila ThePornDB menyediakannya."
+        "Full sources depend on cached TorBox, NZB, or torrent; the official trailer is "
+        "shown when ThePornDB provides it."
     ),
 }
 
@@ -1081,62 +1081,62 @@ def _validate_registry() -> None:
     for site in SITES:
         site_id = site.get("id")
         if not site_id or not isinstance(site_id, str):
-            raise RuntimeError("adult_registry: setiap entri wajib punya id.")
+            raise RuntimeError("adult_registry: every entry needs an id.")
         if site_id in seen:
-            raise RuntimeError(f"adult_registry: id duplikat: {site_id}")
+            raise RuntimeError(f"adult_registry: duplicate id: {site_id}")
         seen.add(site_id)
         if site.get("content") not in _CONTENT_KEYS:
-            raise RuntimeError(f"adult_registry: content tidak valid: {site_id}")
+            raise RuntimeError(f"adult_registry: invalid content: {site_id}")
         if site.get("kind") not in _KIND_KEYS:
-            raise RuntimeError(f"adult_registry: kind tidak valid: {site_id}")
+            raise RuntimeError(f"adult_registry: invalid kind: {site_id}")
         if not str(site.get("label") or "").strip():
-            raise RuntimeError(f"adult_registry: label kosong: {site_id}")
+            raise RuntimeError(f"adult_registry: empty label: {site_id}")
         if not site.get("domains") or not all(isinstance(x, str) and x for x in site["domains"]):
-            raise RuntimeError(f"adult_registry: domains tidak valid: {site_id}")
+            raise RuntimeError(f"adult_registry: invalid domains: {site_id}")
         if site.get("tpdb_endpoint") not in ("scenes", "jav"):
-            raise RuntimeError(f"adult_registry: endpoint tidak valid: {site_id}")
+            raise RuntimeError(f"adult_registry: invalid endpoint: {site_id}")
         operation = site.get("tpdb_site_operation")
         if operation and operation not in TPDB_SITE_OPERATIONS:
-            raise RuntimeError(f"adult_registry: site_operation tidak valid: {site_id}")
+            raise RuntimeError(f"adult_registry: invalid site_operation: {site_id}")
         cover = _SITE_COVERS.get(site_id)
         if cover is not None and not cover.startswith("https://"):
-            raise RuntimeError(f"adult_registry: cover tidak HTTPS: {site_id}")
+            raise RuntimeError(f"adult_registry: cover is not HTTPS: {site_id}")
         capability = _SOURCE_CAPABILITY.get(site_id, "mixed")
         if capability not in SOURCE_LABELS:
-            raise RuntimeError(f"adult_registry: source capability tidak valid: {site_id}")
+            raise RuntimeError(f"adult_registry: invalid source capability: {site_id}")
         search = site.get("search")
         if search is not None:
             if not isinstance(search, dict):
-                raise RuntimeError(f"adult_registry: search harus dict: {site_id}")
+                raise RuntimeError(f"adult_registry: search must be a dict: {site_id}")
             url = str(search.get("url") or "")
             browse = str(search.get("browse") or "")
             if not (url or browse):
                 raise RuntimeError(
-                    f"adult_registry: search butuh url atau browse: {site_id}"
+                    f"adult_registry: search needs url or browse: {site_id}"
                 )
             for candidate in (url, browse):
                 if candidate and not candidate.startswith("https://"):
                     raise RuntimeError(
-                        f"adult_registry: search URL tidak HTTPS: {site_id}"
+                        f"adult_registry: search URL is not HTTPS: {site_id}"
                     )
             page_param = search.get("page_param")
             if page_param is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(page_param)):
                 raise RuntimeError(
-                    f"adult_registry: page_param tidak valid: {site_id}"
+                    f"adult_registry: invalid page_param: {site_id}"
                 )
         ds_query = site.get("ds_query")
         if ds_query is not None:
             if not isinstance(ds_query, str) or not ds_query.strip():
                 raise RuntimeError(
-                    f"adult_registry: ds_query kosong: {site_id}"
+                    f"adult_registry: empty ds_query: {site_id}"
                 )
             if len(ds_query) > 40 or not re.fullmatch(r"[A-Za-z0-9 ._'-]+", ds_query):
                 raise RuntimeError(
-                    f"adult_registry: ds_query tidak valid: {site_id}"
+                    f"adult_registry: invalid ds_query: {site_id}"
                 )
         if site["kind"] == "tube" and not str(site.get("ds_query") or "").strip():
             raise RuntimeError(
-                f"adult_registry: situs tube wajib punya ds_query: {site_id}"
+                f"adult_registry: tube sites require ds_query: {site_id}"
             )
         keyword = ds_keyword(site)
         if (
@@ -1145,7 +1145,7 @@ def _validate_registry() -> None:
             or not re.fullmatch(r"[A-Za-z0-9 ._'-]+", keyword)
         ):
             raise RuntimeError(
-                f"adult_registry: kata kunci DrunkenSlug tidak valid: {site_id}"
+                f"adult_registry: invalid DrunkenSlug keyword: {site_id}"
             )
 
 
@@ -1311,8 +1311,9 @@ def payload(query: str = "", content: str = "", kind: str = "") -> Dict[str, Any
         "search_ready": sum(1 for row in rows if row["search_ready"]),
         "nzb_ready": sum(1 for row in rows if row["nzb_ready"]),
         "note": (
-            f"Registry {len(SITES)} situs: studio, jaringan, platform, dan situs "
-            "tube. Memilih situs mencari rilisnya lewat DrunkenSlug NZB dengan "
-            "kata kunci merek situs; ketersediaan TorBox dicek lewat indexer."
+            f"Registry of {len(SITES)} sites: studios, networks, platforms, and "
+            "tube sites. Picking a site searches its releases via DrunkenSlug NZB "
+            "using the site brand keyword; TorBox availability is checked "
+            "through the indexer."
         ),
     }

@@ -2069,7 +2069,7 @@ def apply_enrichment_category_guard(
             guarded["_lookup"] = {
                 **lookup,
                 "status": "kept",
-                "message": "Kategori sumber dipertahankan; enrich hanya mengisi metadata/cover.",
+                "message": "Source category kept; enrich only fills metadata/cover.",
             }
     return guarded
 
@@ -2274,7 +2274,7 @@ def enrich_media_item(
                     if not aligned:
                         lookup_obj["confidence"] = "low"
                         lookup_obj["warning"] = (
-                            f"Durasi video ({existing_rt}m) berbeda jauh dari durasi metadata ({provider_rt}m)."
+                            f"Video runtime ({existing_rt}m) differs significantly from metadata runtime ({provider_rt}m)."
                         )
 
         if int(item.get("poster_is_manual") or 0):
@@ -2368,13 +2368,13 @@ def enrich_media_item(
             ]
             if not tpdb_key:
                 lookup_status = "provider_unavailable"
-                lookup_message = "ThePornDB API key belum diatur."
+                lookup_message = "ThePornDB API key is not set."
             elif failed_attempts and not successful_attempts:
                 lookup_status = "provider_unavailable"
-                lookup_message = "ThePornDB tidak dapat menyelesaikan pencarian; periksa status provider di log."
+                lookup_message = "ThePornDB could not complete the search; check the provider status in the log."
             else:
                 lookup_status = "not_found"
-                lookup_message = "ThePornDB tidak menemukan metadata yang cocok."
+                lookup_message = "ThePornDB found no matching metadata."
             meta = {
                 "title": adult_info["title"],
                 "series_title": adult_info["title"],
@@ -2511,8 +2511,8 @@ def enrich_media_item(
                 fallback_source = "tmdb_unavailable"
             status_code = int(tmdb_failure.get("http_status") or 0)
             reason = (
-                f"TMDb menolak permintaan (HTTP {status_code})." if status_code
-                else "TMDb tidak dapat dihubungi."
+                f"TMDb rejected the request (HTTP {status_code})." if status_code
+                else "TMDb could not be reached."
             )
             meta = {
                 "title": clean_title,
@@ -2528,9 +2528,9 @@ def enrich_media_item(
                     "http_status": status_code,
                     "query": search_titles[0] if search_titles else "",
                     "message": (
-                        f"{reason} Kategori Adult hasil fallback dipertahankan sampai lookup berhasil."
+                        f"{reason} Adult category fallback kept until the lookup succeeds."
                         if repair_adult_fallback else
-                        f"{reason} Kategori tidak diubah menjadi Adult; periksa API key di Pengaturan."
+                        f"{reason} Category was not changed to Adult; check the API key in Settings."
                     ),
                 },
                 "genres": ["Adult"] if fallback_adult else [],

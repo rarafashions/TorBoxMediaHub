@@ -21,17 +21,17 @@ LOGGER = logging.getLogger(__name__)
 SUBTITLE_TRACK_KINDS = ("full", "sdh", "forced")
 SUBTITLE_PRIMARY_KINDS = ("full", "sdh")
 SUBTITLE_SOURCE_LABELS = {
-    "embedded": "Tertanam di video",
-    "local_sidecar": "File di samping video",
-    "local": "File lokal",
-    "torbox_cloud": "Subtitle TorBox",
-    "roxxy": "Dari sumber Roxxy",
+    "embedded": "Embedded in video",
+    "local_sidecar": "Sidecar file",
+    "local": "Local file",
+    "torbox_cloud": "TorBox subtitle",
+    "roxxy": "From Roxxy source",
     "opensubtitles": "OpenSubtitles",
     "subtitledb": "SubtitleDB",
     "subtitlecat": "SubtitleCat",
-    "auto": "Hasil pencarian",
-    "legacy": "Data lama",
-    "unknown": "Tidak diketahui",
+    "auto": "Search result",
+    "legacy": "Legacy data",
+    "unknown": "Unknown",
 }
 
 
@@ -63,7 +63,7 @@ def track_kind(row: Dict[str, Any]) -> str:
 
 def subtitle_source_label(source: Any) -> str:
     key = str(source or "unknown").strip().lower()
-    return SUBTITLE_SOURCE_LABELS.get(key, key.replace("_", " ").title() or "Tidak diketahui")
+    return SUBTITLE_SOURCE_LABELS.get(key, key.replace("_", " ").title() or "Unknown")
 
 
 

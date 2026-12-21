@@ -101,58 +101,58 @@ _CONFIGURE_LABELS = {
 # a provider cannot run without; public indexers have no requirements.
 _PROVIDER_CATALOG: Tuple[Dict[str, Any], ...] = (
     {"id": "drunkenslug", "label": "DrunkenSlug", "kind": "nzb", "needs": ("drunkenslug_api_key",),
-     "premium": True, "note": "Indexer NZB utama; API key dari drunkenslug.com/apihelp.",
+     "premium": True, "note": "Primary NZB indexer; API key from drunkenslug.com/apihelp.",
      "aliases": ("drunkenslug",)},
     {"id": "newznab", "label": "Newznab", "kind": "nzb", "needs": ("newznab_url", "newznab_api_key"),
-     "premium": False, "note": "Butuh URL Newznab/Jackett dan API key.", "aliases": ("newznab",)},
+     "premium": False, "note": "Requires a Newznab/Jackett URL and API key.", "aliases": ("newznab",)},
     {"id": "prowlarr", "label": "Prowlarr", "kind": "nzb", "needs": ("prowlarr_url", "prowlarr_api_key"),
-     "premium": False, "note": "Butuh base URL Prowlarr dan API key.", "aliases": ("prowlarr",)},
+     "premium": False, "note": "Requires a Prowlarr base URL and API key.", "aliases": ("prowlarr",)},
     {"id": "nzbfinder", "label": "NZBFinder", "kind": "nzb", "needs": ("nzbfinder_api_key",),
-     "premium": True, "note": "API key NZBFinder hanya aktif untuk akun premium.",
+     "premium": True, "note": "NZBFinder API keys only work with premium accounts.",
      "aliases": ("nzbfinder",)},
     {"id": "nzbgeek", "label": "NZBGeek", "kind": "nzb", "needs": ("nzbgeek_api_key",),
-     "premium": True, "note": "Indexer NZB premium dengan API key.", "aliases": ("nzbgeek",)},
+     "premium": True, "note": "Premium NZB indexer with an API key.", "aliases": ("nzbgeek",)},
     {"id": "nzbindex", "label": "NZBIndex", "kind": "nzb", "needs": (), "premium": False,
-     "note": "Indexer NZB publik tanpa akun.", "aliases": ("nzbindex",)},
+     "note": "Public NZB indexer, no account required.", "aliases": ("nzbindex",)},
     {"id": "binsearch", "label": "Binsearch", "kind": "nzb", "needs": (), "premium": False,
-     "note": "Indexer NZB publik tanpa akun.", "aliases": ("binsearch",)},
+     "note": "Public NZB indexer, no account required.", "aliases": ("binsearch",)},
     {"id": "nzbking", "label": "NZBKing", "kind": "nzb", "needs": (), "premium": False,
-     "note": "Indexer NZB publik tanpa akun.", "aliases": ("nzbking",)},
+     "note": "Public NZB indexer, no account required.", "aliases": ("nzbking",)},
     {"id": "animetosho", "label": "AnimeTosho", "kind": "nzb", "needs": (), "premium": False,
-     "note": "Feed anime publik (torrent dan NZB).",
+     "note": "Public anime feed (torrent and NZB).",
      "aliases": ("animetosho_nzb", "animetosho_torrent")},
     {"id": "1337x", "label": "1337x", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Indexer torrent publik; sering menghadapi Cloudflare.", "aliases": ("x1337",)},
+     "note": "Public torrent indexer; often hits Cloudflare.", "aliases": ("x1337",)},
     {"id": "btdigg", "label": "BTDigg", "kind": "torrent", "needs": (), "premium": False,
-     "note": "DHT search publik dengan rate limit.", "aliases": ("btdigg",)},
+     "note": "Public DHT search with a rate limit.", "aliases": ("btdigg",)},
     {"id": "anidex", "label": "AniDex", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Tracker anime publik.", "aliases": ("anidex",)},
+     "note": "Public anime tracker.", "aliases": ("anidex",)},
     {"id": "knaben", "label": "Knaben", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Meta-indexer torrent publik.",
+     "note": "Public torrent meta-indexer.",
      "aliases": ("knaben_movie", "knaben_tv", "knaben")},
     {"id": "torrentscsv", "label": "TorrentsCSV", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Dump torrent publik.",
+     "note": "Public torrent dump.",
      "aliases": ("torrentscsv_movie", "torrentscsv_tv", "torrentscsv")},
     {"id": "solidtorrents", "label": "SolidTorrents", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Indexer torrent publik.",
+     "note": "Public torrent indexer.",
      "aliases": ("solidtorrents_movie", "solidtorrents_tv", "solidtorrents")},
     {"id": "internet_archive", "label": "Internet Archive", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Koleksi publik Internet Archive.",
+     "note": "Public Internet Archive collection.",
      "aliases": ("internet_archive_movie", "internet_archive_tv", "internet_archive")},
     {"id": "tpb", "label": "TPB", "kind": "torrent", "needs": (), "premium": False,
-     "note": "The Pirate Bay via API publik.", "aliases": ("tpb_movie", "tpb")},
+     "note": "The Pirate Bay via public API.", "aliases": ("tpb_movie", "tpb")},
     {"id": "eztv", "label": "EZTV", "kind": "torrent", "needs": (), "premium": False,
-     "note": "API publik EZTV untuk episode serial TV.", "aliases": ("eztv",)},
+     "note": "Public EZTV API for TV series episodes.", "aliases": ("eztv",)},
     {"id": "yts", "label": "YTS", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Katalog film YTS.", "aliases": ("yts_movie", "yts")},
+     "note": "YTS movie catalog.", "aliases": ("yts_movie", "yts")},
     {"id": "comet", "label": "Comet", "kind": "torrent", "needs": ("torbox_api_key",), "premium": False,
-     "note": "Comet ElfHosted memakai config URL TorBox per-request.", "aliases": ("comet_movie", "comet_series", "comet")},
+     "note": "Comet ElfHosted uses a per-request TorBox config URL.", "aliases": ("comet_movie", "comet_series", "comet")},
     {"id": "nyaa", "label": "Nyaa", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Tracker anime publik.", "aliases": ("nyaa_broad", "nyaa")},
+     "note": "Public anime tracker.", "aliases": ("nyaa_broad", "nyaa")},
     {"id": "subsplease", "label": "SubsPlease", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Rilis anime mingguan.", "aliases": ("subsplease_anime", "subsplease")},
+     "note": "Weekly anime releases.", "aliases": ("subsplease_anime", "subsplease")},
     {"id": "torrentio", "label": "Torrentio", "kind": "torrent", "needs": (), "premium": False,
-     "note": "Stremio addon publik.", "aliases": ("torrentio",)},
+     "note": "Public Stremio addon.", "aliases": ("torrentio",)},
 )
 
 _HEALTH_SAMPLE_SIZE = 20
@@ -552,7 +552,7 @@ def _read_limited_bytes(response: requests.Response) -> bytes:
             continue
         total += len(chunk)
         if total > MAX_BODY_BYTES:
-            raise ValueError("Respons indexer melebihi batas ukuran.")
+            raise ValueError("Indexer response exceeded the size limit.")
         chunks.append(chunk)
     return b"".join(chunks)
 
@@ -740,7 +740,7 @@ def record_provider_failure(
 def provider_notice_text(diag: Dict[str, Any]) -> str:
     """One user-facing line per provider problem, never a bare "gagal"."""
     status = str(diag.get("status") or "")
-    provider = str(diag.get("provider") or "Sumber")
+    provider = str(diag.get("provider") or "Source")
     if status in ("results", "no_results"):
         return ""
     message = str(diag.get("message") or diag.get("error_message") or "").strip()
@@ -748,26 +748,26 @@ def provider_notice_text(diag: Dict[str, Any]) -> str:
         return message
     if status == "cooldown":
         seconds = int(diag.get("cooldown_seconds") or 0)
-        return f"{provider} dilewati: masih jeda {seconds} dtk setelah gangguan sebelumnya."
+        return f"{provider} skipped: still in a {seconds}s cooldown after an earlier failure."
     if status == "rate_limited":
         seconds = int(diag.get("retry_after_seconds") or diag.get("cooldown_seconds") or 0)
-        quota = f" (kuota {diag.get('limit_note')})" if diag.get("limit_note") else ""
-        wait = f" Coba lagi dalam {seconds} dtk." if seconds else ""
-        return f"{provider} membatasi permintaan{quota}.{wait} Sumber lain tetap dipakai."
+        quota = f" (quota {diag.get('limit_note')})" if diag.get("limit_note") else ""
+        wait = f" Try again in {seconds}s." if seconds else ""
+        return f"{provider} rate-limited requests{quota}.{wait} Other sources are still used."
     if status == "auth_error":
-        return f"{provider} menolak API key (HTTP {diag.get('http_status') or 401})."
+        return f"{provider} rejected the API key (HTTP {diag.get('http_status') or 401})."
     if status == "blocked":
-        return f"{provider} memblokir permintaan (HTTP {diag.get('http_status') or 403}). Sumber lain tetap dipakai."
+        return f"{provider} blocked the request (HTTP {diag.get('http_status') or 403}). Other sources are still used."
     if status == "incomplete_config":
-        return f"{provider} dilewati: konfigurasi belum lengkap."
+        return f"{provider} skipped: configuration is incomplete."
     if status == "http_error":
         http_status = diag.get("http_status")
         suffix = f" (HTTP {http_status})" if http_status else ""
-        return f"{provider} tidak merespons{suffix}. Sumber lain tetap dipakai."
+        return f"{provider} did not respond{suffix}. Other sources are still used."
     if status == "request_error":
-        return f"{provider} tidak dapat dihubungi. Sumber lain tetap dipakai."
+        return f"{provider} could not be reached. Other sources are still used."
     if status in ("error", "degraded"):
-        return message or f"{provider} bermasalah. Sumber lain tetap dipakai."
+        return message or f"{provider} had a problem. Other sources are still used."
     return message
 
 def provider_skipped(label: str, key: str, reason: str, message: str = "",
@@ -1176,7 +1176,7 @@ def _load_subsplease_items() -> List[Dict[str, Any]]:
             raise RuntimeError(f"HTTP {resp.status_code}")
         body = resp.content or b""
         if len(body) > MAX_BODY_BYTES:
-            raise ValueError("Respons SubsPlease melebihi batas ukuran.")
+            raise ValueError("SubsPlease response exceeded the size limit.")
         soup = parse_feed(body)
 
         items: List[Dict[str, Any]] = []
@@ -1480,7 +1480,7 @@ def search_newznab(
     try:
         payload = json.loads(body or b"{}")
     except Exception as exc:
-        raise RuntimeError("Respons Newznab bukan JSON yang valid.") from exc
+        raise RuntimeError("Newznab response is not valid JSON.") from exc
     channel = payload.get("channel") if isinstance(payload, dict) else None
     items = channel.get("item") if isinstance(channel, dict) else None
     if not items and isinstance(payload, dict):
@@ -1703,7 +1703,7 @@ def search_prowlarr(
     try:
         releases = json.loads(body or b"[]")
     except Exception as exc:
-        raise RuntimeError("Respons Prowlarr bukan JSON yang valid.") from exc
+        raise RuntimeError("Prowlarr response is not valid JSON.") from exc
     if not isinstance(releases, list):
         return ProviderRows()
 
@@ -1846,8 +1846,8 @@ def search_nzbfinder(
     try:
         if resp.status_code in (401, 403):
             raise ValueError(
-                f"HTTP {resp.status_code} NZBFinder menolak API key; "
-                "key NZBFinder hanya berfungsi pada akun premium."
+                f"HTTP {resp.status_code} NZBFinder rejected the API key; "
+                "NZBFinder keys only work on premium accounts."
             )
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
@@ -1933,7 +1933,7 @@ def search_nzbgeek(
     try:
         payload = json.loads(body or b"{}")
     except Exception as exc:
-        raise RuntimeError("Respons NZBGeek bukan JSON yang valid.") from exc
+        raise RuntimeError("NZBGeek response is not valid JSON.") from exc
     channel = payload.get("channel") if isinstance(payload, dict) else None
     items = channel.get("item") if isinstance(channel, dict) else None
     if not items and isinstance(payload, dict):
@@ -2265,7 +2265,7 @@ def drunkenslug_caps(force: bool = False) -> Dict[str, Any]:
         result.update(_drunkenslug_caps_facts(body))
         result["ok"] = True
     except Exception:
-        result["error"] = "Caps DrunkenSlug tidak dapat dibaca."
+        result["error"] = "Could not read DrunkenSlug caps."
     with _DRUNKENSLUG_CAPS_LOCK:
         _DRUNKENSLUG_CAPS_CACHE["at"] = now
         _DRUNKENSLUG_CAPS_CACHE["value"] = dict(result)
@@ -2320,8 +2320,8 @@ def search_drunkenslug(
     try:
         if resp.status_code in (401, 403):
             raise ValueError(
-                "DrunkenSlug menolak API key (HTTP {0}). "
-                "Salin key dari drunkenslug.com/apihelp lalu simpan di Pengaturan.".format(resp.status_code)
+                "DrunkenSlug rejected the API key (HTTP {0}). "
+                "Copy the key from drunkenslug.com/apihelp and save it in Settings.".format(resp.status_code)
             )
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
@@ -2332,11 +2332,11 @@ def search_drunkenslug(
     if code:
         if code in (401, 403):
             raise ValueError(
-                "DrunkenSlug menolak API key (error {0}). "
-                "Salin key dari drunkenslug.com/apihelp lalu simpan di Pengaturan.".format(code)
+                "DrunkenSlug rejected the API key (error {0}). "
+                "Copy the key from drunkenslug.com/apihelp and save it in Settings.".format(code)
             )
         detail = f": {description}" if description else "."
-        raise RuntimeError(f"DrunkenSlug membalas error {code}{detail}")
+        raise RuntimeError(f"DrunkenSlug returned error {code}{detail}")
     try:
         payload = json.loads(body or b"{}")
     except Exception:
@@ -2346,7 +2346,7 @@ def search_drunkenslug(
     try:
         return _drunkenslug_rss_rows(body, page)
     except Exception as exc:
-        raise RuntimeError("Respons DrunkenSlug tidak dapat dibaca.") from exc
+        raise RuntimeError("Could not read the DrunkenSlug response.") from exc
 
 
 def _int_from_node(node: Any) -> Optional[int]:
@@ -2727,12 +2727,12 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
     base, key = configured_credentials(source)
     if not base or not key:
         if source == "nzbfinder":
-            raise ValueError("NZBFinder belum dikonfigurasi. Atur API key NZBFinder di Pengaturan.")
+            raise ValueError("NZBFinder is not configured. Set the NZBFinder API key in Settings.")
         if source == "drunkenslug":
-            raise ValueError("DrunkenSlug belum dikonfigurasi. Atur API key DrunkenSlug di Pengaturan.")
-        raise ValueError("Indexer belum dikonfigurasi. Atur URL dan API key di Pengaturan.")
+            raise ValueError("DrunkenSlug is not configured. Set the DrunkenSlug API key in Settings.")
+        raise ValueError("Indexer is not configured. Set the URL and API key in Settings.")
     if not _is_safe_nzb_item_id(ref):
-        raise ValueError("Referensi NZB tidak valid.")
+        raise ValueError("Invalid NZB reference.")
 
     if source == "newznab":
         url = _newznab_endpoint(base)
@@ -2742,7 +2742,7 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
         filename = f"newznab-{safe_ref}.nzb"
     elif source == "nzbfinder":
         if not _is_safe_nzb_item_id(ref):
-            raise ValueError("Referensi NZB NZBFinder tidak valid.")
+            raise ValueError("Invalid NZBFinder NZB reference.")
         url = f"{_NZBFINDER_BASE}/api"
         params = [("t", "get"), ("id", ref), ("apikey", key)]
         headers = {}
@@ -2762,7 +2762,7 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
         filename = f"drunkenslug-{safe_ref}.nzb"
     else:
         if not ref.startswith("/api/") or ".." in ref:
-            raise ValueError("Referensi NZB Prowlarr tidak valid.")
+            raise ValueError("Invalid Prowlarr NZB reference.")
         url = f"{base}{ref}"
         params = None
         headers = {"X-Api-Key": key}
@@ -2794,7 +2794,7 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
                 )
                 if not same_site:
                     raise NzbDownloadError(
-                        "Indexer mengalihkan unduhan NZB ke domain lain. Periksa URL indexer di Pengaturan."
+                        "The indexer redirected the NZB download to another domain. Check the indexer URL in Settings."
                     )
                 params = None  # the redirect target already carries its query
                 if source in {"newznab", "nzbfinder", "nzbgeek", "drunkenslug"} and "apikey=" not in url.lower():
@@ -2805,35 +2805,35 @@ def _download_configured_nzb(source: str, ref: str) -> Tuple[str, bytes]:
             if resp.status_code in (401, 403):
                 if source == "nzbfinder":
                     raise NzbDownloadError(
-                        "NZBFinder menolak API key; key NZBFinder hanya berfungsi pada akun premium.",
+                        "NZBFinder rejected the API key; NZBFinder keys only work on premium accounts.",
                         premium=True,
                     )
                 raise NzbDownloadError(
-                    f"{label} menolak API key (HTTP {resp.status_code}). "
-                    "Periksa URL dan API key indexer di Pengaturan."
+                    f"{label} rejected the API key (HTTP {resp.status_code}). "
+                    "Check the indexer URL and API key in Settings."
                 )
             if resp.status_code == 429:
                 raise NzbDownloadError(
-                    f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa saat atau pilih indexer lain."
+                    f"{label} rate-limited requests (HTTP 429). Try again shortly or pick another indexer."
                 )
             if resp.status_code == 404:
                 raise NzbDownloadError(
-                    f"Rilis NZB tidak lagi tersedia di {label} (HTTP 404)."
+                    f"The NZB release is no longer available on {label} (HTTP 404)."
                 )
             if resp.status_code != 200:
                 raise NzbDownloadError(
-                    f"{label} mengembalikan HTTP {resp.status_code}. "
-                    "Coba indexer lain atau ulangi beberapa saat lagi."
+                    f"{label} returned HTTP {resp.status_code}. "
+                    "Try another indexer or retry in a moment."
                 )
             body = _read_limited_bytes(resp)
             if not re.search(rb"<nzb(?:\s|>)", body[:4096], re.I):
                 raise NzbDownloadError(
-                    f"{label} tidak mengembalikan file NZB yang valid. Coba indexer lain."
+                    f"{label} did not return a valid NZB file. Try another indexer."
                 )
             return filename, body
         finally:
             resp.close()
-    raise NzbDownloadError("Terlalu banyak redirect saat mengambil NZB. Coba indexer lain.")
+    raise NzbDownloadError("Too many redirects while fetching the NZB. Try another indexer.")
 
 
 def download_public_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
@@ -2843,24 +2843,24 @@ def download_public_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
     if source in _CONFIGURED_INDEXERS:
         return _download_configured_nzb(source, ref)
     if source not in _NZB_INDEXER_HOSTS or not ref or len(ref) > 2048:
-        raise ValueError("Referensi NZB tidak valid.")
+        raise ValueError("Invalid NZB reference.")
 
     if source == "nzbindex":
         parsed = urlparse(ref)
         if parsed.scheme != "https" or parsed.hostname not in _NZB_INDEXER_HOSTS[source] or not parsed.path.startswith("/download/"):
-            raise ValueError("Tautan NZBIndex tidak valid.")
+            raise ValueError("Invalid NZBIndex link.")
         url = ref
         filename = parsed.path.rsplit("/", 1)[-1] or "download.nzb"
     elif source == "binsearch":
         if ref.startswith("https://"):
             parsed = urlparse(ref)
             if parsed.hostname not in _NZB_INDEXER_HOSTS[source]:
-                raise ValueError("Tautan Binsearch tidak valid.")
+                raise ValueError("Invalid Binsearch link.")
             url = ref
             filename = "binsearch.nzb"
         else:
             if not re.fullmatch(r"[A-Za-z0-9._~:-]{1,200}", ref):
-                raise ValueError("ID NZB Binsearch tidak valid.")
+                raise ValueError("Invalid Binsearch NZB ID.")
             url = f"https://binsearch.info/nzb?{ref}=on"
             filename = f"{ref[:120]}.nzb"
     else:  # nzbking
@@ -2868,7 +2868,7 @@ def download_public_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
             ref = urljoin("https://nzbking.com/", ref)
         parsed = urlparse(ref)
         if parsed.scheme != "https" or parsed.hostname not in _NZB_INDEXER_HOSTS[source]:
-            raise ValueError("Tautan NZBKing tidak valid.")
+            raise ValueError("Invalid NZBKing link.")
         url = ref
         filename = (parsed.path.rstrip("/").rsplit("/", 1)[-1] or "nzbking") + ".nzb"
 
@@ -2882,35 +2882,35 @@ def download_public_nzb(indexer: Any, item_id: Any) -> Tuple[str, bytes]:
                 parsed = urlparse(url)
                 if parsed.scheme != "https" or parsed.hostname not in _NZB_INDEXER_HOSTS[source]:
                     raise NzbDownloadError(
-                        "Indexer mengalihkan unduhan NZB ke domain yang tidak diizinkan."
+                        "The indexer redirected the NZB download to a disallowed domain."
                     )
                 continue
             label = _INDEXER_LABELS.get(source, source.title())
             if resp.status_code == 403:
                 raise NzbDownloadError(
-                    f"{label} menolak permintaan (HTTP 403). Coba indexer lain."
+                    f"{label} rejected the request (HTTP 403). Try another indexer."
                 )
             if resp.status_code == 429:
                 raise NzbDownloadError(
-                    f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa saat atau pilih indexer lain."
+                    f"{label} rate-limited requests (HTTP 429). Try again shortly or pick another indexer."
                 )
             if resp.status_code == 404:
                 raise NzbDownloadError(
-                    f"Rilis NZB tidak lagi tersedia di {label} (HTTP 404)."
+                    f"The NZB release is no longer available on {label} (HTTP 404)."
                 )
             if resp.status_code != 200:
                 raise NzbDownloadError(
-                    f"{label} mengembalikan HTTP {resp.status_code}. Coba indexer lain."
+                    f"{label} returned HTTP {resp.status_code}. Try another indexer."
                 )
             body = _read_limited_bytes(resp)
             if not re.search(rb"<nzb(?:\s|>)", body[:4096], re.I):
                 raise NzbDownloadError(
-                    f"{label} tidak mengembalikan file NZB yang valid. Coba indexer lain."
+                    f"{label} did not return a valid NZB file. Try another indexer."
                 )
             return filename, body
         finally:
             resp.close()
-    raise NzbDownloadError("Terlalu banyak redirect saat mengambil NZB. Coba indexer lain.")
+    raise NzbDownloadError("Too many redirects while fetching the NZB. Try another indexer.")
 
 
 # --------------------------------------------------------------------------- #
@@ -2934,7 +2934,7 @@ def run_provider_jobs(
         if cooldown > 0:
             diagnostics.append(provider_skipped(
                 label, key, "cooldown",
-                message=f"Dilewati: {label} masih jeda {cooldown} dtk.",
+                message=f"Skipped: {label} is still in a {cooldown}s cooldown.",
                 cooldown_seconds=cooldown,
             ))
         else:

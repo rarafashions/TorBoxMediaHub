@@ -195,8 +195,8 @@ class ClientPermissionTests(unittest.TestCase):
         # provider state and picks its action from the shared helper.
         detail = block(self.app, "function paintAdultDetail(")
         self.assertIn('const webdlState = String(merged.webdl || "").toLowerCase();', detail)
-        self.assertIn('text: "WebDL didukung"', detail)
-        self.assertIn('text: "WebDL belum pasti"', detail)
+        self.assertIn('text: "WebDL supported"', detail)
+        self.assertIn('text: "WebDL uncertain"', detail)
 
 
 class WebdlMessagePlacementTests(unittest.TestCase):
@@ -225,10 +225,10 @@ class WebdlMessagePlacementTests(unittest.TestCase):
         note = self.source_display.split("export function capabilityNote(", 1)[1].split(
             "\nfunction groupKey(", 1
         )[0]
-        self.assertIn("Website ini tidak didukung TorBox WebDL.", note)
-        self.assertIn("Website ini didukung TorBox WebDL.", note)
-        self.assertNotIn("Not Supported by TorBox WebDL.", note)
-        self.assertNotIn("Supported by TorBox WebDL.\"", note)
+        self.assertIn("This website is not supported by TorBox WebDL.", note)
+        self.assertIn("This website is supported by TorBox WebDL.", note)
+        self.assertNotIn("Website ini", note)
+        self.assertNotIn("Dukungan TorBox WebDL belum diverifikasi", note)
         # The one message is reachable from the download surfaces.
         for needle in ("capabilityNote(analysis.source_card || analysis)", "capabilityNote(stream)"):
             with self.subTest(surface=needle):

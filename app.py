@@ -210,7 +210,7 @@ def _api_exception_handler(error):
         else:
             status = 500
             app.logger.exception("Unhandled API error: %s", error)
-            message = "Kesalahan internal server."
+            message = "Internal server error."
         return jsonify({"ok": False, "error": message}), status
     if isinstance(error, HTTPException):
         # Non-API routing/HTTP misses keep their real status (e.g. 404 for a
@@ -333,7 +333,7 @@ def _search_episode_release_candidates(
             "state": "ok" if torbox_api_key else "unconfigured",
             "count": 0,
             "error": "",
-            "note": "" if torbox_api_key else "TorBox API key belum diatur; status cached tidak dapat diperiksa.",
+            "note": "" if torbox_api_key else "TorBox API key is not configured; cached status cannot be checked.",
         },
         "tpb": {"key": "tpb", "label": "The Pirate Bay (APIBay)", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
         "knaben": {"key": "knaben", "label": "Knaben", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
@@ -342,10 +342,10 @@ def _search_episode_release_candidates(
         "nyaa": {"key": "nyaa", "label": "Nyaa", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
         "animetosho": {"key": "animetosho", "label": "AnimeTosho", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
         "subsplease": {"key": "subsplease", "label": "SubsPlease", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
-        "nzbindex": {"key": "nzbindex", "label": "NZBIndex (gratis)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
-        "binsearch": {"key": "binsearch", "label": "Binsearch (gratis)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
-        "nzbking": {"key": "nzbking", "label": "NZBKing (gratis)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
-        "animetosho_nzb": {"key": "animetosho_nzb", "label": "AnimeTosho NZB (gratis)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
+        "nzbindex": {"key": "nzbindex", "label": "NZBIndex (free)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
+        "binsearch": {"key": "binsearch", "label": "Binsearch (free)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
+        "nzbking": {"key": "nzbking", "label": "NZBKing (free)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
+        "animetosho_nzb": {"key": "animetosho_nzb", "label": "AnimeTosho NZB (free)", "kind": "usenet", "state": "idle", "count": 0, "error": ""},
         "nzbgeek": {
             "key": "nzbgeek",
             "label": "NZBGeek (premium)",
@@ -353,7 +353,7 @@ def _search_episode_release_candidates(
             "state": "ok" if nzbgeek_key else "unconfigured",
             "count": 0,
             "error": "",
-            "note": "" if nzbgeek_key else "NZBGeek adalah indexer NZB premium berbayar; tambahkan API key di Pengaturan → API keys.",
+            "note": "" if nzbgeek_key else "NZBGeek is a paid premium NZB indexer; add the API key in Settings → API keys.",
         },
         "nzbfinder": {
             "key": "nzbfinder",
@@ -362,7 +362,7 @@ def _search_episode_release_candidates(
             "state": "ok" if nzbfinder_key else "unconfigured",
             "count": 0,
             "error": "",
-            "note": "" if nzbfinder_key else "NZBFinder adalah indexer NZB premium berbayar; tambahkan API key di Pengaturan → API keys.",
+            "note": "" if nzbfinder_key else "NZBFinder is a paid premium NZB indexer; add the API key in Settings → API keys.",
         },
         "newznab": {
             "key": "newznab",
@@ -371,7 +371,7 @@ def _search_episode_release_candidates(
             "state": "ok" if (newznab_url and newznab_key) else "unconfigured",
             "count": 0,
             "error": "",
-            "note": "" if (newznab_url and newznab_key) else "Atur URL dan API key Newznab/Jackett di Pengaturan → Indexer.",
+            "note": "" if (newznab_url and newznab_key) else "Set the Newznab/Jackett URL and API key in Settings → Indexer.",
         },
         "prowlarr": {
             "key": "prowlarr",
@@ -380,7 +380,7 @@ def _search_episode_release_candidates(
             "state": "ok" if (prowlarr_url and prowlarr_key) else "unconfigured",
             "count": 0,
             "error": "",
-            "note": "" if (prowlarr_url and prowlarr_key) else "Atur URL dan API key Prowlarr di Pengaturan → Indexer.",
+            "note": "" if (prowlarr_url and prowlarr_key) else "Set the Prowlarr URL and API key in Settings → Indexer.",
         },
         "x1337": {"key": "x1337", "label": "1337x", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
         "anidex": {"key": "anidex", "label": "AniDex", "kind": "torrent", "state": "idle", "count": 0, "error": ""},
@@ -403,29 +403,29 @@ def _search_episode_release_candidates(
             "state": "skipped",
             "count": 0,
             "error": "",
-            "note": "Roxxy hanya dipakai untuk Anime dan Donghua.",
+            "note": "Roxxy is only used for Anime and Donghua.",
         }
 
     jobs: List[Tuple[str, Any]] = []
     if category not in ("anime", "donghua"):
         sources["nyaa"]["state"] = "skipped"
-        sources["nyaa"]["note"] = "Nyaa dipakai untuk Anime dan Donghua."
+        sources["nyaa"]["note"] = "Nyaa is used for Anime and Donghua."
         sources["animetosho"]["state"] = "skipped"
-        sources["animetosho"]["note"] = "AnimeTosho dipakai untuk Anime dan Donghua."
+        sources["animetosho"]["note"] = "AnimeTosho is used for Anime and Donghua."
         sources["animetosho_nzb"]["state"] = "skipped"
-        sources["animetosho_nzb"]["note"] = "AnimeTosho NZB dipakai untuk Anime dan Donghua."
+        sources["animetosho_nzb"]["note"] = "AnimeTosho NZB is used for Anime and Donghua."
         sources["anidex"]["state"] = "skipped"
-        sources["anidex"]["note"] = "AniDex dipakai untuk Anime dan Donghua."
+        sources["anidex"]["note"] = "AniDex is used for Anime and Donghua."
     if category != "anime":
         sources["subsplease"]["state"] = "skipped"
-        sources["subsplease"]["note"] = "SubsPlease dipakai untuk Anime."
+        sources["subsplease"]["note"] = "SubsPlease is used for Anime."
     stremio_id = imdb_id or (f"tmdb:{int(tmdb_id)}" if tmdb_id else "")
     if not stremio_id:
         sources["torrentio"]["state"] = "skipped"
-        sources["torrentio"]["note"] = "Butuh TMDb/IMDb ID untuk Torrentio."
+        sources["torrentio"]["note"] = "TMDb/IMDb ID required for Torrentio."
     if not imdb_id:
         sources["eztv"]["state"] = "skipped"
-        sources["eztv"]["note"] = "Butuh IMDb ID untuk EZTV."
+        sources["eztv"]["note"] = "IMDb ID required for EZTV."
     for episode in target_eps:
         jobs.append(("tpb", lambda ep=episode: _tpb_episode_candidates(query_title, season, ep)))
         jobs.append(("knaben", lambda ep=episode: _knaben_episode_candidates(query_title, season, ep, category)))
@@ -504,7 +504,7 @@ def _search_episode_release_candidates(
         )
         direct = int(roxxy_result.get("direct_streams") or 0)
         if direct:
-            sources["roxxy"]["note"] = f"{direct} stream direct (bukan magnet/NZB) dilewati; buka Roxxy untuk memutar."
+            sources["roxxy"]["note"] = f"{direct} direct streams (not magnet/NZB) are skipped; open Roxxy to play."
     elif not jobs:
         sources["roxxy"]["state"] = "skipped"
 
@@ -577,11 +577,11 @@ def _search_episode_release_candidates(
     sources["torbox_cache"]["count"] = sum(1 for c in unique_candidates if c["cached"] is True)
     usenet_unknown = sum(1 for c in unique_candidates if c["kind"] == "usenet" and c["cached"] is None)
     if usenet_unknown:
-        note = "Status cache NZB tidak dapat dipastikan (TorBox memakai hash file NZB, bukan judul)."
+        note = "NZB cache status cannot be confirmed (TorBox uses the NZB file hash, not the title)."
         existing = sources["torbox_cache"].get("note") or ""
         sources["torbox_cache"]["note"] = f"{existing} {note}".strip()
     if torbox_api_key and not user_info.get("is_pro"):
-        sources["torbox_cache"]["note"] = "TorBox Standard: cache Usenet/NZB tidak diperiksa (butuh Pro)."
+        sources["torbox_cache"]["note"] = "TorBox Standard: Usenet/NZB cache is not checked (requires Pro)."
 
     unique_candidates.sort(
         key=lambda c: (
@@ -609,22 +609,22 @@ def _search_episode_release_candidates(
     if packs:
         episode_rows.append({
             "episode": None,
-            "label": "Paket season / tanpa nomor episode",
+            "label": "Season pack / no episode number",
             "candidates": packs,
             "cached_count": sum(1 for c in packs if c["cached"]),
         })
 
     notes: List[str] = []
     if title_source == "tvmaze" and query_title.lower() != series_title.strip().lower():
-        notes.append(f"Judul pencarian memakai nama TVMaze: {query_title}.")
+        notes.append(f"Search title uses the TVMaze name: {query_title}.")
     if truncated:
-        notes.append(f"Pencarian dibatasi {_EPISODE_SEARCH_MAX_EPISODES} episode per permintaan.")
+        notes.append(f"Search limited to {_EPISODE_SEARCH_MAX_EPISODES} episodes per request.")
     if not nzbgeek_key:
-        notes.append("NZBGeek (premium) belum dikonfigurasi. Indexer NZB gratis sering kosong untuk episode baru; torrent publik juga bisa sepi seed.")
+        notes.append("NZBGeek (premium) is not configured. Free NZB indexers are often empty for new episodes; public torrents can also have few seeders.")
     if category not in ("anime", "donghua"):
-        notes.append("Roxxy tidak dipakai untuk kategori ini.")
+        notes.append("Roxxy is not used for this category.")
     if category == "anime":
-        notes.append("SubsPlease memakai feed 50 rilis terbaru; hasil terbatas pada episode yang sedang tayang.")
+        notes.append("SubsPlease uses a feed of the 50 latest releases; results are limited to currently airing episodes.")
 
     return {
         "ok": True,

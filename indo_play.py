@@ -46,7 +46,7 @@ def _validate(site_id: Any, raw_url: Any) -> str:
     url = indo_media.media_allowed(site_id, raw_url)
     if not url:
         raise MediaProxyError(
-            "URL media bukan milik host resmi situs Indo ini.", 403
+            "This media URL does not belong to the Indo site's official hosts.", 403
         )
     return url
 
@@ -109,16 +109,16 @@ def _fetch(site_id: str, url: str, headers: Dict[str, str]) -> requests.Response
             location = (resp.headers.get("Location") or "").strip()
             resp.close()
             if not location:
-                raise MediaProxyError("CDN mengalihkan tanpa tujuan.", 502)
+                raise MediaProxyError("The CDN redirected without a destination.", 502)
             target = urljoin(current, location)
             if not indo_media.media_allowed(site_id, target):
                 raise MediaProxyError(
-                    "Pengalihan CDN keluar dari host resmi situs.", 403
+                    "The CDN redirect leaves the site's official hosts.", 403
                 )
             current = target
             continue
         return resp
-    raise MediaProxyError("Terlalu banyak pengalihan CDN.", 502)
+    raise MediaProxyError("Too many CDN redirects.", 502)
 
 
 def _headers_for(site_id: str, range_header: str) -> Dict[str, str]:
@@ -144,7 +144,7 @@ def _read_manifest(resp: requests.Response) -> str:
                 continue
             total += len(chunk)
             if total > _MAX_MANIFEST_BYTES:
-                raise MediaProxyError("Manifest terlalu besar.", 413)
+                raise MediaProxyError("The manifest is too large.", 413)
             chunks.append(chunk)
     finally:
         resp.close()
@@ -159,7 +159,7 @@ def proxy(site_id: Any, raw_url: Any, range_header: str = "") -> Response:
     try:
         resp = _fetch(key, url, headers)
     except requests.RequestException:
-        raise MediaProxyError("CDN situs tidak merespons.", 502)
+        raise MediaProxyError("The site CDN did not respond.", 502)
 
     status = resp.status_code
     content_type = resp.headers.get("Content-Type") or ""

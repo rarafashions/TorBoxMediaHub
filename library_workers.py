@@ -241,7 +241,7 @@ def _classify_pending_worker() -> None:
                             result["classification_status"] = "needs_review"
                             result["detected_category"] = None
                             result["warnings"] = list(result.get("warnings") or []) + [
-                                "JAV tanpa production code terverifikasi; kategori dipertahankan untuk review."
+                                "JAV without a verified production code; category kept for review."
                             ]
                 result = _guard_adult_reclassification(item, result)
                 if _unmatched_movie_should_be_adult(item) and (
@@ -258,7 +258,7 @@ def _classify_pending_worker() -> None:
                         "no_provider_match", "no_indo_signal",
                     ]
                     result["warnings"] = list(result.get("warnings") or []) + [
-                        "Tidak ada match TMDb dan tidak ada sinyal Indo/JAV; dikategorikan English Adult."
+                        "No TMDb match and no Indo/JAV signal; categorized as English Adult."
                     ]
                 result = _preserve_evidence_backed_category(old_category, item, result)
                 # Record a verdict for every candidate. The category only moves
@@ -398,7 +398,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
             else:
                 db.record_media_process_event(
                     int(it["id"]), "metadata", "failed",
-                    f"Enrich metadata gagal ({type(err).__name__}).",
+                    f"Metadata enrichment failed ({type(err).__name__}).",
                     source="metadata_provider",
                 )
                 TASK_MGR.update(
@@ -523,8 +523,8 @@ def _batch_subtitle_worker() -> None:
                     db.record_media_process_event(
                         media_id, "subtitle", "missing",
                         (
-                            f"Subtitle {language.upper()} tidak ditemukan. "
-                            f"Alasan: {', '.join(sorted(set(diagnostics))) or 'provider_no_match'}."
+                            f"Subtitle {language.upper()} not found. "
+                            f"Reason: {', '.join(sorted(set(diagnostics))) or 'provider_no_match'}."
                         ),
                         language=language,
                     )
@@ -544,7 +544,7 @@ def _batch_subtitle_worker() -> None:
         except Exception as exc:
             db.record_media_process_event(
                 media_id, "subtitle", "failed",
-                f"Pemeriksaan subtitle gagal ({type(exc).__name__}).",
+                f"Subtitle check failed ({type(exc).__name__}).",
             )
             TASK_MGR.update(current=processed + 1, total=total,
                 message=f"Subtitle error: {item['file_name']}",

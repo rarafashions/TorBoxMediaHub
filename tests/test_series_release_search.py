@@ -438,7 +438,7 @@ class EpisodeCacheStateTests(unittest.TestCase):
         usenet = next(c for c in payload["candidates"] if c["kind"] == "usenet")
         self.assertIsNone(usenet["cached"])
         cache_source = next(s for s in payload["sources"] if s["key"] == "torbox_cache")
-        self.assertIn("tidak dapat dipastikan", cache_source["note"])
+        self.assertIn("cannot be confirmed", cache_source["note"])
 
 
 class ReleaseMatchTests(unittest.TestCase):

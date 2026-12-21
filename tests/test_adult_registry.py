@@ -120,7 +120,7 @@ class RegistryContractTests(unittest.TestCase):
         }
         tube = {site["id"]: site for site in adult_registry.SITES if site["kind"] == "tube"}
         self.assertEqual(set(tube), expected)
-        self.assertEqual(adult_registry.KIND_LABELS["tube"], "Situs tube")
+        self.assertEqual(adult_registry.KIND_LABELS["tube"], "Tube site")
         for site_id, site in tube.items():
             with self.subTest(site=site_id):
                 self.assertEqual(site["content"], "english_adult")
@@ -140,9 +140,9 @@ class RegistryContractTests(unittest.TestCase):
         self.assertEqual(payload["count"], 67)
         self.assertEqual(len(payload["items"]), 67)
         self.assertEqual(payload["content_labels"]["jav"], "JAV")
-        self.assertEqual(payload["kind_labels"]["tube"], "Situs tube")
+        self.assertEqual(payload["kind_labels"]["tube"], "Tube site")
         self.assertEqual(payload["nzb_ready"], 67)
-        self.assertIn("67 situs", payload["note"])
+        self.assertIn("67 sites", payload["note"])
 
         tube = client.get("/api/adult/registry?kind=tube").get_json()
         self.assertEqual(tube["count"], 17)
@@ -417,7 +417,7 @@ class CatalogSearchTests(unittest.TestCase):
             payload = adult_catalog.search(query="coffee", content="all", per_page=10)
 
         self.assertEqual(len(payload["items"]), 1)
-        self.assertIn("Sebagian metadata", payload["message"])
+        self.assertIn("Some metadata", payload["message"])
         self.assertEqual(len(payload["sources"]), 1)
 
     def test_both_endpoints_failing_raises_safe_error(self):

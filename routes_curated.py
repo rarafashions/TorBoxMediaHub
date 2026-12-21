@@ -77,7 +77,7 @@ def api_curated_feed_items(sub_id):
     if (force or more) and not _rate_allowed("crawl", CRAWL_RATE_LIMIT, request.remote_addr or "local"):
         return jsonify({
             "ok": False,
-            "error": "Terlalu banyak permintaan crawl feed. Coba lagi sebentar.",
+            "error": "Too many feed crawl requests. Try again in a moment.",
         }), 429
 
     # Filter params — validated; invalid values are rejected, not silently ignored.
@@ -115,13 +115,13 @@ def api_curated_feed_items(sub_id):
         page = max(1, _int_arg("page", 1))
         per_page = min(200, max(1, _int_arg("per_page", 48)))
     except ValueError as exc:
-        return jsonify({"ok": False, "error": f"Parameter tidak valid: {exc.args[0]}."}), 400
+        return jsonify({"ok": False, "error": f"Invalid parameter: {exc.args[0]}."}), 400
     sort_by = request.args.get("sort") or "rank"
     metadata = request.args.get("metadata") or "all"
     if sort_by not in valid_sorts:
-        return jsonify({"ok": False, "error": f"Sort tidak valid: {sort_by}."}), 400
+        return jsonify({"ok": False, "error": f"Invalid sort: {sort_by}."}), 400
     if metadata not in valid_metadata:
-        return jsonify({"ok": False, "error": f"Filter metadata tidak valid: {metadata}."}), 400
+        return jsonify({"ok": False, "error": f"Invalid metadata filter: {metadata}."}), 400
 
     try:
         payload = curated_films.feed_payload(
@@ -177,7 +177,7 @@ def api_curated_feed_sources(sub_id, film_key):
     if not _rate_allowed("sources", SOURCE_RATE_LIMIT, client):
         return jsonify({
             "ok": False,
-            "error": "Terlalu banyak pemeriksaan sumber film. Coba lagi sebentar.",
+            "error": "Too many film source checks. Try again in a moment.",
         }), 429
     settings = db.get_settings()
     try:

@@ -68,17 +68,17 @@ def api_media_list():
         duration_min = _int_arg("duration_min")
         duration_max = _int_arg("duration_max")
     except ValueError as exc:
-        return jsonify({"ok": False, "error": f"Parameter tidak valid: {exc.args[0]}."}), 400
+        return jsonify({"ok": False, "error": f"Invalid parameter: {exc.args[0]}."}), 400
 
     sort_by = request.args.get("sort_by", "newest")
     metadata = request.args.get("metadata", "all")
     genre_mode = request.args.get("genre_mode", "or")
     if sort_by not in db.VALID_MEDIA_SORTS:
-        return jsonify({"ok": False, "error": f"Sort tidak valid: {sort_by}."}), 400
+        return jsonify({"ok": False, "error": f"Invalid sort: {sort_by}."}), 400
     if metadata not in db.VALID_MEDIA_METADATA:
-        return jsonify({"ok": False, "error": f"Filter metadata tidak valid: {metadata}."}), 400
+        return jsonify({"ok": False, "error": f"Invalid metadata filter: {metadata}."}), 400
     if genre_mode not in db.VALID_GENRE_MODES:
-        return jsonify({"ok": False, "error": f"Mode genre tidak valid: {genre_mode}."}), 400
+        return jsonify({"ok": False, "error": f"Invalid genre mode: {genre_mode}."}), 400
 
     filter_kwargs = dict(
         search=request.args.get("search", ""),
@@ -437,13 +437,13 @@ def api_media_web_stream_url(media_id: int):
     if item.get("source_type") == "local":
         fp = item.get("file_path") or ""
         if not fp or not os.path.isfile(fp):
-            return jsonify({"ok": False, "error": "File lokal tidak ditemukan di server."}), 404
+            return jsonify({"ok": False, "error": "Local file not found on the server."}), 404
         stream_url = f"/api/media/{media_id}/stream"
     else:
         settings = db.get_settings()
         api_key = (settings.get("torbox_api_key") or "").strip()
         if not api_key:
-            return jsonify({"ok": False, "error": "TorBox API Key belum diatur di Pengaturan."}), 400
+            return jsonify({"ok": False, "error": "TorBox API key is not set in Settings."}), 400
         stream_url = _request_torbox_stream_url(
             api_key,
             str(item.get("torbox_kind") or "torrent"),
@@ -451,7 +451,7 @@ def api_media_web_stream_url(media_id: int):
             str(item.get("torbox_file_id") or ""),
         ) or ""
         if not stream_url:
-            return jsonify({"ok": False, "error": "Gagal meminta stream URL dari TorBox."}), 502
+            return jsonify({"ok": False, "error": "Failed to request a stream URL from TorBox."}), 502
 
     subtitles = []
     for row in db.get_media_subtitles(media_id):
@@ -482,7 +482,7 @@ def api_media_watch_progress(media_id: int):
     try:
         position_sec = int(float(payload.get("position_sec") or 0))
     except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "position_sec tidak valid."}), 400
+        return jsonify({"ok": False, "error": "Invalid position_sec."}), 400
     duration_raw = payload.get("duration_sec")
     duration_sec: Optional[int] = None
     if duration_raw is not None:
@@ -618,7 +618,7 @@ def api_media_enrich_single(media_id: int):
         return jsonify({"ok": True, "item": _public_item(updated), "lookup": lookup, "stats": db.get_telemetry_stats()})
     except Exception as exc:
         db.record_media_process_event(media_id, "metadata", "failed",
-                                      f"Enrich metadata gagal ({type(exc).__name__}).", source="metadata_provider")
+                                      f"Metadata enrichment failed ({type(exc).__name__}).", source="metadata_provider")
         logger.exception("Single-item metadata enrichment failed for media_id=%s", media_id)
         return jsonify({"ok": False, "error": f"Metadata enrichment failed: {exc}"}), 500
 
@@ -670,17 +670,17 @@ def _subtitle_sources_hint(item: Dict[str, Any]) -> str:
     cat = str(item.get("content_category") or "").strip().lower()
     if cat == "english_adult":
         return (
-            "Sumber yang dicoba: sidecar lokal dan TorBox Cloud. "
-            "Provider subtitle film publik dilewati untuk English Adult."
+            "Sources tried: local sidecars and TorBox Cloud. "
+            "Public movie subtitle providers are skipped for English Adult."
         )
     if cat == "jav":
         return (
-            "Sumber yang dicoba: sidecar lokal, TorBox Cloud, SubtitleCat, "
-            "SubtitleDB, dan OpenSubtitles bila API key diisi."
+            "Sources tried: local sidecars, TorBox Cloud, SubtitleCat, "
+            "SubtitleDB, and OpenSubtitles when an API key is set."
         )
     return (
-        "Sumber yang dicoba: sidecar lokal, TorBox Cloud, subtitle embedded, "
-        "SubtitleDB, dan OpenSubtitles bila API key diisi."
+        "Sources tried: local sidecars, TorBox Cloud, embedded subtitles, "
+        "SubtitleDB, and OpenSubtitles when an API key is set."
     )
 
 
@@ -714,22 +714,22 @@ def api_media_subtitle_language(media_id: int, language: str):
                                                      diagnostics=diagnostics)
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
-                                      f"Provider subtitle tidak tersedia ({type(exc).__name__}).", language=language)
+                                      f"Subtitle provider unavailable ({type(exc).__name__}).", language=language)
         logger.warning("Subtitle provider lookup unavailable: media_id=%s language=%s (%s)",
                        media_id, language, str(exc))
         return jsonify({"ok": False, "error": str(exc),
                         "providers": sub_eng.subtitle_provider_states()}), 503
     except ValueError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
-                                      "Parameter pencarian subtitle tidak valid.", language=language)
+                                      "Invalid subtitle search parameter.", language=language)
         return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
-                                      f"Pencarian subtitle gagal ({type(exc).__name__}).", language=language)
+                                      f"Subtitle search failed ({type(exc).__name__}).", language=language)
         logger.exception("Language-specific subtitle lookup failed: media_id=%s language=%s", media_id, language)
         return jsonify({
             "ok": False,
-            "error": f"Pencarian subtitle gagal. {_subtitle_sources_hint(item)}",
+            "error": f"Subtitle search failed. {_subtitle_sources_hint(item)}",
             "retryable": True,
         }), 500
 
@@ -737,14 +737,14 @@ def api_media_subtitle_language(media_id: int, language: str):
         reasons = sorted(set(diagnostics)) or ["provider_no_match"]
         reason_text = ", ".join(reasons)
         db.record_media_process_event(media_id, "subtitle", "missing",
-                                      f"Subtitle {language.upper()} tidak ditemukan. Alasan: {reason_text}.",
+                                      f"Subtitle {language.upper()} not found. Reason: {reason_text}.",
                                       language=language)
-        label = "Inggris" if language == "en" else "Indonesia"
+        label = "English" if language == "en" else "Indonesian"
         hint = _subtitle_sources_hint(item)
         return jsonify({
             "ok": False,
             "language": language,
-            "error": f"Subtitle {label} tidak ditemukan. Alasan: {reason_text}. {hint}",
+            "error": f"Subtitle {label} not found. Reason: {reason_text}. {hint}",
             "reasons": reasons,
             "providers": sub_eng.subtitle_provider_states(),
             "hint": hint,
@@ -774,22 +774,22 @@ def api_media_subtitle_shift(media_id: int, language: str):
     try:
         offset_ms = int(payload.get("offset_ms"))
     except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "offset_ms harus bilangan bulat."}), 400
+        return jsonify({"ok": False, "error": "offset_ms must be an integer."}), 400
     if offset_ms == 0 or abs(offset_ms) > subtitle_timing.MAX_SHIFT_MS:
         return jsonify({
             "ok": False,
-            "error": f"offset_ms harus antara -{subtitle_timing.MAX_SHIFT_MS} dan {subtitle_timing.MAX_SHIFT_MS}, bukan 0.",
+            "error": f"offset_ms must be between -{subtitle_timing.MAX_SHIFT_MS} and {subtitle_timing.MAX_SHIFT_MS}, not 0.",
         }), 400
 
     track = next((row for row in db.get_media_subtitles(media_id)
                   if row.get("language") == language and row.get("verified")), None)
     if not track:
-        return jsonify({"ok": False, "error": "Subtitle bahasa ini belum tersedia."}), 404
+        return jsonify({"ok": False, "error": "No subtitle is available for this language yet."}), 404
     path = dual_subs.resolve_external_path(track.get("subtitle_path") or "", db.CACHE_DIR)
     if not path or path.startswith("embedded://") or not os.path.isfile(path):
         return jsonify({
             "ok": False,
-            "error": "Timing hanya bisa digeser untuk file subtitle lokal, bukan trek tertanam.",
+            "error": "Timing can only be shifted for local subtitle files, not embedded tracks.",
         }), 409
     try:
         result = subtitle_timing.shift_subtitle_file(path, offset_ms)
@@ -797,11 +797,11 @@ def api_media_subtitle_shift(media_id: int, language: str):
         return jsonify({"ok": False, "error": str(exc)}), 400
     except OSError as exc:
         logger.warning("Subtitle shift failed: media_id=%s language=%s (%s)", media_id, language, type(exc).__name__)
-        return jsonify({"ok": False, "error": "Gagal menulis file subtitle."}), 500
+        return jsonify({"ok": False, "error": "Failed to write the subtitle file."}), 500
 
     db.record_media_process_event(
         media_id, "subtitle", "completed",
-        f"Timing subtitle {language.upper()} digeser {offset_ms:+d} ms.",
+        f"Subtitle timing for {language.upper()} shifted {offset_ms:+d} ms.",
         language=language,
     )
     return jsonify({
@@ -831,7 +831,7 @@ def api_media_subtitle_single(media_id: int):
                                              diagnostics=diagnostics)
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
-                                      f"Provider subtitle tidak tersedia ({type(exc).__name__}).")
+                                      f"Subtitle provider unavailable ({type(exc).__name__}).")
         logger.warning("Subtitle provider lookup unavailable: media_id=%s (%s)", media_id, str(exc))
         return jsonify({"ok": False, "error": str(exc),
                         "providers": sub_eng.subtitle_provider_states()}), 503
@@ -852,13 +852,13 @@ def api_media_subtitle_single(media_id: int):
     reasons = sorted(set(diagnostics)) or ["provider_no_match"]
     db.record_media_process_event(
         media_id, "subtitle", "missing",
-        f"Subtitle tidak ditemukan. Alasan: {', '.join(reasons)}.",
+        f"Subtitle not found. Reason: {', '.join(reasons)}.",
     )
 
     hint = _subtitle_sources_hint(item)
     return jsonify({
         "ok": False,
-        "error": f"Subtitle tidak ditemukan. Alasan: {', '.join(reasons)}. {hint}",
+        "error": f"Subtitle not found. Reason: {', '.join(reasons)}. {hint}",
         "reasons": reasons,
         "providers": sub_eng.subtitle_provider_states(),
         "hint": hint,

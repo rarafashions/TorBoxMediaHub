@@ -46,34 +46,34 @@ _LABELS: Dict[str, str] = {
 # stream list is unavailable, and the UI says so.
 _UNSUPPORTED: Dict[str, str] = {
     "xhamster": (
-        "XHamster memuat url stream lewat pemutar ber-token yang tidak dapat "
-        "dibaca tanpa browser. Gunakan TorBox WebDL atau buka halaman asli."
+        "XHamster loads stream URLs through a token-based player that cannot be "
+        "read without a browser. Use TorBox WebDL or open the original page."
     ),
     "youporn": (
-        "YouPorn sedang login-walled, jadi sumber stream tidak dapat diambil. "
-        "Gunakan TorBox WebDL atau buka halaman asli."
+        "YouPorn is login-walled, so stream sources cannot be fetched. "
+        "Use TorBox WebDL or open the original page."
     ),
     "spankbang": (
-        "SpankBang memblokir akses otomatis (Cloudflare), jadi sumber stream "
-        "tidak dapat diambil. Tempel halaman ke TorBox WebDL atau buka manual."
+        "SpankBang blocks automated access (Cloudflare), so stream sources "
+        "cannot be fetched. Paste the page into TorBox WebDL or open it manually."
     ),
     "beeg": (
-        "Beeg memuat halaman video sebagai aplikasi JavaScript, sehingga URL "
-        "stream lokal tidak dapat dibaca tanpa browser. Gunakan TorBox WebDL."
+        "Beeg loads the video page as a JavaScript app, so local stream URLs "
+        "cannot be read without a browser. Use TorBox WebDL."
     ),
 }
 
 _FETCH_MESSAGES: Dict[str, str] = {
-    "timeout": "Waktu permintaan halaman provider habis. Coba lagi.",
+    "timeout": "The provider page request timed out. Try again.",
     "blocked": (
-        "Provider menolak akses otomatis (Cloudflare/login). Gunakan TorBox "
-        "WebDL atau tempel URL manual."
+        "The provider rejects automated access (Cloudflare/login). Use TorBox "
+        "WebDL or paste the URL manually."
     ),
-    "rate_limited": "Provider membatasi permintaan. Coba lagi beberapa menit.",
-    "too_large": "Halaman provider terlalu besar untuk dianalisis.",
-    "http_error": "Provider mengembalikan respons HTTP yang tidak valid.",
-    "network": "Tidak dapat menghubungi halaman provider.",
-    "parse_error": "Struktur halaman provider tidak dikenali.",
+    "rate_limited": "The provider is rate-limiting requests. Try again in a few minutes.",
+    "too_large": "The provider page is too large to analyze.",
+    "http_error": "The provider returned an invalid HTTP response.",
+    "network": "Could not reach the provider page.",
+    "parse_error": "The provider page structure is not recognized.",
 }
 
 _MEDIA_EXT_RE = re.compile(r"\.(mp4|m3u8)$", re.I)
@@ -646,7 +646,7 @@ def _cache_set(key: str, payload: Dict[str, Any]) -> None:
 
 def _fetch_error(provider: str, code: Any) -> adult_disc.AdultDiscoveryError:
     label = _LABELS.get(provider, provider.title())
-    message = _FETCH_MESSAGES.get(str(code or ""), "Gagal mengambil halaman provider.")
+    message = _FETCH_MESSAGES.get(str(code or ""), "Could not fetch the provider page.")
     return adult_disc.AdultDiscoveryError(f"{label}: {message}", 502)
 
 
@@ -660,10 +660,10 @@ def page_metadata_for(item: Dict[str, Any], force: bool = False) -> Dict[str, An
     provider = str(item.get("provider") or "").strip().lower()
     page_url = _page_url(item)
     if not provider or not page_url:
-        raise adult_disc.AdultDiscoveryError("Item tidak memiliki halaman provider.", 400)
+        raise adult_disc.AdultDiscoveryError("The item has no provider page.", 400)
     if not adult_providers.url_belongs_to(provider, page_url):
         raise adult_disc.AdultDiscoveryError(
-            "URL halaman bukan milik sumber tersebut.", 400
+            "The page URL does not belong to that source.", 400
         )
     key = f"meta:{provider}:{page_url}"
     if not force:
@@ -685,7 +685,7 @@ def page_metadata_for(item: Dict[str, Any], force: bool = False) -> Dict[str, An
             {
                 "provider": provider,
                 "code": "page_metadata_missing",
-                "message": "Halaman provider tidak memuat kartu metadata publik.",
+                "message": "The provider page does not contain a public metadata card.",
             }
         ],
     }
@@ -698,11 +698,11 @@ def streams_for(item: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
     provider = str(item.get("provider") or "").strip().lower()
     spec = adult_providers.get_spec(provider)
     if not spec:
-        raise adult_disc.AdultDiscoveryError("Sumber adult tidak dikenal.", 400)
+        raise adult_disc.AdultDiscoveryError("Unknown adult source.", 400)
     page_url = _page_url(item)
     if not adult_providers.url_belongs_to(provider, page_url):
         raise adult_disc.AdultDiscoveryError(
-            "URL halaman bukan milik sumber tersebut.", 400
+            "The page URL does not belong to that source.", 400
         )
     key = f"{provider}:{item.get('provider_id') or page_url}"
     if not force:
@@ -735,8 +735,8 @@ def streams_for(item: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
                     "provider": provider,
                     "code": "streams_unsupported",
                     "message": (
-                        f"Sumber stream langsung untuk {_LABELS.get(provider, provider)} "
-                        "belum didukung. Gunakan TorBox WebDL atau buka halaman asli."
+                        f"Direct stream sources for {_LABELS.get(provider, provider)} "
+                        "are not supported yet. Use TorBox WebDL or open the original page."
                     ),
                 }
             ],
@@ -747,7 +747,7 @@ def streams_for(item: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
     fetch_url = _PAGE_BUILDERS.get(provider, _page_url)(item)
     if not fetch_url:
         raise adult_disc.AdultDiscoveryError(
-            "ID item tidak cukup untuk mengambil halaman stream; tempel URL halaman.",
+            "The item ID is not enough to fetch the stream page; paste the page URL.",
             400,
         )
     page = _fetch_provider_page(fetch_url, provider)
@@ -765,8 +765,8 @@ def streams_for(item: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
                 "provider": provider,
                 "code": "streams_not_found",
                 "message": (
-                    f"Halaman {_LABELS.get(provider, provider)} tidak memuat URL media "
-                    "langsung. Gunakan TorBox WebDL atau buka halaman asli."
+                    f"The {_LABELS.get(provider, provider)} page has no direct media "
+                    "URLs. Use TorBox WebDL or open the original page."
                 ),
             }
         )

@@ -343,10 +343,10 @@ def capability(site_id: str) -> Dict[str, Any]:
         "manual_only": not ready,
         "site_url": origin,
         "search_note": (
-            "Pencarian langsung ke halaman resmi situs."
+            "Direct search on the site's official page."
             if ready
-            else "Situs ini tidak membuka hasil pencarian publik; buka situs resmi "
-                 "untuk mencari manual."
+            else "This site does not expose public search results; open the "
+                 "official site to search manually."
         ),
     }
 
@@ -632,7 +632,7 @@ def related(site_id: Any, page_url: Any, limit: Any = 8) -> Dict[str, Any]:
     """Other cards the same site returned recently (no extra upstream call)."""
     site = adult_registry.get_site(site_id)
     if not site:
-        raise SiteSearchError("Situs tidak dikenal.")
+        raise SiteSearchError("Unknown site.")
     url = _safe_page(site, page_url)
     try:
         wanted = max(1, min(24, int(limit)))
@@ -658,8 +658,8 @@ def related(site_id: Any, page_url: Any, limit: Any = 8) -> Dict[str, Any]:
         "items": rows,
         "site": {"id": site["id"], "label": site["label"]},
         "note": (
-            "Video terkait berasal dari hasil pencarian situs yang sama pada sesi "
-            "ini; tidak ada permintaan tambahan ke layanan lain."
+            "Related videos come from the same site's search results in this "
+            "session; no extra requests are made to other services."
         ),
     }
 
@@ -725,10 +725,10 @@ def _item(site: Dict[str, Any], raw: Dict[str, Any]) -> Optional[Dict[str, Any]]
         "webdl": webdl,
         "webdl_supported": webdl == "ok",
         "webdl_note": (
-            "Halaman resmi bisa dikirim ke TorBox WebDL."
+            "The official page can be sent to TorBox WebDL."
             if webdl == "ok"
-            else "Dukungan WebDL untuk situs ini belum diverifikasi; unduhan penuh "
-                 "bergantung pada sumber TorBox."
+            else "WebDL support for this site is not verified yet; full downloads "
+                 "depend on TorBox sources."
         ),
     }
     _remember_item(site["id"], page_url, item)
@@ -868,22 +868,22 @@ def _interleave(results: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 _ERROR_MESSAGES = {
-    "blocked": "{label} menolak permintaan otomatis (Cloudflare/login).",
-    "cooldown": "{label} dijeda {seconds} detik setelah beberapa kegagalan.",
-    "http_error": "{label} mengembalikan respons HTTP yang tidak valid.",
-    "network": "{label} tidak dapat dihubungi.",
-    "parse_error": "{label} mengubah struktur halaman sehingga hasil tidak terbaca.",
-    "rate_limited": "{label} membatasi permintaan. Coba lagi beberapa menit.",
-    "redirect": "{label} mengalihkan ke domain di luar situs resmi.",
-    "ssl_error": "{label} gagal pada koneksi HTTPS.",
-    "timeout": "{label} tidak merespons tepat waktu.",
-    "too_large": "{label} mengirim halaman yang terlalu besar untuk dianalisis.",
-    "manual_only": "{label} tidak menyediakan pencarian publik yang bisa dibaca.",
+    "blocked": "{label} rejected automated requests (Cloudflare/login).",
+    "cooldown": "{label} is paused for {seconds} seconds after several failures.",
+    "http_error": "{label} returned an invalid HTTP response.",
+    "network": "{label} could not be reached.",
+    "parse_error": "{label} changed its page structure so results could not be read.",
+    "rate_limited": "{label} is rate-limiting requests. Try again in a few minutes.",
+    "redirect": "{label} redirected to a domain outside the official site.",
+    "ssl_error": "{label} failed on the HTTPS connection.",
+    "timeout": "{label} did not respond in time.",
+    "too_large": "{label} sent a page too large to analyze.",
+    "manual_only": "{label} does not provide publicly readable search.",
 }
 
 
 def _message(code: str, label: str, **extra: Any) -> str:
-    template = _ERROR_MESSAGES.get(code, "{label} gagal dimuat.")
+    template = _ERROR_MESSAGES.get(code, "{label} failed to load.")
     return template.format(label=label, **extra)
 
 
@@ -923,11 +923,12 @@ def _report(
             )
             continue
         if result.get("dropped"):
+            dropped = int(result["dropped"])
             warnings.append(
                 {
                     "provider": site_id,
                     "code": "dropped_invalid",
-                    "message": f"{int(result['dropped'])} kartu {label} tidak memiliki judul/URL valid.",
+                    "message": f"{dropped} card{'' if dropped == 1 else 's'} from {label} had no valid title/URL.",
                 }
             )
         report.append(
@@ -989,8 +990,9 @@ def _payload(
         "manual_sites": manual,
         "metadata_source": "website",
         "note": (
-            "Pencarian dibaca dari halaman resmi situs registry. Metadata kartu "
-            "diambil dari halaman rilis saat dibuka; ThePornDB tidak dipakai di sini."
+            "Search results are read from registry sites' official pages. Card "
+            "metadata is taken from the release page when opened; ThePornDB is "
+            "not used here."
         ),
     }
 
@@ -1008,9 +1010,9 @@ def search(
     clean_query = _clean_query(query)
     selected = str(content or "all").strip().lower() or "all"
     if selected not in {*adult_registry.CONTENT_LABELS, "all"}:
-        raise SiteSearchError("Jenis konten tidak dikenal.", 400)
+        raise SiteSearchError("Unknown content type.", 400)
     if len(clean_query) == 1:
-        raise SiteSearchError("Kata kunci minimal 2 karakter.", 400)
+        raise SiteSearchError("Enter a keyword with at least 2 characters.", 400)
 
     page_number = _normalise_page(page)
     order_key = str(order or "relevance").strip().lower() or "relevance"
@@ -1040,12 +1042,12 @@ def search(
         for requested in requested_site_keys:
             site = adult_registry.get_site(requested)
             if not site:
-                raise SiteSearchError("Situs tidak dikenal.")
+                raise SiteSearchError("Unknown site.")
             if selected != "all" and site["content"] != selected:
-                raise SiteSearchError("Situs tidak termasuk jenis konten yang dipilih.")
+                raise SiteSearchError("This site is not part of the selected content type.")
             sites.append(site)
         if not clean_query:
-            raise SiteSearchError("Pilih beberapa situs hanya setelah memasukkan kata kunci.")
+            raise SiteSearchError("Select several sites only after entering a keyword.")
         results = _gather(tuple(sites), clean_query, page_number, order_key)
         payload = _payload(clean_query, page_number, results, order_key)
         payload["items"] = payload["items"][:limit]
@@ -1054,9 +1056,9 @@ def search(
     if site_key:
         site = adult_registry.get_site(site_key)
         if not site:
-            raise SiteSearchError("Situs tidak dikenal.")
+            raise SiteSearchError("Unknown site.")
         if selected != "all" and site["content"] != selected:
-            raise SiteSearchError("Situs tidak termasuk jenis konten yang dipilih.")
+            raise SiteSearchError("This site is not part of the selected content type.")
         if site_key not in _ADAPTERS or not isinstance(site.get("search"), dict):
             cap = capability(site_key)
             return {
@@ -1086,10 +1088,10 @@ def search(
             )
             if not site_has_browse:
                 raise SiteSearchError(
-                    "Situs ini butuh kata kunci. Masukkan minimal 2 karakter."
+                    "This site needs a keyword. Enter at least 2 characters."
                 )
             if page_number < 1:
-                raise SiteSearchError("Halaman tidak valid.")
+                raise SiteSearchError("Invalid page.")
         results = _gather((site,), clean_query, page_number, order_key)
         payload = _payload(clean_query, page_number, results, order_key)
         payload["items"] = payload["items"][:limit]
@@ -1102,13 +1104,13 @@ def search(
         return payload
 
     if not clean_query:
-        raise SiteSearchError("Masukkan kata kunci minimal 2 karakter.")
+        raise SiteSearchError("Enter a keyword with at least 2 characters.")
 
     sites = list(searchable_sites("" if selected == "all" else selected))
     if not sites:
         if selected == "all":
             raise SiteSearchError(
-                "Belum ada situs dengan pencarian publik untuk jenis konten ini.", 503
+                "No site with public search is available for this content type yet.", 503
             )
         manual = _manual_sites(selected)
         return {
@@ -1132,8 +1134,8 @@ def search(
             ],
             "metadata_source": "website",
             "message": (
-                "Situs grup ini tidak membuka hasil pencarian publik; buka situs "
-                "resmi untuk mencari manual."
+                "Sites in this group do not expose public search results; open "
+                "the official site to search manually."
             ),
         }
     results = _gather(sites, clean_query, page_number, order_key)
@@ -1210,11 +1212,11 @@ def detail(site_id: Any, page_url: Any, force: bool = False) -> Dict[str, Any]:
     """Cover, synopsis and duration published by the release page itself."""
     site = adult_registry.get_site(site_id)
     if not site:
-        raise SiteSearchError("Situs tidak dikenal.")
+        raise SiteSearchError("Unknown site.")
     url = _safe_page(site, page_url)
     if not url:
         raise SiteSearchError(
-            "URL halaman bukan milik situs ini.", 400
+            "The page URL does not belong to this site.", 400
         )
     cache_key = f"{site['id']}|{url}"
     cached = None if force else _detail_cache_get(cache_key)

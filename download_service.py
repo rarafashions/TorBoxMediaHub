@@ -44,14 +44,14 @@ def canonicalize_request(
     to clients because it can contain signed URLs or provider page URLs.
     """
     if not isinstance(payload, dict):
-        raise DownloadRequestError("Download payload harus berupa object.")
+        raise DownloadRequestError("Download payload must be an object.")
     source = str(source_type or "").strip().lower()
     if source not in DOWNLOAD_SOURCE_TYPES:
-        raise DownloadRequestError("Jenis sumber download tidak didukung.")
+        raise DownloadRequestError("Unsupported download source type.")
 
     title = str(payload.get("title") or payload.get("name") or "").strip()
     if len(title) > 300:
-        raise DownloadRequestError("Judul download terlalu panjang.")
+        raise DownloadRequestError("Download title is too long.")
     category = str(payload.get("category") or "").strip().lower()
     if category not in DOWNLOAD_CATEGORIES:
         category = "uncategorized"
@@ -60,18 +60,18 @@ def canonicalize_request(
     if metadata is None:
         metadata = {}
     if not isinstance(metadata, dict):
-        raise DownloadRequestError("Metadata download harus berupa object.")
+        raise DownloadRequestError("Download metadata must be an object.")
     subtitles = payload.get("subtitles")
     if subtitles is None:
         subtitles = []
     if not isinstance(subtitles, list):
-        raise DownloadRequestError("Daftar subtitle download harus berupa array.")
+        raise DownloadRequestError("Download subtitles must be an array.")
     if len(subtitles) > 20:
         subtitles = subtitles[:20]
 
     expected = str(payload.get("expected_filename") or "").strip()
     if len(expected) > 240:
-        raise DownloadRequestError("Nama file target terlalu panjang.")
+        raise DownloadRequestError("Target filename is too long.")
 
     envelope = {
         "source_type": source,
@@ -259,12 +259,12 @@ def standardize_source(
     browser = kind in {"direct", "webdl"} and bool(_safe_public_url(source.get("url") or original))
     reasons = {}
     if not browser:
-        reasons["browser"] = "Sumber torrent/NZB harus dikirim ke TorBox sebelum dapat diputar."
+        reasons["browser"] = "Torrent/NZB sources must be sent to TorBox before playback."
     if not source.get("torbox_direct_url"):
         reasons["direct_link_to_torbox"] = (
-            "Host tidak didukung TorBox WebDL."
+            "Host is not supported by TorBox WebDL."
             if kind in {"direct", "webdl"} and not webdl_supported
-            else "Link stream TorBox dibuat setelah item selesai diproses/import."
+            else "The TorBox stream link is created after the item has finished processing/import."
         )
     capabilities = {
         "browser": browser,

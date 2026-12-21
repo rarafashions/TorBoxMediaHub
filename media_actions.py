@@ -71,21 +71,21 @@ def delete_media_physical(
     # Delete the source first. If the physical operation fails, retain the
     # Library row and all of its metadata so the user can retry safely.
     if require_physical and source_type == "local" and not delete_local:
-        report["error"] = "Penghapusan file lokal tidak diminta; record Library dipertahankan."
+        report["error"] = "Local file deletion was not requested; Library record kept."
         _audit("failed", error=report["error"])
         return report
     if require_physical and source_type == "cloud" and not delete_remote:
-        report["error"] = "Penghapusan TorBox Cloud tidak diminta; record Library dipertahankan."
+        report["error"] = "TorBox Cloud deletion was not requested; Library record kept."
         _audit("failed", error=report["error"])
         return report
     if require_physical and source_type not in {"local", "cloud"}:
-        report["error"] = f"Sumber media tidak dikenali ({source_type or 'kosong'}); record Library dipertahankan."
+        report["error"] = f"Unknown media source ({source_type or 'empty'}); Library record kept."
         _audit("failed", error=report["error"])
         return report
     if source_type == "local" and delete_local:
         fp = item.get("file_path") or ""
         if not fp:
-            report["error"] = "Path file lokal kosong; record Library dipertahankan."
+            report["error"] = "Local file path is empty; Library record kept."
             _audit("failed", error=report["error"])
             return report
         if os.path.isfile(fp):
@@ -93,11 +93,11 @@ def delete_media_physical(
                 os.remove(fp)
                 report["local_deleted"] = True
             except Exception as exc:
-                report["error"] = f"Gagal menghapus file lokal; record Library dipertahankan: {exc}"
+                report["error"] = f"Failed to delete the local file; Library record kept: {exc}"
                 _audit("failed", error=report["error"])
                 return report
         elif os.path.exists(fp):
-            report["error"] = "Path media lokal bukan file; record Library dipertahankan."
+            report["error"] = "Local media path is not a file; Library record kept."
             _audit("failed", error=report["error"])
             return report
         else:
@@ -108,11 +108,11 @@ def delete_media_physical(
         torbox_item_id = str(item.get("torbox_item_id") or "").strip()
         torbox_kind = str(item.get("torbox_kind") or "torrent").strip().lower()
         if not torbox_item_id:
-            report["error"] = "ID item TorBox tidak tersedia; record Library dipertahankan."
+            report["error"] = "TorBox item ID is not available; Library record kept."
             _audit("failed", error=report["error"])
             return report
         if torbox_kind not in {"torrent", "usenet", "webdl"}:
-            report["error"] = f"Jenis item TorBox tidak dikenal ({torbox_kind}); record Library dipertahankan."
+            report["error"] = f"Unknown TorBox item type ({torbox_kind}); Library record kept."
             _audit("failed", error=report["error"])
             return report
 
@@ -124,8 +124,8 @@ def delete_media_physical(
             sibling_count = int(row["cnt"]) if row else 0
         if sibling_count > 0:
             report["remote_skipped_reason"] = (
-                f"Paket TorBox #{torbox_item_id} dipakai {sibling_count} episode lain; "
-                "item dan record Library dipertahankan agar episode lain tidak ikut terhapus."
+                f"TorBox pack #{torbox_item_id} is used by {sibling_count} other episodes; "
+                "the item and Library record are kept so the other episodes are not deleted too."
             )
             report["error"] = report["remote_skipped_reason"]
             _audit("failed", error=report["error"])
@@ -133,7 +133,7 @@ def delete_media_physical(
 
         api_key = (db.get_settings().get("torbox_api_key") or "").strip()
         if not api_key:
-            report["error"] = "TorBox API Key belum diatur; record Library dipertahankan."
+            report["error"] = "TorBox API key is not set; Library record kept."
             _audit("failed", error=report["error"])
             return report
 
@@ -162,13 +162,13 @@ def delete_media_physical(
                 report["remote_already_missing"] = True
             else:
                 report["error"] = (
-                    f"TorBox menolak penghapusan (HTTP {resp.status_code}); "
-                    f"record Library dipertahankan. {resp.text[:160]}"
+                    f"TorBox rejected the delete (HTTP {resp.status_code}); "
+                    f"Library record kept. {resp.text[:160]}"
                 )
                 _audit("failed", error=report["error"])
                 return report
         except Exception as exc:
-            report["error"] = f"Permintaan hapus TorBox gagal; record Library dipertahankan: {exc}"
+            report["error"] = f"TorBox delete request failed; Library record kept: {exc}"
             _audit("failed", error=report["error"])
             return report
 
@@ -182,7 +182,7 @@ def delete_media_physical(
         tombstone_reason = "record_delete"
     report["tombstoned"] = bool(db.add_media_tombstone(item, reason=tombstone_reason))
     if not report["tombstoned"]:
-        report["error"] = "Riwayat tombstone gagal disimpan; record Library dipertahankan."
+        report["error"] = "Failed to save tombstone history; Library record kept."
         _audit("failed", error=report["error"], tombstone_failed=True)
         return report
 
@@ -204,9 +204,9 @@ def delete_media_physical(
                         try:
                             os.remove(os.path.join(parent_dir, fn))
                         except OSError as exc:
-                            report["warnings"].append(f"Subtitle sidecar tidak terhapus ({fn}): {exc}")
+                            report["warnings"].append(f"Subtitle sidecar was not deleted ({fn}): {exc}")
             except OSError as exc:
-                report["warnings"].append(f"Gagal membaca folder sidecar subtitle: {exc}")
+                report["warnings"].append(f"Failed to read the subtitle sidecar folder: {exc}")
 
     for path_key, label in (("subtitle_path", "subtitle cache"), ("local_poster_path", "poster cache")):
         cache_path = str(item.get(path_key) or "")
@@ -218,7 +218,7 @@ def delete_media_physical(
             if os.path.commonpath((data_root, abs_path)) == data_root:
                 os.remove(abs_path)
         except (OSError, ValueError) as exc:
-            report["warnings"].append(f"Gagal menghapus {label}: {exc}")
+            report["warnings"].append(f"Failed to delete {label}: {exc}")
 
     # Delete the Library row only after physical removal and durable history.
     try:
@@ -227,16 +227,16 @@ def delete_media_physical(
             conn.execute("DELETE FROM media_items WHERE id = ?", (media_id,))
             conn.commit()
     except Exception as exc:
-        report["error"] = f"File sudah dihapus dan riwayat tersimpan, tetapi record Library gagal dibersihkan: {exc}"
+        report["error"] = f"File deleted and history saved, but the Library record could not be cleaned up: {exc}"
         _audit("failed", error=report["error"])
         return report
 
     report["ok"] = True
-    report["message"] = "File dihapus dan riwayatnya disimpan."
+    report["message"] = "File deleted and history saved."
     if report["local_already_missing"]:
-        report["message"] = "File lokal sudah tidak ditemukan; riwayatnya disimpan."
+        report["message"] = "Local file was already missing; history saved."
     elif report["remote_already_missing"]:
-        report["message"] = "Item TorBox sudah tidak ditemukan; riwayatnya disimpan."
+        report["message"] = "TorBox item was already missing; history saved."
 
     _audit("deleted")
     invalidate_library_index()

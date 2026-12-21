@@ -582,6 +582,29 @@ class ImportHintMetadataTests(unittest.TestCase):
     def test_empty_metadata_produces_no_fields(self):
         self.assertEqual(app_module._import_hint_media_payload({}), {})
 
+    def test_finder_provenance_survives_sanitizing_and_gets_a_label(self):
+        # DrunkenSlug and registry-site Finder sends stamp their own source;
+        # the sanitizer must keep it so the import is not filed as Roxxy.
+        import import_policy
+
+        for source, label in (
+            ("drunkenslug", "English Adult Discovery · DrunkenSlug"),
+            ("registry_site", "Adults Media Finder"),
+            ("adult_finder", "Adults Media Finder"),
+        ):
+            with self.subTest(source=source):
+                cleaned = app_module._sanitize_import_metadata(
+                    {"name": "Scene 1080p", "_metadataSource": source}
+                )
+                self.assertEqual(cleaned.get("_metadataSource"), source)
+                payload = app_module._import_hint_media_payload(cleaned)
+                self.assertEqual(payload["metadata_source"], source)
+                self.assertEqual(import_policy._import_origin_label(cleaned, "english_adult"), label)
+        raw_source = app_module._sanitize_import_metadata(
+            {"name": "Scene", "_metadataSource": "unknown_source"}
+        )
+        self.assertNotIn("_metadataSource", raw_source)
+
     def test_classification_uses_jav_code_when_filename_is_missing(self):
         verdict = app_module._classify_import_hint(
             {"name": "Sample JAV Title", "jav_code": "ABP-123"}, ""
@@ -831,7 +854,7 @@ class Mp4ConversionTests(unittest.TestCase):
                     patch.object(rde, "_run_tool", return_value=(1, "boom")) as run:
                 result, note = rde._remux_to_mp4("job", source)
             self.assertEqual(result, source)
-            self.assertIn("berkas asli", note)
+            self.assertIn("original file is kept", note)
             self.assertTrue(os.path.exists(source))
             self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args.args[1][run.call_args.args[1].index("-c:v") + 1], "libx264")
@@ -958,7 +981,7 @@ class Mp4ConversionTests(unittest.TestCase):
             http.head.return_value = _Head()
             with self.assertRaises(RuntimeError) as ctx:
                 rde._inspect("https://site.example/index.m3u8")
-            self.assertIn("galeri gambar", str(ctx.exception))
+            self.assertIn("image gallery", str(ctx.exception))
 
     def test_playable_check_rejects_a_jpeg_named_mp4_and_tries_to_fix_it(self):
         # ``index.mp4`` produced by a JPEG slideshow is raw JPEG, not a video.
@@ -986,7 +1009,7 @@ class Mp4ConversionTests(unittest.TestCase):
 
             job = rde._jobs["img"]
             self.assertEqual(job["status"], "failed")
-            self.assertIn("dapat diputar", job["message"])
+            self.assertIn("playable video", job["message"])
             remux.assert_called_once()
             enqueue.assert_not_called()
             with rde._lock:
@@ -1017,7 +1040,7 @@ class Mp4ConversionTests(unittest.TestCase):
                     patch.object(rde, "_run_tool", side_effect=fake_run):
                 result, note = rde._remux_to_mp4("job", source)
             self.assertEqual(result, source)
-            self.assertIn("berkas asli", note)
+            self.assertIn("original file is kept", note)
             self.assertTrue(os.path.exists(source))
             self.assertFalse(os.path.exists(os.path.join(tmp, "clip.mp4")))
 

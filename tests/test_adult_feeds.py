@@ -157,7 +157,7 @@ class FeedBuildTests(unittest.TestCase):
             data = adult_feeds.build_feed("for_you")
         self.assertTrue(data["needs_preferences"])
         self.assertEqual(data["items"], [])
-        self.assertIn("preferensi", data["message"].lower())
+        self.assertIn("preference", data["message"].lower())
 
     def test_for_you_searches_top_preference_and_ranks(self):
         preferences = {

@@ -196,7 +196,7 @@ class WebdlEndpointTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("tidak didukung", response.get_json()["error"])
+        self.assertIn("not supported", response.get_json()["error"])
         mocked_post.assert_not_called()
 
     def test_unsupported_provider_without_link_asks_for_manual_url(self):
@@ -205,7 +205,7 @@ class WebdlEndpointTests(unittest.TestCase):
             json={"provider": "WhoresHub", "provider_id": "whoreshub:abc"},
         )
         self.assertEqual(response.status_code, 400)
-        self.assertIn("Tempel link", response.get_json()["error"])
+        self.assertIn("Paste the page link", response.get_json()["error"])
 
     def test_duplicate_link_is_rejected(self):
         url = "https://www.terabox.com/s/abc123"
@@ -213,7 +213,7 @@ class WebdlEndpointTests(unittest.TestCase):
         with self._settings(), patch.object(app_module.meta_eng.HTTP_SESSION, "post") as mocked_post:
             response = self.client.post("/api/torbox/webdl/add", json={"url": url})
         self.assertEqual(response.status_code, 429)
-        self.assertIn("baru saja dikirim", response.get_json()["error"])
+        self.assertIn("was just sent", response.get_json()["error"])
         mocked_post.assert_not_called()
 
     def test_hourly_limit_is_enforced(self):

@@ -44,7 +44,7 @@ FEEDS: Tuple[Dict[str, Any], ...] = (
     {
         "id": "best_all_time",
         "title": "Best Porn Movies all the time",
-        "subtitle": "Rating tertinggi dari katalog publik, lalu jumlah tayangan.",
+        "subtitle": "Highest rating from the public catalog, then view count.",
         "preference": False,
     },
     {
@@ -54,8 +54,8 @@ FEEDS: Tuple[Dict[str, Any], ...] = (
         "id": "rt_sexiest_all_time",
         "title": "Sexiest Movies of all time",
         "subtitle": (
-            "Film umum pilihan Rotten Tomatoes - Hollywood, Netflix, Prime Video, "
-            "HBO - dengan cover, sinopsis, dan trailer."
+            "Mainstream films curated by Rotten Tomatoes - Hollywood, Netflix, Prime Video, "
+            "HBO - with covers, synopsis, and trailer."
         ),
         "preference": False,
         "category": "general_movie",
@@ -63,7 +63,7 @@ FEEDS: Tuple[Dict[str, Any], ...] = (
     {
         "id": "for_you",
         "title": "Adults Videos Based on preferences",
-        "subtitle": "Dipersonalisasi dari studio, genre, dan pemain favorit di Library.",
+        "subtitle": "Personalised from favourite studios, genres, and performers in the Library.",
         "preference": True,
     },
 )
@@ -131,7 +131,7 @@ def _definition(feed_id: Any) -> Dict[str, Any]:
     key = str(feed_id or "").strip().lower()
     definition = _FEED_INDEX.get(key)
     if definition is None:
-        raise FeedError("Feed tidak dikenal.", 404)
+        raise FeedError("Unknown feed.", 404)
     return definition
 
 
@@ -264,7 +264,7 @@ def _fetch_feed_mode(mode: str, page: int = 1) -> Dict[str, Any]:
             "warnings": [
                 {
                     "code": "feed_error",
-                    "message": f"Katalog publik tidak dapat dimuat ({type(exc).__name__}).",
+                    "message": f"The public catalog could not be loaded ({type(exc).__name__}).",
                 }
             ],
             "has_more": False,
@@ -310,10 +310,10 @@ def _preference_queries(preferences: Dict[str, List[str]]) -> List[Tuple[str, st
     """Specific terms first, then broad ones, with duplicates removed."""
     order = ("performers", "studios", "genres", "keywords")
     labels = {
-        "performers": "pemain favorit",
-        "studios": "studio favorit",
-        "genres": "genre favorit",
-        "keywords": "kata kunci favorit",
+        "performers": "favourite performer",
+        "studios": "favourite studio",
+        "genres": "favourite genre",
+        "keywords": "favourite keyword",
     }
     queries: List[Tuple[str, str]] = []
     seen = set()
@@ -334,15 +334,15 @@ def _build_for_you(definition: Dict[str, Any]) -> Dict[str, Any]:
     if not preferences:
         payload["needs_preferences"] = True
         payload["message"] = (
-            "Belum ada sinyal preferensi. Tonton atau impor video dewasa ke "
-            "Library agar feed ini dapat dipersonalisasi."
+            "No preference signals yet. Watch or import adult videos into the "
+            "Library so this feed can be personalised."
         )
         return payload
 
     queries = _preference_queries(preferences)
     if not queries:
         payload["needs_preferences"] = True
-        payload["message"] = "Preferensi belum cukup spesifik untuk membangun feed."
+        payload["message"] = "Preferences are not specific enough to build this feed."
         return payload
 
     items: List[Dict[str, Any]] = []
@@ -376,8 +376,8 @@ def _build_for_you(definition: Dict[str, Any]) -> Dict[str, Any]:
         payload["providers"] = providers
         payload["warnings"] = warnings
         payload["message"] = (
-            "Tidak ada hasil publik yang cocok dengan preferensi saat ini. "
-            "Coba lagi nanti atau perbarui Library."
+            "No public results match the current preferences. "
+            "Try again later or update the Library."
         )
         return payload
 
@@ -393,8 +393,8 @@ def _build_for_you(definition: Dict[str, Any]) -> Dict[str, Any]:
     payload["providers"] = providers
     payload["warnings"] = warnings
     payload["message"] = (
-        f"Dipersonalisasi dari {reason}: {used}. "
-        "Urutan memakai sinyal Library lokal; hasil tanpa kecocokan tetap tampil."
+        f"Personalised from {reason}: {used}. "
+        "Ordering uses local Library signals; results without a match are still shown."
     )
     return payload
 
@@ -416,7 +416,7 @@ def _build(feed_id: str, definition: Dict[str, Any], page: int = 1) -> Dict[str,
         sources = [_fetch_feed_mode("top_rated", page)]
         key = _best_key
     else:  # defensive: every feed above returns early
-        raise FeedError("Feed tidak memiliki pembangun yang dikenal.", 404)
+        raise FeedError("Feed has no known builder.", 404)
 
     merged = _merge_payloads(sources)
     prepared = [
@@ -436,8 +436,8 @@ def _build(feed_id: str, definition: Dict[str, Any], page: int = 1) -> Dict[str,
     payload["page"] = page
     if not payload["items"]:
         payload["message"] = (
-            "Katalog publik tidak mengembalikan hasil. Periksa kesehatan sumber "
-            "di tab English Adult."
+            "The public catalog returned no results. Check source health "
+            "in the English Adult tab."
         )
     return payload
 
@@ -512,7 +512,7 @@ def get_item(feed_id: Any, item_id: Any) -> Dict[str, Any]:
     """Re-derive one item from the server-built feed (never trust the client URL)."""
     wanted = str(item_id or "").strip()
     if not wanted:
-        raise FeedError("Item feed tidak valid.", 400)
+        raise FeedError("Invalid feed item.", 400)
     definition = _definition(feed_id)
     # Pages are cached separately; scan them under one lock so an item opened
     # from page 3 resolves without rebuilding page 1.
@@ -540,7 +540,7 @@ def get_item(feed_id: Any, item_id: Any) -> Dict[str, Any]:
     for item in payload.get("items") or []:
         if str(item.get("id") or "") == wanted:
             return item
-    raise FeedError("Item feed tidak ditemukan. Muat ulang feed.", 404)
+    raise FeedError("Feed item not found. Reload the feed.", 404)
 
 
 def feeds_payload() -> Dict[str, Any]:
@@ -569,7 +569,7 @@ def feeds_payload() -> Dict[str, Any]:
             "keywords": [row.get("name") for row in favorites.get("keywords") or []][:5],
         },
         "message": "" if preferences else (
-            "Feed \"Based on preferences\" aktif setelah ada sinyal dari Library dewasa."
+            "The \"Based on preferences\" feed becomes active once there are signals from the adult Library."
         ),
     }
 
@@ -590,7 +590,7 @@ def _availability(
         return {
             "ok": False,
             "configured": False,
-            "error": "TorBox API Key belum diatur di Settings.",
+            "error": "TorBox API Key is not set in Settings.",
             "torrents": {"cached": [], "uncached": [], "unknown": []},
             "nzb": [],
             "nzb_groups": {"drunkenslug": [], "nzb_other": []},
@@ -640,7 +640,7 @@ def _availability(
         return {
             "ok": False,
             "configured": True,
-            "error": f"Pemeriksaan ketersediaan gagal ({type(exc).__name__}).",
+            "error": f"Availability check failed ({type(exc).__name__}).",
             "torrents": {"cached": [], "uncached": [], "unknown": []},
             "nzb": [],
             "nzb_groups": {"drunkenslug": [], "nzb_other": []},
@@ -676,7 +676,7 @@ def _direct_streams(item: Dict[str, Any], force: bool) -> Dict[str, Any]:
             "warnings": [
                 {
                     "code": "streams_error",
-                    "message": f"Sumber langsung tidak dapat dianalisis ({type(exc).__name__}).",
+                    "message": f"Direct source could not be analysed ({type(exc).__name__}).",
                 }
             ],
             "page_meta": {},
@@ -744,9 +744,9 @@ def resolve_sources(
         "auto_add": {
             "enabled": True,
             "note": (
-                "Torrent/NZB yang dikirim ke TorBox dipantau otomatis dan "
-                "diimpor ke Library setelah unduhan selesai. Unduhan lokal "
-                "memakai antrean auto-add yang sama."
+                "Torrents/NZBs sent to TorBox are monitored automatically and "
+                "imported into the Library after the download finishes. Local downloads "
+                "use the same auto-add queue."
             ),
         },
         "play_modes": ["web", "vlc", "mpv"],

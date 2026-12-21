@@ -87,7 +87,7 @@ class TrailerTests(unittest.TestCase):
         stream = adult_local_sources.trailer_stream(_release(), "Brazzers")
         self.assertIsNotNone(stream)
         self.assertEqual(stream["source"], "trailer")
-        self.assertEqual(stream["source_label"], "Trailer resmi")
+        self.assertEqual(stream["source_label"], "Official trailer")
         self.assertEqual(stream["quality"], "720p")
         self.assertEqual(stream["route_hint"], "aria2_candidate")
         self.assertIn("Brazzers", stream["name"])
@@ -97,7 +97,7 @@ class TrailerTests(unittest.TestCase):
         stream = adult_local_sources.trailer_stream(
             _release(trailer="https://cdn.example.com/sample/1080p.mp4")
         )
-        self.assertEqual(stream["source_label"], "Sampel resmi")
+        self.assertEqual(stream["source_label"], "Official sample")
         self.assertEqual(stream["quality"], "1080p")
 
     def test_missing_or_private_trailer_is_ignored(self):
@@ -180,12 +180,12 @@ class AdapterTests(unittest.TestCase):
             "1pondo": (
                 "<title>年齢チェック | 一本道</title>",
                 "age_gate",
-                "usia",
+                "age confirmation",
             ),
             "kink": (
                 "<title>Kink - Privacy Policy Acceptance</title>",
                 "consent_wall",
-                "privasi",
+                "privacy/cookie",
             ),
         }
         for site_id, (html, code, message) in cases.items():
@@ -440,7 +440,7 @@ class FullVideoClassificationTests(unittest.TestCase):
         stream = adult_local_sources.trailer_stream(_release(), "Brazzers")
         self.assertFalse(stream["is_full"])
         self.assertEqual(stream["content_kind"], "trailer")
-        self.assertEqual(stream["content_label"], "Trailer/sampel resmi")
+        self.assertEqual(stream["content_label"], "Official trailer/sample")
 
     def test_verified_full_probe_exposes_metadata_and_rank(self):
         release = _release(
@@ -624,7 +624,7 @@ class SourcesRouteTests(unittest.TestCase):
                 "ok": True,
                 "configured": False,
                 "item": None,
-                "message": "ThePornDB API key belum diisi.",
+                "message": "ThePornDB API key is not set.",
             },
         ), patch("routes_adult.adult_local_sources.sources_for") as resolver:
             response = client.get(
@@ -677,7 +677,7 @@ class SourcesRouteTests(unittest.TestCase):
             )
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 429)
-        self.assertIn("Terlalu banyak", second.get_json()["error"])
+        self.assertIn("Too many", second.get_json()["error"])
 
     def test_route_does_not_rate_limit_the_cheap_trailer_read(self):
         client = tbh.app.test_client()

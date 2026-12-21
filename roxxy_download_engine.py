@@ -152,18 +152,18 @@ def _validate_http_url(url: str) -> str:
     """
     text = str(url or "").strip()
     if not text:
-        raise ValueError("URL wajib diisi.")
+        raise ValueError("A URL is required.")
     if len(text) > 2048:
-        raise ValueError("URL terlalu panjang (maksimum 2048 karakter).")
+        raise ValueError("URL is too long (maximum 2048 characters).")
     p = urlparse(text)
     if p.scheme not in {"http", "https"} or not p.hostname:
-        raise ValueError("URL harus berupa HTTP/HTTPS.")
+        raise ValueError("URL must be HTTP/HTTPS.")
     if p.username or p.password:
-        raise ValueError("URL dengan kredensial tertanam tidak didukung.")
+        raise ValueError("URLs with embedded credentials are not supported.")
     if _host_is_private(p.hostname):
-        raise ValueError("URL mengarah ke jaringan lokal/privat yang tidak diizinkan.")
+        raise ValueError("URL points to a local/private network that is not allowed.")
     if not _host_allowed(p.hostname):
-        raise ValueError("Host URL tidak masuk allowlist unduhan.")
+        raise ValueError("URL host is not on the download allowlist.")
     return p.geturl()
 
 def _download_denied_roots() -> List[str]:
@@ -205,21 +205,21 @@ def _safe_download_dir(raw: Any) -> str:
     """
     text = str(raw or "").strip()
     if not text:
-        raise ValueError("Folder tujuan belum diisi.")
+        raise ValueError("The destination folder is not set.")
     if text.startswith(("\\\\?\\", "\\\\.\\", "//?/", "//./")):
-        raise ValueError("Folder tujuan tidak valid.")
+        raise ValueError("The destination folder is not valid.")
     if not os.path.isabs(text):
-        raise ValueError("Folder tujuan harus berupa path absolut.")
+        raise ValueError("The destination folder must be an absolute path.")
 
     real = os.path.realpath(text)
     normalized = os.path.normcase(real).rstrip("\\/")
     for denied in _download_denied_roots():
         if normalized == denied or normalized.startswith(denied + os.sep):
-            raise ValueError("Folder tujuan berada di lokasi sistem yang tidak diizinkan.")
+            raise ValueError("The destination folder is in an OS location that is not allowed.")
 
     parent = os.path.dirname(real) or real
     if not os.path.isdir(real) and not os.path.isdir(parent):
-        raise ValueError("Folder tujuan tidak ditemukan.")
+        raise ValueError("The destination folder was not found.")
     return real
 
 
@@ -277,8 +277,8 @@ def _inspect(url: str) -> Dict[str, Any]:
                 # A playlist of still images is a photo slideshow, not a video;
                 # downloading it would produce an unplayable file.
                 raise RuntimeError(
-                    "Tautan ini adalah galeri gambar (playlist .m3u8 berisi JPEG), "
-                    "bukan video. Tidak ada berkas media yang dapat diunduh."
+                    "This link is an image gallery (.m3u8 playlist of JPEGs), "
+                    "not a video. There is no media file to download."
                 )
         elif chosen_ext == ".mkv" or "matroska" in ctype or "hevc" in cd_name.lower() or "h265" in cd_name.lower():
             engine, kind = "aria2c", "file"
@@ -294,7 +294,7 @@ def _inspect(url: str) -> Dict[str, Any]:
                 "extension": chosen_ext, "content_length": int(length) if str(length or "").isdigit() else None,
                 "http_status": status, "url": url}
     except requests.RequestException as exc:
-        raise RuntimeError("Pemeriksaan URL gagal. Periksa akses provider atau URL yang kedaluwarsa.") from exc
+        raise RuntimeError("URL inspection failed. Check provider access or whether the URL expired.") from exc
 
 def _set(job_id: str, **changes: Any) -> None:
     with _lock:
@@ -595,7 +595,7 @@ def _remux_to_mp4(job_id: Any, source: str) -> tuple:
     """
     ffmpeg = platform_support.resolve_executable("ffmpeg")
     if not ffmpeg:
-        return source, "ffmpeg tidak ditemukan; berkas tetap dalam format asli."
+        return source, "ffmpeg not found; the file stays in its original format."
     stem = os.path.splitext(source)[0]
     target = stem + ".mp4"
     # A file that already ends in .mp4 cannot be remuxed onto itself, so the
@@ -616,7 +616,7 @@ def _remux_to_mp4(job_id: Any, source: str) -> tuple:
         destroys the only copy of the download.
         """
         if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
-            return source, note or "Konversi MP4 gagal; berkas asli tetap dipakai."
+            return source, note or "MP4 conversion failed; the original file is kept."
         duration = _probe_duration(out_path)
         playable = _is_playable_video(out_path)
         minimum = _MIN_PLAUSIBLE_DURATION
@@ -630,7 +630,7 @@ def _remux_to_mp4(job_id: Any, source: str) -> tuple:
             except OSError:
                 pass
             return source, (
-                note or "Konversi MP4 menghasilkan berkas tidak utuh; berkas asli tetap dipakai."
+                note or "MP4 conversion produced an incomplete file; the original file is kept."
             )
         if replace_source:
             # Swap the validated container back onto the original name.
@@ -638,13 +638,13 @@ def _remux_to_mp4(job_id: Any, source: str) -> tuple:
                 os.remove(source)
                 os.replace(out_path, source)
             except OSError:
-                return out_path, "MP4 dibuat, tetapi nama asli tidak dapat diganti."
+                return out_path, "MP4 created, but the original name could not be replaced."
             return source, note
         if os.path.abspath(out_path) != os.path.abspath(source):
             try:
                 os.remove(source)
             except OSError:
-                return source, "MP4 dibuat, berkas asli tidak dapat dihapus."
+                return source, "MP4 created, but the original file could not be deleted."
         return out_path, note
 
     copy_cmd = [
@@ -653,10 +653,10 @@ def _remux_to_mp4(job_id: Any, source: str) -> tuple:
         "-c", "copy", "-movflags", "+faststart", target,
     ]
     if _mp4_copy_compatible(source) is not False:
-        code, tail = _run_tool(job_id, copy_cmd, "Mengonversi ke MP4 (salin stream)...")
+        code, tail = _run_tool(job_id, copy_cmd, "Converting to MP4 (stream copy)...")
         if code == 0:
             return _finish(target, "")
-        logger.info("Roxxy remux stream-copy gagal: exit %s: %s", code, tail[:120])
+        logger.info("Roxxy remux stream copy failed: exit %s: %s", code, tail[:120])
 
     encode_cmd = [
         ffmpeg, *creationflags, "-i", source,
@@ -664,11 +664,11 @@ def _remux_to_mp4(job_id: Any, source: str) -> tuple:
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", target,
     ]
-    code, tail = _run_tool(job_id, encode_cmd, "Mengonversi ke MP4 (re-encode)...")
+    code, tail = _run_tool(job_id, encode_cmd, "Converting to MP4 (re-encode)...")
     if code == 0:
         return _finish(target, "")
-    logger.warning("Roxxy konversi MP4 gagal: exit %s: %s", code, tail[:120])
-    return _finish(target, "Konversi MP4 gagal; berkas asli tetap dipakai.")
+    logger.warning("Roxxy MP4 conversion failed: exit %s: %s", code, tail[:120])
+    return _finish(target, "MP4 conversion failed; the original file is kept.")
 
 
 def _ytdlp_command(exe: str, target: str, url: str) -> List[str]:
@@ -708,7 +708,7 @@ def _engine_command(engine: str, exe: str, target: str, output_dir: str, url: st
     if engine == "aria2c":
         # Use the collision-resolved basename, not the requested filename.
         return _aria2c_command(exe, output_dir, os.path.basename(target), url)
-    raise RuntimeError("Engine lokal tidak dapat ditentukan secara aman.")
+    raise RuntimeError("The local engine could not be determined safely.")
 
 
 def _engine_sequence(engine: str) -> List[str]:
@@ -850,17 +850,17 @@ def _looks_like_expiry_error(text: str) -> bool:
 def _validate_completed_file(path: str) -> Dict[str, Any]:
     """Lightweight D1 validation: existence, regular file, allowed video extension, stable size."""
     if not path or not os.path.isfile(path):
-        raise ValueError("File hasil download tidak ditemukan.")
+        raise ValueError("Downloaded file not found.")
     ext = os.path.splitext(path)[1].lower()
     if ext not in VIDEO_EXTS:
-        raise ValueError(f"Ekstensi file tidak didukung untuk Library: {ext or '(tanpa ekstensi)'}")
+        raise ValueError(f"File extension not supported for the Library: {ext or '(no extension)'}")
     first = os.path.getsize(path)
     if first <= 0:
-        raise ValueError("File hasil download kosong.")
+        raise ValueError("The downloaded file is empty.")
     time.sleep(1.0)
     second = os.path.getsize(path)
     if second <= 0 or second != first:
-        raise ValueError("Ukuran file belum stabil; validasi akan dicoba kembali.")
+        raise ValueError("File size is not stable yet; validation will be retried.")
     return {"valid": True, "extension": ext, "size": second, "mtime": os.path.getmtime(path)}
 
 
@@ -961,10 +961,10 @@ def _register_roxxy_media(task: Dict[str, Any]) -> Dict[str, Any]:
     identification = validation.get("d2_identification") or {}
     category = identification.get("category") or "uncategorized"
     if identification.get("classification_status") != "classified":
-        raise ValueError("Task belum memiliki hasil klasifikasi D2 yang valid.")
+        raise ValueError("Task has no valid D2 classification result yet.")
     path = os.path.abspath(task.get("file_path") or "")
     if not os.path.isfile(path):
-        raise ValueError("File lokal tidak ditemukan saat registrasi Library.")
+        raise ValueError("Local file not found during Library registration.")
 
     filename = os.path.basename(path)
     title = str(metadata.get("name") or metadata.get("title") or os.path.splitext(filename)[0]).strip()
@@ -1087,7 +1087,7 @@ def _roxxy_registration_worker() -> None:
                 continue
             validation = task.get("validation") or {}
             job_id = task.get("download_job_id")
-            _set_job_library(job_id, "metadata", "Menyimpan metadata dan cover Roxxy ke Library…")
+            _set_job_library(job_id, "metadata", "Saving Roxxy metadata and cover to the Library…")
             try:
                 registered = _register_roxxy_media(task)
                 d3 = {
@@ -1100,7 +1100,7 @@ def _roxxy_registration_worker() -> None:
                 validation["d3_registration"] = d3
                 category = registered["category"]
                 item = db.get_media_item(registered["media_id"]) or {}
-                _set_job_library(job_id, "subtitle", "Memeriksa subtitle Roxxy/embedded dan melengkapi EN/ID…")
+                _set_job_library(job_id, "subtitle", "Checking Roxxy/embedded subtitles and completing EN/ID…")
                 attached_langs: List[str] = []
                 provided_error = None
                 stream_snapshot = task.get("stream") or {}
@@ -1199,7 +1199,7 @@ def _library_task_worker() -> None:
                 continue
             try:
                 job_id = task.get("download_job_id")
-                _set_job_library(job_id, "validating", "Memvalidasi file dan mengidentifikasi kategori…")
+                _set_job_library(job_id, "validating", "Validating the file and identifying the category…")
                 result = _validate_completed_file(task["file_path"])
                 identified = _identify_roxxy_media(task, result)
                 db.update_roxxy_library_task(
@@ -1208,9 +1208,9 @@ def _library_task_worker() -> None:
                     "Duplicate code already exists in Library" if identified["status"] == "duplicate" else None,
                 )
                 messages = {
-                    "identified": "File valid dan kategori berhasil diidentifikasi; siap untuk registrasi Library.",
-                    "duplicate": "Kode JAV sudah ada di Library; tidak boleh dibuat sebagai entri duplikat.",
-                    "needs_review": "File valid, tetapi kategori belum cukup meyakinkan; perlu pemeriksaan manual.",
+                    "identified": "File valid and category identified; ready for Library registration.",
+                    "duplicate": "JAV code already exists in the Library; it cannot be created as a duplicate entry.",
+                    "needs_review": "File valid, but the category is not convincing enough; manual review needed.",
                 }
                 _set_job_library(job_id, identified["status"], messages[identified["status"]])
             except Exception as exc:
@@ -1245,9 +1245,9 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
              resume: bool = False, target_path: str | None = None) -> None:
     with _workers:
         if _is_job_cancelled(job_id):
-            _set(job_id, status="cancelled", message="Download dibatalkan sebelum dimulai.", pid=None)
+            _set(job_id, status="cancelled", message="Download cancelled before it started.", pid=None)
             return
-        _set(job_id, status="downloading", message="Downloader dimulai.")
+        _set(job_id, status="downloading", message="Downloader started.")
         try:
             os.makedirs(output_dir, exist_ok=True)
             target = target_path or os.path.join(output_dir, filename)
@@ -1272,7 +1272,7 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     refreshed = ""
                 if refreshed:
                     url = refreshed
-                    _set(job_id, url=url, message="Tautan CDN diperbarui; melanjutkan download.")
+                    _set(job_id, url=url, message="CDN link refreshed; resuming download.")
             attempted: List[str] = []
             final_engine = engine
             succeeded = False
@@ -1280,21 +1280,21 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
             last_engine = ""
             plan = _engine_sequence(engine)
             if not plan:
-                raise RuntimeError("Engine lokal tidak valid; gunakan yt-dlp atau aria2c.")
+                raise RuntimeError("Local engine is not valid; use yt-dlp or aria2c.")
             for index, current in enumerate(plan):
                 if _is_job_cancelled(job_id):
                     raise _JobCancelled()
                 exe = shutil.which(current)
                 if not exe:
-                    attempted.append(f"{current}: tidak ditemukan")
-                    logger.warning("Roxxy download %s: %s tidak ditemukan.", job_id, current)
-                    _set(job_id, message=f"{current} tidak ditemukan; mencoba engine berikutnya.")
+                    attempted.append(f"{current}: not found")
+                    logger.warning("Roxxy download %s: %s not found.", job_id, current)
+                    _set(job_id, message=f"{current} not found; trying the next engine.")
                     continue
                 if index > 0:
                     # Do not let the next engine resume or skip a partial file
                     # produced by the previous engine.
                     _remove_incomplete_output(target)
-                    _set(job_id, progress=0.0, message=f"{plan[index - 1]} gagal, mencoba {current}.")
+                    _set(job_id, progress=0.0, message=f"{plan[index - 1]} failed, trying {current}.")
                 _set(job_id, engine_active=current)
                 last_engine = current
                 cmd = _engine_command(current, exe, target, output_dir, url)
@@ -1308,14 +1308,14 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                 if exit_code == 0:
                     final_engine = current
                     succeeded = True
-                    logger.info("Roxxy download %s selesai dengan %s.", job_id, current)
+                    logger.info("Roxxy download %s finished with %s.", job_id, current)
                     break
                 last_tail = tail or last_tail
                 detail = f" — {tail[:90]}" if tail else ""
                 attempted.append(f"{current}: exit {exit_code}{detail}")
-                logger.warning("Roxxy download %s gagal dengan %s (exit %s): %s",
-                               job_id, current, exit_code, tail or "tanpa detail output")
-                _set(job_id, message=(f"{current} gagal (exit {exit_code}){detail}")[:250])
+                logger.warning("Roxxy download %s failed with %s (exit %s): %s",
+                               job_id, current, exit_code, tail or "no output detail")
+                _set(job_id, message=(f"{current} failed (exit {exit_code}){detail}")[:250])
 
             if not succeeded and _looks_like_expiry_error(last_tail):
                 # Signed CDN links expire while a long download is still
@@ -1328,12 +1328,12 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     refreshed = _refresh_stream_url(meta_snapshot, stream_snapshot)
                 except Exception as refresh_exc:
                     refreshed = ""
-                    attempted.append(f"refresh tautan: {str(refresh_exc)[:80]}")
+                    attempted.append(f"refresh link: {str(refresh_exc)[:80]}")
                 retry_exe = shutil.which(last_engine) if refreshed else None
                 if refreshed and retry_exe:
                     _remove_incomplete_output(target)
                     _set(job_id, progress=0.0, engine_active=last_engine,
-                         message="Tautan CDN kedaluwarsa; mencoba ulang dengan tautan baru.")
+                         message="The CDN link expired; retrying with a new link.")
                     cmd = _engine_command(last_engine, retry_exe, target, output_dir, refreshed)
                     try:
                         exit_code, tail = _run_download_process(job_id, last_engine, cmd)
@@ -1343,21 +1343,21 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     if exit_code == 0:
                         final_engine = last_engine
                         succeeded = True
-                        logger.info("Roxxy download %s selesai dengan tautan baru.", job_id)
+                        logger.info("Roxxy download %s finished with a new link.", job_id)
                     else:
                         detail = f" — {tail[:90]}" if tail else ""
-                        attempted.append(f"{last_engine} (tautan baru): exit {exit_code}{detail}")
+                        attempted.append(f"{last_engine} (new link): exit {exit_code}{detail}")
 
             if _is_job_cancelled(job_id):
                 raise _JobCancelled()
 
             if not succeeded:
-                last_error = attempted[-1] if attempted else "Tidak ada downloader lokal yang tersedia."
-                logger.error("Roxxy download %s berhenti setelah dua engine: %s",
+                last_error = attempted[-1] if attempted else "No local downloader is available."
+                logger.error("Roxxy download %s stopped after two engines: %s",
                              job_id, "; ".join(attempted) or last_error)
                 raise RuntimeError(("; ".join(attempted) or last_error)[:240])
 
-            _set(job_id, status="completed", progress=100.0, message="Download selesai.",
+            _set(job_id, status="completed", progress=100.0, message="Download finished.",
                  completed_at=datetime.now().isoformat(timespec="seconds"), engine_active=final_engine)
             with _lock:
                 completed_job = dict(_jobs.get(job_id) or {})
@@ -1376,15 +1376,15 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                 extension = os.path.splitext(final_path)[1].lower()
                 playable = _is_playable_video(final_path)
                 if playable is False:
-                    _set(job_id, message="Berkas hasil bukan video yang dapat diputar; mencoba memperbaiki...")
+                    _set(job_id, message="The result file is not a playable video; trying to repair...")
                     try:
                         fixed, fix_note = _remux_to_mp4(job_id, final_path)
                     except Exception as remux_exc:  # conversion must never kill a finished download
-                        fixed, fix_note = final_path, f"Konversi MP4 gagal: {str(remux_exc)[:120]}"
+                        fixed, fix_note = final_path, f"MP4 conversion failed: {str(remux_exc)[:120]}"
                     if fixed == final_path and _is_playable_video(fixed) is False:
                         raise RuntimeError(
-                            "Berkas hasil bukan video yang dapat diputar (playlist gambar atau "
-                            "stream rusak). Unduhan ditolak agar Library tetap bersih. "
+                            "The result file is not a playable video (image playlist or "
+                            "broken stream). The download was rejected to keep the Library clean. "
                             + (fix_note or "")
                         )
                     final_path, extension = fixed, os.path.splitext(fixed)[1].lower()
@@ -1400,28 +1400,28 @@ def _run_job(job_id: str, engine: str, url: str, output_dir: str, filename: str,
                     try:
                         remuxed, remux_note = _remux_to_mp4(job_id, final_path)
                     except Exception as remux_exc:  # conversion must never kill a finished download
-                        remuxed, remux_note = final_path, f"Konversi MP4 gagal: {str(remux_exc)[:120]}"
+                        remuxed, remux_note = final_path, f"MP4 conversion failed: {str(remux_exc)[:120]}"
                     if remuxed != final_path:
-                        logger.info("Roxxy download %s dikonversi ke MP4: %s", job_id, os.path.basename(remuxed))
+                        logger.info("Roxxy download %s converted to MP4: %s", job_id, os.path.basename(remuxed))
                         final_path = remuxed
-                        _set(job_id, message="Download selesai; berkas dikonversi ke MP4.")
+                        _set(job_id, message="Download finished; the file was converted to MP4.")
                     elif remux_note:
-                        _set(job_id, message=f"Download selesai. {remux_note}")
+                        _set(job_id, message=f"Download finished. {remux_note}")
                 task_id = db.enqueue_roxxy_library_task(
                     job_id, final_path,
                     completed_job.get("meta_snapshot") or {},
                     completed_job.get("stream_snapshot") or {},
                 )
                 _set(job_id, library_task_id=task_id, library_status="queued",
-                     message="Download selesai. Menunggu validasi & registrasi Library.")
+                     message="Download finished. Waiting for Library validation & registration.")
             else:
                 _set(job_id, library_status="failed",
-                     message="Download selesai, tetapi file hasil tidak ditemukan untuk validasi Library.")
+                     message="Download finished, but the result file was not found for Library validation.")
         except _JobCancelled:
             _set(job_id, status="cancelled", progress=0.0,
-                 message="Download dibatalkan pengguna.", pid=None,
+                 message="Download cancelled by the user.", pid=None,
                  completed_at=datetime.now().isoformat(timespec="seconds"))
-            logger.info("Roxxy download %s dibatalkan pengguna.", job_id)
+            logger.info("Roxxy download %s cancelled by the user.", job_id)
         except Exception as exc:
             _set(job_id, status="failed", message=str(exc)[:250])
         finally:
@@ -1464,7 +1464,7 @@ def _local_start_payload(data: Any) -> Any:
         url = _validate_http_url(stream.get("url") or "")
         info = _inspect(url)
         if info["engine"] not in {"yt-dlp", "aria2c"}:
-            return jsonify({"ok": False, "error": "URL belum teridentifikasi sebagai media/file yang dapat diunduh."}), 400
+            return jsonify({"ok": False, "error": "The URL has not been identified as a downloadable media/file."}), 400
         requested_engine = str(data.get("engine") or "").strip().lower()
         engine_name = (
             requested_engine
@@ -1495,7 +1495,7 @@ def _local_start_payload(data: Any) -> Any:
         job = {"id": job_id, "title": str((data.get("meta") or {}).get("name") or stream.get("name") or filename),
                "filename": filename, "engine": engine_name, "engine_active": engine_name,
                "status": "queued", "progress": 0.0,
-               "message": "Menunggu slot downloader.", "output_dir": outdir,
+               "message": "Waiting for a downloader slot.", "output_dir": outdir,
                "created_at": datetime.now().isoformat(timespec="seconds"), "updated_at": datetime.now().isoformat(timespec="seconds"),
                "completed_at": None, "pid": None, "attempts": 0,
                # Kept in memory only for retry; never serialised to the UI.
@@ -1538,7 +1538,7 @@ def api_library_queue():
             task.pop("validation", None)
         return jsonify({"ok": True, "tasks": tasks})
     except Exception:
-        return jsonify({"ok": False, "error": "Library queue tidak dapat dibaca."}), 500
+        return jsonify({"ok": False, "error": "The Library queue could not be read."}), 500
 
 
 @localdl_bp.get("/api/roxxy/local/queue")
@@ -1575,15 +1575,15 @@ def api_local_retry(job_id: str):
     with _lock:
         old = dict(_jobs.get(job_id) or {})
     if not old:
-        return jsonify({"ok": False, "error": "Job download tidak ditemukan; mulai ulang dari katalog."}), 404
+        return jsonify({"ok": False, "error": "Download job not found; restart from the catalog."}), 404
     if old.get("status") != "failed":
-        return jsonify({"ok": False, "error": "Hanya download gagal yang dapat dicoba ulang."}), 400
+        return jsonify({"ok": False, "error": "Only failed downloads can be retried."}), 400
     url = str(old.get("url") or "")
     if not url:
-        return jsonify({"ok": False, "error": "URL sesi sebelumnya sudah tidak tersedia (aplikasi pernah dimulai ulang). Pilih ulang dari katalog."}), 409
+        return jsonify({"ok": False, "error": "The previous session URL is no longer available (the app was restarted). Pick it again from the catalog."}), 409
     attempts = int(old.get("attempts") or 0)
     if attempts >= RETRY_LIMIT:
-        return jsonify({"ok": False, "error": f"Batas {RETRY_LIMIT}x percobaan ulang tercapai untuk file ini."}), 409
+        return jsonify({"ok": False, "error": f"The retry limit of {RETRY_LIMIT}x has been reached for this file."}), 409
     try:
         # Re-validate: the stored directory may have been tampered with or removed.
         outdir = _safe_download_dir(old.get("output_dir"))
@@ -1593,7 +1593,7 @@ def api_local_retry(job_id: str):
         job = _jobs[job_id]
         job.update(
             status="queued", progress=0.0, pid=None, completed_at=None,
-            message="Menunggu slot downloader (percobaan ulang).",
+            message="Waiting for a downloader slot (retry).",
             engine_active=old.get("engine"),
             library_status=None, library_task_id=None, library_message=None,
             attempts=attempts + 1, started_ts=time.time(),
@@ -1617,13 +1617,13 @@ def api_local_cancel(job_id: str):
     with _lock:
         job = _jobs.get(job_id)
         if not job:
-            return jsonify({"ok": False, "error": "Job download tidak ditemukan."}), 404
+            return jsonify({"ok": False, "error": "Download job not found."}), 404
         if job.get("status") in _FINISHED_JOB_STATUSES:
-            return jsonify({"ok": False, "error": "Job download sudah selesai."}), 400
+            return jsonify({"ok": False, "error": "The download job has already finished."}), 400
         pid = job.get("pid")
         job.update(
             status="cancelled",
-            message="Download dibatalkan pengguna.",
+            message="Download cancelled by the user.",
             cancel_requested=True,
             pid=None,
             completed_at=datetime.now().isoformat(timespec="seconds"),

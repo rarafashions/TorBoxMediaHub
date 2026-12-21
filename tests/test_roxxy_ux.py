@@ -135,7 +135,7 @@ class PlayerEndpointTests(unittest.TestCase):
         ):
             response = self._play({"mode": "vlc", "url": "https://93.184.216.34/video.mp4"})
         self.assertEqual(response.status_code, 400)
-        self.assertIn("tidak ditemukan", response.get_json()["error"])
+        self.assertIn("not found", response.get_json()["error"])
 
     def test_native_player_launches_with_cached_subtitle(self):
         # The subtitle planner only accepts existing files, so use a real one.

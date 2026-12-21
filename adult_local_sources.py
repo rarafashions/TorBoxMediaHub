@@ -80,20 +80,20 @@ _QUALITY_RE = re.compile(r"(?<!\d)(\d{3,4})p(?!\d)", re.I)
 
 _PROBE_MESSAGES: Dict[str, str] = {
     "ytdlp_missing": (
-        "yt-dlp tidak ditemukan. Trailer/sampel resmi tetap dapat diunduh "
-        "dengan aria2c."
+        "yt-dlp was not found. The official trailer/sample can still be downloaded "
+        "with aria2c."
     ),
-    "timeout": "Analisis halaman melewati batas waktu.",
-    "unsupported": "yt-dlp belum mendukung halaman situs ini.",
+    "timeout": "Page analysis timed out.",
+    "unsupported": "yt-dlp does not support this site's page yet.",
     "login_required": (
-        "Halaman meminta login atau langganan; sumber penuh tidak dibuka."
+        "The page asks for a login or subscription; the full source was not opened."
     ),
-    "blocked": "Halaman menolak akses otomatis (Cloudflare/bot check).",
-    "http_error": "Halaman mengembalikan error HTTP.",
-    "too_large": "Data halaman terlalu besar untuk dianalisis.",
-    "engine_error": "yt-dlp tidak dapat dijalankan dari server.",
-    "parse_error": "Output yt-dlp tidak dapat dibaca.",
-    "error": "Halaman tidak dapat dianalisis.",
+    "blocked": "The page rejects automated access (Cloudflare/bot check).",
+    "http_error": "The page returned an HTTP error.",
+    "too_large": "The page data is too large to analyze.",
+    "engine_error": "yt-dlp cannot run from the server.",
+    "parse_error": "The yt-dlp output could not be read.",
+    "error": "The page could not be analyzed.",
 }
 
 # Recommended order comes from ``source_priority`` so the panel cannot drift
@@ -105,14 +105,14 @@ RECOMMENDED_ORDER: Tuple[Tuple[str, str], ...] = (
     ("torbox_cached", source_priority.label_for("torbox_cached")),
     ("torrent_uncached", source_priority.label_for("torrent_uncached")),
     ("nzb_other", source_priority.label_for("nzb_other")),
-    ("local_full", "Video penuh yt-dlp/aria2c"),
+    ("local_full", "Full video yt-dlp/aria2c"),
 )
 
 KIND_LABELS: Dict[str, str] = {
-    "full": "Video penuh",
-    "sample": "Trailer/sampel",
-    "unknown": "Durasi belum terverifikasi",
-    "trailer": "Trailer/sampel resmi",
+    "full": "Full video",
+    "sample": "Trailer/sample",
+    "unknown": "Duration unverified",
+    "trailer": "Official trailer/sample",
 }
 
 
@@ -318,9 +318,9 @@ def trailer_stream(release: Dict[str, Any], site_label: str = "") -> Optional[Di
         return None
     path = (urlparse(safe).path or "").lower()
     source_label = (
-        "Sampel resmi"
+        "Official sample"
         if "sample" in path or "preview" in path
-        else "Trailer resmi"
+        else "Official trailer"
     )
     return _stream(
         site_label or str(release.get("site") or ""),
@@ -556,7 +556,7 @@ def _page_streams(
             safe,
             quality,
             label,
-            "Halaman resmi",
+            "Official page",
             source="page",
             filesize=filesize,
             height=height,
@@ -591,36 +591,36 @@ _ADAPTER_UA = (
 )
 
 _ADAPTER_MESSAGES: Dict[str, str] = {
-    "page_missing": "Halaman resmi tidak ditemukan (404).",
+    "page_missing": "The official page was not found (404).",
     "age_gate": (
-        "Halaman resmi meminta konfirmasi usia; adapter tidak melewatinya. "
-        "Gunakan trailer/sampel resmi atau ketersediaan TorBox."
+        "The official page asks for age confirmation; the adapter does not bypass it. "
+        "Use the official trailer/sample or TorBox availability."
     ),
     "consent_wall": (
-        "Halaman resmi meminta persetujuan privasi/cookie; adapter tidak "
-        "melewatinya. Gunakan trailer/sampel resmi atau ketersediaan TorBox."
+        "The official page asks for privacy/cookie consent; the adapter does not "
+        "bypass it. Use the official trailer/sample or TorBox availability."
     ),
     "paywall": (
-        "Halaman resmi hanya membuka preview untuk publik; video penuh butuh "
-        "langganan. Gunakan ketersediaan TorBox."
+        "The official page only exposes a public preview; the full video needs a "
+        "subscription. Use TorBox availability."
     ),
-    "blocked": "Halaman menolak akses otomatis (Cloudflare/bot check).",
+    "blocked": "The page rejects automated access (Cloudflare/bot check).",
     "redirect_blocked": (
-        "Halaman resmi mengalihkan ke domain di luar registry; analisis "
-        "dihentikan."
+        "The official page redirects to a domain outside the registry; analysis "
+        "stopped."
     ),
-    "too_large": "Data halaman terlalu besar untuk dianalisis.",
-    "http_error": "Halaman mengembalikan error HTTP.",
-    "not_html": "Halaman tidak mengembalikan HTML.",
+    "too_large": "The page data is too large to analyze.",
+    "http_error": "The page returned an HTTP error.",
+    "not_html": "The page did not return HTML.",
     "no_public_preview": (
-        "Halaman resmi tidak memuat preview publik yang dapat diunduh."
+        "The official page has no downloadable public preview."
     ),
     "js_required": (
-        "Halaman resmi memuat konten lewat JavaScript; adapter HTML tidak "
-        "menjalankan browser dan tidak melewati age gate."
+        "The official page loads content through JavaScript; the HTML adapter does "
+        "not run a browser and does not bypass the age gate."
     ),
     "preview_unavailable": (
-        "Preview publik di halaman tidak dapat diverifikasi sebagai media."
+        "The public preview on the page could not be verified as media."
     ),
 }
 
@@ -757,7 +757,7 @@ def _adapter_brazzers(
         safe,
         _quality_from_url(safe),
         "MP4",
-        "Preview halaman",
+        "Page preview",
         source="adapter",
         content_kind="sample",
         release_duration=_as_int(release.get("duration_sec"), 0),
@@ -784,7 +784,7 @@ def _adapter_caribbeancom(
         safe,
         _quality_from_url(safe),
         "MP4",
-        "Sampel resmi",
+        "Official sample",
         source="adapter",
         content_kind="sample",
         release_duration=_as_int(release.get("duration_sec"), 0),
@@ -923,7 +923,7 @@ def sources_for(
     started = _now()
     release_id = str(release.get("id") or "").strip()
     if not release_id:
-        raise SourceError("Rilis tidak memiliki ID metadata.", 400)
+        raise SourceError("The release has no metadata ID.", 400)
 
     site = _site_for_url(release.get("url"))
     page_url = _safe_media_url(release.get("url")) if site else ""
@@ -967,9 +967,9 @@ def sources_for(
                 _warning(
                     "page_not_registry",
                     (
-                        "Halaman rilis ini bukan domain resmi registry, jadi "
-                        "analisis yt-dlp dilewati. Gunakan trailer/sampel resmi "
-                        "atau ketersediaan TorBox."
+                        "This release page is not an official registry domain, so "
+                        "yt-dlp analysis was skipped. Use the official trailer/sample "
+                        "or TorBox availability."
                     ),
                 )
             )
@@ -988,7 +988,7 @@ def sources_for(
                 warnings.append(
                     _warning(
                         "page_probe_failed",
-                        f"{site_label or 'Situs'}: {message}",
+                        f"{site_label or 'Site'}: {message}",
                     )
                 )
                 ttl = CACHE_TTL_ERROR_SECONDS
@@ -1005,8 +1005,8 @@ def sources_for(
                         _warning(
                             "page_no_streams",
                             (
-                                f"{site_label or 'Situs'}: halaman tidak memuat "
-                                "stream media yang dapat diunduh yt-dlp."
+                                f"{site_label or 'Site'}: the page has no yt-dlp "
+                                "downloadable media stream."
                             ),
                         )
                     )
@@ -1029,7 +1029,7 @@ def sources_for(
                 warnings.append(
                     _warning(
                         "page_adapter",
-                        f"{site_label or 'Situs'}: {adapter.get('message') or _ADAPTER_MESSAGES['no_public_preview']}",
+                        f"{site_label or 'Site'}: {adapter.get('message') or _ADAPTER_MESSAGES['no_public_preview']}",
                     )
                 )
 
@@ -1038,8 +1038,8 @@ def sources_for(
             _warning(
                 "sources_empty",
                 (
-                    "Tidak ada trailer/sampel langsung dan halaman rilis bukan "
-                    "domain resmi registry. Gunakan ketersediaan TorBox."
+                    "There is no direct trailer/sample and the release page is not an "
+                    "official registry domain. Use TorBox availability."
                 ),
             )
         )
@@ -1075,9 +1075,9 @@ def sources_for(
             _warning(
                 "page_sample_only",
                 (
-                    f"{site_label or 'Situs'}: halaman hanya memuat trailer/sampel, "
-                    "bukan video penuh. Gunakan ketersediaan TorBox untuk rilisan "
-                    "lengkap."
+                    f"{site_label or 'Site'}: the page only contains a trailer/sample, "
+                    "not the full video. Use TorBox availability for the complete "
+                    "release."
                 ),
             )
         )
@@ -1086,8 +1086,9 @@ def sources_for(
             _warning(
                 "page_full_verified",
                 (
-                    f"{site_label or 'Situs'}: {full_count} stream halaman resmi "
-                    "cocok dengan durasi rilis dan ditandai video penuh."
+                    f"{site_label or 'Site'}: {full_count} official page stream"
+                    f"{'' if full_count == 1 else 's'} match the release duration and "
+                    "are marked as full video."
                 ),
             )
         )
@@ -1115,9 +1116,9 @@ def sources_for(
         }
     )
     _notes = {
-        "torbox_cached": "Langsung tersedia di akun TorBox; tidak perlu unduh dari swarm.",
-        "torrent_uncached": "TorBox mengunduh dari swarm lalu menyimpan ke cloud.",
-        "nzb_other": "Usenet lewat TorBox; ukuran NZB mengikuti indexer.",
+        "torbox_cached": "Available directly in your TorBox account; no need to download from the swarm.",
+        "torrent_uncached": "TorBox downloads from the swarm and then stores it in the cloud.",
+        "nzb_other": "Usenet via TorBox; NZB size follows the indexer.",
     }
     recommended = source_priority.recommended_order(
         {"torbox_cached": 0, "torrent_uncached": 0, "nzb_other": 0}
@@ -1129,11 +1130,11 @@ def sources_for(
         {
             "id": "local_full",
             "rank": source_priority.rank_of("ytdlp"),
-            "label": "Video penuh yt-dlp/aria2c",
+            "label": "Full video yt-dlp/aria2c",
             "note": (
-                "Hanya stream halaman resmi yang durasinya cocok dengan metadata."
+                "Only official page streams whose duration matches the metadata."
                 if full_count
-                else "Belum ada stream video penuh yang terverifikasi untuk rilis ini."
+                else "No verified full video stream for this release yet."
             ),
             "available": bool(full_count),
         }
@@ -1145,7 +1146,7 @@ def sources_for(
         "site": site_label,
         "page_url": page_url,
         "release_page_url": page_url,
-        "release_page_label": "Buka halaman rilis",
+        "release_page_label": "Open release page",
         "page_allowed": page_allowed,
         "capability": capability,
         "site_advice": site_advice,

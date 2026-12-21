@@ -123,7 +123,7 @@ class ProviderDiagnosticTests(unittest.TestCase):
             "x1337", "1337x", "HTTP 403", http_status=403,
         )
         self.assertEqual(row["status"], "blocked")
-        self.assertIn("memblokir", disc_idx.provider_notice_text(row))
+        self.assertIn("blocked", disc_idx.provider_notice_text(row))
 
     def test_cooling_skip_rows_are_reported_by_the_runner(self):
         for _ in range(disc_idx._BREAKER_THRESHOLD):
@@ -139,7 +139,7 @@ class ProviderNoticeTests(unittest.TestCase):
     def test_notices_name_the_actual_problem(self):
         self.assertEqual(disc_idx.provider_notice_text({"status": "results"}), "")
         self.assertIn(
-            "jeda",
+            "cooldown",
             disc_idx.provider_notice_text(
                 {"status": "cooldown", "provider": "EZTV", "cooldown_seconds": 45}
             ),
@@ -153,7 +153,7 @@ class ProviderNoticeTests(unittest.TestCase):
         self.assertIn("key", disc_idx.provider_notice_text(
             {"status": "auth_error", "provider": "NZBFinder", "http_status": 401, "message": ""}
         ))
-        self.assertIn("konfigurasi", disc_idx.provider_notice_text(
+        self.assertIn("configuration", disc_idx.provider_notice_text(
             {"status": "incomplete_config", "provider": "Prowlarr"}
         ))
         self.assertIn("HTTP 500", disc_idx.provider_notice_text(

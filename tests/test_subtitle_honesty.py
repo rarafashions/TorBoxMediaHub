@@ -275,7 +275,7 @@ class SubtitleProviderHonestyTests(unittest.TestCase):
                     "Movie", "movie", target_language="en", opensubtitles_api_key="key"
                 )
         get.assert_not_called()
-        self.assertIn("jeda", str(ctx.exception).lower())
+        self.assertIn("paused", str(ctx.exception).lower())
 
     def test_provider_label_is_exposed_for_the_ui(self):
         sub_eng.record_subtitle_provider_failure("SubtitleDB", status=500, message="HTTP 500")

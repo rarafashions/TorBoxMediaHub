@@ -27,10 +27,10 @@ PRIORITY: Tuple[Tuple[str, str], ...] = (
     ("drunkenslug", "DrunkenSlug"),
     ("torbox_cached", "Cached TorBox"),
     ("torrent_uncached", "Torrent uncached"),
-    ("nzb_other", "NZB indexer lain"),
+    ("nzb_other", "Other NZB indexers"),
     ("prowlarr", "Prowlarr / Jackett"),
-    ("ytdlp", "Stream lokal yt-dlp"),
-    ("aria2c", "Unduhan lokal aria2"),
+    ("ytdlp", "Local yt-dlp stream"),
+    ("aria2c", "Local aria2 download"),
 )
 
 PRIORITY_IDS: Tuple[str, ...] = tuple(bucket for bucket, _label in PRIORITY)

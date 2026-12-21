@@ -39,8 +39,8 @@ import torbox_api
 FEED_ID = "rt_sexiest_all_time"
 FEED_TITLE = "Sexiest Movies of all time"
 FEED_SUBTITLE = (
-    "Film umum pilihan Rotten Tomatoes - Hollywood, Netflix, Prime Video, HBO. "
-    "Cover dan sinopsis dari Rotten Tomatoes/TMDB, trailer bila tersedia."
+    "Mainstream films curated by Rotten Tomatoes - Hollywood, Netflix, Prime Video, HBO. "
+    "Covers and synopses from Rotten Tomatoes/TMDB, trailers when available."
 )
 RT_LABEL = "Rotten Tomatoes"
 
@@ -333,7 +333,7 @@ def _prepare_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "site_label": RT_LABEL,
         "webdl": "unsupported",
         "webdl_supported": False,
-        "webdl_note": "WebDL tidak berlaku untuk halaman editorial film.",
+        "webdl_note": "WebDL does not apply to editorial film pages.",
         "media_type": "movie",
         "year": _as_int(row.get("year")),
         "overview": _text(row.get("overview"), 900),
@@ -388,9 +388,9 @@ def build_payload() -> Dict[str, Any]:
             {
                 "code": "editorial_unavailable",
                 "message": (
-                    "Halaman kurasi Rotten Tomatoes tidak dapat dibaca saat ini; "
-                    "daftar bawaan dipakai. Cover dan trailer diisi dari TMDB saat "
-                    "film dipilih."
+                    "The Rotten Tomatoes curation page could not be read right now; "
+                    "the built-in list is used instead. Covers and trailers are filled "
+                    "from TMDB when a film is selected."
                 ),
             }
         )
@@ -400,13 +400,13 @@ def build_payload() -> Dict[str, Any]:
         if prepared
     ][:MAX_ITEMS]
     message = (
-        f"Kurasi {RT_LABEL}: {len(items)} film. Pilih satu film untuk memeriksa "
-        "sumber unduhan (TorBox cached, torrent, NZB) dan trailer."
+        f"Curated {RT_LABEL}: {len(items)} films. Select a film to check "
+        "download sources (TorBox cached, torrent, NZB) and the trailer."
     )
     if status == "fallback":
         message = (
-            "Daftar kurasi sedang memakai cadangan. Pilih film untuk mencari "
-            "metadata TMDB dan sumber unduhan."
+            "The curated list is using the fallback set. Select a film to look up "
+            "TMDB metadata and download sources."
         )
     return {
         "ok": True,
@@ -436,11 +436,11 @@ def build_payload() -> Dict[str, Any]:
 def get_item(item_id: Any) -> Dict[str, Any]:
     wanted = str(item_id or "").strip()
     if not wanted:
-        raise MovieFeedError("Item film tidak valid.", 400)
+        raise MovieFeedError("Invalid movie item.", 400)
     for item in build_payload().get("items") or []:
         if str(item.get("id") or "") == wanted:
             return item
-    raise MovieFeedError("Item film tidak ditemukan. Muat ulang feed.", 404)
+    raise MovieFeedError("Movie item not found. Reload the feed.", 404)
 
 
 # --------------------------------------------------------------------------- #
@@ -746,8 +746,8 @@ def _notices(diagnostics: List[Dict[str, Any]]) -> Tuple[List[str], List[Dict[st
             notices.append(message)
         if diag.get("key") == "nzbfinder" and diag.get("http_status") in (401, 403):
             premium = (
-                "NZBFinder menolak API key. Key NZBFinder hanya berfungsi pada akun "
-                "premium; hasil indexer NZB gratis lain tetap ditampilkan."
+                "NZBFinder rejected the API key. The NZBFinder key only works on "
+                "premium accounts; results from other free NZB indexers are still shown."
             )
             if premium not in notices:
                 notices.append(premium)
@@ -783,7 +783,7 @@ def resolve_item_sources(
             {
                 "provider": "TorBox",
                 "status": "unconfigured",
-                "message": "TorBox API Key belum diatur di Settings.",
+                "message": "TorBox API Key is not set in Settings.",
             }
         )
 
@@ -800,8 +800,8 @@ def resolve_item_sources(
                         "provider": "NZB",
                         "status": "unavailable_requires_pro",
                         "message": (
-                            "Pencarian NZB gratis tersedia untuk akun TorBox Pro. "
-                            "Hasil torrent tetap ditampilkan."
+                            "Free NZB search is available for TorBox Pro accounts. "
+                            "Torrent results are still shown."
                         ),
                     }
                 )
@@ -824,13 +824,13 @@ def resolve_item_sources(
         availability = {
             "ok": False,
             "configured": False,
-            "error": "TorBox API Key belum diatur di Settings.",
+            "error": "TorBox API Key is not set in Settings.",
         }
     elif errors:
         availability = {
             "ok": False,
             "configured": True,
-            "error": "Sebagian provider sumber gagal dihubungi; hasil yang ada tetap ditampilkan.",
+            "error": "Some source providers could not be reached; the available results are still shown.",
         }
     else:
         availability = {"ok": True, "configured": True, "error": ""}
@@ -864,7 +864,7 @@ def resolve_item_sources(
     if not links:
         links.append(
             {
-                "label": "Cari di TMDB",
+                "label": "Search on TMDB",
                 "url": f"https://www.themoviedb.org/search?query={title.replace(' ', '%20')}",
             }
         )
@@ -878,7 +878,7 @@ def resolve_item_sources(
         # The web/release page always travels with the payload; it is a reading
         # affordance, never a substitute for a real download source.
         "release_page_url": public.get("page_url") or "",
-        "release_page_label": "Buka halaman rilis",
+        "release_page_label": "Open release page",
         "webdl": source_priority.webdl_state(public.get("webdl")),
         "webdl_supported": source_priority.webdl_supported(public.get("webdl")),
         "year": _as_int((tmdb or {}).get("year")) or year,
@@ -895,8 +895,8 @@ def resolve_item_sources(
         "auto_add": {
             "enabled": True,
             "note": (
-                "Torrent/NZB yang dikirim ke TorBox dipantau otomatis dan diimpor "
-                "ke Library setelah unduhan selesai."
+                "Torrents/NZBs sent to TorBox are monitored automatically and imported "
+                "into the Library after the download finishes."
             ),
         },
         "play_modes": [],
@@ -933,7 +933,7 @@ def resolve_search_sources(
     if not clean_title and detail:
         clean_title = detail["title"]
     if not clean_title:
-        raise MovieFeedError("Judul film tidak tersedia untuk pencarian sumber.", 400)
+        raise MovieFeedError("No film title is available for the source search.", 400)
     item = {
         "id": f"search:{_stable_id(f'{numeric}:{clean_title}:{resolved_year}')}",
         "feed": "movie_search",
@@ -1110,7 +1110,7 @@ def _merge_search(
 def search_movies(query: str, tmdb_key: str = "", limit: int = 24) -> Dict[str, Any]:
     clean = _text(query, 160)
     if len(clean) < 2:
-        raise MovieFeedError("Kata kunci pencarian minimal 2 karakter.", 400)
+        raise MovieFeedError("The search keyword needs at least 2 characters.", 400)
     key = _tmdb_key(tmdb_key)
     with ThreadPoolExecutor(max_workers=2) as pool:
         tmdb_future = pool.submit(_search_tmdb, clean, key)
@@ -1139,8 +1139,8 @@ def search_movies(query: str, tmdb_key: str = "", limit: int = 24) -> Dict[str, 
             {
                 "code": "tmdb_unconfigured",
                 "message": (
-                    "TMDb API Key belum diatur. Hasil Rotten Tomatoes tetap "
-                    "ditampilkan; atur key untuk cover, sinopsis, dan trailer TMDB."
+                    "TMDb API Key is not set. Rotten Tomatoes results are still "
+                    "shown; set the key for TMDB covers, synopsis, and trailers."
                 ),
             }
         )
@@ -1149,8 +1149,8 @@ def search_movies(query: str, tmdb_key: str = "", limit: int = 24) -> Dict[str, 
             {
                 "code": "rt_search",
                 "message": (
-                    "Pencarian Rotten Tomatoes tidak mengembalikan hasil; "
-                    "hasil TMDB dan provider unduhan tetap dipakai."
+                    "The Rotten Tomatoes search returned no results; "
+                    "TMDB results and download providers are still used."
                 ),
             }
         )
@@ -1160,6 +1160,6 @@ def search_movies(query: str, tmdb_key: str = "", limit: int = 24) -> Dict[str, 
         "results": rows,
         "providers": providers,
         "warnings": warnings,
-        "message": "" if rows else "Tidak ada hasil dari TMDB maupun Rotten Tomatoes.",
+        "message": "" if rows else "No results from TMDB or Rotten Tomatoes.",
         "source_engine": "tmdb+rottentomatoes",
     }

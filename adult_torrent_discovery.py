@@ -215,7 +215,7 @@ def configured_stage_indexers() -> List[str]:
 def search(query: Any, stage: str = "all") -> Dict[str, Any]:
     cleaned = " ".join(str(query or "").split())[:160]
     if len(cleaned) < 2:
-        raise ValueError("Judul harus berisi minimal 2 karakter untuk mencari torrent.")
+        raise ValueError("The title needs at least 2 characters to search torrents.")
     stage = str(stage or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
         stage = "all"

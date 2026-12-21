@@ -31,21 +31,21 @@ from typing import Any, Dict, Iterable, List, Optional
 SOURCE_TABLE: Dict[str, Dict[str, Any]] = {
     # Mainstream catalog: the category comes from the browse tab, not here.
     "mainstream": {
-        "label": "Film & Serial",
+        "label": "Movies & series",
         "category": "",
         "gate": False,
         "capabilities": {"torbox": True, "webdl": False, "stream": True, "nzb": True, "local": True},
         "metadata": {},
     },
     "curated": {
-        "label": "Film Kurasi",
+        "label": "Curated films",
         "category": "",
         "gate": False,
         "capabilities": {"torbox": True, "webdl": False, "stream": True, "nzb": True, "local": True},
         "metadata": {},
     },
     "curated_adult": {
-        "label": "Film Kurasi 18+",
+        "label": "Curated films 18+",
         "category": "english_adult",
         "gate": True,
         "capabilities": {"torbox": True, "webdl": False, "stream": True, "nzb": True, "local": True},
@@ -63,11 +63,11 @@ SOURCE_TABLE: Dict[str, Dict[str, Any]] = {
         "label": "Adults Media Finder",
         "category": "english_adult",
         "gate": True,
-        "capabilities": {"torbox": True, "webdl": True, "stream": True, "nzb": False, "local": True},
+        "capabilities": {"torbox": True, "webdl": True, "stream": True, "nzb": True, "local": True},
         "metadata": {},
     },
     "manual": {
-        "label": "Finder Manual",
+        "label": "Manual finder",
         "category": "english_adult",
         "gate": True,
         "capabilities": {"torbox": True, "webdl": True, "stream": True, "nzb": True, "local": True},
@@ -82,7 +82,7 @@ SOURCE_TABLE: Dict[str, Dict[str, Any]] = {
         "metadata": {},
     },
     "indo_site": {
-        "label": "Situs Indo",
+        "label": "Indo site",
         "category": "indo",
         "gate": True,
         "capabilities": {"torbox": False, "webdl": False, "stream": True, "nzb": False, "local": True},

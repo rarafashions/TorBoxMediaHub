@@ -330,7 +330,7 @@ class TorboxDownloadMonitor:
 
                     if is_done:
                         entry["library_stage"] = "queued"
-                        entry["library_message"] = "Menunggu impor ke Library…"
+                        entry["library_message"] = "Waiting for Library import…"
                         completed_entry = dict(entry)
                         # Keep the already-fetched parent response private for
                         # the incremental sync worker. It is removed before
@@ -409,7 +409,7 @@ class TorboxDownloadMonitor:
                                     imported_entry["library_stage"] = "skipped"
                                     imported_entry["library_message"] = (
                                         skip_info.get("message")
-                                        or "Tidak ada file video didukung; tidak diimpor ke Library."
+                                        or "No supported video files; not imported into Library."
                                     )
                                 imported_entry["imported_at"] = imported_at
                             self.recently_imported.extend(completed_entries)

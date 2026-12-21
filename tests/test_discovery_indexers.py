@@ -1251,19 +1251,16 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         self.assertEqual(spy.call_args.args[0], "Evil Angel anal")
         self.assertEqual(payload["query"], "Evil Angel anal")
 
-    def test_site_results_carry_the_registry_cover(self):
+    def test_site_results_carry_the_release_thumbnail(self):
         payload, _ = self._browse(site_id="pornhub")
         item = payload["items"][0]
-        expected = adult_registry.site_public(
-            adult_registry.get_site("pornhub")
-        )["cover_url"]
-        self.assertTrue(expected.startswith("https://"))
+        expected = "https://drunkenslug.com/covers/sample/deadbeef_thumb.jpg"
         self.assertEqual(item["cover_url"], expected)
         self.assertEqual(item["poster_url"], expected)
         self.assertEqual(item["poster"]["status"], "found")
-        self.assertEqual(item["poster"]["source"], "site")
+        self.assertEqual(item["poster"]["source"], "drunkenslug")
 
-    def test_free_browse_cover_matches_the_studio_in_the_title(self):
+    def test_free_browse_cover_follows_the_release_guid(self):
         title = "Evil.Angel.Bella.Rolland.1080p"
         rows = [dict(self._ROWS[0], title=title)]
         with patch(
@@ -1272,13 +1269,11 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         ), patch.object(disc_idx, "search_drunkenslug", return_value=rows):
             payload = adult_nzb.browse_drunkenslug(query="", per_page=50)
         item = payload["items"][0]
-        expected = adult_registry.site_public(
-            adult_registry.get_site("evilangel")
-        )["cover_url"]
+        expected = "https://drunkenslug.com/covers/sample/deadbeef_thumb.jpg"
         self.assertEqual(item["cover_url"], expected)
         self.assertEqual(item["poster"]["status"], "found")
 
-    def test_free_browse_without_a_known_studio_keeps_the_initial(self):
+    def test_free_browse_without_a_known_studio_still_gets_the_thumbnail(self):
         rows = [dict(self._ROWS[0], title="Unknown Studio Scene 1080p")]
         with patch(
             "database_manager.get_settings",
@@ -1286,8 +1281,11 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         ), patch.object(disc_idx, "search_drunkenslug", return_value=rows):
             payload = adult_nzb.browse_drunkenslug(query="", per_page=50)
         item = payload["items"][0]
-        self.assertEqual(item["cover_url"], "")
-        self.assertEqual(item["poster"]["status"], "missing")
+        self.assertEqual(
+            item["cover_url"],
+            "https://drunkenslug.com/covers/sample/deadbeef_thumb.jpg",
+        )
+        self.assertEqual(item["poster"]["status"], "found")
 
     def test_missing_key_returns_settings_call_to_action(self):
         with patch("database_manager.get_settings", return_value={}):
@@ -1295,7 +1293,7 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertFalse(payload["configured"])
         self.assertEqual(payload["items"], [])
-        self.assertIn("Pengaturan", payload["message"])
+        self.assertIn("Settings", payload["message"])
 
     def test_unknown_site_and_single_character_are_rejected(self):
         payload = adult_nzb.browse_drunkenslug(site_id="not-a-site")
@@ -1303,7 +1301,7 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         self.assertIn("registry", payload["error"])
         payload = adult_nzb.browse_drunkenslug(query="x")
         self.assertFalse(payload["ok"])
-        self.assertIn("2 karakter", payload["error"])
+        self.assertIn("2 characters", payload["error"])
 
     def test_empty_query_browses_the_category(self):
         payload, spy = self._browse(query="", page=1, per_page=50, order="newest")
@@ -1372,9 +1370,7 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         self.assertEqual(calls, ["Pornhub", "Brazzers"])
         self.assertEqual([item["nzb_item_id"] for item in payload["items"]], ["ph1", "br1"])
         self.assertEqual(payload["items"][1]["site"], "Brazzers")
-        expected_cover = adult_registry.site_public(
-            adult_registry.get_site("brazzers")
-        )["cover_url"]
+        expected_cover = "https://drunkenslug.com/covers/sample/br1_thumb.jpg"
         self.assertEqual(payload["items"][1]["cover_url"], expected_cover)
         self.assertEqual(payload["site_label"], "Pornhub, Brazzers")
         self.assertEqual(len(payload["sites"]), 2)
@@ -1397,7 +1393,7 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
             )
         self.assertEqual(calls, ["Pornhub office", "Brazzers office"])
         self.assertEqual(payload["query"], "office")
-        self.assertIn("2 situs", payload["hint"])
+        self.assertIn("2 selected sites", payload["hint"])
 
     def test_multiple_sites_are_capped_and_validated(self):
         too_many = ",".join(
@@ -1405,7 +1401,7 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         )
         payload = adult_nzb.browse_drunkenslug(sites=too_many)
         self.assertFalse(payload["ok"])
-        self.assertIn("Maksimal 8 situs", payload["error"])
+        self.assertIn("At most 8 sites", payload["error"])
         payload = adult_nzb.browse_drunkenslug(sites="pornhub,not-a-site")
         self.assertFalse(payload["ok"])
         self.assertIn("registry", payload["error"])
@@ -1576,6 +1572,8 @@ class DrunkenSlugSourceTests(unittest.TestCase):
         self.assertTrue(data["cache"]["checked"])
         self.assertEqual(data["play_url"], "https://cdn.example/stream.mp4")
         self.assertEqual(data["download"]["item_id"], "42")
+        self.assertTrue(data["auto_add"]["enabled"])
+        self.assertEqual(data["auto_add"]["category"], "english_adult")
         self.assertNotIn("t" * 36, res.get_data(as_text=True))
 
     def test_route_exposes_a_title_matched_torbox_item(self):
@@ -1747,14 +1745,14 @@ class IndexerConnectionProbeTests(unittest.TestCase):
         self.assertTrue(result["valid"])
         self.assertTrue(result["xxx_categories"])
         self.assertEqual(result["categories_count"], 2)
-        self.assertIn("Kategori XXX terdeteksi", result["message"])
+        self.assertIn("XXX categories detected", result["message"])
 
     def test_nzbgeek_caps_without_xxx_warns(self):
         payload = {"categories": {"category": [{"id": "2000"}, {"id": "5000"}]}}
         result = self._probe("nzbgeek_api_key", [self._Resp(payload=payload)])
         self.assertTrue(result["valid"])
         self.assertFalse(result["xxx_categories"])
-        self.assertIn("tambahkan indexer XXX", result["message"])
+        self.assertIn("add an XXX indexer", result["message"])
 
     def test_nzbgeek_rejected_key_mentions_premium(self):
         result = self._probe("nzbgeek_api_key", [self._Resp(status_code=401)])
@@ -1770,7 +1768,7 @@ class IndexerConnectionProbeTests(unittest.TestCase):
         self.assertTrue(result["valid"])
         self.assertTrue(result["xxx_categories"])
         self.assertEqual(result["categories_count"], 2)
-        self.assertIn("Kategori XXX terdeteksi", result["message"])
+        self.assertIn("XXX categories detected", result["message"])
 
     def test_drunkenslug_rejected_key_points_to_apihelp(self):
         body = '<error code="403" description="Incorrect user credentials"/>'
@@ -1790,7 +1788,7 @@ class IndexerConnectionProbeTests(unittest.TestCase):
             result = settings_service._probe_api_key("drunkenslug_api_key", "production-key")
         self.assertTrue(result["valid"])
         self.assertEqual(calls[0]["t"], "search")
-        self.assertIn("uji pencarian", result["message"])
+        self.assertIn("search test", result["message"])
 
     def test_newznab_probe_reads_xxx_from_caps_xml(self):
         caps = (
@@ -1829,7 +1827,7 @@ class IndexerConnectionProbeTests(unittest.TestCase):
         self.assertTrue(result["valid"])
         self.assertEqual(result["indexer_count"], 2)
         self.assertTrue(result["xxx_categories"])
-        self.assertIn("2 indexer terdaftar", result["message"])
+        self.assertIn("2 indexers registered", result["message"])
 
     def test_test_key_endpoint_forwards_category_flags(self):
         client = app_module.app.test_client()
@@ -1997,7 +1995,7 @@ class DrunkenSlugStatusTests(unittest.TestCase):
             caps = disc_idx.drunkenslug_caps()
         self.assertFalse(caps["ok"])
         self.assertEqual(caps["server"], "")
-        self.assertIn("Caps DrunkenSlug", caps["error"])
+        self.assertIn("DrunkenSlug caps", caps["error"])
 
     def test_status_reports_stored_key_and_caps_without_the_key(self):
         client = app_module.app.test_client()

@@ -58,13 +58,13 @@ class Top10RouteTests(unittest.TestCase):
         body = response.get_json()
         self.assertEqual(response.status_code, 400)
         self.assertFalse(body["ok"])
-        self.assertIn("belum diatur", body["error"])
+        self.assertIn("is not configured", body["error"])
 
     def test_invalid_region_is_rejected(self):
         client = tbh.app.test_client()
         response = client.get("/api/discover/top10?region=usa")
         self.assertEqual(response.status_code, 400)
-        self.assertIn("dua huruf", response.get_json()["error"])
+        self.assertIn("two-letter", response.get_json()["error"])
 
     def test_four_sections_are_built_and_cached(self):
         client = tbh.app.test_client()

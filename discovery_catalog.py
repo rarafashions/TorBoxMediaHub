@@ -260,7 +260,7 @@ def failure(
 ) -> Dict[str, Any]:
     """Error envelope with the same canonical keys and an empty item list."""
 
-    legacy.setdefault("error", str(error or "Discovery gagal."))
+    legacy.setdefault("error", str(error or "Discovery failed."))
     return response(
         [],
         ok=False,

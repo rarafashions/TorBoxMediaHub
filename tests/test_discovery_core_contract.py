@@ -69,7 +69,7 @@ class VideoCardContractTests(unittest.TestCase):
         for needle in (
             "export function markCoverMissing(",
             'media.classList.add("is-cover-missing")',
-            'text: "Poster belum tersedia"',
+            'text: "Poster not available yet"',
             "markCoverMissing(media);",
             "onError(img, media);",
         ):
@@ -103,7 +103,7 @@ class VideoCardContractTests(unittest.TestCase):
                 )
                 self.assertNotIn("finderLibraryBadge(", block)
                 # The release page belongs to the detail sheet, not the card.
-                self.assertNotIn('text: "Halaman rilis"', block)
+                self.assertNotIn('text: "Release page"', block)
                 # Same card and badge classes, so the four cards are one look.
                 self.assertIn('badgesClass: "v6-card__badges v6-card__badges--adult"', block)
                 self.assertIn('cardClass: "v6-card v6-card--adult v6-card--hover-cover"', block)
@@ -164,11 +164,11 @@ class CatalogContractTests(unittest.TestCase):
         discover = self.app.split("function renderMainstreamDiscover(host)", 1)[1].split("\n  function ", 1)[0]
         self.assertIn('moreVariant: "pagination"', discover)
         self.assertIn("moreWhenEmpty: true", discover)
-        self.assertIn('moreLabel: "Muat lebih banyak"', discover)
+        self.assertIn('moreLabel: "Load more"', discover)
         feeds = self.app.split("function renderFeeds(host, movieMode)", 1)[1].split("\n  function ", 1)[0]
         self.assertIn("providers: f.providers", feeds)
         curated = self.app.split("function renderCuratedFeeds(host)", 1)[1].split("\n  function ", 1)[0]
-        self.assertIn('moreLabel: c.serverPaged ? "Muat halaman berikutnya" : "Muat lebih banyak film"', curated)
+        self.assertIn('moreLabel: c.serverPaged ? "Load next page" : "Load more films"', curated)
         self.assertIn("providers: c.providers", curated)
 
 
@@ -352,7 +352,7 @@ class DiscoveryCardDisplayContractTests(unittest.TestCase):
         )[0]
         self.assertIn("discoveryGlobalLibraryMatch(item)", sheet)
         self.assertIn("libraryMatch.media_id", sheet)
-        self.assertIn('text: "Putar"', sheet)
+        self.assertIn('text: "Watch"', sheet)
         self.assertIn("openBrowserPlayer(libraryMedia)", sheet)
         self.assertIn("playExternal(libraryMedia)", sheet)
         # Search is the primary action only when there is nothing to play.

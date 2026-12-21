@@ -196,7 +196,7 @@ class FiveManifestMergeTests(unittest.TestCase):
             response = self.client.get("/api/roxxy/manifest")
 
         self.assertEqual(response.status_code, 502)
-        self.assertIn("Belum ada Manifest URL", response.get_json()["error"])
+        self.assertIn("No Manifest URL", response.get_json()["error"])
         fetch.assert_not_called()
 
 
@@ -320,7 +320,7 @@ class ConfigSaveMessageTests(unittest.TestCase):
         self.assertEqual(payload["changed"], 0)
         self.assertEqual(payload["updated_sources"], [])
         self.assertTrue(payload["folder_changed"])
-        self.assertIn("folder download diperbarui", payload["message"])
+        self.assertIn("download folder updated", payload["message"])
         self.assertNotIn("0 manifest diperbarui", payload["message"])
 
     def test_unchanged_settings_report_no_change(self):
@@ -331,7 +331,7 @@ class ConfigSaveMessageTests(unittest.TestCase):
         }, settings)
         self.assertEqual(payload["changed"], 0)
         self.assertFalse(payload["folder_changed"])
-        self.assertIn("tidak berubah", payload["message"])
+        self.assertIn("configuration unchanged", payload["message"])
 
     def test_replaced_manifest_is_named_in_the_message(self):
         replacement = "https://hub.roxxy-tech.com/" + "z" * 40 + "/manifest.json"
@@ -441,7 +441,7 @@ class DownloadOptionGuardTests(unittest.TestCase):
         self.assertEqual([o["engine"] for o in options], ["yt-dlp", "aria2c"])
         for option in options:
             self.assertTrue(option["disabled"])
-            self.assertIn("probe header", option["disabled_reason"])
+            self.assertIn("header probe", option["disabled_reason"])
             self.assertFalse(option.get("recommended"))
 
     def test_resolved_http_stream_keeps_buttons_enabled(self):
@@ -630,13 +630,13 @@ class UsenetLinkValidationTests(unittest.TestCase):
 
     def test_unusable_links_are_rejected(self):
         cases = {
-            "ftp://hoster.example/release.nzb": "http atau https",
-            "https://user:pass@hoster.example/release.nzb": "kredensial",
-            "https://localhost/release.nzb": "jaringan lokal",
-            "http://127.0.0.1/release.nzb": "IP privat",
-            "http://10.0.0.5/release.nzb": "IP privat",
-            "https://files.internal/release.nzb": "jaringan lokal",
-            "": "wajib diisi",
+            "ftp://hoster.example/release.nzb": "http or https",
+            "https://user:pass@hoster.example/release.nzb": "credentials",
+            "https://localhost/release.nzb": "local network",
+            "http://127.0.0.1/release.nzb": "Private/reserved IP",
+            "http://10.0.0.5/release.nzb": "Private/reserved IP",
+            "https://files.internal/release.nzb": "local network",
+            "": "required",
         }
         for url, expected in cases.items():
             safe, error = app_module._validate_usenet_link(url)
@@ -648,7 +648,7 @@ class UsenetLinkValidationTests(unittest.TestCase):
             "https://hoster.example/" + "a" * 2100
         )
         self.assertFalse(safe)
-        self.assertIn("terlalu panjang", error)
+        self.assertIn("too long", error)
 
 
 class AddCachedUsenetTests(unittest.TestCase):
@@ -687,6 +687,56 @@ class AddCachedUsenetTests(unittest.TestCase):
         files = post.call_args.kwargs["files"]
         self.assertEqual(files["link"], (None, "https://hoster.example/release.nzb"))
         track.assert_called_once()
+
+    def test_usenetdownload_id_from_create_response_is_tracked(self):
+        # TorBox answers createusenetdownload with data.usenetdownload_id; the
+        # monitor only starts auto-add when that id is parsed and tracked.
+        with patch.object(app_module.db, "get_settings", return_value={"torbox_api_key": "k"}), \
+                patch.object(app_module.meta_eng.HTTP_SESSION, "post") as post, \
+                patch.object(app_module.TORBOX_MONITOR, "track") as track:
+            payload = {"success": True, "data": {"usenetdownload_id": 3498215, "hash": "abc"}}
+            post.return_value.status_code = 200
+            post.return_value.content = b'{"success": true, "data": {"usenetdownload_id": 3498215}}'
+            post.return_value.json.return_value = payload
+            response = self.client.post(
+                "/api/download/submit",
+                json={
+                    "kind": "usenet",
+                    "nzb_url": "https://hoster.example/release.nzb",
+                    "title": "Babes.Alex.Grey.Brett.Rossi.Hard.Lesson.04.04.16.rq.480p",
+                    "source_key": "adult_finder",
+                    "metadata": {"name": "Babes.Alex.Grey.Brett.Rossi.Hard.Lesson.04.04.16.rq.480p"},
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["tracked_id"], "3498215")
+        track.assert_called_once()
+        self.assertEqual(track.call_args.kwargs["kind"], "usenet")
+        self.assertEqual(track.call_args.kwargs["item_id"], "3498215")
+
+    def test_missing_usenet_id_falls_back_to_title_lookup(self):
+        # When the create response carries no id at all, the new row is found
+        # by release name so a completed NZB still reaches the Library.
+        with patch.object(app_module.db, "get_settings", return_value={"torbox_api_key": "k"}), \
+                patch.object(app_module.meta_eng.HTTP_SESSION, "post") as post, \
+                patch("torbox_api.find_usenet_by_title", return_value={"id": "3498205"}) as find, \
+                patch.object(app_module.TORBOX_MONITOR, "track") as track:
+            post.return_value.status_code = 200
+            post.return_value.content = b'{"success": true, "data": {}}'
+            post.return_value.json.return_value = {"success": True, "data": {}}
+            response = self.client.post(
+                "/api/download/submit",
+                json={
+                    "kind": "usenet",
+                    "nzb_url": "https://hoster.example/release.nzb",
+                    "title": "Candies_Adventures_Vol_2_1080",
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        find.assert_called_once()
+        track.assert_called_once()
+        self.assertEqual(track.call_args.kwargs["item_id"], "3498205")
 
 
 class ManifestCategoryLockTests(unittest.TestCase):
@@ -924,7 +974,7 @@ class RoxxyAnalysisContractTests(unittest.TestCase):
         # v6 keeps both controls but disables the genre select while searching
         # every catalog, so the inactive control never looks meaningful.
         self.assertIn("genreSelect.disabled = true;", self.controller)
-        self.assertIn("Genre tidak dipakai saat mencari di semua katalog.", self.controller)
+        self.assertIn("Genre is not used when searching all catalogs.", self.controller)
 
 
 if __name__ == "__main__":

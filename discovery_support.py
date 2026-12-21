@@ -33,16 +33,16 @@ def _discover_failure_message(failure: Dict[str, Any]) -> str:
     status = int(failure.get("http_status") or 0)
     if provider.lower() == "tmdb" and status in (401, 403):
         return (
-            f"TMDb menolak API key (HTTP {status}). "
-            "Periksa Pengaturan > TMDb API Key (v3), lalu simpan ulang."
+            f"TMDb rejected the API key (HTTP {status}). "
+            "Check Settings > TMDb API Key (v3), then save it again."
         )
     if status in (401, 403):
-        return f"{label} menolak permintaan (HTTP {status})."
+        return f"{label} rejected the request (HTTP {status})."
     if status == 429:
-        return f"{label} membatasi permintaan (HTTP 429). Coba lagi beberapa menit."
+        return f"{label} rate-limited requests (HTTP 429). Try again in a few minutes."
     if status:
-        return f"{label} membalas HTTP {status}. Coba lagi nanti."
-    return f"Tidak dapat menghubungi {label}. Periksa koneksi internet."
+        return f"{label} returned HTTP {status}. Try again later."
+    return f"Could not reach {label}. Check the internet connection."
 
 
 _PROXY_IMAGE_MAX_BYTES = 5 * 1024 * 1024
@@ -82,19 +82,19 @@ def normalize_indexer_base_url(raw_url: Any) -> Tuple[str, str]:
     if not text:
         return "", ""
     if len(text) > 2048:
-        return "", "URL indexer terlalu panjang (maksimum 2048 karakter)."
+        return "", "Indexer URL is too long (maximum 2048 characters)."
     try:
         parsed = urlparse(text)
     except Exception:
-        return "", "URL indexer tidak valid."
+        return "", "Invalid indexer URL."
     if parsed.scheme.lower() not in ("http", "https"):
-        return "", "URL indexer harus memakai http atau https."
+        return "", "Indexer URL must use http or https."
     if not parsed.hostname:
-        return "", "URL indexer tidak memiliki nama host."
+        return "", "Indexer URL has no hostname."
     if parsed.username or parsed.password:
-        return "", "URL indexer tidak boleh memuat kredensial."
+        return "", "Indexer URL must not contain credentials."
     if parsed.query or parsed.fragment:
-        return "", "URL indexer tidak boleh memuat query atau fragmen."
+        return "", "Indexer URL must not contain a query or fragment."
     path = (parsed.path or "").rstrip("/")
     return f"{parsed.scheme.lower()}://{parsed.netloc}{path}", ""
 
@@ -142,28 +142,28 @@ def _validate_usenet_link(raw_url: str) -> Tuple[bool, str]:
     """
     text = str(raw_url or "").strip()
     if not text:
-        return False, "NZB URL wajib diisi."
+        return False, "NZB URL is required."
     if len(text) > 2048:
-        return False, "NZB URL terlalu panjang (maksimum 2048 karakter)."
+        return False, "NZB URL is too long (maximum 2048 characters)."
     try:
         parsed = urlparse(text)
     except Exception:
-        return False, "NZB URL tidak valid."
+        return False, "Invalid NZB URL."
     if parsed.scheme.lower() not in ("http", "https"):
-        return False, "NZB URL harus memakai http atau https."
+        return False, "NZB URL must use http or https."
     if not parsed.hostname:
-        return False, "NZB URL tidak memiliki nama host."
+        return False, "NZB URL has no hostname."
     if parsed.username or parsed.password:
-        return False, "NZB URL yang memuat kredensial tidak diizinkan."
+        return False, "NZB URL with credentials is not allowed."
     host = parsed.hostname.rstrip(".").lower()
     if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
-        return False, "Host jaringan lokal tidak diizinkan."
+        return False, "Hosts on the local network are not allowed."
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
     if address is not None and not address.is_global:
-        return False, "Alamat IP privat/reserved tidak diizinkan."
+        return False, "Private/reserved IP addresses are not allowed."
     return True, ""
 
 

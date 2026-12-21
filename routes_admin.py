@@ -65,7 +65,7 @@ def api_library_intelligence_record_search():
     payload = request.get_json(silent=True) or {}
     keyword = " ".join(str(payload.get("keyword") or "").split())[:160]
     if len(keyword) < 2:
-        return jsonify({"ok": False, "error": "Keyword minimal 2 karakter."}), 400
+        return jsonify({"ok": False, "error": "Keyword must be at least 2 characters."}), 400
     source = str(payload.get("source") or "library").strip().lower()
     if source not in {"library", "discovery", "roxxy"}:
         source = "library"
@@ -83,14 +83,14 @@ def _key_shape(value: str) -> str:
     """Describe a key's format without revealing the secret itself."""
     text = (value or "").strip()
     if not text:
-        return "kosong"
+        return "empty"
     if re.fullmatch(r"[a-fA-F0-9]{32}", text):
         return "32-hex"
     if re.fullmatch(r"[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}", text):
         return "uuid"
     if re.fullmatch(r"[A-Za-z0-9._~-]+", text):
         return "alnum"
-    return "berisi-simbol"
+    return "with-symbols"
 
 
 @bp.route("/api/settings/test-key", methods=["POST"])
@@ -98,12 +98,12 @@ def api_settings_test_key():
     payload = request.get_json(silent=True) or {}
     setting = str(payload.get("setting") or "").strip()
     if setting not in db.SECRET_SETTING_KEYS:
-        return jsonify({"ok": False, "error": "Field key tidak dikenal."}), 400
+        return jsonify({"ok": False, "error": "Unknown key field."}), 400
     raw_value = str(payload.get("value") or "").strip()
     if not raw_value:
         raw_value = str(db.get_settings().get(setting) or "").strip()
     if not raw_value:
-        return jsonify({"ok": True, "valid": None, "message": "Belum ada key untuk diuji."})
+        return jsonify({"ok": True, "valid": None, "message": "No key to test yet."})
     value = sanitize_api_key(raw_value)
     probe_url = str(payload.get("url") or "").strip()
     result = _probe_api_key(setting, value, url=probe_url)
@@ -171,7 +171,7 @@ def api_settings():
         cleaned_key = sanitize_api_key(raw_key)
         payload[key_name] = cleaned_key
         if cleaned_key and cleaned_key != raw_key.strip():
-            warnings.append(f"{label} API key dibersihkan dari spasi/parameter URL.")
+            warnings.append(f"{label} API key was cleaned of spaces/URL parameters.")
     tmdb_validated = False
     for setting_key in ("tmdb_api_key", "torbox_api_key"):
         candidate = str(payload.get(setting_key) or "").strip()
@@ -181,7 +181,7 @@ def api_settings():
         if probe.get("valid") is False:
             return jsonify({
                 "ok": False,
-                "error": probe.get("message") or "API key ditolak provider.",
+                "error": probe.get("message") or "The provider rejected the API key.",
                 "field": setting_key,
             }), 400
         if probe.get("valid") is True and setting_key == "tmdb_api_key":
@@ -218,8 +218,8 @@ def api_settings():
             pending = int(row[0]) if row else 0
             if pending:
                 repair_hint = (
-                    f"{pending} item masih di kategori Adult dari fallback lama. "
-                    "Jalankan Enrich metadata untuk memulihkannya."
+                    f"{pending} items are still in the Adult category from the old fallback. "
+                    "Run Enrich metadata to recover them."
                 )
         except Exception:
             repair_hint = ""

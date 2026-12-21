@@ -52,7 +52,7 @@ def api_movies_search():
     if not _rate_allowed("search", SEARCH_RATE_LIMIT, _client()):
         return jsonify({
             "ok": False,
-            "error": "Terlalu banyak pencarian film. Coba lagi sebentar.",
+            "error": "Too many movie searches. Try again in a moment.",
         }), 429
     settings = db.get_settings()
     try:
@@ -73,7 +73,7 @@ def api_movies_search_sources():
     if not _rate_allowed("sources", SOURCE_RATE_LIMIT, _client()):
         return jsonify({
             "ok": False,
-            "error": "Terlalu banyak pemeriksaan sumber film. Coba lagi sebentar.",
+            "error": "Too many film source checks. Try again in a moment.",
         }), 429
     payload = request.get_json(silent=True) or {}
     settings = db.get_settings()

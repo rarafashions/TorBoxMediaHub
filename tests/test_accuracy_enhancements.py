@@ -135,7 +135,7 @@ class MetadataAlignmentTests(unittest.TestCase):
             enriched = meta_eng.enrich_media_item(item, {"tmdb_api_key": "k"})
         self.assertFalse(enriched["_lookup"]["runtime_aligned"])
         self.assertEqual(enriched["_lookup"]["confidence"], "low")
-        self.assertIn("Durasi video", enriched["_lookup"]["warning"])
+        self.assertIn("Video runtime", enriched["_lookup"]["warning"])
 
 
 class SubtitleAccuracyTests(unittest.TestCase):

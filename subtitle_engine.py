@@ -659,7 +659,7 @@ def _search_opensubtitles_api(
     remaining = _provider_cooldown_remaining("OpenSubtitles")
     if remaining:
         raise SubtitleProviderError(
-            f"OpenSubtitles sedang dijeda setelah limit tercapai; coba lagi dalam {remaining} detik."
+            f"OpenSubtitles is paused after reaching its limit; try again in {remaining} seconds."
         )
 
     media = item or {}
@@ -701,29 +701,29 @@ def _search_opensubtitles_api(
         )
     except requests.RequestException as exc:
         record_subtitle_provider_failure("OpenSubtitles", message=type(exc).__name__)
-        raise SubtitleProviderError("Tidak dapat menghubungi OpenSubtitles.") from exc
+        raise SubtitleProviderError("Could not reach OpenSubtitles.") from exc
     if response.status_code in (401, 403):
         record_subtitle_provider_failure("OpenSubtitles", status=response.status_code,
-                                         message="API key atau request ditolak.")
+                                         message="API key or request rejected.")
         raise SubtitleProviderError(
-            f"OpenSubtitles menolak API key atau request (HTTP {response.status_code})."
+            f"OpenSubtitles rejected the API key or request (HTTP {response.status_code})."
         )
     if response.status_code == 429:
         retry_after = _retry_after_seconds(response)
         record_subtitle_provider_failure("OpenSubtitles", status=429,
-                                         message="Batas request tercapai.", retry_after=retry_after)
+                                         message="Request limit reached.", retry_after=retry_after)
         raise SubtitleProviderError(
-            f"Batas request OpenSubtitles tercapai (HTTP 429). Dicoba lagi setelah {retry_after} detik."
+            f"OpenSubtitles request limit reached (HTTP 429). Retrying after {retry_after} seconds."
         )
     if response.status_code != 200:
         record_subtitle_provider_failure("OpenSubtitles", status=response.status_code,
-                                         message=f"HTTP {response.status_code} saat mencari subtitle.")
-        raise SubtitleProviderError(f"OpenSubtitles membalas HTTP {response.status_code} saat mencari subtitle.")
+                                         message=f"HTTP {response.status_code} while searching for subtitles.")
+        raise SubtitleProviderError(f"OpenSubtitles replied HTTP {response.status_code} while searching for subtitles.")
     try:
         rows = response.json().get("data") or []
     except (ValueError, AttributeError) as exc:
-        record_subtitle_provider_failure("OpenSubtitles", status=200, message="Respons pencarian tidak valid.")
-        raise SubtitleProviderError("Respons pencarian OpenSubtitles tidak valid.") from exc
+        record_subtitle_provider_failure("OpenSubtitles", status=200, message="Invalid search response.")
+        raise SubtitleProviderError("OpenSubtitles returned an invalid search response.") from exc
     record_subtitle_provider_ok("OpenSubtitles")
     if not isinstance(rows, list) or not rows:
         return None
@@ -794,21 +794,21 @@ def _search_opensubtitles_api(
                 timeout=(6, 15),
             )
         except requests.RequestException as exc:
-            raise SubtitleProviderError("Tidak dapat meminta tautan unduh ke OpenSubtitles.") from exc
+            raise SubtitleProviderError("Could not request a download link from OpenSubtitles.") from exc
         if download_response.status_code in (401, 403):
             raise SubtitleProviderError(
-                f"OpenSubtitles menolak unduhan (HTTP {download_response.status_code})."
+                f"OpenSubtitles rejected the download (HTTP {download_response.status_code})."
             )
         if download_response.status_code == 429:
-            raise SubtitleProviderError("Batas unduh OpenSubtitles tercapai (HTTP 429). Coba lagi nanti.")
+            raise SubtitleProviderError("OpenSubtitles download limit reached (HTTP 429). Try again later.")
         if download_response.status_code != 200:
             raise SubtitleProviderError(
-                f"OpenSubtitles membalas HTTP {download_response.status_code} saat meminta unduhan."
+                f"OpenSubtitles replied HTTP {download_response.status_code} while requesting the download."
             )
         try:
             download_link = str(download_response.json().get("link") or "").strip()
         except (ValueError, AttributeError) as exc:
-            raise SubtitleProviderError("Respons unduhan OpenSubtitles tidak valid.") from exc
+            raise SubtitleProviderError("OpenSubtitles returned an invalid download response.") from exc
         if not download_link:
             continue
 
@@ -819,7 +819,7 @@ def _search_opensubtitles_api(
         )
         if saved and _downloaded_subtitle_passes_audit(saved, language):
             return saved, language
-    raise SubtitleProviderError("Tautan unduh OpenSubtitles gagal diunduh atau tidak lolos validasi.")
+    raise SubtitleProviderError("The OpenSubtitles download link could not be downloaded or failed validation.")
 
 
 def _search_subtitledb(
@@ -888,14 +888,14 @@ def _search_subtitledb(
         if response.status_code == 429:
             retry_after = _retry_after_seconds(response)
             record_subtitle_provider_failure("SubtitleDB", status=429,
-                                             message="Batas request tercapai.", retry_after=retry_after)
+                                             message="Request limit reached.", retry_after=retry_after)
             if diagnostics is not None:
                 diagnostics.append("subtitledb_rate_limited")
             continue
         if response.status_code != 200:
             LOGGER.warning("SubtitleDB lookup returned HTTP %s", response.status_code)
             record_subtitle_provider_failure("SubtitleDB", status=response.status_code,
-                                             message=f"HTTP {response.status_code} saat lookup.")
+                                             message=f"HTTP {response.status_code} while looking up.")
             if diagnostics is not None:
                 diagnostics.append("subtitledb_error")
             continue
@@ -905,7 +905,7 @@ def _search_subtitledb(
             candidate_rows = ((payload.get("subtitles") or {}).get("items") or [])
         except (ValueError, AttributeError):
             LOGGER.warning("SubtitleDB returned an invalid lookup response")
-            record_subtitle_provider_failure("SubtitleDB", status=200, message="Respons lookup tidak valid.")
+            record_subtitle_provider_failure("SubtitleDB", status=200, message="Invalid lookup response.")
             if diagnostics is not None:
                 diagnostics.append("subtitledb_error")
             continue

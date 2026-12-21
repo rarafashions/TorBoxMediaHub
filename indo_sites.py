@@ -54,19 +54,19 @@ SITES: Tuple[Dict[str, Any], ...] = (
         ),
         "browse": "https://www.websitebokep.com/",
         "categories": (
-            {"id": "terbaru", "label": "Terbaru",
+            {"id": "terbaru", "label": "Newest",
              "url": "https://www.websitebokep.com/?filter=terbaru",
              "page": "https://www.websitebokep.com/halaman/{page}?filter=terbaru"},
-            {"id": "banyak-dilihat", "label": "Banyak Di Tonton",
+            {"id": "banyak-dilihat", "label": "Most watched",
              "url": "https://www.websitebokep.com/?filter=banyak-dilihat",
              "page": "https://www.websitebokep.com/halaman/{page}?filter=banyak-dilihat"},
-            {"id": "durasi-panjang", "label": "Durasi Panjang",
+            {"id": "durasi-panjang", "label": "Long duration",
              "url": "https://www.websitebokep.com/?filter=durasi-panjang",
              "page": "https://www.websitebokep.com/halaman/{page}?filter=durasi-panjang"},
         ),
         "webdl": "conditional",
         "direct_media": False,
-        "note": "Player memakai token bertanda tangan; URL media tidak dipublikasikan di halaman.",
+        "note": "The player uses a signed token; media URLs are not published on the page.",
     },
     {
         "id": "indoav",
@@ -79,19 +79,19 @@ SITES: Tuple[Dict[str, Any], ...] = (
         ),
         "browse": "https://www.indoav.com/",
         "categories": (
-            {"id": "terbaru", "label": "Terbaru",
+            {"id": "terbaru", "label": "Newest",
              "url": "https://www.indoav.com/?filter=terbaru",
              "page": "https://www.indoav.com/halaman/{page}?filter=terbaru"},
-            {"id": "banyak-dilihat", "label": "Banyak Di Tonton",
+            {"id": "banyak-dilihat", "label": "Most watched",
              "url": "https://www.indoav.com/?filter=banyak-dilihat",
              "page": "https://www.indoav.com/halaman/{page}?filter=banyak-dilihat"},
-            {"id": "durasi-panjang", "label": "Durasi Panjang",
+            {"id": "durasi-panjang", "label": "Long duration",
              "url": "https://www.indoav.com/?filter=durasi-panjang",
              "page": "https://www.indoav.com/halaman/{page}?filter=durasi-panjang"},
         ),
         "webdl": "conditional",
         "direct_media": False,
-        "note": "Player memakai token bertanda tangan; URL media tidak dipublikasikan di halaman.",
+        "note": "The player uses a signed token; media URLs are not published on the page.",
     },
     {
         "id": "drbokep18",
@@ -105,7 +105,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "browse": "https://drbokep18.org/",
         "webdl": "conditional",
         "direct_media": True,
-        "note": "Player embed menyediakan manifest HLS; unduh dengan yt-dlp.",
+        "note": "The embed player provides an HLS manifest; download with yt-dlp.",
     },
     {
         "id": "bokepmontok",
@@ -119,7 +119,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "browse": "https://bokepmontok.com/",
         "webdl": "conditional",
         "direct_media": True,
-        "note": "Player WordPress menyertakan berkas MP4 langsung; cocok untuk aria2c.",
+        "note": "The WordPress player includes a direct MP4 file; suitable for aria2c.",
     },
     {
         "id": "bokepking",
@@ -132,19 +132,19 @@ SITES: Tuple[Dict[str, Any], ...] = (
         ),
         "browse": "https://bokepking.cam/",
         "categories": (
-            {"id": "latest", "label": "Terbaru",
+            {"id": "latest", "label": "Newest",
              "url": "https://bokepking.cam/?filter=latest",
              "page": "https://bokepking.cam/page/{page}/?filter=latest"},
             {"id": "popular", "label": "Trending",
              "url": "https://bokepking.cam/?filter=popular",
              "page": "https://bokepking.cam/page/{page}/?filter=popular"},
-            {"id": "longest", "label": "Durasi Panjang",
+            {"id": "longest", "label": "Long duration",
              "url": "https://bokepking.cam/?filter=longest",
              "page": "https://bokepking.cam/page/{page}/?filter=longest"},
         ),
         "webdl": "ok",
         "direct_media": True,
-        "note": "Halaman rilis menyajikan berkas MP4 langsung, cocok untuk aria2c.",
+        "note": "The release page serves a direct MP4 file, suitable for aria2c.",
     },
     {
         "id": "kingbokep",
@@ -160,16 +160,16 @@ SITES: Tuple[Dict[str, Any], ...] = (
             {"id": "indonesia", "label": "Indo",
              "url": "https://kingbokep.tv/category/indonesia/",
              "page": "https://kingbokep.tv/category/indonesia/page/{page}/"},
-            {"id": "scandal", "label": "Skandal",
+            {"id": "scandal", "label": "Scandal",
              "url": "https://kingbokep.tv/category/scandal/",
              "page": "https://kingbokep.tv/category/scandal/page/{page}/"},
-            {"id": "jilbab", "label": "Jilbab",
+            {"id": "jilbab", "label": "Hijab",
              "url": "https://kingbokep.tv/category/jilbab/",
              "page": "https://kingbokep.tv/category/jilbab/page/{page}/"},
         ),
         "webdl": "conditional",
         "direct_media": True,
-        "note": "Player menyajikan manifest HLS dari CDN sendiri; unduh dengan yt-dlp.",
+        "note": "The player serves an HLS manifest from its own CDN; download with yt-dlp.",
     },
     {
         "id": "pornone",
@@ -182,13 +182,13 @@ SITES: Tuple[Dict[str, Any], ...] = (
         ),
         "browse": "https://pornone.com/",
         "categories": (
-            {"id": "terbaru", "label": "Terbaru",
+            {"id": "terbaru", "label": "Newest",
              "url": "https://pornone.com/indonesian/",
              "page": "https://pornone.com/indonesian/{page}/"},
             {"id": "trending", "label": "Trending",
              "url": "https://pornone.com/indonesian/views/",
              "page": "https://pornone.com/indonesian/views/{page}/"},
-            {"id": "durasi-panjang", "label": "Durasi Panjang",
+            {"id": "durasi-panjang", "label": "Long duration",
              "url": "https://pornone.com/indonesian/longest/",
              "page": "https://pornone.com/indonesian/longest/{page}/"},
             {"id": "czech", "label": "Czech",
@@ -206,7 +206,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         ),
         "webdl": "ok",
         "direct_media": True,
-        "note": "Halaman rilis menyajikan berkas MP4 langsung per resolusi, cocok untuk aria2c.",
+        "note": "The release page serves a direct MP4 file per resolution, suitable for aria2c.",
     },
     {
         "id": "pasarbokep",
@@ -228,7 +228,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
             {"id": "hijab", "label": "Hijab",
              "url": "https://www.pasarbokep.co/category/bokep-hijab-terbaru",
              "page": "https://www.pasarbokep.co/category/bokep-hijab-terbaru?page={page}"},
-            {"id": "jilbab", "label": "Jilbab",
+            {"id": "jilbab", "label": "Hijab",
              "url": "https://www.pasarbokep.co/category/bokep-jilbab",
              "page": "https://www.pasarbokep.co/category/bokep-jilbab?page={page}"},
             {"id": "cindo", "label": "Cindo",
@@ -237,7 +237,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         ),
         "webdl": "conditional",
         "direct_media": True,
-        "note": "Player menyajikan manifest HLS dari CDN sendiri; URL dibangun dari token API publik.",
+        "note": "The player serves an HLS manifest from its own CDN; the URL is built from a public API token.",
     },
     {
         "id": "kayatan",
@@ -251,7 +251,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "browse": "https://kayatan.vip/videos",
         "webdl": "conditional",
         "direct_media": True,
-        "note": "Player menyajikan manifest HLS dari CDN sendiri; URL dibangun dari token API publik.",
+        "note": "The player serves an HLS manifest from its own CDN; the URL is built from a public API token.",
     },
     {
         "id": "lootedpinay",
@@ -265,7 +265,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "browse": "https://lootedpinay.ph/videos",
         "webdl": "conditional",
         "direct_media": True,
-        "note": "Player menyajikan manifest HLS dari CDN sendiri; URL dibangun dari token API publik.",
+        "note": "The player serves an HLS manifest from its own CDN; the URL is built from a public API token.",
     },
     {
         "id": "sebokep",
@@ -284,7 +284,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
             {"id": "perawan", "label": "Perawan",
              "url": "https://www.sebokep.com/tag/bokep-perawan/",
              "page": "https://www.sebokep.com/tag/bokep-perawan/page/{page}/"},
-            {"id": "jilbab", "label": "Jilbab",
+            {"id": "jilbab", "label": "Hijab",
              "url": "https://www.sebokep.com/tag/bokep-jilbab/",
              "page": "https://www.sebokep.com/tag/bokep-jilbab/page/{page}/"},
             {"id": "sma", "label": "SMA",
@@ -296,7 +296,7 @@ SITES: Tuple[Dict[str, Any], ...] = (
         ),
         "webdl": "conditional",
         "direct_media": True,
-        "note": "Player pemersatu.link memublikasikan manifest HLS (segmen .ts) di CDN drstream; unduh dengan yt-dlp.",
+        "note": "The pemersatu.link player publishes an HLS manifest (.ts segments) on the drstream CDN; download with yt-dlp.",
     },
 )
 
@@ -740,13 +740,13 @@ def resolve_sites(site_filter: Any = "") -> Tuple[Tuple[Dict[str, Any], ...], Li
                 {
                     "provider": key,
                     "code": "unknown_site",
-                    "message": f"Situs Indo '{key}' belum terdaftar.",
+                    "message": f"Indo site '{key}' is not registered.",
                 }
             )
             continue
         selected.append(site)
     if not selected:
-        raise SiteError("Tidak ada situs Indo yang dipilih.")
+        raise SiteError("No Indo site is selected.")
     return tuple(selected), warnings
 
 
@@ -957,7 +957,7 @@ def categories_for(site: Dict[str, Any]) -> List[Dict[str, Any]]:
     browse = str(site.get("browse") or "")
     if not browse:
         return []
-    return [{"id": "terbaru", "label": "Terbaru", "url": browse}]
+    return [{"id": "terbaru", "label": "Newest", "url": browse}]
 
 
 def category_url(site: Dict[str, Any], category_id: Any, page: int) -> Optional[str]:
@@ -987,12 +987,12 @@ def browse_category(site_id: Any, category_id: Any, page: Any = 1) -> Dict[str, 
     key_site = str(site_id or "").strip().lower()
     site = SITE_BY_ID.get(key_site)
     if site is None or site["parser"] not in _PARSERS:
-        raise SiteError(f"Situs Indo '{key_site}' belum terdaftar.")
+        raise SiteError(f"Indo site '{key_site}' is not registered.")
     page_number = _normalise_page(page)
     key_cat = str(category_id or "").strip().lower()
     url = category_url(site, key_cat, page_number)
     if not url:
-        raise SiteError("Kategori itu tidak ada pada situs ini.")
+        raise SiteError("That category does not exist on this site.")
     cache_key = f"{key_site}|cat:{key_cat}|{page_number}"
     cached = _cache_get(cache_key)
     if cached is not None:
@@ -1017,8 +1017,8 @@ def browse_category(site_id: Any, category_id: Any, page: Any = 1) -> Dict[str, 
         "warnings": warnings,
         "source": "indo_site",
         "note": (
-            "Kategori dibaca dari halaman daftar publik situs; tidak ada login "
-            "atau bypass proteksi."
+            "Categories are read from the site's public listing page; no login "
+            "or protection bypass."
         ),
     }
 
@@ -1112,18 +1112,18 @@ def _report(results: Dict[str, Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], L
 
 def _message(code: str, label: str) -> str:
     if code == "cooldown":
-        return f"{label} sedang jeda sementara setelah beberapa kegagalan."
+        return f"{label} is cooling down after repeated failures."
     if code == "blocked":
-        return f"{label} menolak permintaan otomatis (proteksi bot)."
+        return f"{label} rejected the automated request (bot protection)."
     if code == "timeout":
-        return f"{label} tidak merespons tepat waktu."
+        return f"{label} did not respond in time."
     if code == "redirect":
-        return f"{label} mengalihkan ke domain di luar daftar, jadi diabaikan."
+        return f"{label} redirected to a domain outside the list, so it was skipped."
     if code == "parse_error":
-        return f"Struktur halaman {label} berubah; hasil situs ini dilewati."
+        return f"The page structure of {label} changed; this site's results were skipped."
     if code == "too_large":
-        return f"Halaman {label} terlalu besar untuk dibaca."
-    return f"{label} gagal dimuat."
+        return f"The page from {label} is too large to read."
+    return f"{label} failed to load."
 
 
 def search(
@@ -1135,7 +1135,7 @@ def search(
     clean = _clean_query(query)
     page_number = _normalise_page(page)
     if clean and len(clean) < 2:
-        raise SiteError("Kata kunci minimal 2 karakter.")
+        raise SiteError("Enter at least 2 characters.")
     sites, site_warnings = resolve_sites(site_filter)
     results = _gather(sites, clean, page_number)
     report, warnings = _report(results)
@@ -1150,8 +1150,8 @@ def search(
         "warnings": [*site_warnings, *warnings],
         "source": "indo_site",
         "note": (
-            "Hasil dibaca dari halaman pencarian publik situs yang terdaftar; "
-            "tidak ada login, cookie, atau bypass proteksi."
+            "Results are read from the registered sites' public search pages; "
+            "no login, cookies, or protection bypass."
         ),
     }
 
@@ -1198,7 +1198,7 @@ def detail(site_id: Any, raw_url: Any, use_cache: bool = True) -> Dict[str, Any]
     key_site = str(site_id or "").strip().lower()
     page_url = str(raw_url or "").strip()
     if not page_belongs_to_site(key_site, page_url):
-        raise SiteError("URL bukan milik situs Indo terdaftar.")
+        raise SiteError("This URL does not belong to a registered Indo site.")
     site = SITE_BY_ID[key_site]
 
     cache_key = f"{key_site}|{page_url}"

@@ -84,7 +84,7 @@ def api_trakt_feeds():
     """Normalized rows for one Trakt surface: recommended|watchlist|liked."""
     kind = (request.args.get("feed") or "recommended").strip().lower()
     if kind not in _ALLOWED_FEEDS:
-        return _error("Feed Trakt tidak dikenal.", 400)
+        return _error("Unknown Trakt feed.", 400)
     try:
         limit = min(max(int(request.args.get("limit") or 40), 1), 100)
     except (TypeError, ValueError):
@@ -108,9 +108,9 @@ def api_trakt_search():
     query = (request.args.get("q") or "").strip()
     media_type = (request.args.get("type") or "movie").strip().lower()
     if len(query) < 2:
-        return _error("Kata pencarian Trakt minimal 2 karakter.", 400)
+        return _error("Trakt search term must be at least 2 characters.", 400)
     if media_type not in _ALLOWED_SEARCH_TYPES:
-        return _error("Jenis pencarian Trakt tidak dikenal.", 400)
+        return _error("Unknown Trakt search type.", 400)
     try:
         limit = min(max(int(request.args.get("limit") or 20), 1), 50)
     except (TypeError, ValueError):
@@ -127,10 +127,10 @@ def api_trakt_sync():
     """Explicitly sync watched local Library items to Trakt history."""
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return _error("Payload sinkronisasi Trakt tidak valid.", 400)
+        return _error("Invalid Trakt sync payload.", 400)
     scope = payload.get("scope", "watched")
     if scope not in ("watched", "two_way"):
-        return _error("Scope sinkronisasi Trakt tidak dikenal.", 400)
+        return _error("Unknown Trakt sync scope.", 400)
     try:
         result = (
             trakt.sync_watched_two_way()
@@ -148,12 +148,12 @@ def api_trakt_list():
     user = (request.args.get("user") or "").strip()
     slug = (request.args.get("slug") or "").strip()
     if not user or not slug:
-        return _error("Parameter user dan slug wajib diisi.", 400)
+        return _error("The user and slug parameters are required.", 400)
     # Slugs come from the liked-lists feed; keep them to a safe alphabet so a
     # caller cannot smuggle path traversal into the Trakt API URL.
     safe = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
     if not (set(user) <= safe and set(slug) <= safe):
-        return _error("Slug daftar tidak valid.", 400)
+        return _error("Invalid list slug.", 400)
     try:
         limit = min(max(int(request.args.get("limit") or 100), 1), 100)
     except (TypeError, ValueError):

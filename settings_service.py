@@ -112,15 +112,15 @@ def _category_notes(details: Dict[str, Any]) -> str:
     categories = details.get("categories_count")
     parts: List[str] = []
     if flag is True:
-        parts.append("Kategori XXX terdeteksi.")
+        parts.append("XXX categories detected.")
     elif flag is False:
         parts.append(
-            "Kategori XXX (6000-6099) tidak terdeteksi; tambahkan indexer XXX di Prowlarr/Jackett."
+            "XXX categories (6000-6099) not detected; add an XXX indexer in Prowlarr/Jackett."
         )
     if isinstance(count, int) and count > 0:
-        parts.append(f"{count} indexer terdaftar di Prowlarr.")
+        parts.append(f"{count} indexers registered in Prowlarr.")
     elif isinstance(categories, int) and categories > 0:
-        parts.append(f"{categories} kategori terbaca dari caps.")
+        parts.append(f"{categories} categories read from caps.")
     return " ".join(parts)
 
 
@@ -156,7 +156,7 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
     """
     key = sanitize_api_key(value)
     if not key:
-        return {"valid": None, "message": "Key kosong."}
+        return {"valid": None, "message": "Key is empty."}
     if setting == "torbox_api_key":
         try:
             resp = meta_eng.HTTP_SESSION.get(
@@ -166,23 +166,23 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception as exc:
-            return {"valid": None, "message": f"Tidak dapat menghubungi TorBox: {exc}"}
+            return {"valid": None, "message": f"Could not reach TorBox: {exc}"}
         if resp.status_code == 200:
-            return {"valid": True, "message": "Key TorBox valid."}
+            return {"valid": True, "message": "TorBox key is valid."}
         if resp.status_code in (401, 403):
             return {
                 "valid": False,
-                "message": f"TorBox menolak API key (HTTP {resp.status_code}).",
+                "message": f"TorBox rejected the API key (HTTP {resp.status_code}).",
             }
         return {
             "valid": None,
-            "message": f"TorBox membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+            "message": f"TorBox replied HTTP {resp.status_code}; the key could not be verified.",
         }
     if setting == "tmdb_api_key":
         if len(key) < 20:
             return {
                 "valid": False,
-                "message": "Key TMDb terlalu pendek. Gunakan API Key v3 (32 karakter).",
+                "message": "TMDb key is too short. Use the v3 API Key (32 characters).",
             }
         try:
             resp = meta_eng.HTTP_SESSION.get(
@@ -191,17 +191,17 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception as exc:
-            return {"valid": None, "message": f"Tidak dapat menghubungi TMDb: {exc}"}
+            return {"valid": None, "message": f"Could not reach TMDb: {exc}"}
         if resp.status_code == 200:
-            return {"valid": True, "message": "Key TMDb valid."}
+            return {"valid": True, "message": "TMDb key is valid."}
         if resp.status_code in (401, 403):
             return {
                 "valid": False,
-                "message": "TMDb menolak API key (HTTP 401). Gunakan API Key v3 (32 karakter).",
+                "message": "TMDb rejected the API key (HTTP 401). Use the v3 API Key (32 characters).",
             }
         return {
             "valid": None,
-            "message": f"TMDb membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+            "message": f"TMDb replied HTTP {resp.status_code}; the key could not be verified.",
         }
     if setting == "tpdb_api_key":
         try:
@@ -212,14 +212,14 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception:
-            return {"valid": None, "message": "Tidak dapat menghubungi ThePornDB."}
+            return {"valid": None, "message": "Could not reach ThePornDB."}
         if resp.status_code == 200:
-            return {"valid": True, "message": "Key ThePornDB valid."}
+            return {"valid": True, "message": "ThePornDB key is valid."}
         if resp.status_code in (401, 403):
-            return {"valid": False, "message": f"ThePornDB menolak API key (HTTP {resp.status_code})."}
+            return {"valid": False, "message": f"ThePornDB rejected the API key (HTTP {resp.status_code})."}
         return {
             "valid": None,
-            "message": f"ThePornDB membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+            "message": f"ThePornDB replied HTTP {resp.status_code}; the key could not be verified.",
         }
     if setting == "opensubtitles_api_key":
         try:
@@ -231,12 +231,12 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception:
-            return {"valid": None, "message": "Tidak dapat menghubungi OpenSubtitles."}
+            return {"valid": None, "message": "Could not reach OpenSubtitles."}
         if resp.status_code == 200:
-            return {"valid": True, "message": "Key OpenSubtitles valid."}
+            return {"valid": True, "message": "OpenSubtitles key is valid."}
         if resp.status_code in (401, 403):
-            return {"valid": False, "message": f"OpenSubtitles menolak API key (HTTP {resp.status_code})."}
-        return {"valid": None, "message": f"OpenSubtitles membalas HTTP {resp.status_code}; key belum dapat dipastikan."}
+            return {"valid": False, "message": f"OpenSubtitles rejected the API key (HTTP {resp.status_code})."}
+        return {"valid": None, "message": f"OpenSubtitles replied HTTP {resp.status_code}; the key could not be verified."}
     if setting == "nzbfinder_api_key":
         base = (os.environ.get("TBH_NZBFINDER_BASE") or "https://nzbfinder.ws").rstrip("/")
         try:
@@ -246,26 +246,26 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception:
-            return {"valid": None, "message": "Tidak dapat menghubungi NZBFinder."}
+            return {"valid": None, "message": "Could not reach NZBFinder."}
         if resp.status_code == 200:
-            return {"valid": True, "message": "Key NZBFinder valid (uji 1 hit API)."}
+            return {"valid": True, "message": "NZBFinder key is valid (tested with 1 API hit)."}
         if resp.status_code in (401, 403):
             return {
                 "valid": False,
                 "message": (
-                    f"NZBFinder menolak API key (HTTP {resp.status_code}). "
-                    "Pastikan key berasal dari halaman akun NZBFinder utama (bukan Spotweb), "
-                    "sudah di-generate/aktif, dan tidak tercampur URL atau spasi."
+                    f"NZBFinder rejected the API key (HTTP {resp.status_code}). "
+                    "Make sure the key comes from the main NZBFinder account page (not Spotweb), "
+                    "has been generated/activated, and has no URL or spaces mixed in."
                 ),
             }
         if resp.status_code == 429:
             return {
                 "valid": None,
-                "message": "Kuota/rate limit NZBFinder tercapai; key belum dapat dipastikan.",
+                "message": "NZBFinder quota/rate limit reached; the key could not be verified.",
             }
         return {
             "valid": None,
-            "message": f"NZBFinder membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+            "message": f"NZBFinder replied HTTP {resp.status_code}; the key could not be verified.",
         }
     if setting == "trakt_client_id":
         try:
@@ -280,12 +280,12 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception:
-            return {"valid": None, "message": "Tidak dapat menghubungi Trakt."}
+            return {"valid": None, "message": "Could not reach Trakt."}
         if resp.status_code == 200:
-            return {"valid": True, "message": "Client ID Trakt valid."}
+            return {"valid": True, "message": "Trakt Client ID is valid."}
         if resp.status_code in (401, 403):
-            return {"valid": False, "message": f"Trakt menolak Client ID (HTTP {resp.status_code})."}
-        return {"valid": None, "message": f"Trakt membalas HTTP {resp.status_code}; Client ID belum dapat dipastikan."}
+            return {"valid": False, "message": f"Trakt rejected the Client ID (HTTP {resp.status_code})."}
+        return {"valid": None, "message": f"Trakt replied HTTP {resp.status_code}; the Client ID could not be verified."}
     if setting == "nzbgeek_api_key":
         base = (os.environ.get("TBH_NZBGEEK_BASE") or "https://api.nzbgeek.info").rstrip("/")
         try:
@@ -295,7 +295,7 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception:
-            return {"valid": None, "message": "Tidak dapat menghubungi NZBGeek."}
+            return {"valid": None, "message": "Could not reach NZBGeek."}
         if resp.status_code == 200:
             details: Dict[str, Any] = {}
             ids = _caps_category_ids(resp)
@@ -304,24 +304,24 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 details["xxx_categories"] = flag
             if ids:
                 details["categories_count"] = len(ids)
-            message = "Key NZBGeek valid (uji caps). " + _category_notes(details)
+            message = "NZBGeek key is valid (caps test). " + _category_notes(details)
             return {"valid": True, "message": message.strip(), **details}
         if resp.status_code in (401, 403):
             return {
                 "valid": False,
                 "message": (
-                    f"NZBGeek menolak API key (HTTP {resp.status_code}). "
-                    "Pastikan key diambil dari halaman akun NZBGeek dan akun berstatus premium."
+                    f"NZBGeek rejected the API key (HTTP {resp.status_code}). "
+                    "Make sure the key comes from the NZBGeek account page and the account is premium."
                 ),
             }
         if resp.status_code == 429:
             return {
                 "valid": None,
-                "message": "Kuota/rate limit NZBGeek tercapai; key belum dapat dipastikan.",
+                "message": "NZBGeek quota/rate limit reached; the key could not be verified.",
             }
         return {
             "valid": None,
-            "message": f"NZBGeek membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+            "message": f"NZBGeek replied HTTP {resp.status_code}; the key could not be verified.",
         }
     if setting == "drunkenslug_api_key":
         base = (os.environ.get("TBH_DRUNKENSLUG_BASE") or "https://drunkenslug.com").rstrip("/")
@@ -338,30 +338,30 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                 timeout=12,
             )
         except Exception:
-            return {"valid": None, "message": "Tidak dapat menghubungi DrunkenSlug."}
+            return {"valid": None, "message": "Could not reach DrunkenSlug."}
         body_code = _newznab_error(getattr(resp, "text", ""))
         if resp.status_code in (401, 403) or body_code in (401, 403):
             return {
                 "valid": False,
                 "message": (
-                    f"DrunkenSlug menolak API key (HTTP {body_code or resp.status_code}). "
-                    "Salin key dari halaman drunkenslug.com/apihelp saat sudah login."
+                    f"DrunkenSlug rejected the API key (HTTP {body_code or resp.status_code}). "
+                    "Copy the key from drunkenslug.com/apihelp while signed in."
                 ),
             }
         if resp.status_code == 429 or body_code == 429:
             return {
                 "valid": None,
-                "message": "Kuota/rate limit DrunkenSlug tercapai; key belum dapat dipastikan.",
+                "message": "DrunkenSlug quota/rate limit reached; the key could not be verified.",
             }
         if resp.status_code != 200:
             return {
                 "valid": None,
-                "message": f"DrunkenSlug membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+                "message": f"DrunkenSlug replied HTTP {resp.status_code}; the key could not be verified.",
             }
         if body_code:
             return {
                 "valid": False,
-                "message": f"DrunkenSlug membalas error {body_code}; key belum dapat dipastikan.",
+                "message": f"DrunkenSlug returned error {body_code}; the key could not be verified.",
             }
         details: Dict[str, Any] = {}
         try:
@@ -379,7 +379,7 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                     details["categories_count"] = len(ids)
         except Exception:
             pass
-        message = "Key DrunkenSlug valid (uji pencarian). " + _category_notes(details)
+        message = "DrunkenSlug key is valid (search test). " + _category_notes(details)
         return {"valid": True, "message": message.strip(), **details}
     if setting in ("newznab_api_key", "prowlarr_api_key"):
         source = "newznab" if setting == "newznab_api_key" else "prowlarr"
@@ -387,7 +387,7 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
         if not base:
             return {
                 "valid": None,
-                "message": "Isi dan simpan URL indexer dulu agar API key bisa diuji.",
+                "message": "Enter and save the indexer URL first so the API key can be tested.",
             }
         label = "Newznab" if source == "newznab" else "Prowlarr"
         try:
@@ -405,7 +405,7 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                     timeout=12,
                 )
         except Exception:
-            return {"valid": None, "message": f"Tidak dapat menghubungi {label}."}
+            return {"valid": None, "message": f"Could not reach {label}."}
         if resp.status_code == 200:
             details: Dict[str, Any] = {}
             if source == "newznab":
@@ -425,12 +425,12 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
                     disc_idx.clear_prowlarr_cache()
                 except Exception:
                     pass
-            message = f"Key {label} valid. " + _category_notes(details)
+            message = f"{label} key is valid. " + _category_notes(details)
             return {"valid": True, "message": message.strip(), **details}
         if resp.status_code in (401, 403):
-            return {"valid": False, "message": f"{label} menolak API key (HTTP {resp.status_code})."}
+            return {"valid": False, "message": f"{label} rejected the API key (HTTP {resp.status_code})."}
         return {
             "valid": None,
-            "message": f"{label} membalas HTTP {resp.status_code}; key belum dapat dipastikan.",
+            "message": f"{label} replied HTTP {resp.status_code}; the key could not be verified.",
         }
-    return {"valid": None, "message": "Uji key belum didukung untuk provider ini."}
+    return {"valid": None, "message": "Key testing is not supported for this provider yet."}

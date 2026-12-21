@@ -44,8 +44,8 @@ class WasInLibraryUiTests(unittest.TestCase):
             "discoveryBadgeNode",
             "wasLibraryBadgeNode",
             "WAS IN LIBRARY",
-            "Pernah ada di Library",
-            "Unduh lagi untuk memasukkannya kembali.",
+            "Previously in Library",
+            "Download it again to add it back.",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.js)
@@ -77,7 +77,7 @@ class WasInLibraryUiTests(unittest.TestCase):
             "was_in_library",
             "was_library_match",
             "WAS IN LIBRARY",
-            "pernah ada di Library",
+            "was in Library",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, self.roxxy)

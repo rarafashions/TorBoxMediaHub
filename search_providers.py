@@ -584,7 +584,7 @@ def _search_public_nzb_candidates(
             return
         diagnostics.append(disc_idx.provider_skipped(
             label, key, "incomplete_config",
-            message=f"{label} dilewati: isi {url_name} dan {key_name} berdua di Pengaturan.",
+            message=f"{label} skipped: set both {url_name} and {key_name} in Settings.",
         ))
 
     _note_incomplete(

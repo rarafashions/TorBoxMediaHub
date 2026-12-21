@@ -173,14 +173,14 @@ class DiscoveryErrorSurfaceTests(unittest.TestCase):
         self.assertFalse(body["ok"])
         self.assertIn("429", body["error"])
 
-    def test_missing_tmdb_key_is_explained_in_indonesian(self):
+    def test_missing_tmdb_key_is_explained(self):
         client = tbh.app.test_client()
         with patch.object(db, "get_settings", return_value={}):
             resp = client.get("/api/discover?category=general_movie&limit=5")
         body = resp.get_json()
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(body["ok"])
-        self.assertIn("belum diatur", body["error"])
+        self.assertIn("is not configured", body["error"])
 
 
 class SettingsKeyValidationTests(unittest.TestCase):
@@ -192,7 +192,7 @@ class SettingsKeyValidationTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 400)
         body = resp.get_json()
         self.assertFalse(body["ok"])
-        self.assertIn("terlalu pendek", body["error"])
+        self.assertIn("too short", body["error"])
         save.assert_not_called()
 
     def test_rejected_torbox_key_is_not_saved(self):

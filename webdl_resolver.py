@@ -119,31 +119,31 @@ def validate_webdl_url(raw_url: Any) -> Tuple[bool, str]:
     """
     text = str(raw_url or "").strip()
     if not text:
-        return False, "Link wajib diisi."
+        return False, "Link is required."
     if len(text) > 2048:
-        return False, "Link terlalu panjang (maksimum 2048 karakter)."
+        return False, "Link is too long (maximum 2048 characters)."
     try:
         parsed = urlparse(text)
     except Exception:
-        return False, "Link tidak valid."
+        return False, "Invalid link."
     if parsed.scheme.lower() not in ("http", "https"):
-        return False, "Link harus memakai http atau https."
+        return False, "Link must use http or https."
     if not parsed.hostname:
-        return False, "Link tidak memiliki nama host."
+        return False, "Link has no hostname."
     if parsed.username or parsed.password:
-        return False, "Link yang memuat kredensial tidak diizinkan."
+        return False, "Links containing credentials are not allowed."
 
     host = parsed.hostname.rstrip(".").lower()
     if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
-        return False, "Host jaringan lokal tidak diizinkan."
+        return False, "Local network hosts are not allowed."
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
     if address is not None and not address.is_global:
-        return False, "Alamat IP privat/reserved tidak diizinkan."
+        return False, "Private/reserved IP addresses are not allowed."
     if _host_matches(host, INTERNAL_PROXY_SUFFIXES):
-        return False, "Link proxy internal Roxxy tidak bisa dikirim sebagai WebDL."
+        return False, "Internal Roxxy proxy links cannot be sent as WebDL."
     if _host_matches(host, UNSUPPORTED_HOSTS):
-        return False, "Hoster ini tidak didukung TorBox WebDL."
+        return False, "This hoster is not supported by TorBox WebDL."
     return True, ""

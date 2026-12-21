@@ -79,6 +79,18 @@ class CapabilityTests(unittest.TestCase):
         item = {"source_kind": "api", "webdl": "conditional", "page_url": "https://p/x"}
         self.assertEqual(catalog.capabilities_for(item), sources.capabilities_for_item(item))
 
+    def test_adult_finder_allows_usenet_rows(self):
+        # Adults Media Finder sends DrunkenSlug NZBs, so its usenet rows keep
+        # the nzb capability instead of the table taking it away.
+        caps = sources.capabilities_for_item(
+            {"source_kind": "adult_finder", "kind": "usenet", "page_url": "https://p/x"}
+        )
+        self.assertTrue(caps["nzb"])
+        torrent = sources.capabilities_for_item(
+            {"source_kind": "adult_finder", "kind": "torrent", "page_url": "https://p/x"}
+        )
+        self.assertFalse(torrent["nzb"])
+
 
 class DispatcherTests(unittest.TestCase):
     def setUp(self):

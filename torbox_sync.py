@@ -84,11 +84,11 @@ def _unsupported_video_message(parent_title: str, files: List[Dict[str, Any]]) -
         ext = os.path.splitext(raw_name)[1].lower()
         if ext and ext not in extensions:
             extensions.append(ext)
-    detail = ", ".join(extensions[:5]) if extensions else "tanpa ekstensi"
-    title = (parent_title or "").strip() or "item TorBox"
+    detail = ", ".join(extensions[:5]) if extensions else "no extension"
+    title = (parent_title or "").strip() or "TorBox item"
     if ".exe" in extensions:
-        return f"Tidak diimpor: hanya ada file executable (.exe), bukan video - {title}."
-    return f"Tidak diimpor: tidak ada file video didukung ({detail}) - {title}."
+        return f"Not imported: only executable (.exe) files, not video - {title}."
+    return f"Not imported: no supported video files ({detail}) - {title}."
 
 
 def _collect_parent_entries(
@@ -342,8 +342,8 @@ def _sync_torbox_cloud_worker(
             resumed_from_checkpoint = True
             TASK_MGR.update(
                 log_line=(
-                    f"Melanjutkan sync dari checkpoint: {len(staged)} file video"
-                    " yang sudah ditemukan dimuat ulang."
+                    f"Resuming sync from checkpoint: {len(staged)} video files"
+                    " already discovered were reloaded."
                 )
             )
         for kind_key, _ in sources:
@@ -360,13 +360,13 @@ def _sync_torbox_cloud_worker(
         if checkpoint_offset < 0:
             source_complete[kind] = True
             TASK_MGR.update(
-                log_line=f"{kind}: daftar sudah lengkap di checkpoint; tidak diambil ulang."
+                log_line=f"{kind}: list already complete at the checkpoint; not fetched again."
             )
             continue
         offset = max(0, checkpoint_offset)
         if offset:
             TASK_MGR.update(
-                log_line=f"{kind}: melanjutkan pengambilan daftar dari offset {offset}."
+                log_line=f"{kind}: resuming list fetch from offset {offset}."
             )
         page_num = 0
         while page_num < max_pages:
@@ -374,7 +374,7 @@ def _sync_torbox_cloud_worker(
             TASK_MGR.update(
                 message=(
                     f"Fetching {kind} list from TorBox Cloud (page {page_num},"
-                    f" {len(discovered)} video ditemukan)..."
+                    f" {len(discovered)} videos found)..."
                 )
             )
             try:
@@ -508,7 +508,7 @@ def _sync_torbox_cloud_worker(
             TORBOX_MONITOR.set_library_progress(skip_key, "skipped", skip_info["message"])
         TASK_MGR.update(
             log_line=(
-                f"Melewati {len(skipped_items)} item tanpa file video didukung: "
+                f"Skipping {len(skipped_items)} items without supported video files: "
                 + "; ".join(info["title"] for info in skipped_items.values())[:300]
             )
         )
@@ -521,7 +521,7 @@ def _sync_torbox_cloud_worker(
     tracked_keys = {f"{entry['kind']}:{entry['item_id']}" for entry in discovered}
     if tracked_keys:
         TORBOX_MONITOR.set_library_progress(
-            tracked_keys, "importing", "Mengimpor ke Library TorBox Media Hub…"
+            tracked_keys, "importing", "Importing to the TorBox Media Hub Library…"
         )
     new_or_updated_ids: List[int] = []
     poster_updates: List[Any] = []
@@ -685,7 +685,7 @@ def _sync_torbox_cloud_worker(
             _report_library_stage(
                 mid, key,
                 "metadata",
-                f"Metadata {metadata_source.upper()} tersimpan." if metadata_source else "Metadata belum tersedia; Enrich Meta bisa dijalankan manual.",
+                f"Metadata {metadata_source.upper()} saved." if metadata_source else "Metadata not available; Enrich Meta can be run manually.",
                 "ok" if metadata_source else "warn",
             )
             logger.info(
@@ -696,13 +696,13 @@ def _sync_torbox_cloud_worker(
             if entry.get("hint_metadata"):
                 _report_library_stage(
                     mid, key, "classification",
-                    f"Kategori: {category or 'belum ditentukan'}.",
+                    f"Category: {category or 'not determined'}.",
                     "ok" if category else "warn",
                 )
             if item.get("poster_url"):
                 _report_library_stage(
                     mid, key, "cover",
-                    f"Menyimpan cover {metadata_source.upper() or source_label}…",
+                    f"Saving cover {metadata_source.upper() or source_label}…",
                     "run",
                 )
                 try:
@@ -728,27 +728,27 @@ def _sync_torbox_cloud_worker(
                     )
             _report_library_stage(
                 mid, key, "cover",
-                "Cover tersimpan." if cover_ok else "Cover belum tersedia.",
+                "Cover saved." if cover_ok else "Cover not available.",
                 "ok" if cover_ok else "warn",
             )
             subtitle_note = ""
             if entry.get("hint_subtitles"):
                 if category == "indo":
-                    subtitle_note = "subtitle Indonesia dilewati"
+                    subtitle_note = "Indonesian subtitles skipped"
                 else:
                     try:
                         langs = attach_provided_subtitles(mid, item or {}, entry["hint_subtitles"])
                         subtitle_note = (
-                            "subtitle Roxxy: " + "+".join(sorted(set(langs)))
-                            if langs else "subtitle Roxxy tidak tersedia"
+                            "Roxxy subtitles: " + "+".join(sorted(set(langs)))
+                            if langs else "Roxxy subtitles not available"
                         )
                     except Exception as sub_exc:
                         logger.warning("Auto-import Roxxy subtitles failed: media_id=%s error=%s", mid, type(sub_exc).__name__)
-                        subtitle_note = "subtitle gagal diproses"
+                        subtitle_note = "subtitles failed to process"
             if category not in ("indo", "indo_movie"):
                 _report_library_stage(
                     mid, key, "subtitle",
-                    "Memeriksa subtitle tertanam dan melengkapi EN/ID yang belum ada…",
+                    "Checking embedded subtitles and filling in missing EN/ID…",
                     "run",
                 )
                 try:
@@ -762,38 +762,38 @@ def _sync_torbox_cloud_worker(
                         indonesian_enabled=subtitle_prefs.get("indonesian_enabled", True),
                         torbox_sub_index=torbox_sub_index,
                     )
-                    subtitle_note = sub_result.get("message") or subtitle_note or "subtitle belum ditemukan"
+                    subtitle_note = sub_result.get("message") or subtitle_note or "subtitles not found yet"
                 except Exception as sub_exc:
                     logger.warning("Auto-import subtitle processing failed: media_id=%s error=%s", mid, type(sub_exc).__name__)
-                    subtitle_note = "pemeriksaan subtitle gagal; dapat dicoba lewat Fetch Subtitles"
+                    subtitle_note = "subtitle check failed; try Fetch Subtitles"
             elif category == "indo":
-                subtitle_note = "subtitle dilewati (konten Indo)"
+                subtitle_note = "subtitles skipped (Indo content)"
             elif category == "indo_movie" and not subtitle_note:
-                subtitle_note = "subtitle mengikuti manifest Roxxy"
+                subtitle_note = "subtitles follow the Roxxy manifest"
             item = db.get_media_item(mid) or item or {}
             subtitle_rows = db.get_media_subtitles(mid)
             subtitle_languages = sorted({str(row.get("language") or "") for row in subtitle_rows if row.get("language")})
             if subtitle_languages:
-                subtitle_note = "subtitle: " + "+".join(language.upper() for language in subtitle_languages)
+                subtitle_note = "subtitles: " + "+".join(language.upper() for language in subtitle_languages)
             elif not subtitle_note:
-                subtitle_note = "subtitle belum ditemukan"
+                subtitle_note = "subtitles not found yet"
             _report_library_stage(
                 mid, key, "subtitle",
-                "Subtitle " + "+".join(language.upper() for language in subtitle_languages) + " berhasil."
+                "Subtitle " + "+".join(language.upper() for language in subtitle_languages) + " available."
                 if subtitle_languages else subtitle_note,
                 "ok" if subtitle_languages else "warn",
             )
             import_notes = [
-                f"sumber: {source_label}",
-                f"metadata: {metadata_source or 'belum ada'}",
-                "cover tersimpan" if cover_ok else "cover belum tersedia",
+                f"source: {source_label}",
+                f"metadata: {metadata_source or 'none yet'}",
+                "cover saved" if cover_ok else "cover not available",
                 subtitle_note,
             ]
             finalized[key] = subtitle_note
             _report_library_stage(
                 mid, key,
                 "auto_add",
-                "Library terdaftar · " + " · ".join(import_notes) + ".",
+                "Registered in Library · " + " · ".join(import_notes) + ".",
                 "ok",
             )
         leftover = tracked_keys - set(finalized)
@@ -805,7 +805,7 @@ def _sync_torbox_cloud_worker(
                 TORBOX_MONITOR.set_library_progress(
                     leftover_key,
                     "auto_add",
-                    "Library terdaftar (tanpa subtitle tambahan).",
+                    "Registered in Library (no extra subtitles).",
                     "ok",
                 )
 

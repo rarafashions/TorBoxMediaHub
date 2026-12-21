@@ -4,7 +4,7 @@ Smart Indo Finder cards point at a release *page*.  TorBox WebDL can read some
 of those pages, but the local engine (``aria2c``/``yt-dlp``) needs the media
 URL itself.  This module reads the page a visitor sees and reports the media
 URLs the site publishes there, in the same card shape
-:mod:`adult_streams` uses, so the existing "Sumber unduhan" panel works.
+:mod:`adult_streams` uses, so the existing "Download sources" panel works.
 
 Extraction is deliberately conservative:
 
@@ -344,8 +344,8 @@ def _extract(site_id: str, page_url: str, markup: str) -> Dict[str, Any]:
                 "provider": site_id,
                 "code": "no_direct_media",
                 "message": (
-                    f"{label} tidak memublikasikan URL media langsung di halaman ini; "
-                    "buka halaman rilis atau pakai pemutar/unduhan lokal."
+                    f"{label} does not publish direct media URLs on this page; "
+                    "open the release page or use the player/local download."
                 ),
             }
         )
@@ -555,9 +555,9 @@ def streams_for(site_id: Any, raw_url: Any, force: bool = False) -> Dict[str, An
     key_site = str(site_id or "").strip().lower()
     page_url = str(raw_url or "").strip()
     if key_site not in SITE_MEDIA:
-        raise MediaError("Situs Indo ini tidak membaca URL media langsung.")
+        raise MediaError("This Indo site does not expose direct media URLs.")
     if not indo_sites.page_belongs_to_site(key_site, page_url):
-        raise MediaError("URL bukan milik situs Indo terdaftar.")
+        raise MediaError("This URL does not belong to a registered Indo site.")
 
     cache_key = f"{key_site}|{page_url}"
     if not force:

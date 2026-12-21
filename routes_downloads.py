@@ -36,7 +36,7 @@ def _resolve_kind(payload):
     if kind == "nzb":
         return "usenet", ""
     if kind and kind != "magnet":
-        return "", f"Jenis unduhan '{kind}' tidak dikenal."
+        return "", f"Unknown download kind '{kind}'."
     if kind == "magnet":
         return "torrent", ""
 
@@ -95,5 +95,5 @@ def api_download_submit():
     """
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
-        return jsonify({"ok": False, "error": "Payload unduhan harus berupa object."}), 400
+        return jsonify({"ok": False, "error": "Download payload must be an object."}), 400
     return dispatch_submit(payload)

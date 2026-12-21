@@ -151,9 +151,9 @@ def normalise_url(raw: Any) -> str:
     """
     text = str(raw or "").strip()
     if not text:
-        raise LinkResolveError("Tempel tautan terlebih dahulu.")
+        raise LinkResolveError("Paste a link first.")
     if len(text) > MAX_URL_LEN:
-        raise LinkResolveError(f"Tautan terlalu panjang (maksimum {MAX_URL_LEN} karakter).")
+        raise LinkResolveError(f"The link is too long (maximum {MAX_URL_LEN} characters).")
     if text.startswith("//"):
         text = "https:" + text
     if not re.match(r"(?i)^https?://", text):
@@ -161,18 +161,18 @@ def normalise_url(raw: Any) -> str:
         if re.match(r"(?i)^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}(?:/|$)", text):
             text = "https://" + text
         else:
-            raise LinkResolveError("Tautan harus diawali http:// atau https://.")
+            raise LinkResolveError("The link must start with http:// or https://.")
     try:
         parsed = urlparse(text)
     except ValueError:
-        raise LinkResolveError("Tautan tidak valid.")
+        raise LinkResolveError("Invalid link.")
     if parsed.scheme.lower() not in ("http", "https"):
-        raise LinkResolveError("Hanya tautan http atau https yang didukung.")
+        raise LinkResolveError("Only http or https links are supported.")
     if parsed.username or parsed.password:
-        raise LinkResolveError("Tautan yang memuat kredensial tidak diizinkan.")
+        raise LinkResolveError("Links containing credentials are not allowed.")
     host = parsed.hostname or ""
     if _host_is_blocked(host):
-        raise LinkResolveError("Host jaringan lokal atau privat tidak diizinkan.")
+        raise LinkResolveError("Local or private network hosts are not allowed.")
     cleaned = parsed._replace(fragment="").geturl()
     return cleaned
 
@@ -251,21 +251,21 @@ def _fetch(url: str) -> Dict[str, Any]:
                 stream=True,
             )
         except requests.exceptions.SSLError:
-            raise LinkResolveError("Situs tujuan memakai sertifikat HTTPS yang tidak valid.")
+            raise LinkResolveError("The destination site uses an invalid HTTPS certificate.")
         except requests.exceptions.Timeout:
-            raise LinkResolveError("Situs tujuan tidak merespons tepat waktu.")
+            raise LinkResolveError("The destination site did not respond in time.")
         except requests.exceptions.RequestException:
-            raise LinkResolveError("Situs tujuan tidak dapat dihubungi.")
+            raise LinkResolveError("The destination site could not be reached.")
 
         try:
             status = int(getattr(response, "status_code", 0) or 0)
             if status in (301, 302, 303, 307, 308):
                 location = str(response.headers.get("Location") or "").strip()
                 if not location:
-                    raise LinkResolveError("Situs mengalihkan tautan tanpa tujuan yang jelas.")
+                    raise LinkResolveError("The site redirected the link without a clear destination.")
                 nxt = normalise_url(location if location.startswith("http") else _join(current, location))
                 if hop >= MAX_REDIRECTS:
-                    raise LinkResolveError("Tautan mengalihkan terlalu banyak kali.")
+                    raise LinkResolveError("The link redirected too many times.")
                 current = nxt
                 continue
 
@@ -282,7 +282,7 @@ def _fetch(url: str) -> Dict[str, Any]:
                 response.close()
             except Exception:
                 pass
-    raise LinkResolveError("Tautan mengalihkan terlalu banyak kali.")
+    raise LinkResolveError("The link redirected too many times.")
 
 
 def _join(base: str, location: str) -> str:
@@ -407,7 +407,7 @@ def resolve(
             "url": url,
             "host": host,
             "kind": "image" if is_image else "media",
-            "title": title or (host or "Tautan langsung"),
+            "title": title or (host or "Direct link"),
             "description": "",
             "poster": "" if not is_image else url,
             "duration_sec": 0,
@@ -415,9 +415,9 @@ def resolve(
             "webdl": "ok" if hoster.get("supported") else "unknown",
             "source": "direct_url",
             "note": (
-                "Tautan file langsung. Gunakan \"Unduh lokal → MP4\" untuk menyimpan "
-                "berkasnya (yt-dlp untuk .m3u8, aria2c untuk .ts/.mp4) dan mengonversinya "
-                "ke MP4; TorBox WebDL untuk berkas mentah bergantung pada host."
+                "Direct file link. Use \"Download locally → MP4\" to save the "
+                "file (yt-dlp for .m3u8, aria2c for .ts/.mp4) and convert it to "
+                "MP4; TorBox WebDL for raw files depends on the host."
             ),
             "cached": False,
         }
@@ -439,14 +439,14 @@ def resolve(
 
     if status in (401, 403):
         raise LinkResolveError(
-            "Situs menolak akses otomatis (login atau proteksi bot). Buka halaman di browser."
+            "The site blocked automated access (login or bot protection). Open the page in a browser."
         )
     if status == 429:
-        raise LinkResolveError("Situs membatasi permintaan. Coba lagi beberapa saat lagi.")
+        raise LinkResolveError("The site rate-limited the request. Try again in a moment.")
     if status and status >= 400:
-        raise LinkResolveError(f"Situs mengembalikan HTTP {status}.")
+        raise LinkResolveError(f"The site returned HTTP {status}.")
     if "html" not in content_type and content_type and not body.lstrip().startswith("<"):
-        raise LinkResolveError("Tautan ini bukan halaman yang bisa dibaca.")
+        raise LinkResolveError("This link is not a readable page.")
 
     meta: Dict[str, Any] = {}
     if body:
@@ -471,10 +471,10 @@ def resolve(
         "source": "pasted_link",
         "login_wall": login_wall,
         "note": (
-            "Situs meminta login, jadi judul/kover mungkin tidak lengkap. "
-            "TorBox WebDL tetap bisa mencoba tautan halaman ini."
+            "The site requires login, so the title/cover may be incomplete. "
+            "TorBox WebDL can still try this page link."
             if login_wall
-            else "Metadata dibaca dari halaman itu sendiri (OpenGraph/JSON-LD)."
+            else "Metadata is read from the page itself (OpenGraph/JSON-LD)."
         ),
         "cached": False,
     }
@@ -487,7 +487,7 @@ def to_item(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Shape a resolved link like a Finder card so the existing UI can render it."""
     hoster = payload.get("hoster") or {}
     host = str(payload.get("host") or "")
-    label = str(hoster.get("label") or host or "Tautan")
+    label = str(hoster.get("label") or host or "Link")
     supported = bool(hoster.get("supported"))
     url = str(payload.get("url") or "")
     provider_id = ""

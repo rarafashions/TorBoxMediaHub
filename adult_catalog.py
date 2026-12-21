@@ -167,7 +167,7 @@ def _request(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
     """Call one fixed TPDB path. Never leaks the key or response body."""
     api_key = _api_key()
     if not api_key:
-        raise CatalogError("ThePornDB API key belum diisi di Settings.", 503)
+        raise CatalogError("ThePornDB API key is not set in Settings.", 503)
 
     cache_key = path + "|" + json.dumps(params, sort_keys=True, default=str)
     cached = _cache_get(cache_key)
@@ -186,28 +186,28 @@ def _request(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
             timeout=HTTP_TIMEOUT,
         )
     except Timeout:
-        raise CatalogError("ThePornDB tidak merespons. Coba lagi.", 504)
+        raise CatalogError("ThePornDB did not respond. Try again.", 504)
     except RequestException:
-        raise CatalogError("Koneksi ke ThePornDB gagal.", 502)
+        raise CatalogError("Connection to ThePornDB failed.", 502)
 
     status = int(response.status_code)
     if status in (401, 403):
-        raise CatalogError("ThePornDB menolak API key. Periksa Settings.", 401)
+        raise CatalogError("ThePornDB rejected the API key. Check Settings.", 401)
     if status == 404:
-        raise CatalogError("Rilis tidak ditemukan di ThePornDB.", 404)
+        raise CatalogError("Release not found on ThePornDB.", 404)
     if status == 429:
-        raise CatalogError("ThePornDB membatasi permintaan. Coba lagi beberapa saat.", 429)
+        raise CatalogError("ThePornDB rate-limited the request. Try again in a moment.", 429)
     if status >= 500:
-        raise CatalogError("ThePornDB sedang tidak tersedia. Coba lagi.", 502)
+        raise CatalogError("ThePornDB is unavailable. Try again.", 502)
     if status != 200:
-        raise CatalogError(f"ThePornDB mengembalikan HTTP {status}.", 502)
+        raise CatalogError(f"ThePornDB returned HTTP {status}.", 502)
 
     try:
         payload = response.json()
     except ValueError:
-        raise CatalogError("Respons ThePornDB tidak valid.", 502)
+        raise CatalogError("Invalid ThePornDB response.", 502)
     if not isinstance(payload, dict):
-        raise CatalogError("Respons ThePornDB tidak valid.", 502)
+        raise CatalogError("Invalid ThePornDB response.", 502)
 
     _cache_set(cache_key, payload)
     return payload
@@ -216,14 +216,14 @@ def _request(path: str, params: Dict[str, Any]) -> Dict[str, Any]:
 def _page_number(value: Any, default: int = 1) -> int:
     page = _as_int(value, default)
     if page < 1 or page > MAX_PAGE:
-        raise CatalogError("Halaman tidak valid.", 400)
+        raise CatalogError("Invalid page.", 400)
     return page
 
 
 def _per_page(value: Any) -> int:
     per_page = _as_int(value, MAX_PER_PAGE)
     if per_page < 1:
-        raise CatalogError("Jumlah per halaman tidak valid.", 400)
+        raise CatalogError("Invalid page size.", 400)
     return min(per_page, MAX_PER_PAGE)
 
 
@@ -287,7 +287,7 @@ def _normalize(
     if not isinstance(row, dict):
         return {}
     release_id = _safe_text(row.get("id") or row.get("_id"), MAX_ID_LEN)
-    title = _safe_text(row.get("title"), MAX_TITLE_LEN) or "(Tanpa judul)"
+    title = _safe_text(row.get("title"), MAX_TITLE_LEN) or "(Untitled)"
     date_value = _safe_text(row.get("date"), 10)
     year = _as_int(date_value[:4], 0) if re.match(r"^\d{4}", date_value) else 0
     site_name, network_name, site_id, site_url = _site_fields(row, fallback_site)
@@ -372,7 +372,7 @@ def search(
     """Search release metadata, optionally scoped to one registry site."""
     clean_query = " ".join(str(query or "").split())[:MAX_QUERY_LEN]
     if clean_query and len(clean_query) < 2:
-        raise CatalogError("Kata kunci minimal 2 karakter.", 400)
+        raise CatalogError("Search term must be at least 2 characters.", 400)
     clean_order = str(order or "").strip()
     if clean_order not in _ORDER_VALUES:
         clean_order = "recently_released"
@@ -383,15 +383,15 @@ def search(
     if str(site_id or "").strip():
         site = adult_registry.get_site(site_id)
         if site is None:
-            raise CatalogError("Situs tidak ada di registry.", 404)
+            raise CatalogError("Site not found in the registry.", 404)
         clean_content = site["content"]
     else:
         clean_content = str(content or "all").strip()
         if clean_content not in ("all", "english_adult", "jav"):
-            raise CatalogError("Jenis konten tidak dikenal.", 400)
+            raise CatalogError("Unknown content type.", 400)
 
     if not clean_query and site is None:
-        raise CatalogError("Pilih situs atau masukkan kata kunci.", 400)
+        raise CatalogError("Select a site or enter a search term.", 400)
 
     base: Dict[str, Any] = {
         "ok": True,
@@ -411,8 +411,8 @@ def search(
                 "has_more": False,
                 "total": 0,
                 "message": (
-                    "ThePornDB API key belum diisi di Settings. Registry tetap "
-                    "dapat dibuka; metadata baru aktif setelah kunci diisi."
+                    "ThePornDB API key is not set in Settings. The registry can "
+                    "still be opened; new metadata becomes active after the key is set."
                 ),
             }
         )
@@ -503,10 +503,10 @@ def search(
     messages = []
     if errors:
         messages.append(
-            "Sebagian metadata tidak dapat dimuat dari ThePornDB. Hasil yang "
-            "tersedia tetap ditampilkan."
+            "Some metadata could not be loaded from ThePornDB. "
+            "Available results are still shown."
             if merged
-            else "Sebagian metadata tidak dapat dimuat dari ThePornDB."
+            else "Some metadata could not be loaded from ThePornDB."
         )
     if messages:
         base["message"] = " ".join(messages)
@@ -517,13 +517,13 @@ def detail(release_id: str) -> Dict[str, Any]:
     """Fetch one release by its ThePornDB UUID."""
     clean_id = str(release_id or "").strip()
     if not clean_id or len(clean_id) > MAX_ID_LEN or not _ID_RE.match(clean_id):
-        raise CatalogError("ID rilis tidak valid.", 400)
+        raise CatalogError("Invalid release ID.", 400)
     if not configured():
         return {
             "ok": True,
             "configured": False,
             "item": None,
-            "message": "ThePornDB API key belum diisi di Settings.",
+            "message": "ThePornDB API key is not set in Settings.",
         }
 
     last_error: Optional[CatalogError] = None
@@ -547,8 +547,8 @@ def detail(release_id: str) -> Dict[str, Any]:
                     "item": item,
                     "source": {"provider": "theporndb", "endpoint": endpoint},
                 }
-        last_error = CatalogError("Rilis tidak ditemukan di ThePornDB.", 404)
-    raise last_error or CatalogError("Rilis tidak ditemukan di ThePornDB.", 404)
+        last_error = CatalogError("Release not found on ThePornDB.", 404)
+    raise last_error or CatalogError("Release not found on ThePornDB.", 404)
 
 
 def _registry_site_for_name(name: str) -> Optional[Dict[str, Any]]:
@@ -593,7 +593,7 @@ def related(release_id: str, limit: Any = 8) -> Dict[str, Any]:
             "seed": None,
             "items": [],
             "message": seed_payload.get("message")
-            or "ThePornDB API key belum diisi di Settings.",
+            or "ThePornDB API key is not set in Settings.",
         }
     seed = seed_payload.get("item")
     if not isinstance(seed, dict) or not seed.get("id"):
@@ -602,7 +602,7 @@ def related(release_id: str, limit: Any = 8) -> Dict[str, Any]:
             "configured": True,
             "seed": None,
             "items": [],
-            "message": "Rilis tidak ditemukan di ThePornDB.",
+            "message": "Release not found on ThePornDB.",
         }
 
     try:
@@ -726,11 +726,11 @@ def related(release_id: str, limit: Any = 8) -> Dict[str, Any]:
         raise errors[0]
     if errors:
         payload["message"] = (
-            "Sebagian pencarian terkait tidak dapat dimuat dari ThePornDB. "
-            "Hasil yang tersedia tetap ditampilkan."
+            "Some related searches could not be loaded from ThePornDB. "
+            "Available results are still shown."
         )
     elif not items:
         payload["message"] = (
-            "Belum ada rilis terkait yang cocok dari ThePornDB untuk item ini."
+            "No related releases from ThePornDB match this item yet."
         )
     return payload

@@ -251,7 +251,7 @@ class ResolveTests(unittest.TestCase):
                 patch.object(movie_feeds.db, "get_settings", return_value={"tmdb_api_key": ""}):
             data = movie_feeds.resolve_item_sources(self.item, "")
         self.assertEqual(data["release_page_url"], self.item["page_url"])
-        self.assertEqual(data["release_page_label"], "Buka halaman rilis")
+        self.assertEqual(data["release_page_label"], "Open release page")
         self.assertEqual(data["webdl"], "unsupported")
         self.assertFalse(data["webdl_supported"])
         availability = data["availability"]

@@ -42,7 +42,7 @@ def api_health():
                 names = {row[0] for row in required}
                 missing = sorted({"settings", "media_items"} - names)
                 if missing:
-                    raise RuntimeError(f"Schema tidak lengkap: {', '.join(missing)}")
+                    raise RuntimeError(f"Incomplete schema: {', '.join(missing)}")
         db.run_with_sqlite_retry(probe_database)
         checks["database"] = {"ok": True}
     except Exception as exc:
@@ -51,7 +51,7 @@ def api_health():
     healthy = all(value.get("ok") for value in checks.values())
     payload = {"ok": healthy, "checks": checks}
     if not healthy:
-        payload["error"] = "Satu atau lebih dependency tidak sehat."
+        payload["error"] = "One or more dependencies are unhealthy."
     return jsonify(payload), (200 if healthy else 503)
 
 
@@ -186,16 +186,16 @@ def _validate_player_url(raw_url) -> str:
     """
     text = str(raw_url or "").strip()
     if not text or len(text) > 2048:
-        raise ValueError("URL pemutar wajib diisi (maksimum 2048 karakter).")
+        raise ValueError("Player URL is required (maximum 2048 characters).")
     parsed = urlparse(text)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-        raise ValueError("URL pemutar harus memakai HTTP/HTTPS.")
+        raise ValueError("Player URL must use HTTP/HTTPS.")
     if parsed.username or parsed.password:
-        raise ValueError("URL pemutar tidak boleh memuat kredensial.")
+        raise ValueError("Player URL must not contain credentials.")
     if _host_is_private(parsed.hostname):
-        raise ValueError("URL pemutar mengarah ke jaringan lokal/privat yang tidak diizinkan.")
+        raise ValueError("Player URL points to a local/private network that is not allowed.")
     if not _host_allowed(parsed.hostname):
-        raise ValueError("Host URL pemutar tidak masuk allowlist.")
+        raise ValueError("Player URL host is not in the allowlist.")
     return text
 
 
@@ -420,7 +420,7 @@ def api_roxxy_player_play():
     payload = request.get_json(silent=True) or {}
     mode = str(payload.get("mode") or "auto").strip().lower()
     if mode not in {"auto", "vlc", "mpv", "web"}:
-        return jsonify({"ok": False, "error": "Mode pemutar tidak valid."}), 400
+        return jsonify({"ok": False, "error": "Invalid player mode."}), 400
     try:
         url = _validate_player_url(payload.get("url"))
     except ValueError as exc:
@@ -460,7 +460,7 @@ def api_roxxy_player_play():
     if not bin_path:
         return jsonify({
             "ok": False,
-            "error": f"{player_label} tidak ditemukan. Atur path pemutar di Settings atau pakai pemutar Web.",
+            "error": f"{player_label} not found. Set the player path in Settings or use the web player.",
         }), 400
 
     if bin_path.startswith("android://"):
@@ -473,11 +473,11 @@ def api_roxxy_player_play():
     try:
         launch_player_process(cmd)
     except Exception as exc:
-        return jsonify({"ok": False, "error": f"Gagal membuka {player_label}: {exc}"}), 500
+        return jsonify({"ok": False, "error": f"Failed to open {player_label}: {exc}"}), 500
     return jsonify({
         "ok": True,
         "mode": mode,
-        "message": f"Memutar '{title}' di {player_label}.",
+        "message": f"Playing '{title}' in {player_label}.",
     })
 
 
@@ -492,12 +492,12 @@ def api_roxxy_player_subtitle():
     digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
     path = subtitle_engine._download_provided_subtitle(url, f"player_web_{digest}", _SUBTITLE_MAX_BYTES)
     if not path:
-        return jsonify({"ok": False, "error": "Subtitle tidak dapat diambil dari host."}), 400
+        return jsonify({"ok": False, "error": "Subtitle could not be fetched from the host."}), 400
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as handle:
             text = handle.read()
     except OSError:
-        return jsonify({"ok": False, "error": "Subtitle tidak dapat dibaca."}), 400
+        return jsonify({"ok": False, "error": "Subtitle could not be read."}), 400
     ext = os.path.splitext(path)[1].lower()
     stripped = text.lstrip("\ufeff").lstrip()
     if stripped.upper().startswith("WEBVTT"):
@@ -505,7 +505,7 @@ def api_roxxy_player_subtitle():
     elif ext in (".srt", ".vtt") or "-->" in text:
         body = media_payload._srt_text_to_webvtt(text)
     else:
-        return jsonify({"ok": False, "error": "Format subtitle tidak didukung untuk pemutar web."}), 415
+        return jsonify({"ok": False, "error": "Subtitle format is not supported for the web player."}), 415
     return Response(
         body,
         content_type="text/vtt; charset=utf-8",
@@ -659,20 +659,20 @@ def api_packs_update():
     kind = str(data.get("kind") or "").strip().lower()
     item_id = str(data.get("item_id") or "").strip()
     if not kind or not item_id:
-        return jsonify({"ok": False, "error": "kind dan item_id wajib diisi."}), 400
+        return jsonify({"ok": False, "error": "kind and item_id are required."}), 400
     mode = str(data.get("mode") or "auto").strip().lower()
     if mode not in ("auto", "sequential", "manual", "off"):
         return jsonify({
             "ok": False,
-            "error": "mode harus auto, sequential, manual, atau off.",
+            "error": "mode must be auto, sequential, manual, or off.",
         }), 400
     title = str(data.get("series_title") or "").strip()
     try:
         start = int(data.get("episode_start") or 1)
     except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "episode_start harus angka."}), 400
+        return jsonify({"ok": False, "error": "episode_start must be a number."}), 400
     if start < 1:
-        return jsonify({"ok": False, "error": "episode_start minimal 1."}), 400
+        return jsonify({"ok": False, "error": "episode_start must be at least 1."}), 400
     try:
         db.pack_settings_set(kind, item_id, mode, title, start)
         updated = db.consolidate_series_groups()
@@ -681,8 +681,8 @@ def api_packs_update():
     key = db.pack_key(kind, item_id)
     row = next((r for r in _pack_rows_payload() if r["pack_key"] == key), None)
     message = (
-        f"Paket diperbarui ({updated} baris)." if updated
-        else "Paket diperbarui; tidak ada baris yang perlu diubah."
+        f"Pack updated ({updated} rows)." if updated
+        else "Pack updated; no rows to change."
     )
     return jsonify({"ok": True, "message": message, "item": row, "updated_rows": updated})
 
@@ -694,7 +694,7 @@ def api_packs_reset():
     kind = str(data.get("kind") or "").strip().lower()
     item_id = str(data.get("item_id") or "").strip()
     if not kind or not item_id:
-        return jsonify({"ok": False, "error": "kind dan item_id wajib diisi."}), 400
+        return jsonify({"ok": False, "error": "kind and item_id are required."}), 400
     try:
         removed = db.pack_settings_delete(kind, item_id)
         updated = db.consolidate_series_groups()
@@ -704,6 +704,6 @@ def api_packs_reset():
         "ok": True,
         "removed": removed,
         "updated_rows": updated,
-        "message": "Override paket dihapus; deteksi otomatis dipakai kembali."
-        if removed else "Tidak ada override untuk paket ini.",
+        "message": "Pack override removed; automatic detection is used again."
+        if removed else "No override for this pack.",
     })

@@ -126,7 +126,7 @@ _MANIFEST_LEGACY_ENV = {
     "donghua": ("ROXXY_EXTRA_MANIFEST_URL",),
 }
 _MANIFEST_ERROR = (
-    "Manifest URL harus HTTPS dari hub.roxxy-tech.com dan diakhiri /manifest.json."
+    "Manifest URL must be HTTPS from hub.roxxy-tech.com and end with /manifest.json."
 )
 
 
@@ -182,7 +182,7 @@ def _base_url(source: str = "main") -> str:
     raw = _manifest_url(canonical)
     if not raw:
         label = ROXXY_SOURCE_LABELS.get(canonical, canonical)
-        raise ValueError(f"Manifest {label} belum diatur di Settings.")
+        raise ValueError(f"Manifest {label} is not configured in Settings.")
     _validate_manifest_url(raw)
     p = urlparse(raw)
     path = p.path
@@ -216,29 +216,29 @@ def _roxxy_get(
             response.raise_for_status()
             data = response.json()
             if not isinstance(data, dict):
-                raise ValueError("Respons Video Feeds bukan objek JSON.")
+                raise ValueError("Video Feeds response is not a JSON object.")
             return data
         except ROXXY_RETRY_ERRORS as exc:
             if attempt >= ROXXY_GET_ATTEMPTS:
                 # A 502 without a logged cause was impossible to diagnose from
                 # the UI; keep the path and exception type in the application log.
                 log.warning(
-                    "Video Feeds %s gagal setelah %s percobaan: %s: %s",
+                    "Video Feeds %s failed after %s attempts: %s: %s",
                     path, ROXXY_GET_ATTEMPTS, type(exc).__name__, _safe_error(exc),
                 )
                 raise
             log.info(
-                "Video Feeds %s timeout/koneksi putus (percobaan %s/%s); ulangi.",
+                "Video Feeds %s timeout/connection dropped (attempt %s/%s); retrying.",
                 path, attempt, ROXXY_GET_ATTEMPTS,
             )
             time.sleep(ROXXY_RETRY_DELAY)
-    raise RuntimeError("Video Feeds tidak dapat dihubungi.")
+    raise RuntimeError("Video Feeds could not be reached.")
 
 
 def _safe_error(exc: Exception) -> str:
     # Do not leak token-bearing manifest URL or signed stream URLs to UI/logs.
     msg = str(exc)
-    msg = re.sub(r"https://hub\.roxxy-tech\.com/[^\s]+", "[Video Feeds URL disamarkan]", msg)
+    msg = re.sub(r"https://hub\.roxxy-tech\.com/[^\s]+", "[Video Feeds URL redacted]", msg)
     # ConnectionError sometimes reports only the request path, which still
     # carries the 40-char manifest token as its first segment.
     msg = re.sub(r"(?<=/)[A-Za-z0-9_-]{32,}(?=[/?#\s])", "[token]", msg)
@@ -649,7 +649,7 @@ def api_save_config():
     except ValueError as exc:
         return jsonify({"ok": False, "error": str(exc)}), 400
     if folder_provided and not folder:
-        return jsonify({"ok": False, "error": "Folder download tidak boleh kosong."}), 400
+        return jsonify({"ok": False, "error": "The download folder cannot be empty."}), 400
     # The settings form leaves a token field empty unless it is replaced; an
     # empty value must not wipe an already configured manifest.
     current = _settings()
@@ -678,17 +678,17 @@ def api_save_config():
     if updated:
         labels = ", ".join(ROXXY_SOURCE_LABELS.get(src, src) for src in updated)
         message = (
-            f"Konfigurasi Video Feeds disimpan ({changed} manifest diperbarui: {labels}). "
-            + ("Folder download juga diperbarui. " if folder_changed else "")
-            + "Token tidak ditampilkan kembali."
+            f"Video Feeds configuration saved ({changed} manifests updated: {labels}). "
+            + ("The download folder was also updated. " if folder_changed else "")
+            + "Tokens are not shown again."
         )
     elif folder_changed:
         message = (
-            "Konfigurasi Video Feeds disimpan (folder download diperbarui, "
-            "tidak ada manifest yang berubah). Token tidak ditampilkan kembali."
+            "Video Feeds configuration saved (download folder updated, "
+            "no manifest changed). Tokens are not shown again."
         )
     else:
-        message = "Konfigurasi Video Feeds tidak berubah; tidak ada manifest atau folder yang perlu diperbarui."
+        message = "Video Feeds configuration unchanged; no manifest or folder needed updating."
     return jsonify({
         "ok": True,
         "changed": changed,
@@ -704,7 +704,7 @@ def api_manifest():
     try:
         configured = [source for source in ROXXY_SOURCES if _manifest_url(source)]
         if not configured:
-            raise ValueError("Belum ada Manifest URL yang diatur di Settings.")
+            raise ValueError("No Manifest URL is configured in Settings.")
         catalogs: list = []
         types: list = []
         name = "Video Feeds"
@@ -732,7 +732,7 @@ def api_manifest():
                 if item_type not in types:
                     types.append(item_type)
         if not catalogs and source_errors:
-            raise ValueError("Semua manifest gagal dimuat: " + "; ".join(
+            raise ValueError("All manifests failed to load: " + "; ".join(
                 f"{ROXXY_SOURCE_LABELS[src]}: {err}" for src, err in source_errors.items()
             ))
         sources = [
@@ -1021,7 +1021,7 @@ def _resolve_remote_stream(url: str) -> Dict[str, Any]:
             if attempt == 0:
                 time.sleep(0.6)
     else:
-        raise last_exc if last_exc else RuntimeError("Pemeriksaan header gagal.")
+        raise last_exc if last_exc else RuntimeError("Header inspection failed.")
 
     with _INSPECT_CACHE_LOCK:
         # LRU eviction: keep the cache warm instead of flushing it wholesale, so a
@@ -1041,32 +1041,32 @@ def _classify_stream(stream: Dict[str, Any]) -> Dict[str, Any]:
     result = {
         "engine": "manual",
         "route": "manual_inspection",
-        "reason": "URL belum dapat diklasifikasikan secara aman.",
+        "reason": "The URL could not be classified safely yet.",
         "magnet": None,
         "nzb_url": None,
     }
     magnet = url if lower.startswith("magnet:?") else _decode_forwarded_magnet(url)
     if magnet:
-        result.update(engine="torbox", route="torbox_magnet", reason="Magnet URI terdeteksi dari URL stream atau payload forwarding Video Feeds.", magnet=magnet)
+        result.update(engine="torbox", route="torbox_magnet", reason="Magnet URI detected from the stream URL or Video Feeds forwarding payload.", magnet=magnet)
         return result
     nzb = _decode_forwarded_nzb(url)
     if nzb or _looks_like_nzb_url(url):
         result.update(
             engine="torbox",
             route="torbox_usenet",
-            reason="Link NZB terdeteksi; diarahkan ke Usenet TorBox.",
+            reason="NZB link detected; routed to TorBox Usenet.",
             nzb_url=nzb or url,
         )
         return result
     path = urlparse(url).path.lower() if lower.startswith(("http://", "https://")) else ""
     if path.endswith((".m3u8", ".mpd")):
-        result.update(engine="yt-dlp", route="yt_dlp", reason="Manifest HLS/DASH terdeteksi.")
+        result.update(engine="yt-dlp", route="yt_dlp", reason="HLS/DASH manifest detected.")
     elif path.endswith(".mkv") or re.search(r"\bhevc\b|\bh265\b", name, re.I):
-        result.update(engine="aria2c", route="aria2_file", reason="File MKV/HEVC diarahkan ke downloader file.")
+        result.update(engine="aria2c", route="aria2_file", reason="MKV/HEVC file routed to the file downloader.")
     elif path.endswith(".mp4"):
-        result.update(engine="yt-dlp", route="yt_dlp", reason="URL MP4 dikenali sebagai media URL; yt-dlp dipilih sesuai aturan Video Feeds.")
+        result.update(engine="yt-dlp", route="yt_dlp", reason="MP4 URL recognised as a media URL; yt-dlp selected per the Video Feeds rules.")
     elif lower.startswith(("http://", "https://")):
-        result.update(engine="pending_http_inspection", route="inspect_http", reason="HTTP/HTTPS belum menunjukkan ekstensi. Perlu pemeriksaan header sebelum memilih aria2c atau yt-dlp.")
+        result.update(engine="pending_http_inspection", route="inspect_http", reason="HTTP/HTTPS shows no extension yet. A header probe is needed before choosing aria2c or yt-dlp.")
     return result
 
 
@@ -1079,17 +1079,17 @@ def _stream_download_options(analysis: Dict[str, Any], url: str) -> list:
     if analysis.get("magnet"):
         return [
             {"engine": "torbox", "kind": "torrent", "mode": "cached", "label": "Cached TorBox"},
-            {"engine": "torbox", "kind": "torrent", "mode": "uncached", "label": "Torrent ke TorBox"},
+            {"engine": "torbox", "kind": "torrent", "mode": "uncached", "label": "Torrent to TorBox"},
         ]
     if analysis.get("nzb_url"):
-        return [{"engine": "torbox", "kind": "usenet", "mode": "nzb", "label": "NZB ke TorBox"}]
+        return [{"engine": "torbox", "kind": "usenet", "mode": "nzb", "label": "NZB to TorBox"}]
     lower = str(url or "").lower()
     if not lower.startswith(("http://", "https://")):
         return []
     preferred = analysis.get("engine")
     options = [
-        {"engine": "yt-dlp", "mode": "local", "label": "yt-dlp (lokal)"},
-        {"engine": "aria2c", "mode": "local", "label": "aria2c (lokal)"},
+        {"engine": "yt-dlp", "mode": "local", "label": "yt-dlp (local)"},
+        {"engine": "aria2c", "mode": "local", "label": "aria2c (local)"},
     ]
     resolved = bool(analysis.get("resolved"))
     for option in options:
@@ -1100,7 +1100,7 @@ def _stream_download_options(analysis: Dict[str, Any], url: str) -> list:
             # keep it unusable instead of letting the click fail with a 400.
             option["disabled"] = True
             option["disabled_reason"] = (
-                "Perlu probe header server: tipe konten belum teridentifikasi."
+                "A server header probe is needed: content type not identified yet."
             )
     return options
 
@@ -1195,7 +1195,7 @@ def search_episode_releases(
         "errors": [],
     }
     if not _manifest_url(canonical):
-        result.update(ok=False, error=f"Manifest {label} belum diatur di Settings.")
+        result.update(ok=False, error=f"Manifest {label} is not configured in Settings.")
         return result
 
     try:
@@ -1209,7 +1209,7 @@ def search_episode_releases(
         if isinstance(catalog, dict) and catalog.get("id") and _catalog_supports_search(catalog)
     ][: max(1, int(max_catalogs))]
     if not searchable:
-        result.update(ok=False, error=f"Tidak ada katalog {label} yang mendukung pencarian.")
+        result.update(ok=False, error=f"No {label} catalog supports search.")
         return result
 
     seen_meta: set = set()
@@ -1339,7 +1339,7 @@ def api_analyze_stream():
     payload = request.get_json(silent=True) or {}
     stream = payload.get("stream") or {}
     if not isinstance(stream, dict) or not stream.get("url"):
-        return jsonify({"ok": False, "error": "Objek stream atau URL tidak tersedia."}), 400
+        return jsonify({"ok": False, "error": "Stream object or URL is not available."}), 400
     analysis = _classify_stream(stream)
     analysis["quality"] = _stream_quality(stream)
     analysis["resolved"] = analysis.get("engine") in {"torbox", "yt-dlp", "aria2c"}
@@ -1364,8 +1364,8 @@ def api_analyze_stream():
                 if info.get("content_length"):
                     size_note = f", {round(int(info['content_length']) / (1024 ** 2))} MB"
                 analysis["reason"] = (
-                    f"Server mengembalikan {info.get('content_type') or 'tipe tidak diketahui'}"
-                    f"{size_note}; diunduh dengan {'yt-dlp' if engine == 'yt-dlp' else 'aria2c'}."
+                    f"The server returned {info.get('content_type') or 'an unknown type'}"
+                    f"{size_note}; downloaded with {'yt-dlp' if engine == 'yt-dlp' else 'aria2c'}."
                 )
         except Exception as exc:
             analysis["resolved"] = False
@@ -1415,23 +1415,23 @@ def api_torbox_cache_check():
     elif single:
         magnets = [single]
     else:
-        return jsonify({"ok": False, "error": "Magnet/hash torrent tidak valid."}), 400
+        return jsonify({"ok": False, "error": "Invalid magnet/torrent hash."}), 400
     if len(magnets) > _CACHE_CHECK_MAX_HASHES:
         return jsonify({
             "ok": False,
-            "error": f"Maksimal {_CACHE_CHECK_MAX_HASHES} magnet per pemeriksaan.",
+            "error": f"Up to {_CACHE_CHECK_MAX_HASHES} magnets per check.",
         }), 400
     hashes: list = []
     for magnet in magnets:
         torrent_hash = _magnet_hash(magnet)
         if not magnet.lower().startswith("magnet:?") or not torrent_hash:
-            return jsonify({"ok": False, "error": "Magnet/hash torrent tidak valid."}), 400
+            return jsonify({"ok": False, "error": "Invalid magnet/torrent hash."}), 400
         if torrent_hash not in hashes:
             hashes.append(torrent_hash)
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
     if not api_key:
-        return jsonify({"ok": False, "error": "TorBox API Key belum dikonfigurasi."}), 400
+        return jsonify({"ok": False, "error": "TorBox API Key is not configured."}), 400
     try:
         response = requests.get(
             "https://api.torbox.app/v1/api/torrents/checkcached",
@@ -1442,7 +1442,7 @@ def api_torbox_cache_check():
         response.raise_for_status()
         body = response.json()
         if body.get("success") is False:
-            return jsonify({"ok": False, "error": "TorBox tidak berhasil memeriksa cache."}), 502
+            return jsonify({"ok": False, "error": "TorBox failed to check the cache."}), 502
         data = body.get("data") or []
         cached_hashes = set()
         if isinstance(data, list):
@@ -1465,6 +1465,6 @@ def api_torbox_cache_check():
             "hash": hashes[0],
         })
     except requests.RequestException:
-        return jsonify({"ok": False, "error": "TorBox cache check tidak dapat dihubungi."}), 502
+        return jsonify({"ok": False, "error": "TorBox cache check could not be reached."}), 502
     except Exception:
-        return jsonify({"ok": False, "error": "Respons cache TorBox tidak dapat diproses."}), 502
+        return jsonify({"ok": False, "error": "TorBox cache response could not be processed."}), 502

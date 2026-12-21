@@ -111,19 +111,19 @@ def shift_subtitle_file(path: str, offset_ms: int, *, keep_backup: bool = True) 
     """Shift a local subtitle file in place; raise ValueError on bad input."""
     raw_path = str(path or "").strip()
     if not raw_path or not os.path.isfile(raw_path):
-        raise ValueError("File subtitle tidak ditemukan di server.")
+        raise ValueError("Subtitle file not found on the server.")
     if os.path.splitext(raw_path)[1].lower() not in SUBTITLE_EXTENSIONS:
-        raise ValueError("Format subtitle ini tidak mendukung geser timing.")
+        raise ValueError("This subtitle format does not support timing shifts.")
     offset = int(offset_ms)
     if offset == 0:
-        raise ValueError("Offset 0 ms tidak mengubah apa pun.")
+        raise ValueError("An offset of 0 ms changes nothing.")
     if abs(offset) > MAX_SHIFT_MS:
-        raise ValueError(f"Offset maksimum {MAX_SHIFT_MS // 1000} detik per langkah.")
+        raise ValueError(f"Maximum offset is {MAX_SHIFT_MS // 1000} seconds per step.")
 
     text, encoding = read_subtitle_text(raw_path)
     shifted = shift_subtitle_text(text, offset)
     if shifted == text:
-        raise ValueError("Tidak ada timestamp yang bisa digeser di file ini.")
+        raise ValueError("This file has no timestamps that can be shifted.")
 
     backup: Optional[str] = None
     if keep_backup:

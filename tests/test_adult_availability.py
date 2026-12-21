@@ -287,7 +287,7 @@ class BroadeningTests(unittest.TestCase):
         self.assertEqual(payload["matched_query"], calls[1])
         self.assertTrue(payload["query_attempts"][1]["broadened"])
         self.assertFalse(payload["query_attempts"][0]["broadened"])
-        self.assertIn("variasi kata kunci", payload["message"])
+        self.assertIn("keyword variant", payload["message"])
 
     def test_matched_rows_expose_a_match_score(self):
         rows, _filtered = adult_availability._match_torrents(
@@ -323,7 +323,7 @@ class BroadeningTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(len(payload["query_attempts"]), 2)
         self.assertEqual(payload["matched_query"], item["title"])
-        self.assertIn("Sebagian indexer", payload["message"])
+        self.assertIn("Some indexers", payload["message"])
 
 
 class ResolveTests(unittest.TestCase):
@@ -447,7 +447,7 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(payload["counts"]["cached"], 0)
         self.assertEqual(payload["counts"]["uncached"], 0)
         self.assertEqual(payload["torrents"]["uncached"], [])
-        self.assertIn("tidak dapat diverifikasi", payload["message"])
+        self.assertIn("could not be verified", payload["message"])
 
     def test_missing_torbox_key_is_rejected_before_any_search(self):
         with patch.object(adult_availability.adult_torrent, "search") as torrent_search:
@@ -469,7 +469,7 @@ class ResolveTests(unittest.TestCase):
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["counts"]["nzb"], 1)
         self.assertEqual(payload["search"]["errors"][0]["source"], "torrent")
-        self.assertIn("Sebagian indexer", payload["message"])
+        self.assertIn("Some indexers", payload["message"])
 
     def test_provider_failure_reason_is_exposed(self):
         torrent_payload = {
@@ -880,7 +880,7 @@ class AvailabilityRouteTests(unittest.TestCase):
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(resolver.call_args.kwargs["stage"], "configured")
         self.assertEqual(bad.status_code, 400)
-        self.assertIn("Tahap", bad.get_json()["error"])
+        self.assertIn("Unknown search stage", bad.get_json()["error"])
 
     def test_manual_route_rate_limits_repeated_searches(self):
         client = tbh.app.test_client()
@@ -899,7 +899,7 @@ class AvailabilityRouteTests(unittest.TestCase):
             )
         self.assertEqual(first.status_code, 200)
         self.assertEqual(second.status_code, 429)
-        self.assertIn("Terlalu banyak", second.get_json()["error"])
+        self.assertIn("Too many", second.get_json()["error"])
 
     def test_unconfigured_catalog_does_not_require_torbox(self):
         client = tbh.app.test_client()
@@ -909,7 +909,7 @@ class AvailabilityRouteTests(unittest.TestCase):
                 "ok": True,
                 "configured": False,
                 "item": None,
-                "message": "ThePornDB API key belum diisi di Settings.",
+                "message": "ThePornDB API key is not set in Settings.",
             },
         ), patch("routes_adult.adult_availability.resolve_cached") as resolver:
             response = client.get(
