@@ -80,6 +80,8 @@ TORBOX_HINT_MIGRATION_ID = "tbh_v1_3d4_torbox_hint_metadata"
 CLASSIFIER_VERSION_MIGRATION_ID = "tbh_v1_3d5_multicat5_indo"
 RICH_DETAIL_MIGRATION_ID = "tbh_v1_12_8_rich_media_detail"
 CURATED_FILMS_MIGRATION_ID = "tbh_v1_5_curated_films_feed"
+DS_CATALOG_MIGRATION_ID = "tbh_v1_9_drunkenslug_catalog"
+SELECTED_CATALOG_MIGRATION_ID = "tbh_v1_9_selected_keywords_catalog"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -226,7 +228,12 @@ def _pack_series_title(raw_parent: str) -> str:
         return ""
     title = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", raw)
     title = _pack_normalize_name(title)
+    # A year right before a quality token (2026.1080p...) is release metadata,
+    # not part of the series name; a bare title ending in a year is left alone.
+    had_quality = bool(_PACK_QUALITY_SPLIT_RE.search(title))
     title = _PACK_QUALITY_SPLIT_RE.split(title)[0]
+    if had_quality:
+        title = re.sub(r"(?i)\s+(?:19|20)\d{2}\s*$", "", title)
     title = re.sub(r"(?i)\b(?:full[\s._-]*)?site[\s._-]*rip\b", " ", title)
     title = re.sub(r"(?i)\b\d+\s+(?:movies?|films?)\b", " ", title)
     title = re.sub(r"@\S+", " ", title)
@@ -368,7 +375,10 @@ def _apply_pack_series_grouping(
     ``_PACK_MIN_FILES`` video files qualify. A parent qualifies only when it is
     branded a site rip or its files are numbered 1..N, so a single film split
     into scenes is never shown as a fake series **unless the user forces a
-    numbering mode** for that parent. Mainstream ``tv_show``/``anime``/
+    numbering mode** for that parent. A ``split scenes`` parent whose files
+    carry unique leading numbers (001.mp4, 002.mp4...) qualifies like any other
+    numbered pack; Scene-word files without leading numbers stay skipped.
+    Mainstream ``tv_show``/``anime``/
     ``donghua`` packs are left to their own SxxExx consolidation, and JAV/Indo
     code packs are skipped because a code is one title, not a series. Packs that
     already expose SxxExx/NxNN keep their parsed episode numbers; manually
@@ -456,10 +466,17 @@ def _apply_pack_series_grouping(
             decision["reason"] = "manual_title"
             audit_rows.append(decision)
             continue
-        if mode == "auto" and _pack_is_split_scenes(parent_raw):
-            # A split film is not a series by default, but the user may force a
-            # numbering mode in Settings. When the override is removed again,
-            # undo the grouping this pass applied so Reset really resets.
+        if (
+            mode == "auto"
+            and _pack_is_split_scenes(parent_raw)
+            and not _pack_leading_numbers(videos)
+        ):
+            # A split film stays one title unless its files show a real
+            # collection order (001.mp4, 002.mp4...). Numbered split-scene
+            # packs of 3+ files are grouped below; Scene-word files without
+            # leading numbers remain skipped, and the user may force a mode.
+            # When the override is removed again, undo the grouping this pass
+            # applied so Reset really resets.
             if previous_decisions.get(key) == "grouped":
                 for item in videos:
                     if int(item.get("title_is_manual") or 0):
@@ -1273,6 +1290,54 @@ def _curated_films_migration_already_applied() -> bool:
         probe.close()
 
 
+def _ds_catalog_migration_already_applied() -> bool:
+    """Return True when the DrunkenSlug Finder catalogue migration is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        catalog_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ds_catalog_items'"
+        ).fetchone()
+        migrations_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not catalog_table and not migrations_table:
+            return True
+        if not migrations_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (DS_CATALOG_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
+def _selected_catalog_migration_already_applied() -> bool:
+    """Return True when the Selected Adults Media keyword catalogue is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        catalog_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ds_selected_items'"
+        ).fetchone()
+        migrations_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not catalog_table and not migrations_table:
+            return True
+        if not migrations_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (SELECTED_CATALOG_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def init_db() -> None:
     os.makedirs(DB_DIR, exist_ok=True)
     os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -1291,6 +1356,8 @@ def init_db() -> None:
         and _torbox_hint_metadata_migration_already_applied()
         and _rich_detail_migration_already_applied()
         and _curated_films_migration_already_applied()
+        and _ds_catalog_migration_already_applied()
+        and _selected_catalog_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -1586,6 +1653,8 @@ def init_db() -> None:
         migrate_torbox_import_hint_schema(conn)
         migrate_rich_detail_schema(conn)
         migrate_curated_films_schema(conn)
+        migrate_ds_catalog_schema(conn)
+        migrate_selected_catalog_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
 
@@ -1974,38 +2043,38 @@ def get_media_process_history(media_id: int) -> List[Dict[str, Any]]:
     stages = {event.get("stage") for event in events}
     created = item.get("created_at") or ""
     if "download" not in stages:
-        source_type = "TorBox Cloud" if item.get("source_type") == "cloud" else "file lokal"
-        events.append({"stage": "download", "status": "completed", "message": f"Media tersedia dari {source_type}.", "source": item.get("source_type"), "created_at": created})
+        source_type = "TorBox Cloud" if item.get("source_type") == "cloud" else "local file"
+        events.append({"stage": "download", "status": "completed", "message": f"Media available from {source_type}.", "source": item.get("source_type"), "created_at": created})
     if "auto_add" not in stages:
-        events.append({"stage": "auto_add", "status": "completed", "message": "Item tercatat di Library.", "source": item.get("source_type"), "created_at": created})
+        events.append({"stage": "auto_add", "status": "completed", "message": "Item recorded in Library.", "source": item.get("source_type"), "created_at": created})
     if not any(e.get("stage") == "metadata" for e in events):
         has_metadata = bool(item.get("has_metadata"))
         events.append({"stage": "metadata", "status": "completed" if has_metadata else "missing",
-                       "message": "Metadata tersedia." if has_metadata else "Metadata belum tersedia.",
+                       "message": "Metadata available." if has_metadata else "Metadata not available yet.",
                        "source": item.get("metadata_source"), "created_at": ""})
     if not any(e.get("stage") == "cover" for e in events):
         cover_status = item.get("poster_status") or ("found" if item.get("local_poster_path") else "missing")
         events.append({"stage": "cover", "status": "completed" if cover_status in ("found", "manual") else "failed" if cover_status in ("missing", "invalid_url", "invalid_image", "unreachable", "load_error", "unavailable") else "pending",
-                       "message": item.get("poster_error") or ("Cover tersedia." if item.get("has_poster") else "Cover belum tersedia."),
+                       "message": item.get("poster_error") or ("Cover available." if item.get("has_poster") else "Cover not available yet."),
                        "source": item.get("poster_source") or "", "created_at": item.get("poster_checked_at") or ""})
     if not classifications and not any(e.get("stage") == "classification" for e in events) and item.get("classification_status"):
         events.append({"stage": "classification", "status": item.get("classification_status"),
-                       "message": f"Kategori: {item.get('content_category') or 'belum ditentukan'}.",
+                       "message": f"Category: {item.get('content_category') or 'not determined'}.",
                        "source": item.get("classification_method") or "", "created_at": item.get("classification_updated_at") or ""})
 
     for row in classifications:
         events.append({"stage": "classification", "status": row.get("new_status") or "completed",
-                       "message": row.get("note") or f"Kategori klasifikasi: {row.get('new_category') or 'perlu tinjauan'}.",
+                       "message": row.get("note") or f"Classification category: {row.get('new_category') or 'needs review'}.",
                        "source": row.get("changed_by") or row.get("classification_method") or "", "created_at": row.get("created_at") or ""})
     for row in subtitles:
         if any(e.get("stage") == "subtitle" and e.get("language") == row.get("language") and e.get("status") == "completed" for e in events):
             continue
         events.append({"stage": "subtitle", "status": "completed",
-                       "message": f"Subtitle {str(row.get('language') or '').upper()} tersedia" + (" (embedded)." if row.get("is_embedded") else "."),
+                       "message": f"Subtitle {str(row.get('language') or '').upper()} available" + (" (embedded)." if row.get("is_embedded") else "."),
                        "source": row.get("subtitle_source") or "", "language": row.get("language"),
                        "created_at": row.get("updated_at") or row.get("created_at") or created})
     if not subtitles and not any(e.get("stage") == "subtitle" for e in events) and not item.get("has_subtitle") and item.get("content_category") not in ("indo", "indo_movie", "english_adult"):
-        events.append({"stage": "subtitle", "status": "missing", "message": "Belum ada subtitle EN/ID yang tercatat.", "source": "", "created_at": ""})
+        events.append({"stage": "subtitle", "status": "missing", "message": "No EN/ID subtitles recorded yet.", "source": "", "created_at": ""})
     return sorted(events, key=lambda e: (str(e.get("created_at") or ""), int(e.get("id") or 0)))
 
 
@@ -3061,7 +3130,7 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 record_media_process_event(
                     int(ex["id"]), "metadata",
                     "completed" if int(data.get("has_metadata") or 0) else "missing",
-                    "Metadata berhasil diperbarui." if int(data.get("has_metadata") or 0) else "Provider tidak menemukan metadata.",
+                    "Metadata updated successfully." if int(data.get("has_metadata") or 0) else "Provider found no metadata.",
                     source=data.get("metadata_source") or "", conn=conn,
                 )
             if own_conn:
@@ -3141,13 +3210,13 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
         )
         new_id = int(cur.lastrowid)
         source_type = data.get("source_type", "cloud")
-        source_label = "TorBox Cloud" if source_type == "cloud" else "file lokal"
-        record_media_process_event(new_id, "download", "completed", f"Media tersedia dari {source_label}.", source=source_type, conn=conn)
-        record_media_process_event(new_id, "auto_add", "completed", "Item ditambahkan ke Library.", source=source_type, conn=conn)
+        source_label = "TorBox Cloud" if source_type == "cloud" else "local file"
+        record_media_process_event(new_id, "download", "completed", f"Media available from {source_label}.", source=source_type, conn=conn)
+        record_media_process_event(new_id, "auto_add", "completed", "Item added to Library.", source=source_type, conn=conn)
         if int(data.get("has_metadata") or 0):
-            record_media_process_event(new_id, "metadata", "completed", "Metadata sumber tersimpan saat auto-add.", source=data.get("metadata_source") or "", conn=conn)
+            record_media_process_event(new_id, "metadata", "completed", "Source metadata saved during auto-add.", source=data.get("metadata_source") or "", conn=conn)
         else:
-            record_media_process_event(new_id, "metadata", "missing", "Metadata belum tersedia saat auto-add.", source=data.get("metadata_source") or "", conn=conn)
+            record_media_process_event(new_id, "metadata", "missing", "Metadata not available during auto-add.", source=data.get("metadata_source") or "", conn=conn)
         consolidate_series_groups(conn)
         if own_conn:
             conn.commit()
@@ -3663,7 +3732,7 @@ def update_media_subtitle(media_id: int, sub_path: str, sub_lang: str, sub_sourc
         normalized_lang = str(sub_lang or "en").lower()
         record_media_process_event(
             media_id, "subtitle", "completed",
-            f"Subtitle {normalized_lang.upper()} tersedia.", source=sub_source,
+            f"Subtitle {normalized_lang.upper()} available.", source=sub_source,
             language=normalized_lang, conn=conn,
         )
         conn.commit()
@@ -3823,6 +3892,154 @@ def migrate_curated_films_schema(conn: Optional[sqlite3.Connection] = None) -> N
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
             (CURATED_FILMS_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_ds_catalog_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the DrunkenSlug Finder catalogue tables (additive, idempotent).
+
+    Two tables, both additive and idempotent:
+
+    * ``ds_catalog_items`` - one row per release per registry site. Rows keep
+      only the opaque release hash and derive the public details/cover URL from
+      it, so the Adults Media Finder can render real release art from its own
+      database without spending a DrunkenSlug API call on every page view.
+      Syncs only append/refresh rows; old releases are never deleted.
+    * ``ds_catalog_state`` - one row per site holding the first-sync date
+      (``created_at``), the last sync timestamp, row count and last error, so the
+      UI can show when the catalogue was created and refreshed.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_ds_catalog_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_catalog_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                site_id TEXT NOT NULL,
+                guid TEXT NOT NULL,
+                title TEXT NOT NULL,
+                release_url TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                published TEXT NOT NULL DEFAULT '',
+                grabs INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(site_id, guid)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_catalog_site "
+            "ON ds_catalog_items(site_id, published DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_catalog_guid "
+            "ON ds_catalog_items(guid)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_catalog_state (
+                site_id TEXT PRIMARY KEY,
+                item_count INTEGER NOT NULL DEFAULT 0,
+                last_sync_at TEXT,
+                last_error TEXT DEFAULT '',
+                pages_fetched INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT DEFAULT ''
+            )"""
+        )
+        state_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(ds_catalog_state)").fetchall()
+        }
+        if "created_at" not in state_cols:
+            conn.execute(
+                "ALTER TABLE ds_catalog_state ADD COLUMN created_at TEXT DEFAULT ''"
+            )
+            conn.execute(
+                "UPDATE ds_catalog_state SET created_at = COALESCE("
+                "NULLIF(created_at, ''), last_sync_at, '') WHERE created_at = ''"
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
+            (DS_CATALOG_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_selected_catalog_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the per-keyword catalogue for Selected Adults Media.
+
+    Same shape and append-only behaviour as :func:`migrate_ds_catalog_schema`,
+    keyed by keyword card id instead of registry site id. ``ds_selected_items``
+    keeps one row per release per card and ``ds_selected_state`` keeps the
+    first-sync date, last sync, row count and last error for the card grid.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_selected_catalog_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_selected_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                card_id TEXT NOT NULL,
+                guid TEXT NOT NULL,
+                title TEXT NOT NULL,
+                release_url TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                published TEXT NOT NULL DEFAULT '',
+                grabs INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(card_id, guid)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_selected_card "
+            "ON ds_selected_items(card_id, published DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_selected_guid "
+            "ON ds_selected_items(guid)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_selected_state (
+                card_id TEXT PRIMARY KEY,
+                item_count INTEGER NOT NULL DEFAULT 0,
+                last_sync_at TEXT,
+                last_error TEXT DEFAULT '',
+                pages_fetched INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT DEFAULT ''
+            )"""
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
+            (SELECTED_CATALOG_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         if own_conn:
@@ -4443,7 +4660,7 @@ def upsert_media_subtitle(media_id: int, language: str, subtitle_path: str, sour
         kind_note = " (forced)" if kind == "forced" else (" (SDH)" if kind == "sdh" else "")
         record_media_process_event(
             media_id, "subtitle", "completed" if verified else "pending",
-            f"Subtitle {lang.upper()} tersedia{kind_note}" + (" (embedded)." if is_embedded else "."),
+            f"Subtitle {lang.upper()} available{kind_note}" + (" (embedded)." if is_embedded else "."),
             source=source, language=lang, conn=conn,
         )
         conn.commit()
@@ -5015,7 +5232,7 @@ def add_media_tombstone(item: Dict[str, Any], reason: str = "deleted") -> int:
     identity = _media_tombstone_identity(item) if isinstance(item, dict) else ""
     if not identity:
         LOGGER.warning(
-            "Tombstone tidak dapat disimpan: identitas kosong (media_id=%s title=%r file=%r).",
+            "Tombstone could not be saved: empty identity (media_id=%s title=%r file=%r).",
             (item or {}).get("id") if isinstance(item, dict) else None,
             (item or {}).get("title") if isinstance(item, dict) else None,
             (item or {}).get("file_name") if isinstance(item, dict) else None,
@@ -5036,13 +5253,13 @@ def add_media_tombstone(item: Dict[str, Any], reason: str = "deleted") -> int:
         except sqlite3.OperationalError as exc:
             last_error = exc
             LOGGER.warning(
-                "Tombstone gagal disimpan (percobaan %s/3, media_id=%s): %s",
+                "Tombstone save failed (attempt %s/3, media_id=%s): %s",
                 attempt,
                 item.get("id"),
                 exc,
             )
     LOGGER.error(
-        "Tombstone tetap gagal setelah 3 percobaan (media_id=%s): %s",
+        "Tombstone still failed after 3 attempts (media_id=%s): %s",
         item.get("id"),
         last_error,
     )
@@ -5128,7 +5345,7 @@ def record_media_deletion_event(
         return 1
     except sqlite3.Error as exc:
         LOGGER.warning(
-            "Audit penghapusan gagal disimpan (media_id=%s, status=%s): %s",
+            "Deletion audit failed to save (media_id=%s, status=%s): %s",
             resolved_id,
             normalized,
             exc,

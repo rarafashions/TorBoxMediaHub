@@ -401,21 +401,50 @@ class PackGroupingTests(unittest.TestCase):
         # A third pass must not keep clearing anything.
         self.assertEqual(db.consolidate_series_groups(self.conn), 0)
 
-    def test_plus_separated_split_scenes_is_not_grouped(self):
+    def test_plus_separated_numbered_split_scenes_is_grouped(self):
         # Parents pasted from a forum often use '+' instead of spaces. A split
-        # film must stay a single title even when its parts are numbered.
+        # film with numbered files (001, 002, 003...) has collection order, so
+        # 3+ files become episodes and the release year before the quality
+        # token is dropped from the series title.
         self._insert([
             {"id": 1, "file_name": "001.mp4"},
             {"id": 2, "file_name": "002.mp4"},
             {"id": 3, "file_name": "003.mp4"},
+            {"id": 4, "file_name": "004.mp4"},
         ])
         self.conn.execute(
             "UPDATE media_items SET parent_name = ?",
-            ("Luxure+Uninhibited+Wives+(DORCEL)+2026.1080p.split+scenes",),
+            ("Fucking+The+Boss+3+(Digital+Sin)+2026.1080p.split+scenes",),
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual(
+            [rows[i]["episode_num"] for i in (1, 2, 3, 4)], [1, 2, 3, 4]
+        )
+        self.assertEqual(
+            {rows[i]["series_title"] for i in rows}, {"Fucking The Boss 3"}
+        )
+        self.assertEqual({rows[i]["content_category"] for i in rows}, {"english_adult"})
+        audit = {
+            row["pack_key"]: dict(row)
+            for row in self.conn.execute("SELECT * FROM pack_audit")
+        }
+        self.assertEqual(audit["torrent:9001"]["decision"], "grouped")
+        self.assertEqual(audit["torrent:9001"]["reason"], "auto")
+
+    def test_split_scenes_with_two_numbered_files_stays_ungrouped(self):
+        self._insert([
+            {"id": 1, "file_name": "001.mp4"},
+            {"id": 2, "file_name": "002.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?",
+            ("Some+Film+2026.1080p.split+scenes",),
         )
         db.consolidate_series_groups(self.conn)
         rows = self._rows()
         self.assertIsNone(rows[1]["episode_num"])
+        self.assertIsNone(rows[2]["episode_num"])
 
     def test_unnumbered_unbranded_clip_parent_is_not_grouped(self):
         self._insert([
@@ -571,6 +600,15 @@ class PackTitleTests(unittest.TestCase):
     def test_hash_and_short_names_are_rejected(self):
         self.assertEqual(db._pack_series_title("a" * 40), "")
         self.assertEqual(db._pack_series_title(""), "")
+
+    def test_pack_series_title_keeps_a_bare_trailing_year(self):
+        self.assertEqual(
+            db._pack_series_title("Blade Runner 2049"), "Blade Runner 2049"
+        )
+        self.assertEqual(
+            db._pack_series_title("Fucking The Boss 3 (Digital Sin) 2026.1080p.split scenes"),
+            "Fucking The Boss 3",
+        )
 
 
 class PackSceneTests(unittest.TestCase):
