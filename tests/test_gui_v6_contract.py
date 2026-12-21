@@ -810,9 +810,26 @@ class GuiV6ContractTests(unittest.TestCase):
         stage_retry = self.js.split("function runStageRetry(", 1)[1].split("function renderClassificationHistory(", 1)[0]
         self.assertIn("runAsyncAction(button", stage_retry)
         # Settings key validation uses the shared lifecycle too.
-        key_test = self.js.split("function keyTestButton(", 1)[1].split("function secretStatusText", 1)[0]
-        self.assertIn("runAsyncAction(e.currentTarget", key_test)
+        settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
+        key_test = settings_entry.split("function keyTestButton(", 1)[1].split("function indexerConnectionButton(", 1)[0]
+        self.assertIn("runAsyncAction(btn", key_test)
         self.assertNotIn("btn.disabled = true", key_test)
+
+    def test_settings_legacy_implementation_is_gone_from_the_controller(self):
+        # The live Settings view owns these helpers; a second copy in the
+        # controller made edits land in the wrong file.
+        self.assertIn("function settingsField(", self.js)
+        self.assertIn("renderSettingsView(host, settingsContext())", self.js)
+        for legacy in (
+            "function keyFieldNode(",
+            "function keyTestButton(",
+            "function secretStatusText(",
+            "function indexerHealthPanel(",
+            "function settingsDbPanel(",
+            "function runDbAction(",
+        ):
+            with self.subTest(legacy=legacy):
+                self.assertNotIn(legacy, self.js)
 
     def test_header_groups_every_view_once(self):
         header = self.html.split("<header", 1)[1].split("</header>", 1)[0]
