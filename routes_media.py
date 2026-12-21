@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 import classification_engine as class_eng
 import database_manager as db
 import dual_subtitle_engine as dual_subs
+import film_recommendations
 import metadata_engine as meta_eng
 import os
 import re
@@ -35,6 +36,36 @@ def api_media_process_history(media_id: int):
     if not db.get_media_item(media_id):
         return jsonify({"ok": False, "error": "Media not found."}), 404
     return jsonify({"ok": True, "events": db.get_media_process_history(media_id)})
+
+
+@bp.route("/api/media/<int:media_id>/similar", methods=["GET"])
+def api_media_similar(media_id: int):
+    """Similar titles inside one Library category (local scoring only)."""
+    try:
+        limit = film_recommendations.parse_limit(request.args.get("limit"))
+    except ValueError:
+        return jsonify({"ok": False, "error": "Invalid parameter: limit."}), 400
+    try:
+        payload = film_recommendations.media_similar(media_id, limit=limit)
+    except LookupError:
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    return jsonify(payload)
+
+
+@bp.route("/api/media/next-to-watch", methods=["GET"])
+def api_media_next_to_watch():
+    """Unwatched Library queue built from the on-demand taste profile."""
+    try:
+        limit = film_recommendations.parse_limit(request.args.get("limit"), default=8)
+    except ValueError:
+        return jsonify({"ok": False, "error": "Invalid parameter: limit."}), 400
+    return jsonify(film_recommendations.media_next_to_watch(limit=limit))
+
+
+@bp.route("/api/recommendations/taste-profile", methods=["GET"])
+def api_recommendations_taste_profile():
+    """On-demand taste summary from watched and high-rated Library rows."""
+    return jsonify({"ok": True, "profile": film_recommendations.taste_profile()})
 
 
 @bp.route("/api/media", methods=["GET"])
@@ -493,6 +524,7 @@ def api_media_watch_progress(media_id: int):
     updated = db.update_watch_progress(media_id, position_sec, duration_sec=duration_sec)
     if not updated:
         return jsonify({"ok": False, "error": "Media not found."}), 404
+    film_recommendations.invalidate()
     return jsonify({
         "ok": True,
         "watch_position_sec": int(updated.get("watch_position_sec") or 0),
@@ -655,6 +687,7 @@ def api_media_delete_physical(media_id: int):
 def api_media_watched(media_id: int):
     payload = request.get_json(silent=True) or {}
     db.update_media_watched(media_id, int(payload.get("is_watched", 1)))
+    film_recommendations.invalidate()
     return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
 
 
@@ -662,6 +695,7 @@ def api_media_watched(media_id: int):
 def api_media_rating(media_id: int):
     payload = request.get_json(silent=True) or {}
     db.update_media_rating(media_id, int(payload.get("rating_star", 0)))
+    film_recommendations.invalidate()
     return jsonify({"ok": True, "item": _public_item(db.get_media_item(media_id)), "stats": db.get_telemetry_stats()})
 
 

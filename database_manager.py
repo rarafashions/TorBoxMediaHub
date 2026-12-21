@@ -3626,6 +3626,29 @@ def count_media_items(
     return int(row[0] if row else 0)
 
 
+def query_media_items_for_recommendations(
+    category: str = "", *, limit: int = 2000
+) -> List[Dict[str, Any]]:
+    """Read-only Library rows used by the local recommendation engine.
+
+    Returns fully serialized rows (parsed genres/cast, poster flags) without
+    touching the playlist join or any filter builder, so a recommendation read
+    can never mutate a row or start an enrichment pass.
+    """
+    sql = "SELECT * FROM media_items"
+    params: List[Any] = []
+    if category:
+        sql += " WHERE content_category = ?"
+        params.append(str(category))
+    sql += " ORDER BY id ASC"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(max(0, int(limit)))
+    with get_connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [serialize_row(row) for row in rows]
+
+
 def update_media_manual(media_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     now = datetime.now().isoformat(timespec="seconds")
     cat = payload.get("content_category") or "general_movie"
@@ -4471,17 +4494,42 @@ def query_curated_films(
         params.extend([int(limit), int(max(offset, 0))])
     with get_connection() as conn:
         rows = conn.execute(sql, [sub_category] + params).fetchall()
-    out: List[Dict[str, Any]] = []
-    for row in rows:
-        item = dict(row)
-        for key in ("cast_json", "actresses_json", "genres_json", "metadata_json"):
-            raw = item.pop(key, None) or ("{}" if key == "metadata_json" else "[]")
-            try:
-                item[key[:-5] if key.endswith("_json") else key] = json.loads(raw)
-            except (TypeError, ValueError):
-                item[key[:-5] if key.endswith("_json") else key] = {} if key == "metadata_json" else []
-        out.append(item)
-    return out
+    return [_curated_row_to_dict(row) for row in rows]
+
+
+def query_curated_films_by_category(
+    category: str, *, limit: int = 800
+) -> List[Dict[str, Any]]:
+    """Read-only rows of one catalog category for local recommendations.
+
+    The recommendation engine compares a seed film with the whole Porn DB or
+    Film Kurasi category rather than one sub-category page, so it cannot reuse
+    ``query_curated_films``. Nothing is written and no crawl is triggered.
+    """
+    sql = "SELECT * FROM curated_films WHERE category = ? ORDER BY id ASC"
+    params: List[Any] = [str(category or "")]
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(max(0, int(limit)))
+    with get_connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [_curated_row_to_dict(row) for row in rows]
+
+
+def _curated_row_to_dict(row: sqlite3.Row) -> Dict[str, Any]:
+    """Parse one stored curated row into the API-facing dict shape."""
+    item = dict(row)
+    for key in ("cast_json", "actresses_json", "genres_json", "metadata_json"):
+        default = "{}" if key == "metadata_json" else "[]"
+        try:
+            item[key[:-5] if key.endswith("_json") else key] = json.loads(
+                item.pop(key, None) or default
+            )
+        except (TypeError, ValueError):
+            item[key[:-5] if key.endswith("_json") else key] = (
+                {} if key == "metadata_json" else []
+            )
+    return item
 
 
 def get_curated_film(sub_category: str, film_key: str) -> Optional[Dict[str, Any]]:
@@ -4492,14 +4540,7 @@ def get_curated_film(sub_category: str, film_key: str) -> Optional[Dict[str, Any
         ).fetchone()
     if not row:
         return None
-    item = dict(row)
-    for key in ("cast_json", "actresses_json", "genres_json", "metadata_json"):
-        default = "{}" if key == "metadata_json" else "[]"
-        try:
-            item[key[:-5] if key.endswith("_json") else key] = json.loads(item.get(key) or default)
-        except (TypeError, ValueError):
-            item[key[:-5] if key.endswith("_json") else key] = {} if key == "metadata_json" else []
-    return item
+    return _curated_row_to_dict(row)
 
 
 def update_curated_film_metadata(

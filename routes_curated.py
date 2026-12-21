@@ -16,6 +16,7 @@ from flask import Blueprint, jsonify, request
 import curated_films
 import database_manager as db
 import discovery_catalog as catalog
+import film_recommendations
 from adult_service import annotate_title_library
 
 bp = Blueprint("curated_films", __name__)
@@ -55,6 +56,15 @@ def _rate_allowed(bucket: str, limit: int, client: str) -> bool:
 def _reset_rate_limit() -> None:
     with _rate_lock:
         _rate.clear()
+
+
+def _recommendation_limit(default: int = film_recommendations.LIMIT_DEFAULT) -> int:
+    """Validated ``limit`` value; raises ``ValueError`` for a bad query value."""
+    return film_recommendations.parse_limit(request.args.get("limit"), default=default)
+
+
+def _invalid_limit_response():
+    return jsonify({"ok": False, "error": "Invalid parameter: limit."}), 400
 
 
 @bp.route("/api/curated/feeds", methods=["GET"])
@@ -168,6 +178,34 @@ def api_curated_feed_items(sub_id):
             "ok", "items", "page", "has_more", "providers", "warnings",
         }},
     ))
+
+
+@bp.route("/api/curated/feeds/<sub_id>/<film_key>/similar", methods=["GET"])
+def api_curated_feed_similar(sub_id, film_key):
+    """Similar films from the stored catalog (local scoring, no crawl)."""
+    try:
+        limit = _recommendation_limit()
+    except ValueError:
+        return _invalid_limit_response()
+    try:
+        payload = film_recommendations.curated_similar(sub_id, film_key, limit=limit)
+    except curated_films.CuratedFeedError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
+
+
+@bp.route("/api/curated/feeds/<sub_id>/next-to-watch", methods=["GET"])
+def api_curated_next_to_watch(sub_id):
+    """Unwatched catalog queue built from the on-demand taste profile."""
+    try:
+        limit = _recommendation_limit(8)
+    except ValueError:
+        return _invalid_limit_response()
+    try:
+        payload = film_recommendations.curated_next_to_watch(sub_id, limit=limit)
+    except curated_films.CuratedFeedError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify(payload)
 
 
 @bp.route("/api/curated/feeds/<sub_id>/<film_key>/sources", methods=["GET"])
