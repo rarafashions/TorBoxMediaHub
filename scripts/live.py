@@ -119,6 +119,28 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "nav", "view": "library", "note": "Katalog"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
         {"action": "scroll", "to": "grid"},
+        # Film Filters Fase 5: the Your Videos drawer carries the same local
+        # panels, so exercise the fetch and the row buttons for real.
+        {"action": "nav", "view": "yourvideos", "note": "Your Videos"},
+        {"action": "wait", "js": "document.querySelectorAll('.yv-card').length > 0", "timeout": 30},
+        {"action": "click", "selector": ".yv-card", "note": "buka drawer detail",
+         "after": "(() => { const d = document.querySelector('#yv-detail-drawer');"
+                  " return !!d && !d.hidden; })()", "timeout": 10},
+        {"action": "wait",
+         "js": "(() => { const r = document.querySelector('[data-yv-recs]');"
+               " if (!r) return false;"
+               " const text = r.innerText || '';"
+               " const rows = [...r.querySelectorAll('.yv-recs__row')];"
+               " return /Next to watch|Similar titles/.test(text)"
+               " && !/Finding similar titles/.test(text)"
+               " && rows.length >= 1"
+               " && rows.every((row) => row.getBoundingClientRect().height >= 30)"
+               " && r.scrollWidth <= r.clientWidth + 1; })()",
+         "timeout": 30, "note": "similar & next to watch di drawer"},
+        {"action": "scroll", "selector": "#yv-detail-drawer", "to": "bottom",
+         "note": "gulir panel rekomendasi"},
+        {"action": "key", "key": "Escape"},
+        {"action": "wait", "js": "document.querySelector('#yv-detail-drawer').hidden", "timeout": 5},
         {"action": "nav", "view": "downloads", "note": "Unduhan"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
         {"action": "nav", "view": "settings", "note": "Pengaturan"},
@@ -138,6 +160,33 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "tab", "label": "Movies & series"},
         {"action": "hover", "selector": ".v6-grid .v6-card"},
         {"action": "tab", "label": "Curated films"},
+        # Film Filters Fase 5: open a Sci-Fi seed so both local panels have
+        # rows, then confirm the source section did not replace them.
+        {"action": "click", "selector": ".v6-discover-toolbar .v6-segmented__btn", "index": 2,
+         "note": "sub-kategori Sci-Fi",
+         "after": "(() => { const m = document.getElementById('v6-main');"
+                  " const g = document.querySelector('.v6-grid');"
+                  " if (!m || !g) return false;"
+                  " if (/Loading films from curated sites/i.test(m.innerText)) return false;"
+                  " return g.querySelectorAll('.v6-card').length > 0; })()",
+         "timeout": 30},
+        {"action": "card", "selector": ".v6-grid .v6-card", "note": "buka detail film kurasi"},
+        {"action": "wait",
+         "js": "(() => { const m = document.querySelector('.v6-modal');"
+               " if (!m || !/Source availability/.test(m.innerText || '')) return false;"
+               " const heads = [...m.querySelectorAll('.v6-tool__title')]"
+               "   .map((x) => x.textContent.trim());"
+               " if (!heads.includes('Similar films') || !heads.includes('Next to watch')) return false;"
+               " const rec = m.querySelector('.v6-recs');"
+               " if (!rec) return false;"
+               " const rows = [...rec.querySelectorAll('.v6-recs__row')];"
+               " return rows.length >= 2"
+               "   && rows.every((row) => row.getBoundingClientRect().height >= 30)"
+               "   && rec.scrollWidth <= rec.clientWidth + 1; })()",
+         "timeout": 45, "note": "similar & next to watch tetap ada setelah sumber selesai"},
+        {"action": "scroll", "selector": ".v6-modal", "to": "bottom",
+         "note": "gulir ke panel rekomendasi lokal"},
+        {"action": "close"},
         {"action": "scroll", "to": "grid"},
         {"action": "tab", "label": "English adult 18+",
          "note": "tab 18+ (gate dev sudah diterima)"},
@@ -216,8 +265,56 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "hover", "selector": ".v6-grid .v6-card"},
         {"action": "card", "selector": ".v6-grid .v6-card", "note": "detail sheet di 390px"},
         {"action": "close"},
+        # Film Filters Fase 5 at 390px: the local panels must fit the sheet,
+        # not just exist, so check row height and horizontal overflow.
+        {"action": "tab", "label": "Curated films"},
+        {"action": "click", "selector": ".v6-discover-toolbar .v6-segmented__btn", "index": 2,
+         "note": "sub-kategori Sci-Fi di ponsel",
+         "after": "(() => { const m = document.getElementById('v6-main');"
+                  " const g = document.querySelector('.v6-grid');"
+                  " if (!m || !g) return false;"
+                  " if (/Loading films from curated sites/i.test(m.innerText)) return false;"
+                  " return g.querySelectorAll('.v6-card').length > 0; })()",
+         "timeout": 30},
+        {"action": "card", "selector": ".v6-grid .v6-card", "note": "detail film kurasi di ponsel"},
+        {"action": "wait",
+         "js": "(() => { const m = document.querySelector('.v6-modal');"
+               " if (!m) return false;"
+               " const rec = m.querySelector('.v6-recs');"
+               " if (!rec) return false;"
+               " const rows = [...rec.querySelectorAll('.v6-recs__row')];"
+               " if (!rows.length) return false;"
+               " const sheet = m.getBoundingClientRect();"
+               " const box = rec.getBoundingClientRect();"
+               " return rows.every((row) => row.getBoundingClientRect().height >= 30)"
+               "   && rec.scrollWidth <= rec.clientWidth + 1"
+               "   && box.left >= sheet.left - 1 && box.right <= sheet.right + 1; })()",
+         "timeout": 45, "note": "panel rekomendasi muat di sheet 390px"},
+        {"action": "scroll", "selector": ".v6-modal", "to": "bottom"},
+        {"action": "close"},
         {"action": "nav", "view": "downloads"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
+        # Film Filters Fase 5: the drawer is full-width at 390px, so the
+        # recommendation rows have to fit without a sideways scroll.
+        {"action": "nav", "view": "yourvideos", "note": "Your Videos di ponsel"},
+        {"action": "wait", "js": "document.querySelectorAll('.yv-card').length > 0", "timeout": 30},
+        {"action": "click", "selector": ".yv-card", "note": "buka drawer di ponsel",
+         "after": "(() => { const d = document.querySelector('#yv-detail-drawer');"
+                  " return !!d && !d.hidden; })()", "timeout": 10},
+        {"action": "wait",
+         "js": "(() => { const d = document.querySelector('#yv-detail-drawer');"
+               " const r = d && d.querySelector('[data-yv-recs]');"
+               " if (!r || !r.querySelector('.yv-recs__row')) return false;"
+               " const rows = [...r.querySelectorAll('.yv-recs__row')];"
+               " const box = r.getBoundingClientRect();"
+               " return rows.every((row) => row.getBoundingClientRect().height >= 30)"
+               "   && r.scrollWidth <= r.clientWidth + 1"
+               "   && box.left >= d.getBoundingClientRect().left - 1"
+               "   && box.right <= d.getBoundingClientRect().right + 1; })()",
+         "timeout": 30, "note": "panel rekomendasi muat di drawer 390px"},
+        {"action": "scroll", "selector": "#yv-detail-drawer", "to": "bottom"},
+        {"action": "key", "key": "Escape"},
+        {"action": "wait", "js": "document.querySelector('#yv-detail-drawer').hidden", "timeout": 5},
         {"action": "nav", "view": "settings", "note": "Pengaturan lewat menu di 390px"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
         {"action": "click", "selector": "#v6-more-btn", "note": "buka menu ponsel"},
@@ -296,17 +393,23 @@ def list_js(selector: str, *, index: int = 0, text: str | None = None) -> str:
         "     s.scrollTop += (er.top + er.height / 2) - (sr.top + sr.height / 2);"
         "   }"
         " }"
-        " const r = el.scrollIntoView ? el.getBoundingClientRect() : null;"
         " for (const [s] of scrollers) { s.style.scrollBehavior = ''; s.style.scrollSnapType = ''; }"
-        " /* A tab strip that is not sticky scrolls off-screen with the page;"
-        "    bring it back into the viewport before aiming at it. */"
         " const er2 = el.getBoundingClientRect();"
+        " /* A tab strip that is not sticky scrolls off-screen with the page;"
+        "    bring it back into the viewport before aiming at it. Read the rect"
+        "    again afterwards: documentElement can carry scroll-behavior: smooth,"
+        "    which would otherwise leave the click aimed at the old position. */"
         " if (er2.top < 0 || er2.bottom > window.innerHeight"
         "     || er2.left < 0 || er2.right > window.innerWidth) {"
+        "   const root = document.documentElement;"
+        "   const previous = root.style.scrollBehavior;"
+        "   root.style.scrollBehavior = 'auto';"
         "   window.scrollTo("
         "     Math.max(0, Math.round(window.scrollX + er2.left + er2.width / 2 - window.innerWidth / 2)),"
         "     Math.max(0, Math.round(window.scrollY + er2.top + er2.height / 2 - window.innerHeight / 2)));"
+        "   root.style.scrollBehavior = previous;"
         " }"
+        " const r = el.getBoundingClientRect();"
         " if (r.width < 2 || r.height < 2) return null;"
         " const x = Math.round(r.left + r.width / 2);"
         " const y = Math.round(r.top + r.height / 2);"
