@@ -1112,6 +1112,103 @@ def api_discover_search_cache():
     )
 
 
+# TorBox identifies a Usenet item by the MD5 of its NZB file, and DrunkenSlug
+# publishes no file hash. The mainstream release list therefore asks for the
+# cache state per release on demand (the NZB itself is a tiny XML file), never
+# for every search result at once.
+_DS_CACHE_RATE: Dict[str, List[float]] = {}
+_DS_CACHE_RATE_LOCK = threading.Lock()
+_DS_CACHE_ITEM_RE = re.compile(r"^[A-Za-z0-9._~-]{1,200}$")
+
+
+def _ds_cache_rate_allowed(client_id: str, limit: int = 30, window: float = 60.0) -> bool:
+    now = time.time()
+    with _DS_CACHE_RATE_LOCK:
+        hits = [
+            stamp for stamp in _DS_CACHE_RATE.get(client_id, [])
+            if now - stamp < window
+        ]
+        if len(hits) >= limit:
+            _DS_CACHE_RATE[client_id] = hits
+            return False
+        hits.append(now)
+        _DS_CACHE_RATE[client_id] = hits
+        if len(_DS_CACHE_RATE) > 128:
+            for key in [
+                entry for entry, stamps in _DS_CACHE_RATE.items()
+                if not stamps or now - stamps[-1] > window
+            ]:
+                _DS_CACHE_RATE.pop(key, None)
+        return True
+
+
+@bp.route("/api/discovery/nzb/cache-status", methods=["GET"])
+def api_nzb_cache_status():
+    """TorBox Usenet cache state for one DrunkenSlug release.
+
+    The NZB is fetched with the stored DrunkenSlug key and hashed server-side;
+    the browser only supplies the opaque release id and the title it already
+    displays, so no credential or key-bearing URL can be replayed from here.
+    """
+    indexer = (request.args.get("indexer") or "").strip().lower()
+    if indexer != "drunkenslug":
+        return jsonify({
+            "ok": False,
+            "error": "Only DrunkenSlug NZB cache status is available here.",
+        }), 400
+    item_id = (request.args.get("id") or "").strip()
+    if not _DS_CACHE_ITEM_RE.match(item_id):
+        return jsonify({
+            "ok": False,
+            "error": "Invalid DrunkenSlug release id.",
+        }), 400
+    title = " ".join((request.args.get("title") or "").split())[:400]
+    if len(title) < 2:
+        return jsonify({
+            "ok": False,
+            "error": "A release title is required for the cache check.",
+        }), 400
+    if not _ds_cache_rate_allowed(request.remote_addr or "local"):
+        return jsonify({
+            "ok": False,
+            "error": "Too many cache checks. Wait a moment and try again.",
+        }), 429
+    settings = db.get_settings()
+    torbox_key = (settings.get("torbox_api_key") or "").strip()
+    if not torbox_key:
+        return jsonify({
+            "ok": True,
+            "configured": False,
+            "checked": False,
+            "cached": False,
+            "reason": "missing_api_key",
+            "message": "Add the TorBox API key in Settings to check the Usenet cache.",
+        })
+    state = adult_nzb.drunkenslug_cache_state(
+        {"nzb_item_id": item_id, "title": title}, torbox_key
+    )
+    reason = _sanitize_error_text(state.get("reason") or "", 160)
+    for secret in (torbox_key, (settings.get("drunkenslug_api_key") or "").strip()):
+        if secret and secret in reason:
+            reason = reason.replace(secret, "[redacted]")
+    return jsonify({
+        "ok": bool(state.get("ok")),
+        "configured": True,
+        "indexer": "drunkenslug",
+        "id": item_id,
+        "checked": bool(state.get("checked")),
+        "cached": bool(state.get("cached")),
+        "matched_by": state.get("matched_by") or "",
+        "download_state": state.get("download_state") or "",
+        "reason": reason,
+        "message": (
+            "This NZB is already in the TorBox Usenet cache."
+            if state.get("cached")
+            else "This NZB is not in the TorBox cache yet."
+        ),
+    })
+
+
 @bp.route("/api/series/episodes-status", methods=["GET"])
 def api_series_episodes_status():
     """

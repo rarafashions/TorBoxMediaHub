@@ -571,6 +571,21 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
 
+    def test_drunkenslug_release_rows_offer_an_on_demand_cache_check(self):
+        # DrunkenSlug publishes no file hash, so the mainstream release list
+        # asks TorBox per row instead of guessing from the title hash.
+        for needle in (
+            'api(`/api/discovery/nzb/cache-status?${params.toString()}`)',
+            'indexer: "drunkenslug"',
+            'text: "Check cache"',
+            '"Cached in TorBox"',
+            '"Not cached yet"',
+            '"TorBox key needed"',
+            "return row(release.title || \"Release\", subtitle, [checkButton, sendButton]);",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+
     def test_finder_site_catalog_is_served_from_sqlite(self):
         # A single site without a typed query reads the cached catalogue and
         # shows the real DrunkenSlug release thumbnail; the API is only spent

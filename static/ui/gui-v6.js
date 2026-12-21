@@ -3026,39 +3026,73 @@ import {
       _metadataSource: metadataSource,
     };
     const cacheLabel = release.cached === true ? "CACHED" : (release.cached == null ? "CACHE ?" : (release.kind || "").toUpperCase());
-    return row(
-      release.title || "Release",
-      [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size || release.file_size)].filter(Boolean).join(" · "),
-      el("button", {
-        class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
-        type: "button",
-        text: release.kind === "usenet" ? "Send NZB" : (release.cached ? "Add cached" : "Download TorBox"),
-        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          const releaseKind = release.kind === "usenet" ? "usenet" : "torrent";
-          const request = downloadRequest(releaseKind, {
-            magnet: release.magnet,
-            nzbUrl: release.nzb_url,
-            nzbIndexer: release.nzb_indexer,
-            nzbItemId: release.nzb_item_id,
-            cacheMode: release.cached ? "cached" : "uncached",
-            title: release.title || "Release",
-            category,
-            metadata,
-            posterUrl: item.poster_source || item.poster_url || "",
-            seriesTitle: SERIES_CATEGORIES.has(category) ? (item.series_title || item.title) : "",
-            season,
-            episode: Number(release.episode) || episode || null,
-            replaceMediaId,
-            deleteRemoteOnReplace: true,
+    const sendButton = el("button", {
+      class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
+      type: "button",
+      text: release.kind === "usenet" ? "Send NZB" : (release.cached ? "Add cached" : "Download TorBox"),
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const releaseKind = release.kind === "usenet" ? "usenet" : "torrent";
+        const request = downloadRequest(releaseKind, {
+          magnet: release.magnet,
+          nzbUrl: release.nzb_url,
+          nzbIndexer: release.nzb_indexer,
+          nzbItemId: release.nzb_item_id,
+          cacheMode: release.cached ? "cached" : "uncached",
+          title: release.title || "Release",
+          category,
+          metadata,
+          posterUrl: item.poster_source || item.poster_url || "",
+          seriesTitle: SERIES_CATEGORIES.has(category) ? (item.series_title || item.title) : "",
+          season,
+          episode: Number(release.episode) || episode || null,
+          replaceMediaId,
+          deleteRemoteOnReplace: true,
+        });
+        await api(request.endpoint, jsonBody(request.body));
+        toast(replaceMediaId
+          ? "Quality upgrade sent to TorBox. The old version is deleted once the import finishes."
+          : "Sent to TorBox Cloud. Auto-import to the Library is running.");
+        modal.close();
+      }, { busyText: "Sending..." }).catch((err) => toast(err.message)),
+    });
+    const subtitle = [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size || release.file_size)].filter(Boolean).join(" · ");
+    if (release.kind !== "usenet" || release.nzb_indexer !== "drunkenslug" || !release.nzb_item_id) {
+      return row(release.title || "Release", subtitle, sendButton);
+    }
+    // DrunkenSlug publishes no file hash, so the TorBox Usenet cache state is
+    // checked on demand: the server fetches and hashes the small NZB file.
+    const checkButton = el("button", {
+      class: "v6-btn v6-btn--sm",
+      type: "button",
+      text: "Check cache",
+      onclick: (e) => {
+        // The response flips the button label, so keep the element; the click
+        // event's currentTarget is only valid until the handler first awaits.
+        const button = e.currentTarget;
+        return runAsyncAction(button, async () => {
+          const params = new URLSearchParams({
+            indexer: "drunkenslug",
+            id: release.nzb_item_id,
+            title: release.title || "",
           });
-          await api(request.endpoint, jsonBody(request.body));
-          toast(replaceMediaId
-            ? "Quality upgrade sent to TorBox. The old version is deleted once the import finishes."
-            : "Sent to TorBox Cloud. Auto-import to the Library is running.");
-          modal.close();
-        }, { busyText: "Sending..." }).catch((err) => toast(err.message)),
-      })
-    );
+          const data = await api(`/api/discovery/nzb/cache-status?${params.toString()}`);
+          if (data.configured === false) {
+            button.textContent = "TorBox key needed";
+            button.title = data.message || "Add the TorBox API key in Settings to check the Usenet cache.";
+          } else if (data.checked) {
+            button.textContent = data.cached ? "Cached in TorBox" : "Not cached yet";
+            button.title = data.message || "";
+          } else {
+            button.textContent = "Cache unknown";
+            button.title = `TorBox cache status could not be verified${data.reason ? ` (${data.reason})` : ""}.`;
+          }
+          button.disabled = true;
+        }, { busyText: "Checking..." }).catch((err) => {
+          toast(`Cache check failed: ${err.message}`);
+        });
+      },
+    });
+    return row(release.title || "Release", subtitle, [checkButton, sendButton]);
   }
 
   async function runReleaseSearch(item, opts, host, note, modal) {
