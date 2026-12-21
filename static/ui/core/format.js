@@ -1,4 +1,4 @@
-/* TorBox Media Hub - module: core/format.js (dipisah dari home.js) */
+/* TorBox Media Hub - module: core/format.js (split from home.js) */
 import { CATEGORY_LABEL } from "./constants.js";
 /* --------------------------- Format helpers --------------------------- */
 
@@ -16,7 +16,7 @@ function runtimeLabel(minutes) {
     if (m <= 0) return "";
     const h = Math.floor(m / 60);
     const rest = m % 60;
-    return h > 0 ? `${h}j ${rest}m` : `${rest}m`;
+    return h > 0 ? `${h}h ${rest}m` : `${rest}m`;
   }
 
 function bytesLabel(bytes) {
@@ -35,7 +35,7 @@ function bytesLabel(bytes) {
 function numberLabel(n) {
     const v = Number(n) || 0;
     try {
-      return new Intl.NumberFormat("id-ID").format(v);
+      return new Intl.NumberFormat("en-GB").format(v);
     } catch (_) {
       return String(v);
     }
@@ -46,14 +46,14 @@ function dateLabel(value) {
     const d = new Date(String(value));
     if (Number.isNaN(d.getTime())) return String(value).slice(0, 10);
     try {
-      return d.toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" });
+      return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
     } catch (_) {
       return String(value).slice(0, 10);
     }
   }
 
 function catLabel(cat) {
-    return CATEGORY_LABEL[cat] || "Lainnya";
+    return CATEGORY_LABEL[cat] || "Other";
   }
 
 function categoryBadgeTone(category) {
