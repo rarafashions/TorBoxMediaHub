@@ -51,14 +51,15 @@ CHROME_CANDIDATES = [
 
 # key, channel-tab label, whether the standard hierarchy (D-03) applies.
 TABS = [
-    ("mainstream", "Film & Serial", True),
-    ("movies", "Film Kurasi", True),
-    ("adult", "English Adult 18+", True),
+    ("mainstream", "Movies & series", True),
+    ("movies", "Curated films", True),
+    ("adult", "English adult 18+", True),
     ("indo", "Smart Indo Finder", True),
-    ("feeds", "Discovery Feeds 18+", False),
+    ("feeds", "Discovery feeds 18+", False),
     ("finder", "Adults Media Finder", False),
+    ("selected", "Selected Adults Media", False),
     ("drunkenslug", "DrunkenSlug", False),
-    ("manual", "Finder Manual", False),
+    ("manual", "Manual finder", False),
 ]
 
 DEFAULT_VIEWPORTS = [1440, 1280, 1100, 900, 860, 390]
@@ -395,13 +396,14 @@ def activate_tab(cdp: CDP, label: str, wait_for_meta: bool, wait_for_grid: bool 
             "   '.v6-channel-tabs:not(.v6-channel-tabs--sub) .v6-channel-tab.is-active');"
             " const meta = main.querySelector('.v6-discover-meta');"
             " const empties = [...main.querySelectorAll('.v6-panel__empty')];"
-            " const loading = empties.some((e) => /^Memuat\\b/.test(e.textContent.trim()));"
+            " const loading = empties.some((e) => /^(Memuat|Loading)\\b/.test(e.textContent.trim()));"
             " return {"
             "   label: tab ? tab.textContent.trim() : '',"
             "   toolbar: !!main.querySelector('.v6-discover-toolbar'),"
             "   meta: meta ? meta.textContent.trim() : '',"
             "   grid: !!main.querySelector('.v6-grid'),"
-            "   empty: empties.some((e) => !/^Memuat\\b/.test(e.textContent.trim())),"
+            "   registry: !!main.querySelector('.v6-registry'),"
+            "   empty: empties.some((e) => !/^(Memuat|Loading)\\b/.test(e.textContent.trim())),"
             "   loading,"
             "   content: main.children.length > 0,"
             " };"
@@ -418,7 +420,8 @@ def activate_tab(cdp: CDP, label: str, wait_for_meta: bool, wait_for_grid: bool 
                 ready = (
                     state.get("content")
                     and not state.get("loading")
-                    and (not wait_for_grid or state.get("grid") or state.get("empty"))
+                    and (not wait_for_grid or state.get("grid") or state.get("registry")
+                         or state.get("empty"))
                 )
             if ready:
                 time.sleep(0.4)  # let the last render settle

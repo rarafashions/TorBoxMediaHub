@@ -65,6 +65,7 @@ VIEWS = [
     "yourvideos",
     "trakt",
     "series",
+    "roxxy",
     "playlists",
     "downloads",
     "intelligence",
@@ -74,9 +75,9 @@ VIEWS = [
 
 # key, channel-tab label
 DISCOVER_TABS = [
-    ("mainstream", "Film & Serial"),
-    ("movies", "Film Kurasi"),
-    ("adult", "English Adult 18+"),
+    ("mainstream", "Movies & series"),
+    ("movies", "Curated films"),
+    ("adult", "English adult 18+"),
     ("drunkenslug", "DrunkenSlug"),
     ("indo", "Smart Indo Finder"),
 ]
@@ -128,8 +129,19 @@ VIEW_READY_BY_VIEW = {
         "(() => { const m = document.getElementById('v6-main');"
         " if (!m) return false;"
         " const loading = [...m.querySelectorAll('.v6-panel__empty')]"
-        "   .some((e) => /^Memuat\\b/i.test(e.textContent.trim()));"
+        "   .some((e) => /^(Memuat|Loading)\\b/i.test(e.textContent.trim()));"
         " return !loading; })()"
+    ),
+    # Roxxy paints the header first, then swaps the manifest placeholder for
+    # either the toolbar (configured) or an empty state (missing/failed). Wait
+    # for one of those instead of stopping at the "Loading ..." frame.
+    "roxxy": (
+        "(() => { const m = document.getElementById('v6-main');"
+        " if (!m) return false;"
+        " const loading = [...m.querySelectorAll('.v6-panel__empty')]"
+        "   .some((e) => /^Loading\\b/i.test(e.textContent.trim()));"
+        " return !loading && (!!m.querySelector('.v6-roxxy-toolbar')"
+        "   || !!m.querySelector('.v6-empty')); })()"
     ),
 }
 
@@ -217,7 +229,7 @@ STATE_SCENES = [
             " i.focus(); i.value = 'zzqxjv';"
             " i.dispatchEvent(new Event('input', { bubbles: true }));"
             # Typing alone only fills the capsule; the empty state appears after
-            # the query is submitted, so press the capsule's own Cari button.
+            # the query is submitted, so press the capsule's own Search button.
             " const form = i.closest('form');"
             " const submit = form && form.querySelector('.v6-discover-search__submit');"
             " if (submit) submit.click();"
@@ -229,7 +241,7 @@ STATE_SCENES = [
         "wait": (
             "(() => { const m = document.getElementById('v6-main');"
             " if (!m) return false;"
-            " return !/Memuat katalog/i.test(m.innerText); })()"
+            " return !/Loading TorBox Media Hub catalog/i.test(m.innerText); })()"
         ),
         "note": "search with no results: empty state copy and grid collapse",
     },
@@ -280,6 +292,52 @@ STATE_SCENES = [
         "wait": GATE_NODE,
         "note": "18+ gate before approval",
     },
+    {
+        "key": "state-roxxy-detail",
+        "view": "roxxy",
+        "prep": (
+            "(() => { const c = document.querySelector('.v6-roxxy-grid .v6-poster-card');"
+            " if (!c) return false; c.click(); return true; })()"
+        ),
+        "wait": (
+            "(() => { const m = document.querySelector('.v6-modal');"
+            " return !!m && !/Loading metadata and video sources/i.test(m.innerText); })()"
+        ),
+        "settle": 1.0,
+        "note": "Roxxy metadata sheet: synopsis, TorBox status, stream sources",
+    },
+    {
+        "key": "state-roxxy-webdl",
+        "view": "roxxy",
+        "prep": (
+            "(() => { const b = [...document.querySelectorAll('.v6-page-header button')]"
+            "   .find((x) => x.textContent.trim() === 'WebDL from a link');"
+            " if (!b) return false; b.click(); return true; })()"
+        ),
+        "wait": (
+            "(() => { const m = document.querySelector('.v6-modal');"
+            " if (!m) return false;"
+            " return !/Loading the TorBox hoster list/i.test(m.innerText); })()"
+        ),
+        "note": "WebDL link form with hoster coverage and limits",
+    },
+    {
+        "key": "state-roxxy-settings",
+        "view": "roxxy",
+        "prep": (
+            "(() => { const b = [...document.querySelectorAll('.v6-page-header button')]"
+            "   .find((x) => x.textContent.trim() === 'Roxxy settings');"
+            " if (!b) return false; b.click(); return true; })()"
+        ),
+        "wait": (
+            "(() => { const m = document.querySelector('.v6-modal');"
+            " if (!m) return false;"
+            " if (/Configuration failed|Loading the Feed Video configuration/i.test(m.innerText))"
+            "   return false;"
+            " return !!m.querySelector('.v6-field'); })()"
+        ),
+        "note": "Roxxy settings dialog: manifest per addon and download folder",
+    },
 ]
 
 MEASURE_JS = r"""
@@ -314,7 +372,8 @@ MEASURE_JS = r"""
       small.push(label + ' ' + Math.round(box.width) + 'x' + Math.round(box.height));
     }
   });
-  const active = document.querySelector('.v6-nav__btn.is-active');
+  const active = [...document.querySelectorAll('[data-v6-view].is-active')]
+    .find((n) => n.checkVisibility && n.checkVisibility());
   return {
     hash: location.hash,
     activeNav: active ? active.textContent.trim() : '',
