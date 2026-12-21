@@ -135,6 +135,41 @@ class EpisodeSearchEndpointTests(unittest.TestCase):
         self.assertEqual(len(usenet), 2)
         self.assertEqual(usenet[0]["nzb_url"], "https://nzbindex.example/1.nzb")
 
+    def test_drunkenslug_episode_candidates_are_reported_when_configured(self):
+        settings = {**self.settings, "drunkenslug_api_key": "dsk-123"}
+        candidate = app_module._episode_release_candidate(
+            "usenet", "DrunkenSlug", "Dark S01E01 1080p", episode=1,
+            nzb_indexer="drunkenslug", nzb_item_id="ds-abc123",
+            size_bytes=900 * 1024 ** 2,
+        )
+        with patch.object(app_module.db, "get_settings", return_value=settings), \
+                patch.object(app_module, "_tvmaze_series_title", return_value=("Dark", "library")), \
+                patch.object(app_module, "_resolve_imdb_id_from_tmdb", return_value=None), \
+                patch.object(app_module, "_tpb_episode_candidates", return_value=[]), \
+                patch.object(app_module, "_nzbindex_episode_candidates", return_value=[]), \
+                patch.object(app_module, "_drunkenslug_episode_candidates", return_value=[candidate]) as ds_job, \
+                patch.object(app_module, "_check_torbox_cached_hashes", return_value=set()), \
+                patch.object(app_module, "_get_torbox_user_info", return_value={"is_pro": True, "plan": 2}):
+            response = self.client.post(
+                "/api/series/episode-search",
+                json={"series_title": "Dark", "category": "tv_show", "season": 1, "episodes": [1]},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        source = next(s for s in payload["sources"] if s["key"] == "drunkenslug")
+        self.assertEqual(source["state"], "ok")
+        self.assertEqual(source["count"], 1)
+        found = next(c for c in payload["candidates"] if c.get("nzb_indexer") == "drunkenslug")
+        self.assertEqual(found["nzb_item_id"], "ds-abc123")
+        self.assertEqual(found["source"], "DrunkenSlug")
+        self.assertEqual(found["source_card"]["type"], "usenet")
+        self.assertEqual(ds_job.call_args.args[0], "Dark")
+        self.assertEqual(ds_job.call_args.args[1], 1)
+        self.assertEqual(ds_job.call_args.args[2], 1)
+        self.assertEqual(ds_job.call_args.args[3], "dsk-123")
+        self.assertEqual(ds_job.call_args.args[4], "tv_show")
+
     def test_nzbgeek_is_reported_as_needing_premium_key(self):
         with patch.object(app_module, "_tvmaze_series_title", return_value=("Dark", "library")), \
                 patch.object(app_module, "_resolve_imdb_id_from_tmdb", return_value=None), \

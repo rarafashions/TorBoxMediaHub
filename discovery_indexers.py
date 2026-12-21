@@ -192,6 +192,17 @@ _NZBGEEK_BASE = (os.environ.get("TBH_NZBGEEK_BASE") or "https://api.nzbgeek.info
 # advertises category 6000 (XXX) with a 100-result page limit.
 _DRUNKENSLUG_BASE = (os.environ.get("TBH_DRUNKENSLUG_BASE") or "https://drunkenslug.com").rstrip("/")
 _MAX_DRUNKENSLUG_RESULTS = 100
+# Newznab search endpoints DrunkenSlug advertises in its caps: keyword search,
+# movie search, and TV search (season/episode filters). Mainstream Discovery
+# uses the typed endpoints; the adult browse keeps the plain search.
+_DRUNKENSLUG_SEARCH_TYPES = {
+    "search": "search",
+    "movie": "movie",
+    "movie-search": "movie",
+    "tv": "tvsearch",
+    "tvsearch": "tvsearch",
+    "tv-search": "tvsearch",
+}
 # Caps barely change; cache the parsed facts so opening the DrunkenSlug tab
 # does not hit the indexer on every render.
 _DRUNKENSLUG_CAPS_TTL = float(os.environ.get("TBH_DRUNKENSLUG_CAPS_TTL") or 600)
@@ -2294,6 +2305,16 @@ def drunkenslug_caps(force: bool = False) -> Dict[str, Any]:
     return dict(result)
 
 
+def _drunkenslug_positive_int(value: Any, upper: int) -> Optional[int]:
+    try:
+        number = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if number < 1 or number > upper:
+        return None
+    return number
+
+
 def search_drunkenslug(
     query: str,
     *,
@@ -2302,12 +2323,17 @@ def search_drunkenslug(
     offset: int = 0,
     sort: str = "",
     api_key: str = "",
+    search_type: str = "search",
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     """Query DrunkenSlug's Newznab API and normalize rows.
 
     DrunkenSlug publishes only an opaque item id; the key-bearing download URL
     is never stored in the row, so the NZB is fetched server-side later. An
-    empty query browses the category (used by the Browse DrunkenSlug chip).
+    empty query browses the category (used by the Browse DrunkenSlug chip and
+    the adult surfaces); ``movie`` and ``tvsearch`` add the typed Newznab
+    endpoints used by mainstream Film & Series discovery.
     """
     clean_q = " ".join(str(query or "").split())[:160]
     key = sanitize_api_key(api_key)
@@ -2318,8 +2344,14 @@ def search_drunkenslug(
     except (TypeError, ValueError):
         start = 0
     page = max(1, min(int(limit), _MAX_DRUNKENSLUG_RESULTS))
+    search_kind = _DRUNKENSLUG_SEARCH_TYPES.get(
+        str(search_type or "").strip().lower(), "search"
+    )
+    if search_kind != "search" and not clean_q:
+        # Category browsing only exists on the plain search endpoint.
+        search_kind = "search"
     params: Dict[str, Any] = {
-        "t": "search",
+        "t": search_kind,
         "apikey": key,
         "o": "json",
         "limit": page,
@@ -2327,6 +2359,13 @@ def search_drunkenslug(
     }
     if clean_q:
         params["q"] = clean_q
+    if search_kind == "tvsearch":
+        season_num = _drunkenslug_positive_int(season, 200)
+        episode_num = _drunkenslug_positive_int(episode, 10000)
+        if season_num is not None:
+            params["season"] = season_num
+        if episode_num is not None:
+            params["ep"] = episode_num
     if start:
         params["offset"] = start
     # Newznab sorting is optional; an empty ``sort`` keeps DrunkenSlug's own

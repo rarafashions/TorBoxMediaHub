@@ -788,6 +788,63 @@ class DiscoveryIndexerAdaptersTests(unittest.TestCase):
         self.assertEqual(nzf.call_args.kwargs["api_key"], "nfk")
         self.assertEqual(nzf.call_args.kwargs["want"], "nzb")
 
+    def test_nzb_candidates_add_drunkenslug_for_series_and_movies(self):
+        ds_row = {
+            "kind": "usenet", "source": "DrunkenSlug", "indexer": "drunkenslug",
+            "title": "Show S01E01 1080p", "nzb_indexer": "drunkenslug",
+            "nzb_item_id": "ds-abc123", "file_size": 900,
+        }
+        settings = {"drunkenslug_api_key": "dsk-123"}
+        with patch.object(search_providers.db, "get_settings", return_value=settings), \
+                patch.object(disc_idx, "search_nzbindex_rss", return_value=[]), \
+                patch.object(disc_idx, "search_binsearch_html", return_value=[]), \
+                patch.object(disc_idx, "search_nzbking_html", return_value=[]), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=[dict(ds_row)]) as ds:
+            rows = search_providers._search_public_nzb_candidates(
+                "Show", season_num=1, missing_episodes=[1], category="tv_show"
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["nzb_indexer"], "drunkenslug")
+        self.assertEqual(rows[0]["nzb_item_id"], "ds-abc123")
+        self.assertEqual(ds.call_args.args[0], "Show")
+        self.assertEqual(ds.call_args.kwargs["api_key"], "dsk-123")
+        self.assertEqual(ds.call_args.kwargs["category"], "tv_show")
+        self.assertEqual(ds.call_args.kwargs["search_type"], "tvsearch")
+        self.assertEqual(ds.call_args.kwargs["season"], 1)
+        self.assertEqual(ds.call_args.kwargs["episode"], 1)
+
+        with patch.object(search_providers.db, "get_settings", return_value=settings), \
+                patch.object(disc_idx, "search_nzbindex_rss", return_value=[]), \
+                patch.object(disc_idx, "search_binsearch_html", return_value=[]), \
+                patch.object(disc_idx, "search_nzbking_html", return_value=[]), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=[]) as ds:
+            search_providers._search_public_nzb_candidates(
+                "Film 2025", category="general_movie"
+            )
+        self.assertEqual(ds.call_args.kwargs["category"], "general_movie")
+        self.assertEqual(ds.call_args.kwargs["search_type"], "movie")
+        self.assertEqual(ds.call_args.kwargs["api_key"], "dsk-123")
+
+    def test_drunkenslug_episode_candidates_match_the_requested_episode(self):
+        rows = [
+            {"title": "Show S01E01 1080p", "source": "DrunkenSlug", "indexer": "drunkenslug",
+             "nzb_indexer": "drunkenslug", "nzb_item_id": "one", "file_size": 100},
+            {"title": "Show S01E02 1080p", "source": "DrunkenSlug", "indexer": "drunkenslug",
+             "nzb_indexer": "drunkenslug", "nzb_item_id": "two", "file_size": 200},
+            {"title": "Other Show S01E02 1080p", "source": "DrunkenSlug", "indexer": "drunkenslug",
+             "nzb_indexer": "drunkenslug", "nzb_item_id": "three", "file_size": 300},
+        ]
+        with patch.object(disc_idx, "search_drunkenslug", return_value=rows) as ds:
+            found = search_providers._drunkenslug_episode_candidates("Show", 1, 2, "dsk-123")
+        self.assertEqual([row["nzb_item_id"] for row in found], ["two"])
+        self.assertEqual(found[0]["source"], "DrunkenSlug")
+        self.assertEqual(found[0]["nzb_indexer"], "drunkenslug")
+        self.assertEqual(found[0]["episode"], 2)
+        self.assertEqual(ds.call_args.kwargs["api_key"], "dsk-123")
+        self.assertEqual(ds.call_args.kwargs["search_type"], "tvsearch")
+        self.assertEqual(ds.call_args.kwargs["season"], 1)
+        self.assertEqual(ds.call_args.kwargs["episode"], 2)
+
 
     def test_adult_nzb_includes_configured_nzbfinder(self):
         rows = [{
@@ -1123,6 +1180,42 @@ class DrunkenSlugIndexerTests(unittest.TestCase):
         self.assertEqual(params["offset"], 50)
         self.assertEqual(params["apikey"], "server-key")
         self.assertTrue(get.call_args.args[0].endswith("/api"))
+
+    def test_search_supports_movie_and_tvsearch_queries(self):
+        payload = {"channel": {"item": []}}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            disc_idx.search_drunkenslug(
+                "Film 2025", category="general_movie", api_key="server-key", search_type="movie"
+            )
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["t"], "movie")
+        self.assertEqual(params["cat"], "2000")
+        self.assertEqual(params["q"], "Film 2025")
+        self.assertNotIn("season", params)
+
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            disc_idx.search_drunkenslug(
+                "Secret Show", category="tv_show", api_key="server-key",
+                search_type="tvsearch", season=2, episode=5, limit=20,
+            )
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["t"], "tvsearch")
+        self.assertEqual(params["cat"], "5000")
+        self.assertEqual(params["q"], "Secret Show")
+        self.assertEqual(params["season"], 2)
+        self.assertEqual(params["ep"], 5)
+        self.assertEqual(params["limit"], 20)
+
+        # An empty query never becomes a tvsearch request; it browses the category.
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            disc_idx.search_drunkenslug(
+                "", category="anime", api_key="server-key", search_type="tvsearch", season=1
+            )
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["t"], "search")
+        self.assertEqual(params["cat"], "5070")
+        self.assertNotIn("season", params)
+        self.assertNotIn("ep", params)
 
     def test_search_without_query_browses_category(self):
         payload = {"channel": {"item": []}}
@@ -1963,6 +2056,31 @@ class ManualFinderStageSplitTests(unittest.TestCase):
         self.assertIn("prowlarr", keys)
         self.assertIn("newznab", keys)
         self.assertIn("tpb_movie", keys)
+
+    def _nzb_job_keys(self, **kwargs):
+        captured = []
+        settings = {**self.SETTINGS, "drunkenslug_api_key": "dsk-123"}
+
+        def _fake_run(jobs, **_kw):
+            captured.extend(job[0] for job in list(jobs))
+            return [], []
+
+        with patch.object(search_providers.db, "get_settings", return_value=settings), \
+                patch.object(search_providers.disc_idx, "run_provider_jobs", side_effect=_fake_run):
+            search_providers._search_public_nzb_candidates(
+                "Film 2025", category="general_movie", **kwargs
+            )
+        return captured
+
+    def test_nzb_stage_split_runs_drunkenslug_only_when_configured(self):
+        public = self._nzb_job_keys(include_configured=False)
+        self.assertIn("nzbindex", public)
+        self.assertNotIn("drunkenslug", public)
+        configured = self._nzb_job_keys(configured_only=True)
+        self.assertEqual(configured, ["newznab", "prowlarr", "drunkenslug"])
+        full = self._nzb_job_keys()
+        self.assertIn("drunkenslug", full)
+        self.assertIn("nzbindex", full)
 
     def test_search_cache_endpoint_forwards_the_stage_flag(self):
         self.client = app_module.app.test_client()

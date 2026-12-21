@@ -1256,7 +1256,17 @@ def api_series_check_torbox_cache():
     torrent_cands = _search_public_torrent_candidates(
         series_title, season_num, missing_episodes, category, tmdb_id=tmdb_id
     )
-    nzb_cands = _search_public_nzb_candidates(series_title, season_num, missing_episodes) if is_pro else []
+    nzb_cands = (
+        _search_public_nzb_candidates(
+            series_title,
+            season_num,
+            missing_episodes,
+            category=category,
+            nzbgeek_api_key=(settings.get("nzbgeek_api_key") or "").strip(),
+        )
+        if is_pro
+        else []
+    )
 
     cached_torrent_hashes = _check_torbox_cached_hashes(
         api_key, "torrent", [c["hash"] for c in torrent_cands]

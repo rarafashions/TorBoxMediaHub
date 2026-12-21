@@ -271,7 +271,7 @@ def _search_public_torrent_candidates(
     return candidates
 
 
-_CONFIGURED_PROVIDER_KEYS = frozenset({"prowlarr", "newznab", "nzbfinder", "nzbgeek"})
+_CONFIGURED_PROVIDER_KEYS = frozenset({"prowlarr", "newznab", "nzbfinder", "nzbgeek", "drunkenslug"})
 
 
 def _filter_provider_jobs(
@@ -575,6 +575,7 @@ def _search_public_nzb_candidates(
     prowlarr_url = (settings.get("prowlarr_url") or "").strip()
     prowlarr_key = sanitize_api_key(settings.get("prowlarr_api_key"))
     nzbfinder_key = sanitize_api_key(settings.get("nzbfinder_api_key"))
+    drunkenslug_key = sanitize_api_key(settings.get("drunkenslug_api_key"))
 
     def _note_incomplete(
         key: str, label: str, url: str, api_key: str, url_name: str, key_name: str
@@ -672,6 +673,29 @@ def _search_public_nzb_candidates(
             return out
 
         jobs.append(("nzbgeek", "NZBGeek", _job_nzbgeek))
+    if include_configured and drunkenslug_key:
+        # Same setting the Adults Media Finder uses, but the mainstream search
+        # asks the typed Newznab endpoints so season/episode filters apply.
+        ds_search_type = (
+            "tvsearch"
+            if season_num is not None or category in ("tv_show", "anime", "donghua")
+            else "movie"
+        )
+        ds_query = clean_q if ds_search_type == "tvsearch" else primary_q
+        ds_episode = missing_episodes[0] if missing_episodes else None
+
+        def _job_drunkenslug() -> List[Dict[str, Any]]:
+            return _tag_ep(disc_idx.search_drunkenslug(
+                ds_query,
+                category=category,
+                limit=20,
+                api_key=drunkenslug_key,
+                search_type=ds_search_type,
+                season=season_num,
+                episode=ds_episode,
+            ))
+
+        jobs.append(("drunkenslug", "DrunkenSlug", _job_drunkenslug))
 
     raw_items, job_diag = disc_idx.run_provider_jobs(
         _filter_provider_jobs(jobs, configured_only), max_workers=5
@@ -1342,6 +1366,20 @@ def _nzbfinder_episode_candidates(
     query = f"{query_title} S{int(season):02d}E{int(episode):02d}"
     rows = disc_idx.search_nzbfinder(
         query, category=category, limit=15, api_key=api_key, want="nzb"
+    )
+    return _configured_nzb_episode_candidates(rows, query_title, episode)
+
+
+def _drunkenslug_episode_candidates(
+    query_title: str,
+    season: int,
+    episode: int,
+    api_key: str,
+    category: str = "tv_show",
+) -> List[Dict[str, Any]]:
+    rows = disc_idx.search_drunkenslug(
+        query_title, category=category, limit=15, api_key=api_key,
+        search_type="tvsearch", season=int(season), episode=int(episode),
     )
     return _configured_nzb_episode_candidates(rows, query_title, episode)
 

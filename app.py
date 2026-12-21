@@ -54,6 +54,7 @@ from search_providers import (
     _animetosho_episode_candidates,
     _binsearch_episode_candidates,
     _btdigg_episode_candidates,
+    _drunkenslug_episode_candidates,
     _episode_release_candidate,
     _eztv_episode_candidates,
     _knaben_episode_candidates,
@@ -309,6 +310,7 @@ def _search_episode_release_candidates(
     torbox_api_key = (settings.get("torbox_api_key") or "").strip()
     nzbgeek_key = (settings.get("nzbgeek_api_key") or "").strip()
     nzbfinder_key = (settings.get("nzbfinder_api_key") or "").strip()
+    drunkenslug_key = (settings.get("drunkenslug_api_key") or "").strip()
     newznab_url = (settings.get("newznab_url") or "").strip()
     newznab_key = (settings.get("newznab_api_key") or "").strip()
     prowlarr_url = (settings.get("prowlarr_url") or "").strip()
@@ -363,6 +365,15 @@ def _search_episode_release_candidates(
             "count": 0,
             "error": "",
             "note": "" if nzbfinder_key else "NZBFinder is a paid premium NZB indexer; add the API key in Settings → API keys.",
+        },
+        "drunkenslug": {
+            "key": "drunkenslug",
+            "label": "DrunkenSlug",
+            "kind": "usenet",
+            "state": "ok" if drunkenslug_key else "unconfigured",
+            "count": 0,
+            "error": "",
+            "note": "" if drunkenslug_key else "DrunkenSlug is an NZB indexer; add the API key in Settings → API keys.",
         },
         "newznab": {
             "key": "newznab",
@@ -444,6 +455,9 @@ def _search_episode_release_candidates(
         if nzbfinder_key:
             jobs.append(("nzbfinder", lambda ep=episode: _nzbfinder_episode_candidates(
                 query_title, season, ep, nzbfinder_key, category)))
+        if drunkenslug_key:
+            jobs.append(("drunkenslug", lambda ep=episode: _drunkenslug_episode_candidates(
+                query_title, season, ep, drunkenslug_key, category)))
         if newznab_key and newznab_url:
             jobs.append(("newznab", lambda ep=episode: _newznab_episode_candidates(
                 query_title, season, ep, newznab_url, newznab_key, category)))
@@ -522,6 +536,7 @@ def _search_episode_release_candidates(
         "animetosho_nzb": {"AnimeTosho NZB"},
         "nzbgeek": {"NZBGeek"},
         "nzbfinder": {"NZBFinder"},
+        "drunkenslug": {"DrunkenSlug"},
         "newznab": {"Newznab"},
         "prowlarr": {"Prowlarr"},
         "x1337": {"1337x"},
