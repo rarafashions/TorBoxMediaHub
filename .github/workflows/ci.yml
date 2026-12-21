@@ -33,9 +33,9 @@ jobs:
       # Keep every generated DB/poster file out of the checkout.
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -56,7 +56,7 @@ jobs:
         shell: pwsh
         run: choco install ffmpeg -y --no-progress
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: ${{ runner.os == 'Linux' }}
         with:
           node-version: "20"
