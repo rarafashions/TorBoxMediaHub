@@ -61,6 +61,10 @@
 
   const state = {
     items: [],
+    // Rows opened from a recommendation panel may sit outside the current
+    // filtered page; they stay here so the drawer and its actions can find
+    // them without being injected into the grid.
+    extraItems: new Map(),
     playlists: [],
     category: "all",
     source: "all",
@@ -251,7 +255,9 @@
 
   function findItem(id) {
     const numeric = Number(id);
-    return state.items.find((item) => Number(item.id) === numeric) || null;
+    return state.items.find((item) => Number(item.id) === numeric)
+      || state.extraItems.get(numeric)
+      || null;
   }
 
   function memberPlaylists(item) {
@@ -668,13 +674,123 @@
           }</div>
           <div class="yv-drawer__meta-item" style="grid-column:1/-1;"><span>File name</span>${escapeHtml(item.file_name || "—")}</div>
         </div>
+        <section class="yv-recs" data-yv-recs aria-label="Recommendations"></section>
       </div>
     `;
   }
 
+  /* --------------------------- Recommendations --------------------------- */
+
+  let drawerRecToken = 0;
+  let drawerRecMemo = { id: null, similar: null, next: null };
+
+  function resetDrawerRecommendations() {
+    drawerRecToken += 1;
+    drawerRecMemo = { id: null, similar: null, next: null };
+  }
+
+  function recommendationRowHtml(row) {
+    const id = Number(row.id) || 0;
+    const title = displayTitle(row);
+    const meta = [
+      row.year,
+      formatRuntime(row),
+      Number(row.rating) > 0 ? `Rating ${Number(row.rating).toFixed(1)}` : "",
+    ].filter(Boolean).join(" • ");
+    const score = Math.max(0, Math.min(100, Math.round(Number(row.score) || 0)));
+    const reasons = Array.isArray(row.reasons) ? row.reasons.filter(Boolean).slice(0, 2).join(" | ") : "";
+    const poster = row.has_poster && id ? `/api/media/${id}/poster` : "";
+    return `
+      <button type="button" class="yv-recs__row" data-action="detail" data-id="${id}">
+        ${poster
+          ? `<img class="yv-recs__thumb" src="${escapeHtml(poster)}" alt="" loading="lazy">`
+          : `<span class="yv-recs__thumb yv-recs__thumb--empty" aria-hidden="true">${escapeHtml(title.slice(0, 1).toUpperCase())}</span>`}
+        <span class="yv-recs__copy">
+          <span class="yv-recs__title">${escapeHtml(title)}</span>
+          ${meta ? `<span class="yv-recs__meta">${escapeHtml(meta)}</span>` : ""}
+          ${reasons ? `<span class="yv-recs__reason">${escapeHtml(reasons)}</span>` : ""}
+        </span>
+        <span class="yv-recs__score" title="Match score">${score}%</span>
+      </button>`;
+  }
+
+  function renderDrawerRecommendations(container, data, seedId) {
+    if (!container) return;
+    const similar = ((data.similar && data.similar.items) || [])
+      .filter((row) => Number(row.id) !== seedId)
+      .slice(0, 6);
+    const next = ((data.next && data.next.items) || [])
+      .filter((row) => Number(row.id) !== seedId)
+      .slice(0, 6);
+    const blocks = [];
+    if (similar.length) {
+      blocks.push(`
+        <h3 class="yv-recs__heading">Similar titles</h3>
+        <p class="yv-recs__note">Ranked by shared genre, director, cast, year, and rating.</p>
+        ${similar.map(recommendationRowHtml).join("")}`);
+    }
+    if (next.length) {
+      const taste = data.next && data.next.taste && data.next.taste.summary
+        ? String(data.next.taste.summary)
+        : "Unwatched titles ordered by your local taste profile.";
+      blocks.push(`
+        <h3 class="yv-recs__heading">Next to watch</h3>
+        <p class="yv-recs__note">${escapeHtml(taste)}</p>
+        ${next.map(recommendationRowHtml).join("")}`);
+    }
+    if (!blocks.length) {
+      container.hidden = true;
+      container.innerHTML = "";
+      return;
+    }
+    container.hidden = false;
+    container.innerHTML = blocks.join("");
+  }
+
+  function loadDrawerRecommendations(item) {
+    const container = dom.drawerBody ? dom.drawerBody.querySelector("[data-yv-recs]") : null;
+    if (!container || !item) return;
+    const id = Number(item.id);
+    if (drawerRecMemo.id === id && drawerRecMemo.similar && drawerRecMemo.next) {
+      renderDrawerRecommendations(container, drawerRecMemo, id);
+      return;
+    }
+    const token = ++drawerRecToken;
+    container.innerHTML = '<p class="yv-recs__note">Finding similar titles...</p>';
+    const jsonOrEmpty = (response) => (response.ok ? response.json() : { items: [] });
+    Promise.all([
+      fetch(`/api/media/${id}/similar?limit=6`, { headers: { Accept: "application/json" }, cache: "no-store" })
+        .then(jsonOrEmpty)
+        .catch(() => ({ items: [] })),
+      fetch("/api/media/next-to-watch?limit=7", { headers: { Accept: "application/json" }, cache: "no-store" })
+        .then(jsonOrEmpty)
+        .catch(() => ({ items: [] })),
+    ]).then(([similar, next]) => {
+      if (token !== drawerRecToken || state.activeDetailId !== id) return;
+      drawerRecMemo = { id, similar, next };
+      const fresh = dom.drawerBody ? dom.drawerBody.querySelector("[data-yv-recs]") : null;
+      if (fresh) renderDrawerRecommendations(fresh, drawerRecMemo, id);
+    });
+  }
+
   function openDetailDrawer(id, trigger) {
     const item = findItem(id);
-    if (!item || !dom.drawerBody) return;
+    if (!item) {
+      // Recommendation rows can point outside the current filtered page; load
+      // that one row and open the drawer without touching the grid list.
+      const numeric = Number(id);
+      if (!numeric) return;
+      fetch(`/api/media/${numeric}`, { headers: { Accept: "application/json" }, cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data) => {
+          if (!data || !data.item) return;
+          state.extraItems.set(numeric, { ...data.item, _detailed: true });
+          openDetailDrawer(numeric, trigger);
+        })
+        .catch(() => {});
+      return;
+    }
+    if (!dom.drawerBody) return;
     if (!state.activeDetailId) {
       detailFocusReturn = trigger || document.activeElement;
     }
@@ -685,6 +801,7 @@
     lockDrawerScroll();
     const closeBtn = root.querySelector("#yv-drawer-close");
     if (closeBtn) closeBtn.focus();
+    loadDrawerRecommendations(item);
     // List rows are compact; fetch the rich detail once per item for the
     // synopsis/cast section without shipping it for the whole library.
     if (!item._detailed) {
@@ -693,7 +810,10 @@
         .then((data) => {
           if (!data || !data.item) return;
           Object.assign(item, data.item, { _detailed: true });
-          if (state.activeDetailId === Number(item.id)) dom.drawerBody.innerHTML = drawerHtml(item);
+          if (state.activeDetailId === Number(item.id)) {
+            dom.drawerBody.innerHTML = drawerHtml(item);
+            loadDrawerRecommendations(item);
+          }
         })
         .catch(() => {});
     }
@@ -701,6 +821,7 @@
 
   function closeDetailDrawer() {
     state.activeDetailId = null;
+    resetDrawerRecommendations();
     if (dom.drawerOverlay) dom.drawerOverlay.hidden = true;
     if (dom.drawer) dom.drawer.hidden = true;
     unlockDrawerScroll();
@@ -743,7 +864,10 @@
         }
         ctx.toast(next ? "Marked as watched" : "Marked as unwatched");
         renderGrid();
-        if (state.activeDetailId === Number(item.id)) openDetailDrawer(item.id);
+        if (state.activeDetailId === Number(item.id)) {
+          resetDrawerRecommendations();
+          openDetailDrawer(item.id);
+        }
       } catch (err) {
         ctx.toast(err.message);
       }
@@ -1155,6 +1279,7 @@
     ctx = context || lastContext || {};
     lastContext = ctx;
     state.items = Array.isArray(ctx.items) ? ctx.items : [];
+    state.extraItems.clear();
     state.playlists = Array.isArray(ctx.playlists) ? ctx.playlists : [];
     if (typeof ctx.query === "string") state.search = ctx.query;
     if (ctx.sort && SORT_KEYS.has(ctx.sort)) state.sort = ctx.sort;
@@ -1217,6 +1342,7 @@
 
   function closeOverlays(silent) {
     state.activeDetailId = null;
+    resetDrawerRecommendations();
     detailFocusReturn = null;
     sidebarFocusReturn = silent ? null : sidebarFocusReturn;
     if (dom.drawerOverlay) dom.drawerOverlay.hidden = true;

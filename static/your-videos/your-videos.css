@@ -457,6 +457,12 @@
   border-top: 1px solid var(--yv-hairline);
 }
 
+/* display:flex above outranks the UA [hidden]{display:none}, so the bulk bar
+   stayed over the first poster row even with nothing selected. */
+.yv-bulk-bar[hidden] {
+  display: none;
+}
+
 .yv-bulk-bar__count {
   font-size: 0.82rem;
   font-weight: 600;
@@ -1093,6 +1099,124 @@
   font-size: 0.7rem;
   text-transform: uppercase;
   margin-bottom: 2px;
+}
+
+/* Recommendations in the detail drawer (Film Filters Fase 5). Each row is a
+   real button, so the whole card is one thumb target and the reasons wrap
+   instead of being cut off on a phone. */
+.yv-recs {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--yv-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.yv-recs[hidden] {
+  display: none;
+}
+
+.yv-recs__heading {
+  margin: 10px 0 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--yv-text-primary);
+}
+
+.yv-recs__heading:first-child {
+  margin-top: 0;
+}
+
+.yv-recs__note {
+  margin: 0 0 4px;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--yv-text-muted);
+}
+
+.yv-recs__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--yv-hairline);
+  border-radius: var(--yv-radius-md);
+  background: var(--yv-surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.yv-recs__row:hover {
+  background: var(--yv-surface-elevated);
+  border-color: var(--yv-hairline-strong);
+}
+
+.yv-recs__row:focus-visible {
+  outline: 2px solid var(--yv-prime-cyan);
+  outline-offset: 2px;
+}
+
+.yv-recs__thumb {
+  width: 40px;
+  aspect-ratio: 2 / 3;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--yv-hairline-strong);
+  flex-shrink: 0;
+}
+
+.yv-recs__thumb--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--yv-surface-elevated);
+  color: var(--yv-text-muted);
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.yv-recs__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.yv-recs__title {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--yv-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yv-recs__meta {
+  font-size: 0.7rem;
+  color: var(--yv-text-secondary);
+}
+
+.yv-recs__reason {
+  font-size: 0.68rem;
+  line-height: 1.45;
+  color: var(--yv-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.yv-recs__score {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--yv-emerald);
+  border: 1px solid var(--yv-hairline-strong);
+  border-radius: 999px;
+  padding: 3px 7px;
 }
 
 .yv-mobile-only {

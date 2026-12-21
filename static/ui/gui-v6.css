@@ -2837,6 +2837,59 @@ h1, h2, h3, h4 {
 
 .v6-row__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; }
 
+/* Film Filters Fase 5: local similar / next-to-watch rows inside the curated
+   detail sheet. The whole row is the button, so the score stays visible and
+   the explanation can wrap instead of truncating to one line. */
+.v6-recs { display: flex; flex-direction: column; gap: 12px; }
+
+.v6-recs__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.v6-recs__row:hover { background: var(--v6-white-a060); }
+.v6-recs__row:focus-visible { outline: 2px solid var(--v6-accent); outline-offset: 2px; }
+
+.v6-recs__main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
+
+.v6-recs__title {
+  font-size: var(--v6-text-sm);
+  font-weight: 600;
+  color: var(--v6-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.v6-recs__sub {
+  font-size: var(--v6-text-xs);
+  line-height: 1.45;
+  color: var(--v6-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.v6-recs__score {
+  flex-shrink: 0;
+  font-size: var(--v6-text-xs);
+  font-weight: 600;
+  color: var(--v6-accent);
+  border: 1px solid var(--v6-border);
+  border-radius: 999px;
+  padding: 3px 9px;
+}
+
 /* #28: secondary row actions live in a menu so a phone row keeps one action
    line instead of stacking four buttons. */
 .v6-row__more { position: relative; }

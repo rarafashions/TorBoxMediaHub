@@ -8834,7 +8834,12 @@ function selectCuratedSub(subId) {
     ]);
     const sourceHost = el("div");
     sourceHost.append(el("p", { class: "v6-panel__note", text: "Analysing sources... Results appear per section as they arrive." }));
-    box.append(detailHead(poster, info), sourceHost);
+    // Curated films get the local similar/next-to-watch panels. paintFeedItem
+    // re-renders the sheet body, so it receives the host through ctx and keeps
+    // the already painted recommendation sections in place.
+    const recoHost = item.curated ? el("div", { class: "v6-recs" }) : null;
+    if (recoHost) ctx.recoHost = recoHost;
+    box.append(detailHead(poster, info), sourceHost, ...(recoHost ? [recoHost] : []));
 
     (async () => {
       try {
@@ -8858,6 +8863,83 @@ function selectCuratedSub(subId) {
         }));
       }
     })();
+
+    if (recoHost) loadFeedRecommendations(recoHost, item);
+  }
+
+  function feedRecommendationRow(row) {
+    const title = String(row.title || "Untitled");
+    const facts = [];
+    if (row.year) facts.push(String(row.year));
+    if (Number(row.rating) > 0) facts.push(`Rating ${Number(row.rating).toFixed(1)}`);
+    if (row.watched) facts.push("Watched");
+    else if (row.in_library) facts.push("In your Library");
+    const reasons = Array.isArray(row.reasons) ? row.reasons.filter(Boolean) : [];
+    const sub = [facts.join(" | "), reasons.join(" | ")].filter(Boolean).join(" | ");
+    const score = Math.max(0, Math.min(100, Math.round(Number(row.score) || 0)));
+    const button = el("button", { class: "v6-recs__row", type: "button" },
+      el("span", { class: "v6-recs__main" },
+        el("span", { class: "v6-recs__title", text: title }),
+        sub ? el("span", { class: "v6-recs__sub", text: sub }) : null
+      ),
+      el("span", { class: "v6-recs__score", text: `${score}% match` })
+    );
+    button.addEventListener("click", () => openFeedItem({
+      ...row,
+      curated: true,
+      feed: row.feed,
+      id: row.id,
+      media_type: "movie",
+    }));
+    return button;
+  }
+
+  function feedRecommendationSection(title, note, rows) {
+    const list = (Array.isArray(rows) ? rows : []).map(feedRecommendationRow);
+    if (!list.length) return null;
+    return detailSection(title, [
+      note ? el("p", { class: "v6-panel__note", text: note }) : null,
+      el("div", { class: "v6-rowlist" }, ...list),
+    ]);
+  }
+
+  async function loadFeedRecommendations(host, item) {
+    const feed = encodeURIComponent(item.feed || "");
+    const key = encodeURIComponent(item.id || "");
+    if (!feed || !key) return;
+    host.append(el("p", { class: "v6-panel__note", text: "Loading similar films and next-to-watch picks..." }));
+    const empty = { items: [] };
+    const [similar, next] = await Promise.all([
+      api(`/api/curated/feeds/${feed}/${key}/similar?limit=6`).catch(() => empty),
+      api(`/api/curated/feeds/${feed}/next-to-watch?limit=6`).catch(() => empty),
+    ]);
+    if (!host.isConnected) return;
+    const seedId = String(item.id || "");
+    const similarRows = (Array.isArray(similar.items) ? similar.items : [])
+      .filter((row) => String(row.id || "") !== seedId);
+    const nextRows = (Array.isArray(next.items) ? next.items : [])
+      .filter((row) => String(row.id || "") !== seedId);
+    const tasteSummary = next.taste && next.taste.summary ? String(next.taste.summary) : "";
+    const sections = [
+      feedRecommendationSection(
+        "Similar films",
+        "Ranked by shared genre, director, cast, year, and rating in the stored catalog.",
+        similarRows
+      ),
+      feedRecommendationSection(
+        "Next to watch",
+        tasteSummary || "Unwatched films from the catalog, ordered by your local taste profile.",
+        nextRows
+      ),
+    ].filter(Boolean);
+    if (!sections.length) {
+      host.replaceChildren(el("p", {
+        class: "v6-panel__note",
+        text: "Similar films and next-to-watch picks appear once the catalog has more unwatched titles.",
+      }));
+      return;
+    }
+    host.replaceChildren(...sections);
   }
 
   function paintFeedItem(host, sourceHost, data, meta, ctx, modal) {
@@ -9026,7 +9108,8 @@ function selectCuratedSub(subId) {
       el("section", { class: "v6-tool" },
         el("h3", { class: "v6-tool__title", text: "Source availability" }),
         ...sections
-      )
+      ),
+      ...(ctx && ctx.recoHost ? [ctx.recoHost] : [])
     );
     sourceHost.replaceChildren();
   }

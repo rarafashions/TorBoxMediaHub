@@ -1898,6 +1898,30 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("renderCuratedFeeds(host)", movie_render)
         self.assertNotIn("adultGateNode", movie_render)
 
+    def test_curated_detail_offers_local_similar_and_next_to_watch_panels(self):
+        # Film Filters Fase 5: opening a curated film adds two local panels.
+        # Both read stored rows; opening a row opens that film's own sheet.
+        for needle in (
+            "function loadFeedRecommendations(host, item)",
+            "const recoHost = item.curated ? el(\"div\", { class: \"v6-recs\" }) : null;",
+            "api(`/api/curated/feeds/${feed}/${key}/similar?limit=6`)",
+            "api(`/api/curated/feeds/${feed}/next-to-watch?limit=6`)",
+            '"Similar films"',
+            '"Next to watch"',
+            "Ranked by shared genre, director, cast, year, and rating in the stored catalog.",
+            "Similar films and next-to-watch picks appear once the catalog has more unwatched titles.",
+            "function feedRecommendationRow(row)",
+            'class: "v6-recs__row"',
+            "`${score}% match`",
+            "ctx && ctx.recoHost ? [ctx.recoHost] : []",
+            "curated: true,",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for css_rule in (".v6-recs", ".v6-recs__row", ".v6-recs__score", ".v6-recs__sub"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
     def test_film_kurasi_uses_the_standard_discovery_hierarchy(self):
         # Film Kurasi mirrors Film & Serial: underlined main categories, one
         # glass toolbar with the sub-categories as a segmented control plus the
@@ -2186,6 +2210,32 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(css_marker=css_marker):
                 self.assertIn(css_marker, yv_css)
+
+    def test_your_videos_drawer_offers_similar_and_next_to_watch(self):
+        # The drawer keeps the panel local: similar titles and an unwatched
+        # queue, both openable without leaving Your Videos. A recommended row
+        # that is not on the filtered page is fetched into extraItems.
+        yv_js = (ROOT / "static" / "your-videos" / "your-videos.js").read_text(encoding="utf-8")
+        yv_css = (ROOT / "static" / "your-videos" / "your-videos.css").read_text(encoding="utf-8")
+        for needle in (
+            'data-yv-recs',
+            "function loadDrawerRecommendations(item)",
+            "function renderDrawerRecommendations(container, data, seedId)",
+            "fetch(`/api/media/${id}/similar?limit=6`",
+            'fetch("/api/media/next-to-watch?limit=7"',
+            '<h3 class="yv-recs__heading">Similar titles</h3>',
+            '<h3 class="yv-recs__heading">Next to watch</h3>',
+            "Ranked by shared genre, director, cast, year, and rating.",
+            "Finding similar titles...",
+            "state.extraItems",
+            'data-action="detail" data-id="${id}"',
+            "drawerRecMemo",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, yv_js)
+        for css_rule in (".yv-recs", ".yv-recs__row", ".yv-recs__score", ".yv-recs__heading"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, yv_css)
 
     def test_your_videos_bulk_actions_disable_with_no_selection(self):
         # UX-02 (#19): in bulk mode the bar is visible before anything is
