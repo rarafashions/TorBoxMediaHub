@@ -1047,6 +1047,14 @@ def main(argv: list[str] | None = None) -> int:
                 cdp.send("Page.bringToFront")
             except Exception:
                 pass
+            # A window opened from an agent harness can still report
+            # visibilityState "hidden"; Chrome then drops the synthetic mouse
+            # events this script sends and every click times out. Focus
+            # emulation flips the page back to visible so clicks register.
+            try:
+                cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            except Exception:
+                pass
 
         if not wait_js(cdp, BOOT, 25):
             raise SystemExit("GUI v6 did not boot")
@@ -1060,6 +1068,15 @@ def main(argv: list[str] | None = None) -> int:
         if not wait_js(cdp, BOOT, 25):
             raise SystemExit("GUI v6 did not boot after reload")
         wait_js(cdp, VIEW_READY, 25)
+        try:
+            if not args.headless and cdp.eval("document.visibilityState") == "hidden":
+                print(
+                    "warning: Chrome still reports the tab as hidden; clicks may be"
+                    " dropped. Rerun with -Headless if steps time out.",
+                    flush=True,
+                )
+        except Exception:
+            pass
 
         session = LiveSession(cdp, args, out_dir)
         run = 0
