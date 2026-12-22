@@ -46,7 +46,7 @@ class ScenarioTests(unittest.TestCase):
     def test_tour_performs_real_clicks_and_views(self):
         tour = live.SCENARIOS["tour"]
         actions = [step["action"] for step in tour]
-        for needed in ("nav", "tab", "card", "scroll", "close"):
+        for needed in ("nav", "tab", "card", "scroll", "close", "reload", "back"):
             with self.subTest(action=needed):
                 self.assertIn(needed, actions)
         views = [step.get("view") for step in tour if step["action"] == "nav"]
@@ -74,6 +74,15 @@ class ScenarioTests(unittest.TestCase):
         for step in steps:
             self.assertNotIn("nzb", str(step.get("selector") or ""))
             self.assertNotIn("Kirim", str(step.get("note") or ""))
+
+    def test_tour_checks_filter_hash_reload_and_back(self):
+        steps = live.SCENARIOS["tour"]
+        reloads = [step for step in steps if step["action"] == "reload"]
+        backs = [step for step in steps if step["action"] == "back"]
+        self.assertEqual(len(reloads), 1)
+        self.assertEqual(len(backs), 1)
+        self.assertIn("location.hash", str(reloads[0].get("js") or ""))
+        self.assertIn("taste", str(backs[0].get("js") or ""))
 
     def test_list_js_targets_selector_index_and_text(self):
         js = live.list_js(".v6-channel-tab", index=1, text="Movies & series")

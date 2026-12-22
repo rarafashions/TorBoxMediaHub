@@ -1079,6 +1079,58 @@ import {
     return VIEW_ROUTES[view] || "/";
   }
 
+  // Library filters are user-generated slices, so they live in the hash while
+  // the view keeps its real path: /library#genre=Sci-Fi&director=Denis+Villeneuve.
+  // A reload, bookmark, or shared link therefore restores the exact slice.
+  const LIBRARY_HASH_KEYS = ["genre", "director", "cast"];
+
+  function libraryFiltersFromHash(hash) {
+    const raw = String(hash || "").replace(/^#/, "");
+    // Legacy #/library bookmarks are paths, not filter queries.
+    if (!raw || raw.startsWith("/")) return {};
+    let params;
+    try {
+      params = new URLSearchParams(raw);
+    } catch (_) {
+      return {};
+    }
+    const filters = {};
+    for (const key of LIBRARY_HASH_KEYS) {
+      const value = String(params.get(key) || "").trim();
+      if (value) filters[key] = value.slice(0, 200);
+    }
+    return filters;
+  }
+
+  function libraryFilterHash() {
+    const filters = state.library.filters;
+    const params = new URLSearchParams();
+    for (const key of LIBRARY_HASH_KEYS) {
+      const value = String(filters[key] || "").trim();
+      if (value) params.set(key, value);
+    }
+    const query = params.toString();
+    return query ? `#${query}` : "";
+  }
+
+  function applyLibraryFilterHash(filters) {
+    const next = filters || {};
+    for (const key of LIBRARY_HASH_KEYS) {
+      state.library.filters[key] = String(next[key] || "");
+    }
+  }
+
+  // Filter tweaks replace the current entry instead of pushing one per
+  // keystroke, so Back still returns to the panel that opened the slice.
+  function syncLibraryFilterHash() {
+    if (state.view !== "library") return;
+    const target = pathForView("library", "") + libraryFilterHash();
+    if (location.pathname + location.hash === target) return;
+    try {
+      history.replaceState({ view: "library", tab: "" }, "", target);
+    } catch (_) { /* file:// or old browser */ }
+  }
+
   function routeFromLocation() {
     let path = location.pathname || "/";
     try {
@@ -1104,13 +1156,19 @@ import {
         }
       }
     }
-    return { view, tab, known, alias: first === "gui-v6" };
+    return {
+      view,
+      tab,
+      known,
+      alias: first === "gui-v6",
+      filters: view === "library" ? libraryFiltersFromHash(location.hash) : {},
+    };
   }
 
   function syncRoute(view, tab, mode) {
     if (mode === "none") return;
-    const target = pathForView(view, tab);
-    if (location.pathname === target && !location.hash) return;
+    const target = pathForView(view, tab) + (view === "library" ? libraryFilterHash() : "");
+    if (location.pathname + location.hash === target) return;
     try {
       const method = mode === "replace" ? "replaceState" : "pushState";
       history[method]({ view, tab: tab || "" }, "", target);
@@ -2631,7 +2689,9 @@ import {
     if (options.cat !== undefined) state.cat = options.cat;
     if (options.sort) state.library.sort = options.sort;
     if (options.filters) Object.assign(state.library.filters, options.filters);
-    try { history.replaceState(null, "", "#/library"); } catch (_) { /* private mode */ }
+    // Push, not replace: Back returns to the panel that opened this slice, and
+    // the hash keeps the exact filters across a reload or shared link.
+    syncRoute("library", "", "push");
     render();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -11523,6 +11583,9 @@ function selectCuratedSub(subId) {
   }
 
   function render() {
+    // Every Library filter mutation funnels through render(), so the hash stays
+    // in sync without each control having to remember the URL contract.
+    syncLibraryFilterHash();
     // The home hero owns a requestAnimationFrame loop; tear it down before the
     // viewport is replaced so SPA navigation cannot leak an animation frame.
     if (heroCarouselDestroy) heroCarouselDestroy();
@@ -11880,6 +11943,7 @@ function selectCuratedSub(subId) {
     // Legacy #/view bookmarks still work and are rewritten to a real path.
     const initialRoute = routeFromLocation();
     state.view = initialRoute.view;
+    if (state.view === "library") applyLibraryFilterHash(initialRoute.filters);
     if (state.view === "discover") state.discover.tab = initialRoute.tab || "mainstream";
     if (!location.search && !initialRoute.alias) {
       syncRoute(state.view, state.discover.tab, "replace");
@@ -11887,6 +11951,7 @@ function selectCuratedSub(subId) {
     syncDocumentTitle(state.view);
     window.addEventListener("popstate", () => {
       const route = routeFromLocation();
+      if (route.view === "library") applyLibraryFilterHash(route.filters);
       if (route.view === "discover") state.discover.tab = route.tab || "mainstream";
       showView(route.view, { history: "none" });
       if (route.view === "discover") primeDiscoverTab(state.discover.tab);

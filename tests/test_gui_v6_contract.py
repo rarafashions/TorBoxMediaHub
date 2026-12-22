@@ -1324,6 +1324,30 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, grid)
 
+    def test_library_filter_hash_survives_reload_and_back_returns_to_origin(self):
+        # Deep-linked genre/director/cast live in the hash next to the real
+        # /library path, so a reload restores the slice and Back returns to the
+        # taste panel that opened it instead of walking through filter edits.
+        for needle in (
+            'const LIBRARY_HASH_KEYS = ["genre", "director", "cast"];',
+            "function libraryFiltersFromHash(hash) {",
+            "function libraryFilterHash() {",
+            "function applyLibraryFilterHash(filters) {",
+            "function syncLibraryFilterHash() {",
+            'if (!raw || raw.startsWith("/")) return {};',
+            'filters: view === "library" ? libraryFiltersFromHash(location.hash) : {},',
+            'const target = pathForView(view, tab) + (view === "library" ? libraryFilterHash() : "");',
+            'history.replaceState({ view: "library", tab: "" }, "", target);',
+            'syncRoute("library", "", "push");',
+            'if (state.view === "library") applyLibraryFilterHash(initialRoute.filters);',
+            'if (route.view === "library") applyLibraryFilterHash(route.filters);',
+            "syncLibraryFilterHash();",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # Filter edits replace, deep links push: Back must not walk the edits.
+        self.assertNotIn('history.replaceState(null, "", "#/library")', self.js)
+
     def test_intelligence_shows_the_full_taste_profile(self):
         for needle in (
             "loadTasteProfile, goLibrary",
