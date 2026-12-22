@@ -95,8 +95,26 @@ export function peopleOptionLabel(entry) {
   return Number.isFinite(count) && count > 1 ? `${name} (${count})` : name;
 }
 
+// A capped facet list can drop the name the filter is currently set to (a
+// one-off director or guest actor in a large category), so the active value is
+// appended to keep the datalist aligned with the input. It carries no count and
+// therefore sits after the ranked suggestions.
+export function withActivePerson(entries, active) {
+  const list = Array.isArray(entries) ? entries : [];
+  const name = String(active == null ? "" : active).trim();
+  if (!name || name.length > 120) return list;
+  const lower = name.toLowerCase();
+  if (list.some((entry) => String((entry && entry.name) || "").toLowerCase() === lower)) {
+    return list;
+  }
+  return [...list, { name, count: 0 }];
+}
+
 // Fetches are keyed by category + catalog total; a shared module map keeps a
 // repaint from firing a second request while the first one is still in flight.
+// The server keeps at most PEOPLE_FACET_LIMIT names per list, choosing the most
+// frequent first, so categories with hundreds of one-off cast stay light.
+const PEOPLE_FACET_LIMIT = 100;
 const PEOPLE_FACET_REQUESTS = new Map();
 
 export function renderHomeExplore(ctx) {
@@ -177,10 +195,11 @@ export function renderLibraryFilters(ctx) {
   // free text with a native datalist of catalog names: typing only updates
   // state so a re-render cannot steal focus mid-word, and Enter or leaving the
   // field applies the filter. Suggestions come from /api/media/facets (one
-  // cheap request per category) so the whole catalog is covered without paging
-  // every row into the browser; loaded rows are only the first-paint fallback.
-  // Names are ranked by title count and repeating people carry that count in
-  // the option label, so the dropdown shows popularity before a pick.
+  // cheap request per category, capped to the most frequent names) so the whole
+  // catalog is covered without paging every row into the browser; loaded rows
+  // are only the first-paint fallback. Names are ranked by title count and
+  // repeating people carry that count in the option label, so the dropdown
+  // shows popularity before a pick.
   const cacheTotal = Number(state.catalogTotal) || 0;
   if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {
     state.library.peopleFacets = {};
@@ -191,7 +210,10 @@ export function renderLibraryFilters(ctx) {
   const cachedPeople = () => peopleCache[facetKey] || null;
   const peopleOptions = (key) => {
     const facet = cachedPeople();
-    return facet ? peopleFacetEntries(facet, key) : libraryPeopleEntries(state.items, key, state.cat);
+    const entries = facet
+      ? peopleFacetEntries(facet, key)
+      : libraryPeopleEntries(state.items, key, state.cat);
+    return withActivePerson(entries, f[key]);
   };
   const peopleLists = {
     director: el("datalist", { id: "v6-director-options" }),
@@ -217,7 +239,10 @@ export function renderLibraryFilters(ctx) {
 
   const place = `${facetKey}|${cacheTotal}`;
   if (!cachedPeople() && typeof api === "function" && !PEOPLE_FACET_REQUESTS.has(place)) {
-    const query = new URLSearchParams({ people: "1" });
+    const query = new URLSearchParams({
+      people: "1",
+      limit: String(PEOPLE_FACET_LIMIT),
+    });
     if (facetKey !== "all") query.set("category", facetKey);
     const request = api(`/api/media/facets?${query.toString()}`)
       .then((data) => {

@@ -11,6 +11,7 @@ import {
   peopleFacetEntries,
   peopleFacetNames,
   peopleOptionLabel,
+  withActivePerson,
 } from "../../static/ui/views/home-library-components.js";
 
 const items = [
@@ -175,5 +176,23 @@ assert.deepEqual(peopleFacetNames({ cast: [] }, "cast"), []);
 assert.deepEqual(peopleFacetNames({ director: "not-a-list" }, "director"), []);
 assert.deepEqual(peopleFacetNames(null, "director"), []);
 assert.deepEqual(peopleFacetNames(undefined, "cast"), []);
+
+// A capped facet list can miss the value a filter is currently set to, so the
+// active name is appended without a count instead of being silently dropped.
+const rankedCast = [
+  { name: "All Idols", count: 122 },
+  { name: "Big Ass", count: 122 },
+];
+assert.deepEqual(withActivePerson(rankedCast, "Rare Guest"), [
+  { name: "All Idols", count: 122 },
+  { name: "Big Ass", count: 122 },
+  { name: "Rare Guest", count: 0 },
+]);
+assert.deepEqual(withActivePerson(rankedCast, " Padded ").at(-1), { name: "Padded", count: 0 });
+assert.deepEqual(withActivePerson(rankedCast, "all idols"), rankedCast);
+assert.deepEqual(withActivePerson(rankedCast, "  "), rankedCast);
+assert.deepEqual(withActivePerson(rankedCast, null), rankedCast);
+assert.deepEqual(withActivePerson(rankedCast, "x".repeat(121)), rankedCast);
+assert.deepEqual(withActivePerson(null, "Ana"), [{ name: "Ana", count: 0 }]);
 
 console.log("library people behaviour tests passed");

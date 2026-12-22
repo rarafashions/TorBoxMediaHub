@@ -164,6 +164,11 @@ def api_media_list():
     )
 
 
+# Upper bound for /api/media/facets?people=1&limit=... so the facet endpoint
+# rejects runaway values instead of trusting the query string.
+PEOPLE_FACET_LIMIT_MAX = 1000
+
+
 @bp.route("/api/media/facets", methods=["GET"])
 def api_media_facets():
     """Per-category counts and optional person facets for the Library filters."""
@@ -177,7 +182,16 @@ def api_media_facets():
     # asks for unique directors/cast instead of draining every catalog page.
     if request.args.get("people") == "1":
         category = str(request.args.get("category") or "all").strip() or "all"
-        payload["people"] = db.get_media_person_facets(category=category)
+        limit: Optional[int] = None
+        raw_limit = request.args.get("limit")
+        if raw_limit is not None and str(raw_limit).strip() != "":
+            try:
+                limit = film_recommendations.parse_limit(
+                    raw_limit, maximum=PEOPLE_FACET_LIMIT_MAX
+                )
+            except ValueError:
+                return jsonify({"ok": False, "error": "Invalid parameter: limit."}), 400
+        payload["people"] = db.get_media_person_facets(category=category, limit=limit)
     return jsonify(payload)
 
 

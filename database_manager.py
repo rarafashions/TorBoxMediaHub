@@ -3626,13 +3626,20 @@ def count_media_items(
     return int(row[0] if row else 0)
 
 
-def get_media_person_facets(category: str = "all") -> Dict[str, List[Dict[str, Any]]]:
+def get_media_person_facets(
+    category: str = "all", limit: Optional[int] = None
+) -> Dict[str, List[Dict[str, Any]]]:
     """Unique director/cast names and their catalog row counts for Library hints.
 
     Cast merges TMDb objects in ``cast_json`` with legacy plain strings in
     ``actresses_json``. Names are de-duplicated case-insensitively per row, so a
     title never counts the same person twice, and oversized/blank values are
     dropped to match the browser-side suggestion rules.
+
+    ``limit`` keeps only the most frequent names per list, with ties broken by
+    name, so a category with hundreds of one-off cast can return a small
+    payload. The kept names stay in the same alphabetical order as the
+    unlimited payload; the Library autocomplete ranks them again by count.
     """
     clauses, params = _build_media_item_filters(
         category=str(category or "all"), playlist_scope="all"
@@ -3661,7 +3668,10 @@ def get_media_person_facets(category: str = "all") -> Dict[str, List[Dict[str, A
                 else:
                     continue
                 _add_person_facet(cast_people, name, row_seen)
-    return {"director": _facet_people(directors), "cast": _facet_people(cast_people)}
+    return {
+        "director": _facet_people(directors, limit),
+        "cast": _facet_people(cast_people, limit),
+    }
 
 
 def _add_person_facet(
@@ -3682,8 +3692,23 @@ def _add_person_facet(
         entry["count"] += 1
 
 
-def _facet_people(bucket: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return sorted(bucket.values(), key=lambda entry: (entry["name"].casefold(), entry["name"]))
+def _facet_people(
+    bucket: Dict[str, Dict[str, Any]], limit: Optional[int] = None
+) -> List[Dict[str, Any]]:
+    entries = sorted(
+        bucket.values(), key=lambda entry: (entry["name"].casefold(), entry["name"])
+    )
+    if limit is None or limit >= len(entries):
+        return entries
+    if limit <= 0:
+        return []
+    kept = sorted(
+        entries,
+        key=lambda entry: (-entry["count"], entry["name"].casefold(), entry["name"]),
+    )[:limit]
+    return sorted(
+        kept, key=lambda entry: (entry["name"].casefold(), entry["name"])
+    )
 
 
 def query_media_items_for_recommendations(

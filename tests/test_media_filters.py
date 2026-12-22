@@ -236,6 +236,44 @@ class MediaFilterRouteTests(MediaFilterFixtureMixin, unittest.TestCase):
         self.assertEqual(people["director"], [{"name": "Director B", "count": 1}])
         self.assertEqual(people["cast"], [{"name": "Actor B", "count": 1}])
 
+    def test_person_facets_limit_keeps_the_most_frequent_names(self):
+        # Limit picks the highest counts first, while the kept names stay in the
+        # alphabetical order of the unlimited payload; the browser ranks again.
+        body = self.client.get("/api/media/facets?people=1&limit=2").get_json()
+        self.assertEqual(body["people"]["director"], [
+            {"name": "Director B", "count": 1},
+            {"name": "Nolan", "count": 2},
+        ])
+        self.assertEqual(body["people"]["cast"], [
+            {"name": "Actor A", "count": 2},
+            {"name": "Actor B", "count": 1},
+        ])
+        capped = self.client.get(
+            "/api/media/facets?people=1&category=general_movie&limit=1"
+        ).get_json()["people"]
+        # Ties at count 1 fall back to name order, so Director B beats Nolan.
+        self.assertEqual(capped["director"], [{"name": "Director B", "count": 1}])
+        self.assertEqual(capped["cast"], [{"name": "Actor A", "count": 1}])
+        # A limit larger than any list keeps every name.
+        full = self.client.get("/api/media/facets?people=1").get_json()["people"]
+        wide = self.client.get("/api/media/facets?people=1&limit=1000").get_json()["people"]
+        self.assertEqual(wide, full)
+        # The legacy cheap payload ignores limit along with people.
+        legacy = self.client.get("/api/media/facets?limit=2").get_json()
+        self.assertNotIn("people", legacy)
+
+    def test_person_facets_reject_invalid_limit(self):
+        for query in (
+            "?people=1&limit=abc",
+            "?people=1&limit=0",
+            "?people=1&limit=-1",
+            "?people=1&limit=1001",
+        ):
+            with self.subTest(query=query):
+                response = self.client.get("/api/media/facets" + query)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("limit", response.get_json()["error"])
+
     def test_invalid_params_return_400(self):
         for query in (
             "?sort_by=bogus",

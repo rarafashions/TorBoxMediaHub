@@ -1329,8 +1329,9 @@ class GuiV6ContractTests(unittest.TestCase):
         # names from /api/media/facets so the whole catalog is covered without
         # paging every row into the browser; the names are ranked by title count
         # so recurring people lead long lists and carry that count in the option
-        # label, the loaded rows are the first-paint fallback, and the fetch is
-        # cached per category.
+        # label, the fetch is capped to the most frequent names, the active
+        # filter value is always suggested, the loaded rows are the first-paint
+        # fallback, and the fetch is cached per category.
         components = (
             ROOT / "static" / "ui" / "views" / "home-library-components.js"
         ).read_text(encoding="utf-8")
@@ -1347,11 +1348,16 @@ class GuiV6ContractTests(unittest.TestCase):
             "export function peopleFacetNames(people, key) {",
             "export function peopleOptionLabel(entry) {",
             "return Number.isFinite(count) && count > 1 ? `${name} (${count})` : name;",
+            "export function withActivePerson(entries, active) {",
+            "return [...list, { name, count: 0 }];",
             "const { state, el, filterField, selectInput, render, api } = ctx;",
             "if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {",
             "state.library.peopleFacets = {};",
             "const facetKey = state.cat || \"all\";",
-            "return facet ? peopleFacetEntries(facet, key) : libraryPeopleEntries(state.items, key, state.cat);",
+            "const entries = facet",
+            "? peopleFacetEntries(facet, key)",
+            ": libraryPeopleEntries(state.items, key, state.cat);",
+            "return withActivePerson(entries, f[key]);",
             'director: el("datalist", { id: "v6-director-options" }),',
             'cast: el("datalist", { id: "v6-cast-options" }),',
             "list.replaceChildren(...peopleOptions(key).map((entry) => el(\"option\", {",
@@ -1361,7 +1367,10 @@ class GuiV6ContractTests(unittest.TestCase):
             'fillPeopleList(document.getElementById("v6-cast-options"), "cast");',
             'list: `v6-${key}-options`,',
             'autocomplete: "off",',
-            'const query = new URLSearchParams({ people: "1" });',
+            "const PEOPLE_FACET_LIMIT = 100;",
+            "const query = new URLSearchParams({",
+            'people: "1",',
+            "limit: String(PEOPLE_FACET_LIMIT),",
             'if (facetKey !== "all") query.set("category", facetKey);',
             "const request = api(`/api/media/facets?${query.toString()}`)",
             "if (state.library.peopleFacets !== peopleCache) return;",
