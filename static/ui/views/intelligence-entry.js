@@ -1,4 +1,8 @@
 /* Intelligence view module (migrated from gui-v6.js with full parity). */
+import {
+  tasteActionButton, tasteBarsNode, tasteChipsNode, tasteFactsNode,
+} from "./taste-panel.js";
+
 export const INTELLIGENCE_VIEW = Object.freeze({
   name: "intelligence",
   fallback: "gui-v6.js",
@@ -46,11 +50,19 @@ export function renderIntelligenceView(host, ctx) {
   const {
     state, el, row, panel, pill, emptyState, api, confirmDialog, toast,
     numberLabel, openMediaDetail, discoveryDateLabel, discoveryRemovalReason, runAsyncAction,
+    loadTasteProfile, goLibrary,
     dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
   } = ctx;
   const intel = state.intelligence;
   if (!intel.data && !intel.loading) { loadIntelligenceView(ctx, false); return; }
   const data = intel.data || {};
+
+  // The taste profile is independent of Library Intelligence; share the Home
+  // cache and only fetch when this is the first panel visit.
+  const taste = state.taste || {};
+  if (!taste.loaded && !taste.loading && typeof loadTasteProfile === "function") {
+    loadTasteProfile();
+  }
 
   if (intel.loading && !intel.data) {
     host.append(el("p", { class: "v6-panel__empty", text: "Loading Library Intelligence..." }));
@@ -183,6 +195,61 @@ export function renderIntelligenceView(host, ctx) {
       : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "No media deletion activity in this period." })
   ), `${numberLabel(deleteTotals.total)} actions`);
 
+  // Full taste profile: the Home strip keeps five entries per group, this
+  // panel shows the whole top ten with proportional bars and the rating mix.
+  const tasteProfile = taste.profile || null;
+  const showGenre = (entry) => {
+    if (typeof goLibrary === "function") goLibrary({ cat: "all", filters: { genre: entry.name } });
+  };
+  const showCategory = (entry) => {
+    if (typeof goLibrary === "function") goLibrary({ cat: entry.id, filters: { genre: "" } });
+  };
+  const tasteBasis = (tasteProfile && tasteProfile.basis) || {};
+  const tasteHasBasis = Number(tasteBasis.titles || 0) > 0;
+  const tasteGroups = tasteProfile ? [
+    tasteBarsNode(ctx, "Rating mix", tasteProfile.rating_bands, {
+      getName: (entry) => entry.label,
+    }),
+    tasteBarsNode(ctx, "Top genres", tasteProfile.top_genres, {
+      getName: (entry) => entry.name,
+      onSelect: showGenre,
+    }),
+    tasteBarsNode(ctx, "Top directors", tasteProfile.top_directors, {
+      getName: (entry) => entry.name,
+    }),
+    tasteChipsNode(ctx, "Top cast", tasteProfile.top_cast, {
+      getName: (entry) => entry.name,
+      limit: 10,
+    }),
+    tasteChipsNode(ctx, "Favorite categories", tasteProfile.favorite_categories, {
+      getName: (entry) => entry.label || entry.id,
+      onSelect: showCategory,
+      limit: 10,
+    }),
+  ].filter(Boolean) : [];
+  const tasteBody = taste.error
+    ? el("p", { class: "v6-panel__note", text: `Taste profile could not load: ${taste.error}` })
+    : !tasteProfile
+      ? el("p", { class: "v6-panel__empty", text: "Loading taste profile..." })
+      : el("div", { class: "v6-taste__body" },
+          String(tasteProfile.summary || "").trim()
+            ? el("p", { class: "v6-taste__summary", text: String(tasteProfile.summary).trim() })
+            : null,
+          tasteHasBasis ? tasteFactsNode(ctx, tasteProfile) : null,
+          tasteGroups.length ? el("div", { class: "v6-taste__groups" }, ...tasteGroups) : null
+        );
+  const tasteActions = taste.error
+    ? [tasteActionButton(ctx, "Try again", "Loading...")]
+    : tasteHasBasis
+      ? [tasteActionButton(ctx, "Refresh", "Refreshing...")]
+      : [];
+  const tastePanel = panel(
+    "Your taste",
+    tasteActions,
+    tasteBody,
+    tasteHasBasis ? `${numberLabel(tasteBasis.titles)} titles` : ""
+  );
+
   host.append(dashWrap(
     dashHead(
       "Library Intelligence",
@@ -222,7 +289,8 @@ export function renderIntelligenceView(host, ctx) {
         deletionPanel,
         panel("Recent deletions", [], recentDeletions.length
           ? el("div", { class: "v6-rowlist" }, ...deletionRows)
-          : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "History fills in after you delete files." }), `${numberLabel(recentDeletions.length)} recent`)
+          : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "History fills in after you delete files." }), `${numberLabel(recentDeletions.length)} recent`),
+        tastePanel
       ),
       dashCol(
         panel("Tombstone failures", [], tombstoneFailures.length

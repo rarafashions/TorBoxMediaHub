@@ -243,6 +243,17 @@ class CuratedRecommendationTests(RecommendationFixtureMixin, unittest.TestCase):
             profile["summary"].startswith(f"Taste profile from {profile['basis']['titles']} titles")
         )
         self.assertGreater(profile["avg_rating"], 0)
+        self.assertEqual(
+            [entry["label"] for entry in profile["rating_bands"][:4]],
+            ["9+", "7-8.9", "5-6.9", "Under 5"],
+        )
+        self.assertEqual(
+            sum(entry["count"] for entry in profile["rating_bands"]),
+            profile["basis"]["titles"],
+        )
+        self.assertIn("typical_runtime_sec", profile)
+        for group in ("top_genres", "top_directors", "top_cast", "favorite_categories"):
+            self.assertLessEqual(len(profile[group]), 10)
 
     def test_empty_library_says_how_to_build_a_profile(self):
         with db.get_connection() as conn:

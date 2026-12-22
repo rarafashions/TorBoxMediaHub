@@ -180,11 +180,26 @@ export function renderLibraryContent(host, ctx) {
   }
 
   const chips = el("div", { class: "v6-chips" });
+  const activeGenre = String(state.library.filters.genre || "").trim();
   for (const [k, label] of Object.entries(CAT_LABELS)) {
     chips.append(el("button", {
       class: "v6-chip" + (state.cat === k ? " is-active" : ""),
       type: "button", text: label,
       onclick: () => { state.cat = k; state.page = 1; state.library.selection.clear(); render(); },
+    }));
+  }
+  if (activeGenre) {
+    chips.append(el("button", {
+      class: "v6-chip is-active",
+      type: "button",
+      text: `Genre: ${activeGenre} ×`,
+      "aria-label": `Clear genre filter ${activeGenre}`,
+      onclick: () => {
+        state.library.filters.genre = "";
+        state.page = 1;
+        state.library.selection.clear();
+        render();
+      },
     }));
   }
   const knownIds = new Set(state.items.map((item) => Number(item.id)));

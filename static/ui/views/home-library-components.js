@@ -60,6 +60,27 @@ export function renderLibraryFilters(ctx) {
     state.library.selection.clear();
     render();
   };
+  const selectedGenre = String(f.genre || "").trim();
+  const genreNames = [];
+  const seenGenre = new Set();
+  for (const item of state.items) {
+    const genres = Array.isArray(item.genres) ? item.genres : [];
+    for (const raw of genres) {
+      const name = String(raw || "").trim();
+      const key = name.toLowerCase();
+      if (!name || seenGenre.has(key)) continue;
+      seenGenre.add(key);
+      genreNames.push(name);
+    }
+  }
+  genreNames.sort((a, b) => a.localeCompare(b));
+  // Keep a deep-linked genre visible even while the remaining catalog pages
+  // are still being fetched for the filter.
+  if (selectedGenre && !seenGenre.has(selectedGenre.toLowerCase())) {
+    genreNames.unshift(selectedGenre);
+  }
+  const genreOptions = [["", "All genres"], ...genreNames.map((name) => [name, name])];
+
   const panel = el("div", { class: "v6-filters", id: "v6-library-filters" },
     filterField("Sort", selectInput([
       ["newest", "Newest"], ["oldest", "Oldest"], ["title", "Title A-Z"],
@@ -74,7 +95,8 @@ export function renderLibraryFilters(ctx) {
     filterField("Metadata", selectInput([["all", "All"], ["has", "Present"], ["none", "Missing"]], f.meta, (v) => update({ meta: v }), "Filter metadata")),
     filterField("Cover", selectInput([["all", "All"], ["has", "Has cover"], ["missing", "No cover"]], f.poster, (v) => update({ poster: v }), "Filter cover")),
     filterField("Classification", selectInput([["all", "All"], ["classified", "Classified"], ["needs_review", "Needs review"], ["manual", "Manual"], ["pending", "Not recorded"]], f.review, (v) => update({ review: v }), "Filter classification")),
-    filterField("Playlist", selectInput([["all", "All items"], ["unassigned", "Not in a playlist"], ["assigned", "In a playlist"]], f.scope, (v) => update({ scope: v }), "Filter playlist"))
+    filterField("Playlist", selectInput([["all", "All items"], ["unassigned", "Not in a playlist"], ["assigned", "In a playlist"]], f.scope, (v) => update({ scope: v }), "Filter playlist")),
+    filterField("Genre", selectInput(genreOptions, f.genre || "", (v) => update({ genre: v }), "Filter genre"))
   );
 
   // The fold matters on a phone only (CSS hides the toggle elsewhere). Start

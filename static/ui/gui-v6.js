@@ -354,7 +354,7 @@ import {
       sort: "newest",
       filters: {
         scope: "all", source: "all", quality: "all", watched: "all",
-        sub: "all", meta: "all", poster: "all", review: "all", subq: "all",
+        sub: "all", meta: "all", poster: "all", review: "all", subq: "all", genre: "",
       },
       selectMode: false,
       selection: new Set(),
@@ -2355,6 +2355,14 @@ import {
     const f = state.library.filters;
     if (state.cat !== "all" && item.content_category !== state.cat) return false;
 
+    // Taste chips deep-link here with one exact genre; fold case so "sci-fi"
+    // from one metadata provider still matches "Sci-Fi".
+    if (f.genre) {
+      const wanted = String(f.genre).trim().toLowerCase();
+      const genres = Array.isArray(item.genres) ? item.genres : [];
+      if (!genres.some((genre) => String(genre || "").trim().toLowerCase() === wanted)) return false;
+    }
+
     const q = state.q.trim().toLowerCase();
     if (q) {
       const extras = [
@@ -2514,6 +2522,7 @@ import {
       || (f.meta && f.meta !== "all")
       || (f.poster && f.poster !== "all")
       || (f.review && f.review !== "all")
+      || (f.genre && f.genre !== "all")
     );
   }
 
@@ -2674,7 +2683,7 @@ import {
     } finally {
       if (taste.controller === controller) taste.controller = null;
       taste.loading = false;
-      if (state.view === "home") render();
+      if (state.view === "home" || state.view === "intelligence") render();
     }
   }
 
@@ -11351,7 +11360,7 @@ function selectCuratedSub(subId) {
   function intelligenceContext() {
     return {
       state, api, el, render, toast, panel, row, pill, emptyState,
-      numberLabel, confirmDialog, openMediaDetail,
+      numberLabel, confirmDialog, openMediaDetail, loadTasteProfile, goLibrary,
       discoveryDateLabel, discoveryRemovalReason, recordSearch, showView, runAsyncAction,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };

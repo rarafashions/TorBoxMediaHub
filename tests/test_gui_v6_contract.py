@@ -1235,6 +1235,101 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)
 
+    def test_home_taste_panel_shows_basis_facts_and_links_to_library(self):
+        # The compact Home strip grew basis facts and clickable genre/category
+        # chips; directors and cast stay informational.
+        home_rails = (ROOT / "static" / "ui" / "views" / "home-rails.js").read_text(encoding="utf-8")
+        taste_panel = (ROOT / "static" / "ui" / "views" / "taste-panel.js").read_text(encoding="utf-8")
+        for needle in (
+            'from "./taste-panel.js"',
+            "tasteFactsNode(ctx, profile)",
+            "onSelect: showGenre",
+            "onSelect: showCategory",
+            'goLibrary({ cat: "all", filters: { genre: entry.name } })',
+            'goLibrary({ cat: entry.id, filters: { genre: "" } })',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, home_rails)
+        for needle in (
+            "export function tasteRuntimeLabel(",
+            "export function tasteFactsNode(",
+            'class: "v6-taste__facts"',
+            '"typical runtime"',
+            "export function tasteChipsNode(",
+            "v6-taste__chip v6-taste__chip--link",
+            '"aria-label": `Show ${name} in Library`',
+            "export function tasteBarsNode(",
+            "v6-taste__bar-fill",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, taste_panel)
+        for css_rule in (
+            ".v6-taste__facts",
+            ".v6-taste__fact",
+            ".v6-taste__chip--link",
+            ".v6-taste__bars",
+            ".v6-taste__bar-track",
+            ".v6-taste__bar-fill",
+        ):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
+    def test_library_filters_rows_by_genre_and_removes_the_chip(self):
+        # Taste chips deep-link with one exact genre; the Library select and a
+        # removable active chip keep that filter visible and reversible.
+        for needle in (
+            'genre: "",',
+            "const wanted = String(f.genre).trim().toLowerCase();",
+            'genres.some((genre) => String(genre || "").trim().toLowerCase() === wanted)',
+            '|| (f.genre && f.genre !== "all")',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
+        for needle in (
+            "const genreOptions = [[\"\", \"All genres\"], ...genreNames.map((name) => [name, name])];",
+            'filterField("Genre", selectInput(genreOptions, f.genre || "", (v) => update({ genre: v }), "Filter genre"))',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, components)
+        grid = (ROOT / "static" / "ui" / "views" / "library-grid.js").read_text(encoding="utf-8")
+        for needle in (
+            'const activeGenre = String(state.library.filters.genre || "").trim();',
+            "text: `Genre: ${activeGenre} ×`",
+            '"aria-label": `Clear genre filter ${activeGenre}`',
+            'state.library.filters.genre = "";',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, grid)
+
+    def test_intelligence_shows_the_full_taste_profile(self):
+        for needle in (
+            "loadTasteProfile, goLibrary",
+            'if (state.view === "home" || state.view === "intelligence") render();',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        entry = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            'from "./taste-panel.js"',
+            'panel(\n    "Your taste",',
+            'tasteBarsNode(ctx, "Rating mix", tasteProfile.rating_bands',
+            'tasteBarsNode(ctx, "Top genres", tasteProfile.top_genres',
+            'tasteBarsNode(ctx, "Top directors", tasteProfile.top_directors',
+            'tasteChipsNode(ctx, "Top cast", tasteProfile.top_cast',
+            'tasteChipsNode(ctx, "Favorite categories", tasteProfile.favorite_categories',
+            "tasteFactsNode(ctx, tasteProfile)",
+            "loadTasteProfile();",
+            "Loading taste profile...",
+            "Taste profile could not load:",
+            'goLibrary({ cat: "all", filters: { genre: entry.name } })',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, entry)
+        for css_rule in (".v6-taste__bars", ".v6-taste__bar-head", ".v6-taste__body"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
     def test_design_system_is_prime_cyan_and_centred(self):
         # One accent family (Prime Cyan) and one type stack, so the shell does
         # not drift back to the old rose palette or the OS default font.

@@ -111,11 +111,32 @@ SCENARIOS: dict[str, list[dict]] = {
                " if (!s) return false;"
                " const summary = s.querySelector('.v6-taste__summary');"
                " if (!summary || !(summary.textContent || '').trim()) return false;"
+               " const facts = s.querySelector('.v6-taste__facts');"
+               " if (!facts || !(facts.textContent || '').trim()) return false;"
+               " const links = [...s.querySelectorAll('.v6-taste__chip--link')];"
+               " if (!links.length) return false;"
                " const text = s.innerText || '';"
                " return /Your taste/.test(text)"
                "   && !/Loading taste profile/.test(text)"
+               "   && links.every((btn) => btn.getBoundingClientRect().height >= 30)"
                "   && s.scrollWidth <= s.clientWidth + 1; })()",
          "timeout": 30, "note": "panel taste profile di beranda"},
+        {"action": "click", "selector": ".v6-taste__chip--link",
+         "note": "chip genre membuka Katalog terfilter",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return [...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Genre:/.test(chip.textContent || '')); })()",
+         "timeout": 30},
+        {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear genre filter']",
+         "note": "hapus filter genre dari chip",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return ![...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Genre:/.test(chip.textContent || '')); })()",
+         "timeout": 20},
+        {"action": "nav", "view": "home", "note": "kembali ke beranda"},
+        {"action": "wait", "js": VIEW_READY, "timeout": 25},
         {"action": "scroll", "to": "bottom", "note": "gulir beranda ke rail bawah"},
         {"action": "scroll", "to": "top"},
         {"action": "nav", "view": "discover", "note": "Jelajahi"},
@@ -161,6 +182,19 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "key", "key": "Escape", "note": "tutup drop-down Catalog"},
         {"action": "nav", "view": "intelligence", "note": "Intelligence lewat drop-down System"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
+        {"action": "wait",
+         "js": "(() => { const panels = [...document.querySelectorAll('.v6-panel')];"
+               " const panel = panels.find((node) => {"
+               "   const title = node.querySelector('.v6-panel__title');"
+               "   return !!title && title.textContent.trim() === 'Your taste'; });"
+               " if (!panel) return false;"
+               " const facts = panel.querySelector('.v6-taste__facts');"
+               " if (!facts || !(facts.textContent || '').trim()) return false;"
+               " const text = panel.innerText || '';"
+               " return !/Loading taste profile/.test(text)"
+               "   && panel.querySelectorAll('.v6-taste__bar').length >= 1"
+               "   && panel.scrollWidth <= panel.clientWidth + 1; })()",
+         "timeout": 30, "note": "panel taste lengkap di Intelligence"},
         {"action": "nav", "view": "playlists", "note": "Playlists lewat drop-down Catalog"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
     ],
@@ -274,6 +308,8 @@ SCENARIOS: dict[str, list[dict]] = {
                " if (!s) return false;"
                " const summary = s.querySelector('.v6-taste__summary');"
                " if (!summary || !(summary.textContent || '').trim()) return false;"
+               " const facts = s.querySelector('.v6-taste__facts');"
+               " if (!facts || !(facts.textContent || '').trim()) return false;"
                " const box = s.getBoundingClientRect();"
                " return /Your taste/.test(s.innerText || '')"
                "   && s.scrollWidth <= s.clientWidth + 1"

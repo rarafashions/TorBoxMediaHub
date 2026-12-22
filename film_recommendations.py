@@ -282,7 +282,9 @@ def _reference_year(rows: Sequence[Dict[str, Any]]) -> int:
 # --------------------------------------------------------------------------- #
 
 
-def _count_field(rows: Sequence[Dict[str, Any]], values_for) -> List[Dict[str, Any]]:
+def _count_field(
+    rows: Sequence[Dict[str, Any]], values_for, *, limit: int = 5
+) -> List[Dict[str, Any]]:
     counts: Dict[str, int] = {}
     display: Dict[str, str] = {}
     for row in rows:
@@ -297,7 +299,7 @@ def _count_field(rows: Sequence[Dict[str, Any]], values_for) -> List[Dict[str, A
     ranked = sorted(counts.items(), key=lambda entry: (-entry[1], entry[0]))
     return [
         {"name": display[key], "count": count}
-        for key, count in ranked[:5]
+        for key, count in ranked[:limit]
     ]
 
 
@@ -313,15 +315,38 @@ def _build_taste_profile() -> Dict[str, Any]:
         )
     ]
     basis = watched + high_rated
-    top_genres = _count_field(basis, _row_genres)
+    # The taste panel shows up to 10 per group; scoring still reads the top 5.
+    top_genres = _count_field(basis, _row_genres, limit=10)
     top_directors = _count_field(
-        basis, lambda row: [row.get("director")] if str(row.get("director") or "").strip() else []
+        basis,
+        lambda row: [row.get("director")] if str(row.get("director") or "").strip() else [],
+        limit=10,
     )
-    top_cast = _count_field(basis, _row_cast)
+    top_cast = _count_field(basis, _row_cast, limit=10)
     favorite_categories = _count_field(
         basis,
         lambda row: [row.get("content_category")] if row.get("content_category") else [],
+        limit=10,
     )
+    band_order = ("9+", "7-8.9", "5-6.9", "Under 5", "Unrated")
+    band_counts = {label: 0 for label in band_order}
+    for row in basis:
+        rating = _as_float(row.get("rating"))
+        if rating <= 0:
+            band_counts["Unrated"] += 1
+        elif rating >= 9:
+            band_counts["9+"] += 1
+        elif rating >= 7:
+            band_counts["7-8.9"] += 1
+        elif rating >= 5:
+            band_counts["5-6.9"] += 1
+        else:
+            band_counts["Under 5"] += 1
+    rating_bands = [
+        {"label": label, "count": band_counts[label]}
+        for label in band_order
+        if label != "Unrated" or band_counts[label]
+    ]
     ratings = [_as_float(row.get("rating")) for row in basis if _as_float(row.get("rating")) > 0]
     durations = sorted(
         _row_duration_seconds(row) for row in basis if _row_duration_seconds(row) > 0
@@ -361,6 +386,7 @@ def _build_taste_profile() -> Dict[str, Any]:
             }
             for entry in favorite_categories
         ],
+        "rating_bands": rating_bands,
         "avg_rating": average_rating,
         "typical_runtime_sec": typical_duration,
         "summary": summary,
@@ -553,9 +579,11 @@ def curated_next_to_watch(sub_id: Any, *, limit: int = LIMIT_DEFAULT) -> Dict[st
     rows = _curated_rows(sub["category"])
     hits = _library_title_hits()
     taste = taste_profile()
-    genre_keys = {_norm(entry["name"]) for entry in taste.get("top_genres") or []}
-    director_keys = {_norm(entry["name"]) for entry in taste.get("top_directors") or []}
-    cast_keys = {_norm(entry["name"]) for entry in taste.get("top_cast") or []}
+    # Scoring keeps the original top-5 affinity set; the payload exposes up to
+    # 10 entries per group for the taste panels.
+    genre_keys = {_norm(entry["name"]) for entry in (taste.get("top_genres") or [])[:5]}
+    director_keys = {_norm(entry["name"]) for entry in (taste.get("top_directors") or [])[:5]}
+    cast_keys = {_norm(entry["name"]) for entry in (taste.get("top_cast") or [])[:5]}
     reference = _reference_year(rows)
 
     items: List[Dict[str, Any]] = []
@@ -633,9 +661,9 @@ def media_next_to_watch(*, limit: int = LIMIT_DEFAULT) -> Dict[str, Any]:
     """Unwatched, unstarted Library rows ordered by the local taste profile."""
     rows = _media_rows()
     taste = taste_profile()
-    genre_keys = {_norm(entry["name"]) for entry in taste.get("top_genres") or []}
-    director_keys = {_norm(entry["name"]) for entry in taste.get("top_directors") or []}
-    cast_keys = {_norm(entry["name"]) for entry in taste.get("top_cast") or []}
+    genre_keys = {_norm(entry["name"]) for entry in (taste.get("top_genres") or [])[:5]}
+    director_keys = {_norm(entry["name"]) for entry in (taste.get("top_directors") or [])[:5]}
+    cast_keys = {_norm(entry["name"]) for entry in (taste.get("top_cast") or [])[:5]}
     reference = _reference_year(rows)
     failed = _failed_playback_ids()
 
