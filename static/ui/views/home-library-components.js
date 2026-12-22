@@ -42,6 +42,31 @@ export function libraryPeopleNames(items, key, category) {
   return names;
 }
 
+// Server facets carry `{name, count}` entries; accept plain strings too so a
+// cached or mocked payload cannot break the datalist. The list is sorted with
+// the same locale rule as the browser-side fallback.
+export function peopleFacetNames(people, key) {
+  const entries = people && Array.isArray(people[key]) ? people[key] : [];
+  const names = [];
+  const seen = new Set();
+  for (const entry of entries) {
+    const raw = typeof entry === "string"
+      ? entry
+      : (entry && typeof entry === "object" ? entry.name : "");
+    const name = String(raw == null ? "" : raw).trim();
+    const lower = name.toLowerCase();
+    if (!name || name.length > 120 || seen.has(lower)) continue;
+    seen.add(lower);
+    names.push(name);
+  }
+  names.sort((a, b) => a.localeCompare(b));
+  return names;
+}
+
+// Fetches are keyed by category + catalog total; a shared module map keeps a
+// repaint from firing a second request while the first one is still in flight.
+const PEOPLE_FACET_REQUESTS = new Map();
+
 export function renderHomeExplore(ctx) {
   const {
     state, el, catalogTotals, catalogCategoryCounts, CAT_LABELS,
@@ -87,7 +112,7 @@ export function renderHomeExplore(ctx) {
 }
 
 export function renderLibraryFilters(ctx) {
-  const { state, el, filterField, selectInput, render, ensureFullCatalog } = ctx;
+  const { state, el, filterField, selectInput, render, api } = ctx;
   const f = state.library.filters;
   const update = (patch) => {
     Object.assign(f, patch);
@@ -119,8 +144,21 @@ export function renderLibraryFilters(ctx) {
   // Director and cast have too many distinct names for a select, so they stay
   // free text with a native datalist of catalog names: typing only updates
   // state so a re-render cannot steal focus mid-word, and Enter or leaving the
-  // field applies the filter. Suggestions follow the active category.
-  const peopleOptions = (key) => libraryPeopleNames(state.items, key, state.cat);
+  // field applies the filter. Suggestions come from /api/media/facets (one
+  // cheap request per category) so the whole catalog is covered without paging
+  // every row into the browser; loaded rows are only the first-paint fallback.
+  const cacheTotal = Number(state.catalogTotal) || 0;
+  if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {
+    state.library.peopleFacets = {};
+    state.library.peopleFacetTotal = cacheTotal;
+  }
+  const peopleCache = state.library.peopleFacets;
+  const facetKey = state.cat || "all";
+  const cachedPeople = () => peopleCache[facetKey] || null;
+  const peopleOptions = (key) => {
+    const facet = cachedPeople();
+    return facet ? peopleFacetNames(facet, key) : libraryPeopleNames(state.items, key, state.cat);
+  };
   const peopleLists = {
     director: el("datalist", { id: "v6-director-options" }),
     cast: el("datalist", { id: "v6-cast-options" }),
@@ -132,7 +170,7 @@ export function renderLibraryFilters(ctx) {
   const fillPeopleLists = () => {
     for (const key of Object.keys(peopleLists)) fillPeopleList(peopleLists[key], key);
   };
-  // The drain can finish after a filter edit re-rendered the panel, so refresh
+  // The fetch can finish after a filter edit re-rendered the panel, so refresh
   // whichever datalists are live now instead of the detached ones.
   const refreshPeopleLists = () => {
     fillPeopleList(document.getElementById("v6-director-options"), "director");
@@ -140,19 +178,25 @@ export function renderLibraryFilters(ctx) {
   };
   fillPeopleLists();
 
-  // The first page only carries 250 rows. When someone types into a person
-  // filter, drain the rest once and refresh the datalists in place so the
-  // suggestion list covers the whole catalog without closing the field.
-  let peopleDrain = false;
-  const drainPeopleCatalog = () => {
-    if (peopleDrain || !state.catalogHasMore || state.catalogLoading) return;
-    if (typeof ensureFullCatalog !== "function") return;
-    peopleDrain = true;
-    ensureFullCatalog().then(() => {
-      peopleDrain = false;
-      if (state.view === "library") refreshPeopleLists();
-    });
-  };
+  const place = `${facetKey}|${cacheTotal}`;
+  if (!cachedPeople() && typeof api === "function" && !PEOPLE_FACET_REQUESTS.has(place)) {
+    const query = new URLSearchParams({ people: "1" });
+    if (facetKey !== "all") query.set("category", facetKey);
+    const request = api(`/api/media/facets?${query.toString()}`)
+      .then((data) => {
+        const people = data && data.people;
+        if (!people || typeof people !== "object") return;
+        if (state.library.peopleFacets !== peopleCache) return;
+        peopleCache[facetKey] = {
+          director: Array.isArray(people.director) ? people.director : [],
+          cast: Array.isArray(people.cast) ? people.cast : [],
+        };
+        if (state.view === "library" && state.cat === facetKey) refreshPeopleLists();
+      })
+      .catch(() => {})
+      .finally(() => { PEOPLE_FACET_REQUESTS.delete(place); });
+    PEOPLE_FACET_REQUESTS.set(place, request);
+  }
 
   const textFilter = (key, label, placeholder) => filterField(label, el("input", {
     class: "v6-input",
@@ -162,10 +206,7 @@ export function renderLibraryFilters(ctx) {
     list: `v6-${key}-options`,
     autocomplete: "off",
     value: f[key] || "",
-    oninput: (e) => {
-      f[key] = e.target.value;
-      drainPeopleCatalog();
-    },
+    oninput: (e) => { f[key] = e.target.value; },
     onchange: (e) => update({ [key]: e.target.value }),
     onkeydown: (e) => {
       if (e.key !== "Enter") return;

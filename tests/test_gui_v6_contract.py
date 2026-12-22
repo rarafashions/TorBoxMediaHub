@@ -1325,9 +1325,10 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(needle, grid)
 
     def test_library_person_filters_suggest_catalog_names(self):
-        # Director/cast stay free text, but a native datalist offers the names
-        # already in the catalog (TMDb cast objects and plain-name rows) and
-        # drains the remaining pages once when the user starts typing.
+        # Director/cast stay free text, but a native datalist offers the unique
+        # names from /api/media/facets so the whole catalog is covered without
+        # paging every row into the browser; loaded rows are the first-paint
+        # fallback and the fetch is cached per category.
         components = (
             ROOT / "static" / "ui" / "views" / "home-library-components.js"
         ).read_text(encoding="utf-8")
@@ -1335,7 +1336,12 @@ class GuiV6ContractTests(unittest.TestCase):
             "export function libraryPeopleNames(items, key, category) {",
             "for (const source of [item.cast, item.actresses]) {",
             'if (category && category !== "all" && item.content_category !== category) continue;',
-            "const peopleOptions = (key) => libraryPeopleNames(state.items, key, state.cat);",
+            "export function peopleFacetNames(people, key) {",
+            "const { state, el, filterField, selectInput, render, api } = ctx;",
+            "if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {",
+            "state.library.peopleFacets = {};",
+            "const facetKey = state.cat || \"all\";",
+            "return facet ? peopleFacetNames(facet, key) : libraryPeopleNames(state.items, key, state.cat);",
             'director: el("datalist", { id: "v6-director-options" }),',
             'cast: el("datalist", { id: "v6-cast-options" }),',
             "list.replaceChildren(...peopleOptions(key).map((name) => el(\"option\", { value: name })));",
@@ -1343,14 +1349,22 @@ class GuiV6ContractTests(unittest.TestCase):
             'fillPeopleList(document.getElementById("v6-cast-options"), "cast");',
             'list: `v6-${key}-options`,',
             'autocomplete: "off",',
-            "drainPeopleCatalog();",
-            "if (peopleDrain || !state.catalogHasMore || state.catalogLoading) return;",
-            "ensureFullCatalog().then(() => {",
+            'const query = new URLSearchParams({ people: "1" });',
+            'if (facetKey !== "all") query.set("category", facetKey);',
+            "const request = api(`/api/media/facets?${query.toString()}`)",
+            "if (state.library.peopleFacets !== peopleCache) return;",
+            "peopleCache[facetKey] = {",
+            'if (state.view === "library" && state.cat === facetKey) refreshPeopleLists();',
+            "PEOPLE_FACET_REQUESTS.has(place)",
+            "PEOPLE_FACET_REQUESTS.set(place, request);",
             "panel.append(peopleLists.director, peopleLists.cast);",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, components)
-        # The module receives the full-catalog drainer from the controller.
+        # Suggestions no longer need to drain the full catalog while typing.
+        self.assertNotIn("drainPeopleCatalog", components)
+        self.assertNotIn("ensureFullCatalog", components)
+        # The module still receives the full-catalog drainer for filter results.
         self.assertIn("ensureFullCatalog, runTask,", self.js)
 
     def test_library_filter_hash_survives_reload_and_back_returns_to_origin(self):

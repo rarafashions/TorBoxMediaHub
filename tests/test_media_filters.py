@@ -66,6 +66,18 @@ class MediaFilterFixtureMixin:
                     for row in rows
                 ],
             )
+            # TMDb-style cast objects merge with the legacy plain-name rows.
+            # Alpha repeats "Actor A" across cast_json and actresses_json, and
+            # Epsilon uses a different case, so the facet test pins the per-row
+            # case-insensitive de-dupe.
+            conn.execute(
+                "UPDATE media_items SET cast_json = ? WHERE title = 'Alpha'",
+                ('[{"name":"Actor A","character":"Lead"},{"name":"Guest Star","character":"Cameo"}]',),
+            )
+            conn.execute(
+                "UPDATE media_items SET cast_json = ? WHERE title = 'Epsilon'",
+                ('[{"name":"actor a","character":"Cameo"},{"name":"Series Regular","character":"Lead"}]',),
+            )
 
     def _titles(self, **kwargs):
         kwargs.setdefault("playlist_scope", "all")
@@ -155,6 +167,74 @@ class MediaFilterRouteTests(MediaFilterFixtureMixin, unittest.TestCase):
         self.assertEqual(body["total"], 5)
         self.assertEqual(body["categories"]["general_movie"], 2)
         self.assertEqual(body["categories"]["indo_movie"], 1)
+        # Legacy callers keep the cheap payload; people are opt-in.
+        self.assertNotIn("people", body)
+
+    def test_person_facets_are_opt_in_and_count_titles(self):
+        body = self.client.get("/api/media/facets?people=1").get_json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["total"], 5)
+        self.assertEqual(body["people"]["director"], [
+            {"name": "Director B", "count": 1},
+            {"name": "Director C", "count": 1},
+            {"name": "Nolan", "count": 2},
+        ])
+        # Mixed TMDb objects and plain names merge; a person is counted once per
+        # title even when they appear in both cast_json and actresses_json.
+        self.assertEqual(body["people"]["cast"], [
+            {"name": "Actor A", "count": 2},
+            {"name": "Actor B", "count": 1},
+            {"name": "Actor C", "count": 1},
+            {"name": "Actor E", "count": 1},
+            {"name": "Guest Star", "count": 1},
+            {"name": "Series Regular", "count": 1},
+        ])
+
+    def test_person_facets_follow_the_category_filter(self):
+        movie = self.client.get(
+            "/api/media/facets?people=1&category=general_movie"
+        ).get_json()["people"]
+        self.assertEqual(movie["director"], [
+            {"name": "Director B", "count": 1},
+            {"name": "Nolan", "count": 1},
+        ])
+        self.assertEqual(movie["cast"], [
+            {"name": "Actor A", "count": 1},
+            {"name": "Actor B", "count": 1},
+            {"name": "Guest Star", "count": 1},
+        ])
+        anime = self.client.get(
+            "/api/media/facets?people=1&category=anime"
+        ).get_json()["people"]
+        self.assertEqual(anime["director"], [{"name": "Nolan", "count": 1}])
+        self.assertEqual(anime["cast"], [
+            # The TMDb cast_json spelling wins over the legacy actresses row,
+            # which only contributes the remaining unique people.
+            {"name": "actor a", "count": 1},
+            {"name": "Actor E", "count": 1},
+            {"name": "Series Regular", "count": 1},
+        ])
+        empty = self.client.get(
+            "/api/media/facets?people=1&category=tv_show"
+        ).get_json()["people"]
+        self.assertEqual(empty, {"director": [], "cast": []})
+        # "indo" keeps grouping indo + indo_movie like the Library grid.
+        indo = self.client.get(
+            "/api/media/facets?people=1&category=indo"
+        ).get_json()["people"]
+        self.assertEqual(indo["director"], [{"name": "Director C", "count": 1}])
+        self.assertEqual(indo["cast"], [{"name": "Actor C", "count": 1}])
+
+    def test_person_facets_ignore_corrupt_or_oversized_values(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET cast_json = ?, actresses_json = '[]', director = ? "
+                "WHERE title = 'Alpha'",
+                ("not-json", "x" * 121),
+            )
+        people = self.client.get("/api/media/facets?people=1&category=general_movie").get_json()["people"]
+        self.assertEqual(people["director"], [{"name": "Director B", "count": 1}])
+        self.assertEqual(people["cast"], [{"name": "Actor B", "count": 1}])
 
     def test_invalid_params_return_400(self):
         for query in (

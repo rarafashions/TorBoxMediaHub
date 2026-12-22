@@ -166,13 +166,19 @@ def api_media_list():
 
 @bp.route("/api/media/facets", methods=["GET"])
 def api_media_facets():
-    """Per-category counts for the Your Videos sidebar (cheap GROUP BY)."""
+    """Per-category counts and optional person facets for the Library filters."""
     with db.get_connection() as conn:
         rows = conn.execute(
             "SELECT content_category, COUNT(*) FROM media_items GROUP BY content_category"
         ).fetchall()
     categories = {str(row[0] or "uncategorized"): int(row[1]) for row in rows}
-    return jsonify({"ok": True, "total": sum(categories.values()), "categories": categories})
+    payload = {"ok": True, "total": sum(categories.values()), "categories": categories}
+    # Opt-in so the legacy Your Videos sidebar keeps its cheap payload; Library
+    # asks for unique directors/cast instead of draining every catalog page.
+    if request.args.get("people") == "1":
+        category = str(request.args.get("category") or "all").strip() or "all"
+        payload["people"] = db.get_media_person_facets(category=category)
+    return jsonify(payload)
 
 
 @bp.route("/api/media/<int:media_id>/poster", methods=["GET"])

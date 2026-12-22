@@ -5,7 +5,10 @@
  */
 
 import assert from "node:assert/strict";
-import { libraryPeopleNames } from "../../static/ui/views/home-library-components.js";
+import {
+  libraryPeopleNames,
+  peopleFacetNames,
+} from "../../static/ui/views/home-library-components.js";
 
 const items = [
   {
@@ -70,5 +73,35 @@ assert.deepEqual(
   libraryPeopleNames([{ cast: "not-an-array", actresses: ["Ana"] }], "cast", ""),
   ["Ana"]
 );
+
+// Server facets return {name, count} entries; names are trimmed, de-duplicated
+// case-insensitively, and sorted the same way as the local fallback.
+assert.deepEqual(
+  peopleFacetNames(
+    {
+      director: [
+        { name: "Zoe Kravitz", count: 2 },
+        { name: " abe ", count: 1 },
+        { name: "Zoe Kravitz", count: 3 },
+        "Direct Name",
+        { name: "" },
+        { name: "x".repeat(121) },
+        { count: 4 },
+        null,
+      ],
+    },
+    "director"
+  ),
+  ["abe", "Direct Name", "Zoe Kravitz"]
+);
+// String-only and mixed payloads keep working; unknown lists fall back empty.
+assert.deepEqual(
+  peopleFacetNames({ cast: ["Tom Holland", { name: "tom holland" }, { name: "Ana" }] }, "cast"),
+  ["Ana", "Tom Holland"]
+);
+assert.deepEqual(peopleFacetNames({ cast: [] }, "cast"), []);
+assert.deepEqual(peopleFacetNames({ director: "not-a-list" }, "director"), []);
+assert.deepEqual(peopleFacetNames(null, "director"), []);
+assert.deepEqual(peopleFacetNames(undefined, "cast"), []);
 
 console.log("library people behaviour tests passed");

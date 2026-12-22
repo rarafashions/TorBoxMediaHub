@@ -3626,6 +3626,66 @@ def count_media_items(
     return int(row[0] if row else 0)
 
 
+def get_media_person_facets(category: str = "all") -> Dict[str, List[Dict[str, Any]]]:
+    """Unique director/cast names and their catalog row counts for Library hints.
+
+    Cast merges TMDb objects in ``cast_json`` with legacy plain strings in
+    ``actresses_json``. Names are de-duplicated case-insensitively per row, so a
+    title never counts the same person twice, and oversized/blank values are
+    dropped to match the browser-side suggestion rules.
+    """
+    clauses, params = _build_media_item_filters(
+        category=str(category or "all"), playlist_scope="all"
+    )
+    sql = (
+        "SELECT director, cast_json, actresses_json FROM media_items "
+        f"WHERE {' AND '.join(clauses)} ORDER BY id"
+    )
+    with get_connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+
+    directors: Dict[str, Dict[str, Any]] = {}
+    cast_people: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        _add_person_facet(directors, row[0])
+        row_seen = set()
+        for raw in (row[1], row[2]):
+            entries = _safe_json_loads(raw, [])
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if isinstance(entry, str):
+                    name = entry
+                elif isinstance(entry, dict):
+                    name = entry.get("name")
+                else:
+                    continue
+                _add_person_facet(cast_people, name, row_seen)
+    return {"director": _facet_people(directors), "cast": _facet_people(cast_people)}
+
+
+def _add_person_facet(
+    bucket: Dict[str, Dict[str, Any]], raw: Any, seen: Optional[set] = None
+) -> None:
+    name = str(raw or "").strip()
+    if not name or len(name) > 120:
+        return
+    key = name.casefold()
+    if seen is not None:
+        if key in seen:
+            return
+        seen.add(key)
+    entry = bucket.get(key)
+    if entry is None:
+        bucket[key] = {"name": name, "count": 1}
+    else:
+        entry["count"] += 1
+
+
+def _facet_people(bucket: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return sorted(bucket.values(), key=lambda entry: (entry["name"].casefold(), entry["name"]))
+
+
 def query_media_items_for_recommendations(
     category: str = "", *, limit: int = 2000
 ) -> List[Dict[str, Any]]:

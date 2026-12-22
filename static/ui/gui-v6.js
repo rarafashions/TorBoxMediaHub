@@ -363,6 +363,8 @@ import {
       playlistTarget: "",
       newPlaylistName: "",
       busy: "",
+      peopleFacets: {},
+      peopleFacetTotal: -1,
       audit: { summary: null, results: [], byId: {}, busy: false, error: "" },
     },
     intelligence: { data: null, loading: false, loadedAt: 0, error: "", deletions: null, deletionsError: "" },
