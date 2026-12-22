@@ -258,11 +258,12 @@ import {
         approved: false,
         q: "", draft: "", order: "newest",
         items: [], page: 1, hasMore: false, loading: false, loadingPage: 0,
-        pending: null, error: "", errorPage: 0, hint: "", message: "",
-        configured: null, loadedKey: "",
+        loadingAction: "", pending: null, error: "", errorPage: 0, hint: "",
+        message: "", configured: null, loadedKey: "",
         status: null, statusLoading: false, statusLoaded: false, statusError: "",
         statusOpen: null,
         total: 0, coveredPages: 0, fromCache: false, stale: false,
+        expired: false, scopeHasMore: true, lastFetched: "",
       },
       finder: {
         approved: false,
@@ -1181,9 +1182,12 @@ import {
     b.coveredPages = 0;
     b.fromCache = false;
     b.stale = false;
+    b.expired = false;
     b.error = "";
     b.hint = "";
     b.message = "";
+    b.scopeHasMore = true;
+    b.lastFetched = "";
   }
 
   // Filter tweaks replace the current entry instead of pushing one per
@@ -5375,10 +5379,13 @@ import {
     b.coveredPages = 0;
     b.fromCache = false;
     b.stale = false;
+    b.expired = false;
     b.error = "";
     b.errorPage = 0;
     b.hint = "";
     b.message = "";
+    b.scopeHasMore = true;
+    b.lastFetched = "";
   }
 
   function setFinderBrowseOrder(value) {
@@ -5390,17 +5397,23 @@ import {
     loadFinderBrowse(true, 1);
   }
 
-  async function loadFinderBrowse(force, page, refresh) {
+  async function loadFinderBrowse(force, page, refresh, action) {
     const b = state.discover.drunkenslug;
     const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
+    const act = action || "";
     if (b.loading) {
-      b.pending = { force: force !== false, page: target, refresh: Boolean(refresh) };
+      b.pending = {
+        force: force !== false,
+        page: target,
+        refresh: Boolean(refresh),
+        action: act,
+      };
       return;
     }
-    // One request loads exactly one saved page. `refresh` asks the server to
-    // ignore the 15-minute saved copy and fetch the newest page from
-    // DrunkenSlug; paging never carries it, so Next only spends an API call
-    // when the requested page is not in the table yet.
+    // One request reads one saved page. `refresh` is the Update data command:
+    // the server fetches new releases from DrunkenSlug, while Previous, Next,
+    // Refresh and searches only read the saved table. Paging never spends an
+    // API call, so Next stops at the last saved page.
     const query = b.q.trim();
     const key = `${query}|${b.order}|${target}`;
     const isCurrent = () => key === `${b.q.trim()}|${b.order}|${target}`;
@@ -5410,8 +5423,10 @@ import {
     }
     b.loading = true;
     b.loadingPage = target;
+    b.loadingAction = act;
     b.error = "";
     b.errorPage = 0;
+    if (act !== "update-jump") b.message = "";
     render();
     try {
       const params = new URLSearchParams({
@@ -5431,16 +5446,38 @@ import {
       const rows = Array.isArray(data.items) ? data.items : [];
       b.total = Number(data.total) || b.total;
       b.coveredPages = Number(data.covered_pages) || b.coveredPages;
+      if (data.scope_has_more != null) b.scopeHasMore = data.scope_has_more === true;
+      b.lastFetched = String(data.last_fetched || b.lastFetched || "");
       b.fromCache = data.from_cache === true;
       b.stale = data.stale === true;
+      b.expired = data.expired === true;
       b.configured = data.configured !== false;
       b.hint = String(data.hint || "");
-      b.message = String(data.message || "");
+      if (act !== "update-jump") b.message = String(data.message || "");
+      const added = Number(data.added) || 0;
+      const fetchedPage = Number(data.fetched_page) || 0;
       if (!rows.length && target > 1) {
-        // The table had no page this far; keep the current grid and say so
-        // instead of showing an empty page with live Previous/Next controls.
+        // A link past the saved rows falls back to the last page; paging never
+        // fetches, so the grid is not reloaded in a loop.
         b.hasMore = false;
         b.message = "No more releases are available.";
+        if (!b.items.length) {
+          const lastPage = Math.max(
+            1,
+            Math.min(
+              DS_BROWSE_MAX_PAGE,
+              Math.ceil((Number(b.total) || 0) / FINDER_BROWSE_PER_PAGE) || 1
+            )
+          );
+          b.page = lastPage;
+          b.loadedKey = "";
+          if (!b.pending) {
+            b.pending = { force: true, page: lastPage, refresh: false, action: "page" };
+          }
+          return;
+        }
+        b.loadedKey = key;
+        syncDiscoverDsHash();
         return;
       }
       b.items = rows;
@@ -5450,6 +5487,28 @@ import {
         b.total = (target - 1) * FINDER_BROWSE_PER_PAGE + rows.length;
       }
       b.loadedKey = key;
+      if (act === "update" || act === "update-jump") {
+        if (act === "update") {
+          const noun = added === 1 ? "release" : "releases";
+          if (b.stale) {
+            b.message = "Could not update from DrunkenSlug; showing the saved copy.";
+          } else if (added > 0) {
+            b.message = fetchedPage > 1
+              ? `Fetched ${numberLabel(added)} more ${noun} from DrunkenSlug.`
+              : `Fetched ${numberLabel(added)} new ${noun} from DrunkenSlug.`;
+          } else if (!b.scopeHasMore) {
+            b.message = "No newer releases on DrunkenSlug; all saved pages are up to date.";
+          } else {
+            b.message = "No newer releases on DrunkenSlug.";
+          }
+        }
+        // Update data may have extended the saved feed with the next API page;
+        // show that fresh page from SQLite instead of staying on page 1.
+        if (fetchedPage > 1 && fetchedPage !== target && !b.stale) {
+          b.pending = { force: true, page: fetchedPage, refresh: false, action: "update-jump" };
+          return;
+        }
+      }
       syncDiscoverDsHash();
     } catch (err) {
       if (!isCurrent()) return;
@@ -5458,28 +5517,37 @@ import {
     } finally {
       b.loading = false;
       b.loadingPage = 0;
+      b.loadingAction = "";
       const pending = b.pending;
       b.pending = null;
       if (pending) {
-        loadFinderBrowse(pending.force, pending.page, pending.refresh);
+        loadFinderBrowse(pending.force, pending.page, pending.refresh, pending.action);
         return;
       }
       render();
     }
   }
 
+  function scrollFinderBrowseTop() {
+    const node = document.querySelector(".v6-finder-browse");
+    if (!node || typeof node.scrollIntoView !== "function") return;
+    const reduceMotion = window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false;
+    node.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
   function goFinderBrowsePage(page) {
     const b = state.discover.drunkenslug;
     const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
     if (target === b.page || b.loading) return;
-    loadFinderBrowse(false, target).then(() => {
-      const node = document.querySelector(".v6-finder-browse");
-      if (!node || typeof node.scrollIntoView !== "function") return;
-      const reduceMotion = window.matchMedia
-        ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-        : false;
-      node.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
-    });
+    loadFinderBrowse(false, target, false, "page").then(scrollFinderBrowseTop);
+  }
+
+  function goFinderBrowseFirstPage() {
+    const b = state.discover.drunkenslug;
+    if (b.loading) return;
+    loadFinderBrowse(true, 1, false, "refresh").then(scrollFinderBrowseTop);
   }
 
   function finderBrowseNode() {
@@ -5525,7 +5593,10 @@ import {
       DS_BROWSE_MAX_PAGE,
       Math.max(1, Math.ceil(savedTotal / FINDER_BROWSE_PER_PAGE))
     );
-    const canNext = b.page < totalPages || (b.hasMore && b.page < DS_BROWSE_MAX_PAGE);
+    // Next pages through the saved table and stops at its last page; Update
+    // data is the only command that asks DrunkenSlug for more releases.
+    const canNext = b.page < totalPages;
+    const updating = b.loadingAction === "update" || b.loadingAction === "update-jump";
     wrap.append(
       el("div", { class: "v6-discover-toolbar" },
         toolbarLead(orderBar),
@@ -5534,10 +5605,17 @@ import {
         el("span", { style: "flex:1 1 auto" }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button",
-          text: b.loading ? "Updating..." : "Update data",
+          text: b.loadingAction === "refresh" ? "Loading..." : "Refresh",
           disabled: b.loading,
-          title: "Fetch the newest DrunkenSlug releases now, ignoring the 15-minute saved copy.",
-          onclick: () => loadFinderBrowse(true, 1, true),
+          title: "Reload the saved releases and go back to page 1 without calling DrunkenSlug.",
+          onclick: () => goFinderBrowseFirstPage(),
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: updating ? "Updating..." : "Update data",
+          disabled: b.loading,
+          title: "Fetch new releases from the DrunkenSlug API and save them.",
+          onclick: () => loadFinderBrowse(true, 1, true, "update"),
         })
       )
     );
@@ -5556,10 +5634,20 @@ import {
         ? `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}`
         : `Page ${numberLabel(b.page)}`
     );
-    if (b.hasMore && b.page >= totalPages) metaParts.push("more available");
+    if (!b.loading && b.scopeHasMore && b.page >= totalPages) {
+      metaParts.push("more available via Update data");
+    }
     metaParts.push((FINDER_BROWSE_ORDERS.find(([id]) => id === b.order) || [b.order, b.order])[1]);
-    if (b.loading) metaParts.push(`Loading page ${numberLabel(b.loadingPage || b.page)}...`);
-    else if (b.fromCache) metaParts.push(b.stale ? "saved copy, refresh failed" : "saved copy");
+    if (b.loading) {
+      metaParts.push(`Loading page ${numberLabel(b.loadingPage || b.page)}...`);
+    } else if (b.stale) {
+      metaParts.push("update failed, showing saved copy");
+    } else if (b.lastFetched && b.expired) {
+      metaParts.push("stale saved copy");
+    } else if (b.lastFetched) {
+      metaParts.push("fresh");
+    }
+    if (b.lastFetched) metaParts.push(`Updated ${discoveryDateLabel(b.lastFetched)}`);
     wrap.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
     if (b.message) wrap.append(el("p", { class: "v6-panel__note", text: b.message }));
     if (b.configured === false) {
@@ -5600,7 +5688,7 @@ import {
     const grid = el("div", { class: "v6-release-list" });
     b.items.forEach((item) => grid.append(finderNzbCard(item)));
     wrap.append(grid);
-    if (totalPages > 1 || b.hasMore || b.page > 1) {
+    if (totalPages > 1 || b.page > 1 || b.scopeHasMore) {
       wrap.append(el("div", { class: "v6-pagination" },
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Previous",

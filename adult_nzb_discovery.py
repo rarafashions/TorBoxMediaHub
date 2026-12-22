@@ -920,6 +920,12 @@ def browse_drunkenslug(
                 "covered_pages": int(result.get("covered_pages") or 0),
                 "from_cache": bool(result.get("from_cache")),
                 "stale": bool(result.get("stale")),
+                "fetched_pages": int(result.get("fetched_pages") or 0),
+                "fetched_page": int(result.get("fetched_page") or 0),
+                "added": int(result.get("added") or 0),
+                "scope_has_more": bool(result.get("scope_has_more")),
+                "last_fetched": str(result.get("last_fetched") or ""),
+                "expired": bool(result.get("expired")),
             }
             _remember_ds_memory(items)
         else:

@@ -222,23 +222,40 @@ class BrowseFeedTests(unittest.TestCase):
                          [row["nzb_item_id"] for row in first["items"]])
         self.assertTrue(second["has_more"])
 
-    def test_load_more_appends_only_the_next_page(self):
+    def test_update_fetches_newest_then_extends_the_next_saved_page(self):
         calls = []
 
         def fetch(page):
             calls.append(page)
             return self._batch((page - 1) * 50)
 
-        ds_browse.browse_feed("newest|50||", page=1, per_page=50, order="newest", fetch=fetch)
-        second = ds_browse.browse_feed(
-            "newest|50||", page=2, per_page=50, order="newest", fetch=fetch
+        first = ds_browse.browse_feed(
+            "newest|50||", page=1, per_page=50, order="newest", fetch=fetch
         )
-        self.assertEqual(calls, [1, 2])
-        self.assertEqual(second["fetched_pages"], 1)
-        self.assertEqual(len(second["items"]), 50)
-        self.assertEqual(second["items"][0]["nzb_item_id"], f"{50:040x}")
-        self.assertEqual(ds_browse.scope_state("newest|50||")["item_count"], 100)
-        # Asking for page 2 again reads the table and never hits the API.
+        self.assertEqual(calls, [1])
+        self.assertEqual(first["total"], 50)
+
+        # Update data checks page 1 first; with no newer release there, it
+        # extends the saved feed with the next page DrunkenSlug has not sent.
+        updated = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=fetch,
+            refresh=True,
+        )
+        self.assertEqual(calls, [1, 1, 2])
+        self.assertEqual(updated["fetched_pages"], 2)
+        self.assertEqual(updated["fetched_page"], 2)
+        self.assertEqual(updated["added"], 50)
+        self.assertEqual(updated["total"], 100)
+        self.assertEqual(len(updated["items"]), 50)
+        self.assertEqual(updated["items"][0]["nzb_item_id"], f"{0:040x}")
+        self.assertIsNotNone(ds_browse.item_by_guid(f"{50:040x}"))
+
+        # Page 2 is read locally, and asking for a page past the saved rows
+        # never calls the API: Next stops instead of updating the feed.
         again = ds_browse.browse_feed(
             "newest|50||",
             page=2,
@@ -248,7 +265,16 @@ class BrowseFeedTests(unittest.TestCase):
         )
         self.assertTrue(again["from_cache"])
         self.assertEqual(len(again["items"]), 50)
-        self.assertEqual(calls, [1, 2])
+        beyond = ds_browse.browse_feed(
+            "newest|50||",
+            page=3,
+            per_page=50,
+            order="newest",
+            fetch=lambda _page: (_ for _ in ()).throw(AssertionError("unexpected fetch")),
+        )
+        self.assertEqual(beyond["items"], [])
+        self.assertFalse(beyond["has_more"])
+        self.assertEqual(calls, [1, 1, 2])
 
     def test_explicit_refresh_ignores_the_ttl_and_keeps_the_saved_rows(self):
         first_batch = self._batch(0)
@@ -287,7 +313,7 @@ class BrowseFeedTests(unittest.TestCase):
         self.assertEqual(refreshed["items"][0]["nzb_item_id"], f"{1000:040x}")
         self.assertIsNotNone(ds_browse.item_by_guid(f"{0:040x}"))
 
-    def test_stale_first_page_refresh_appends_newer_rows_without_deleting(self):
+    def test_stale_copy_is_served_until_update_is_requested(self):
         old_cards = self._batch(0, published="2026-01-15T00:00:00+00:00")
         ds_browse.store_items(
             "newest|50||", old_cards, page=1, has_more=True, synced=True
@@ -304,13 +330,29 @@ class BrowseFeedTests(unittest.TestCase):
             calls.append(page)
             return fresh
 
-        result = ds_browse.browse_feed(
+        # Opening the tab (or pressing Refresh) reads the saved page even when
+        # it is older than the TTL; only Update data spends an API call.
+        cached = ds_browse.browse_feed(
             "newest|50||", page=1, per_page=50, order="newest", fetch=fetch
         )
+        self.assertEqual(calls, [])
+        self.assertTrue(cached["from_cache"])
+        self.assertTrue(cached["expired"])
+        self.assertEqual(len(cached["items"]), 50)
+
+        refreshed = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=fetch,
+            refresh=True,
+        )
         self.assertEqual(calls, [1])
-        self.assertEqual(result["fetched_pages"], 1)
-        self.assertEqual(result["total"], 100)
-        self.assertEqual(result["items"][0]["nzb_item_id"], f"{1000:040x}")
+        self.assertEqual(refreshed["fetched_page"], 1)
+        self.assertEqual(refreshed["total"], 100)
+        self.assertEqual(refreshed["items"][0]["nzb_item_id"], f"{1000:040x}")
+        self.assertFalse(refreshed["expired"])
         # The old rows are still in the table and findable by guid.
         self.assertIsNotNone(ds_browse.item_by_guid(f"{0:040x}"))
 
@@ -328,7 +370,12 @@ class BrowseFeedTests(unittest.TestCase):
             raise RuntimeError("upstream down")
 
         result = ds_browse.browse_feed(
-            "newest|50||", page=1, per_page=50, order="newest", fetch=fail
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=fail,
+            refresh=True,
         )
         self.assertTrue(result["stale"])
         self.assertEqual(len(result["items"]), 50)
@@ -554,7 +601,7 @@ class BrowseRouteCacheTests(unittest.TestCase):
         self.assertEqual(body["covered_pages"], 3)
         self.assertTrue(body["from_cache"])
 
-    def test_load_more_append_calls_the_next_offset_only_when_missing(self):
+    def test_route_update_fetches_newest_then_next_offset_and_paging_stays_local(self):
         import app as app_module
 
         calls = []
@@ -572,10 +619,20 @@ class BrowseRouteCacheTests(unittest.TestCase):
         with patch("database_manager.get_settings", return_value=settings), \
                 patch.object(disc_idx, "search_drunkenslug", side_effect=fake_search):
             page1 = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest")
+            updated = client.get(
+                "/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest&refresh=1"
+            )
             page2 = client.get("/api/discovery/drunkenslug/browse?page=2&per_page=50&order=newest")
-            page2_again = client.get("/api/discovery/drunkenslug/browse?page=2&per_page=50&order=newest")
-        self.assertEqual(calls, [0, 50])
+            page2_again = client.get(
+                "/api/discovery/drunkenslug/browse?page=2&per_page=50&order=newest"
+            )
+        # First load fetches page 1; Update data checks page 1 again and, with
+        # no newer release, extends the feed with offset 50. Paging is local.
+        self.assertEqual(calls, [0, 0, 50])
         self.assertEqual(len(page1.get_json()["items"]), 50)
+        self.assertEqual(updated.get_json()["fetched_page"], 2)
+        self.assertEqual(updated.get_json()["added"], 50)
+        self.assertEqual(updated.get_json()["total"], 100)
         self.assertEqual(len(page2.get_json()["items"]), 50)
         self.assertEqual(
             page2.get_json()["items"][0]["nzb_item_id"],

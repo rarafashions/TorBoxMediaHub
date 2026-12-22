@@ -1475,9 +1475,11 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         self.assertEqual(spy.call_args.kwargs["offset"], 0)
         self.assertEqual(spy.call_args.kwargs["sort"], "age")
 
-    def test_page_three_uses_offset_100(self):
+    def test_deep_page_without_saved_rows_fetches_only_page_one(self):
+        # Paging never fetches past the saved table: a cold page 3 reads the
+        # saved rows (none) after the empty feed fetches page 1.
         rows = [
-            dict(self._ROWS[0], nzb_item_id=f"page3-{i}", title=f"Page 3 item {i}")
+            dict(self._ROWS[0], nzb_item_id=f"page1-{i}", title=f"Page 1 item {i}")
             for i in range(50)
         ]
         with patch(
@@ -1487,8 +1489,11 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
             payload = adult_nzb.browse_drunkenslug(
                 query="", page=3, per_page=50, order="size"
             )
-        self.assertEqual(spy.call_args.kwargs["offset"], 100)
+        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(spy.call_args.kwargs["offset"], 0)
         self.assertEqual(spy.call_args.kwargs["sort"], "size")
+        self.assertEqual(payload["items"], [])
+        self.assertEqual(payload["total"], 50)
         self.assertEqual(payload["page"], 3)
         self.assertEqual(payload["offset"], 100)
         self.assertEqual(payload["per_page"], 50)
@@ -1509,14 +1514,15 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         client = app_module.app.test_client()
         with patch("database_manager.get_settings", return_value={"drunkenslug_api_key": "k" * 32}), \
                 patch.object(disc_idx, "search_drunkenslug", side_effect=fake_search) as spy:
-            res = client.get("/api/discovery/drunkenslug/browse?page=3&per_page=50&order=size")
+            res = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=size")
         data = res.get_json()
-        self.assertEqual(spy.call_args.kwargs["offset"], 100)
+        self.assertEqual(spy.call_args.kwargs["offset"], 0)
         self.assertEqual(spy.call_args.kwargs["limit"], 50)
         self.assertEqual(len(data["items"]), 50)
         self.assertTrue(data["has_more"])
-        self.assertEqual(data["page"], 3)
-        self.assertEqual(data["offset"], 100)
+        self.assertEqual(data["page"], 1)
+        self.assertEqual(data["offset"], 0)
+        self.assertEqual(data["fetched_page"], 1)
 
     def test_route_returns_catalog_envelope_without_secret(self):
         client = app_module.app.test_client()

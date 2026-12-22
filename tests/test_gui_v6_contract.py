@@ -714,27 +714,35 @@ class GuiV6ContractTests(unittest.TestCase):
             "v6-discover-toolbar",
             "v6-discover-meta",
             "v6-pagination",
-            "loadFinderBrowse(true, 1, true)",
+            'loadFinderBrowse(true, 1, true, "update")',
             "goFinderBrowsePage",
+            "goFinderBrowseFirstPage",
             "ds_page",
             "ds_order",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
         # The browse surface borrows the Discovery toolbar shape: capsule,
-        # order, the Update data command, one honest meta line, then page
-        # navigation instead of a lone load-more button at the tail.
+        # order, Refresh (back to page 1 from the saved copy), Update data (the
+        # only API fetch), one honest meta line, then page navigation that stops
+        # at the last saved page.
         browse = self.js.split("function finderBrowseNode()", 1)[1]
         browse = browse.split("// Fase 6:", 1)[0]
         for needle in (
             "discoverySearchCapsule({",
             '"Update data"',
+            '"Refresh"',
             "toolbarLead(orderBar)",
             "v6-discover-meta",
             "v6-pagination",
             "Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}",
             "of ${numberLabel(savedTotal)} releases",
             "const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);",
+            "const canNext = b.page < totalPages;",
+            "Updated ${discoveryDateLabel(b.lastFetched)}",
+            "stale saved copy",
+            "update failed, showing saved copy",
+            "more available via Update data",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, browse)

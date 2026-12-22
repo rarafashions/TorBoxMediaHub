@@ -4,8 +4,9 @@ The Browse tab used to spend one Newznab API call per 50 releases on every
 page view and kept the last cards in ``cache/drunkenslug_items.json``. The
 release rows now live in SQLite (``ds_browse_items``) and are append-only:
 opening the tab again renders the saved page without contacting the indexer,
-"Load more" only fetches a page that is not in the table yet, and an older
-release is never deleted when a refresh adds newer ones.
+Previous/Next only page through the saved rows, Update data asks DrunkenSlug
+for newer releases (or the next unsaved page), and an older release is never
+deleted when an update adds newer ones.
 
 DrunkenSlug publishes a free thumbnail for every release::
 
@@ -35,9 +36,12 @@ import requests
 import adult_ds_catalog
 import database_manager as db
 
-# A saved page is reused for 15 minutes. New releases arrive slowly, and this
-# still caps the surface at four API calls per hour per keyword/sort.
+# A saved copy in this range is reported as fresh; older rows stay readable and
+# only Update data spends an API call, four calls per hour per keyword/sort at
+# most when someone presses it repeatedly.
 BROWSE_TTL_SECONDS = 15 * 60
+# Mirror of the server route's page cap: Update data never extends past page 40.
+BROWSE_MAX_PAGES = 40
 
 COVER_CACHE_MAX_FILES = 1500
 COVER_CACHE_TARGET_FILES = 1200
@@ -253,6 +257,10 @@ def _write_state(
         max(0, int(page or 0)),
     )
     if has_more is None:
+        keep_more = int(previous.get("last_has_more") or 0)
+    elif page is not None and int(page) < int(previous.get("pages_fetched") or 0):
+        # Re-reading an earlier page says nothing about the deepest page, so a
+        # finished feed stays finished instead of claiming more pages exist.
         keep_more = int(previous.get("last_has_more") or 0)
     else:
         keep_more = int(bool(has_more))
@@ -475,31 +483,36 @@ def browse_feed(
     ttl_seconds: int = BROWSE_TTL_SECONDS,
     refresh: bool = False,
 ) -> Dict[str, Any]:
-    """Serve one browse page from SQLite, fetching only missing pages.
+    """Serve one saved page; only an empty feed or Update data calls the API.
 
     ``fetch(page_number)`` must return the DrunkenSlug rows for that page.
-    The first page is refreshed when its saved copy is older than
-    ``ttl_seconds`` or when ``refresh`` is true (the Update data button); other
-    pages are fetched only when the table has not covered them yet. A network
-    failure keeps the previous rows and reports ``stale`` instead of emptying
-    the surface.
+    Previous/Next read SQLite only, so pagination stops at the last saved page
+    and never spends an API call. ``refresh`` is the Update data command: it
+    fetches page 1 to catch newly published releases and, when that adds
+    nothing while DrunkenSlug still has more pages, fetches the next unsaved
+    page so the saved feed grows by one page per update. A network failure
+    keeps the previous rows and reports ``stale`` instead of emptying the
+    surface; ``expired`` marks a saved copy older than ``ttl_seconds``.
     """
     key = str(scope or "").strip()
     size = max(1, int(per_page or 50))
     current = max(1, int(page or 1))
     state = scope_state(key)
     covered = int(state.get("pages_fetched") or 0)
-    stale = _is_stale(state.get("last_sync_at"), ttl_seconds)
-    pages: List[int] = []
-    if current > covered:
-        pages.extend(range(max(1, covered + 1), current + 1))
-    if current == 1 and (refresh or stale):
-        pages.append(1)
-    pages = sorted(set(pages))
+    saved_total = int(state.get("item_count") or 0)
+    scope_has_more = bool(state.get("last_has_more"))
+    queue: List[int] = []
+    if saved_total == 0:
+        queue.append(1)
+    elif refresh:
+        queue.append(1)
 
-    fetched = 0
+    fetched_pages: List[int] = []
+    fetched_page = 0
+    added = 0
     last_error = ""
-    for page_number in pages:
+    while queue:
+        page_number = queue.pop(0)
         try:
             rows = fetch(page_number) or []
         except Exception as exc:
@@ -507,7 +520,7 @@ def browse_feed(
             _set_error(key, last_error)
             break
         full = len(rows) >= size
-        store_items(
+        stored = store_items(
             key,
             rows,
             page=page_number,
@@ -515,9 +528,23 @@ def browse_feed(
             synced=True,
             error="",
         )
-        fetched += 1
+        gained = int(stored.get("added") or 0)
+        added += gained
+        fetched_pages.append(page_number)
+        fetched_page = page_number
         if not full:
             break
+        if (
+            refresh
+            and page_number == 1
+            and gained == 0
+            and covered >= 1
+            and scope_has_more
+            and covered < BROWSE_MAX_PAGES
+        ):
+            # No newer release on page 1: extend the saved feed with the next
+            # page DrunkenSlug has not delivered yet.
+            queue.append(covered + 1)
 
     items = read_page(key, page=current, per_page=size, order=order)
     if not items and last_error:
@@ -539,8 +566,13 @@ def browse_feed(
         "has_more": has_more,
         "total": total,
         "covered_pages": covered,
-        "fetched_pages": fetched,
-        "from_cache": fetched == 0,
+        "fetched_pages": len(fetched_pages),
+        "fetched_page": fetched_page,
+        "added": added,
+        "scope_has_more": bool(state.get("last_has_more")),
+        "last_fetched": str(state.get("last_sync_at") or ""),
+        "expired": _is_stale(state.get("last_sync_at"), ttl_seconds),
+        "from_cache": len(fetched_pages) == 0,
         "stale": bool(last_error),
         "error": last_error if items else "",
     }
