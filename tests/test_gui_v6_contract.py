@@ -710,11 +710,13 @@ class GuiV6ContractTests(unittest.TestCase):
             "FINDER_BROWSE_PER_PAGE = 50",
             "setFinderBrowseOrder",
             "discoverySearchCapsule({",
-            '"Update data"',
+            '"Fetch new releases"',
+            '"Fetch older"',
             "v6-discover-toolbar",
             "v6-discover-meta",
             "v6-pagination",
             'loadFinderBrowse(true, 1, true, "update")',
+            'loadFinderBrowse(true, 1, false, "older")',
             "goFinderBrowsePage",
             "goFinderBrowseFirstPage",
             "ds_page",
@@ -723,14 +725,15 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
         # The browse surface borrows the Discovery toolbar shape: capsule,
-        # order, Refresh (back to page 1 from the saved copy), Update data (the
-        # only API fetch), one honest meta line, then page navigation that stops
-        # at the last saved page.
+        # order, Refresh (back to page 1 from the saved copy), Fetch older and
+        # Fetch new releases (the only API fetches), one honest meta line, then
+        # page navigation that stops at the last saved page.
         browse = self.js.split("function finderBrowseNode()", 1)[1]
         browse = browse.split("// Fase 6:", 1)[0]
         for needle in (
             "discoverySearchCapsule({",
-            '"Update data"',
+            '"Fetch new releases"',
+            '"Fetch older"',
             '"Refresh"',
             "toolbarLead(orderBar)",
             "v6-discover-meta",
@@ -739,10 +742,11 @@ class GuiV6ContractTests(unittest.TestCase):
             "of ${numberLabel(savedTotal)} releases",
             "const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);",
             "const canNext = b.page < totalPages;",
+            "const olderEnabled = b.scopeHasMore && b.coveredPages < DS_BROWSE_MAX_PAGE;",
             "Updated ${discoveryDateLabel(b.lastFetched)}",
             "stale saved copy",
             "update failed, showing saved copy",
-            "more available via Update data",
+            "more available via Fetch older",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, browse)

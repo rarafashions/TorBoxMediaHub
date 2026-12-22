@@ -5410,14 +5410,17 @@ import {
       };
       return;
     }
-    // One request reads one saved page. `refresh` is the Update data command:
-    // the server fetches new releases from DrunkenSlug, while Previous, Next,
-    // Refresh and searches only read the saved table. Paging never spends an
-    // API call, so Next stops at the last saved page.
+    // One request reads one saved page. `refresh` is Fetch new releases and
+    // `action === "older"` is Fetch older: the server asks DrunkenSlug for page
+    // 1 or the next unsaved page, while Previous, Next, Refresh and searches
+    // only read the saved table. Paging never spends an API call, so Next stops
+    // at the last saved page.
     const query = b.q.trim();
+    const older = act === "older";
+    const jumping = act.endsWith("-jump");
     const key = `${query}|${b.order}|${target}`;
     const isCurrent = () => key === `${b.q.trim()}|${b.order}|${target}`;
-    if (!force && !refresh && b.loadedKey === key && b.items.length) {
+    if (!force && !refresh && !older && b.loadedKey === key && b.items.length) {
       render();
       return;
     }
@@ -5426,7 +5429,7 @@ import {
     b.loadingAction = act;
     b.error = "";
     b.errorPage = 0;
-    if (act !== "update-jump") b.message = "";
+    if (!jumping) b.message = "";
     render();
     try {
       const params = new URLSearchParams({
@@ -5436,6 +5439,7 @@ import {
       });
       if (query) params.set("q", query);
       if (refresh) params.set("refresh", "1");
+      if (older) params.set("older", "1");
       const data = await api(`/api/discovery/drunkenslug/browse?${params.toString()}`);
       if (!isCurrent()) return;
       if (data.ok === false) {
@@ -5453,7 +5457,7 @@ import {
       b.expired = data.expired === true;
       b.configured = data.configured !== false;
       b.hint = String(data.hint || "");
-      if (act !== "update-jump") b.message = String(data.message || "");
+      if (!jumping) b.message = String(data.message || "");
       const added = Number(data.added) || 0;
       const fetchedPage = Number(data.fetched_page) || 0;
       if (!rows.length && target > 1) {
@@ -5487,25 +5491,31 @@ import {
         b.total = (target - 1) * FINDER_BROWSE_PER_PAGE + rows.length;
       }
       b.loadedKey = key;
-      if (act === "update" || act === "update-jump") {
+      if (act === "update" || act === "older") {
+        const noun = added === 1 ? "release" : "releases";
         if (act === "update") {
-          const noun = added === 1 ? "release" : "releases";
           if (b.stale) {
-            b.message = "Could not update from DrunkenSlug; showing the saved copy.";
+            b.message = "Could not fetch new releases; showing the saved copy.";
           } else if (added > 0) {
-            b.message = fetchedPage > 1
-              ? `Fetched ${numberLabel(added)} more ${noun} from DrunkenSlug.`
-              : `Fetched ${numberLabel(added)} new ${noun} from DrunkenSlug.`;
+            b.message = `Fetched ${numberLabel(added)} new ${noun} from DrunkenSlug.`;
           } else if (!b.scopeHasMore) {
             b.message = "No newer releases on DrunkenSlug; all saved pages are up to date.";
           } else {
             b.message = "No newer releases on DrunkenSlug.";
           }
+        } else if (b.stale) {
+          b.message = "Could not fetch older releases; showing the saved copy.";
+        } else if (added > 0) {
+          b.message = `Fetched ${numberLabel(added)} more ${noun} from DrunkenSlug.`;
+        } else if (!b.scopeHasMore) {
+          b.message = "No older releases on DrunkenSlug.";
+        } else {
+          b.message = "No older releases were added.";
         }
-        // Update data may have extended the saved feed with the next API page;
-        // show that fresh page from SQLite instead of staying on page 1.
-        if (fetchedPage > 1 && fetchedPage !== target && !b.stale) {
-          b.pending = { force: true, page: fetchedPage, refresh: false, action: "update-jump" };
+        // Fetch older may have appended a page past the current one; show that
+        // fresh page from SQLite instead of staying on the page in hand.
+        if (act === "older" && fetchedPage > target && added > 0 && !b.stale) {
+          b.pending = { force: true, page: fetchedPage, refresh: false, action: "older-jump" };
           return;
         }
       }
@@ -5593,10 +5603,12 @@ import {
       DS_BROWSE_MAX_PAGE,
       Math.max(1, Math.ceil(savedTotal / FINDER_BROWSE_PER_PAGE))
     );
-    // Next pages through the saved table and stops at its last page; Update
-    // data is the only command that asks DrunkenSlug for more releases.
+    // Next pages through the saved table and stops at its last page; only
+    // Fetch new releases and Fetch older ask DrunkenSlug for more releases.
     const canNext = b.page < totalPages;
-    const updating = b.loadingAction === "update" || b.loadingAction === "update-jump";
+    const updating = b.loadingAction === "update";
+    const fetchingOlder = b.loadingAction === "older" || b.loadingAction === "older-jump";
+    const olderEnabled = b.scopeHasMore && b.coveredPages < DS_BROWSE_MAX_PAGE;
     wrap.append(
       el("div", { class: "v6-discover-toolbar" },
         toolbarLead(orderBar),
@@ -5612,7 +5624,16 @@ import {
         }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button",
-          text: updating ? "Updating..." : "Update data",
+          text: fetchingOlder ? "Fetching older..." : "Fetch older",
+          disabled: b.loading || !olderEnabled,
+          title: olderEnabled
+            ? "Fetch the next older page from the DrunkenSlug API and save it."
+            : "No older DrunkenSlug pages are available for this search.",
+          onclick: () => loadFinderBrowse(true, 1, false, "older"),
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: updating ? "Fetching new..." : "Fetch new releases",
           disabled: b.loading,
           title: "Fetch new releases from the DrunkenSlug API and save them.",
           onclick: () => loadFinderBrowse(true, 1, true, "update"),
@@ -5634,8 +5655,8 @@ import {
         ? `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}`
         : `Page ${numberLabel(b.page)}`
     );
-    if (!b.loading && b.scopeHasMore && b.page >= totalPages) {
-      metaParts.push("more available via Update data");
+    if (!b.loading && b.scopeHasMore && b.coveredPages < DS_BROWSE_MAX_PAGE && b.page >= totalPages) {
+      metaParts.push("more available via Fetch older");
     }
     metaParts.push((FINDER_BROWSE_ORDERS.find(([id]) => id === b.order) || [b.order, b.order])[1]);
     if (b.loading) {

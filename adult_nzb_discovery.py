@@ -725,6 +725,7 @@ def browse_drunkenslug(
     per_page: Any = _DS_PER_PAGE,
     order: Any = "newest",
     refresh: Any = False,
+    older: Any = False,
 ) -> Dict[str, Any]:
     """Browse/search DrunkenSlug for the Adults Media Finder and the DS chip.
 
@@ -911,6 +912,10 @@ def browse_drunkenslug(
                 refresh=(
                     refresh is True
                     or str(refresh).strip().lower() in {"1", "true", "yes", "on"}
+                ),
+                older=(
+                    older is True
+                    or str(older).strip().lower() in {"1", "true", "yes", "on"}
                 ),
             )
             items = result["items"]

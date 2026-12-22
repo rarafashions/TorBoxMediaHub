@@ -301,6 +301,9 @@ def api_discovery_drunkenslug_browse():
     _refresh = (request.args.get("refresh") or "").strip().lower() in {
         "1", "true", "yes", "on",
     }
+    _older = (request.args.get("older") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
     payload = adult_nzb.browse_drunkenslug(
         site_id=request.args.get("site") or "",
         sites=request.args.get("sites") or None,
@@ -309,6 +312,7 @@ def api_discovery_drunkenslug_browse():
         per_page=request.args.get("per_page") or adult_nzb._DS_PER_PAGE,
         order=request.args.get("order") or "newest",
         refresh=_refresh,
+        older=_older,
     )
     if payload.get("items"):
         payload["items"] = annotate_adult_library(payload["items"])
