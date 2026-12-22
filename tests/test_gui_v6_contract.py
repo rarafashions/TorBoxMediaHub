@@ -1328,12 +1328,14 @@ class GuiV6ContractTests(unittest.TestCase):
         # Director/cast stay free text, but a native datalist offers the unique
         # names from /api/media/facets so the whole catalog is covered without
         # paging every row into the browser; the names are ranked by title count
-        # so recurring people lead long lists, the loaded rows are the
-        # first-paint fallback, and the fetch is cached per category.
+        # so recurring people lead long lists and carry that count in the option
+        # label, the loaded rows are the first-paint fallback, and the fetch is
+        # cached per category.
         components = (
             ROOT / "static" / "ui" / "views" / "home-library-components.js"
         ).read_text(encoding="utf-8")
         for needle in (
+            "export function libraryPeopleEntries(items, key, category) {",
             "export function libraryPeopleNames(items, key, category) {",
             "for (const source of [item.cast, item.actresses]) {",
             'if (category && category !== "all" && item.content_category !== category) continue;',
@@ -1341,15 +1343,20 @@ class GuiV6ContractTests(unittest.TestCase):
             ".sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))",
             "const rowSeen = new Set();",
             "if (seen) seen.count = Math.max(seen.count, count);",
+            "export function peopleFacetEntries(people, key) {",
             "export function peopleFacetNames(people, key) {",
+            "export function peopleOptionLabel(entry) {",
+            "return Number.isFinite(count) && count > 1 ? `${name} (${count})` : name;",
             "const { state, el, filterField, selectInput, render, api } = ctx;",
             "if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {",
             "state.library.peopleFacets = {};",
             "const facetKey = state.cat || \"all\";",
-            "return facet ? peopleFacetNames(facet, key) : libraryPeopleNames(state.items, key, state.cat);",
+            "return facet ? peopleFacetEntries(facet, key) : libraryPeopleEntries(state.items, key, state.cat);",
             'director: el("datalist", { id: "v6-director-options" }),',
             'cast: el("datalist", { id: "v6-cast-options" }),',
-            "list.replaceChildren(...peopleOptions(key).map((name) => el(\"option\", { value: name })));",
+            "list.replaceChildren(...peopleOptions(key).map((entry) => el(\"option\", {",
+            "value: entry.name,",
+            "label: peopleOptionLabel(entry),",
             'fillPeopleList(document.getElementById("v6-director-options"), "director");',
             'fillPeopleList(document.getElementById("v6-cast-options"), "cast");',
             'list: `v6-${key}-options`,',

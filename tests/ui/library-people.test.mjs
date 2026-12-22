@@ -6,8 +6,11 @@
 
 import assert from "node:assert/strict";
 import {
+  libraryPeopleEntries,
   libraryPeopleNames,
+  peopleFacetEntries,
   peopleFacetNames,
+  peopleOptionLabel,
 } from "../../static/ui/views/home-library-components.js";
 
 const items = [
@@ -88,6 +91,12 @@ const rankedItems = [
 ];
 assert.deepEqual(libraryPeopleNames(rankedItems, "director", "all"), ["Beta", "Alpha"]);
 assert.deepEqual(libraryPeopleNames(rankedItems, "cast", "all"), ["Ana", "Zed", "Mia"]);
+// The entry view keeps the counts so the datalist can label popular names.
+assert.deepEqual(libraryPeopleEntries(rankedItems, "cast", "all"), [
+  { name: "Ana", count: 3 },
+  { name: "Zed", count: 2 },
+  { name: "Mia", count: 1 },
+]);
 
 // Server facets return {name, count} entries; names are trimmed, ranked by
 // count (highest first), de-duplicated case-insensitively, and tie-broken by
@@ -129,6 +138,34 @@ assert.deepEqual(
   ),
   ["Top Star", "All Idols", "Big Ass", "Rare Guest", "Bad Count", "Negative", "String Only"]
 );
+// The entry view keeps {name, count} so the datalist can label popular names.
+assert.deepEqual(
+  peopleFacetEntries(
+    {
+      director: [
+        { name: "Anurag Basu", count: 2 },
+        { name: " Aaron Sorkin ", count: 1 },
+        "Christopher Nolan",
+      ],
+    },
+    "director"
+  ),
+  [
+    { name: "Anurag Basu", count: 2 },
+    { name: "Aaron Sorkin", count: 1 },
+    { name: "Christopher Nolan", count: 0 },
+  ]
+);
+
+// Labels show the count only when a person recurs; singletons stay plain.
+assert.equal(peopleOptionLabel({ name: "All Idols", count: 122 }), "All Idols (122)");
+assert.equal(peopleOptionLabel({ name: "Anurag Basu", count: 2 }), "Anurag Basu (2)");
+assert.equal(peopleOptionLabel({ name: "Christopher Nolan", count: 1 }), "Christopher Nolan");
+assert.equal(peopleOptionLabel({ name: "Zero", count: 0 }), "Zero");
+assert.equal(peopleOptionLabel({ name: "Bad", count: "many" }), "Bad");
+assert.equal(peopleOptionLabel({ name: "String Two", count: "2" }), "String Two (2)");
+assert.equal(peopleOptionLabel({ name: " Padded ", count: 3 }), "Padded (3)");
+assert.equal(peopleOptionLabel(null), "");
 // String-only and mixed payloads keep working; unknown lists fall back empty.
 assert.deepEqual(
   peopleFacetNames({ cast: ["Tom Holland", { name: "tom holland" }, { name: "Ana" }] }, "cast"),

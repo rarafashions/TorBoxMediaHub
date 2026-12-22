@@ -15,8 +15,7 @@ import { ICON } from "../core/dom.js";
 // trimming, and case-insensitive dedupe.
 function rankPeople(people) {
   return [...people.values()]
-    .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))
-    .map((entry) => entry.name);
+    .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name));
 }
 
 // Pure suggestion rules for the Library person filters: TMDb cast objects and
@@ -24,7 +23,7 @@ function rankPeople(people) {
 // category view only suggests people who appear in it. A person is counted once
 // per row even when cast_json and actresses_json both carry them, matching the
 // server facet counts.
-export function libraryPeopleNames(items, key, category) {
+export function libraryPeopleEntries(items, key, category) {
   const people = new Map();
   const push = (raw, rowSeen) => {
     const name = String(raw == null ? "" : raw).trim();
@@ -55,10 +54,15 @@ export function libraryPeopleNames(items, key, category) {
   return rankPeople(people);
 }
 
+// The name-only view stays the stable contract for callers and tests.
+export function libraryPeopleNames(items, key, category) {
+  return libraryPeopleEntries(items, key, category).map((entry) => entry.name);
+}
+
 // Server facets carry `{name, count}` entries; accept plain strings too so a
 // cached or mocked payload cannot break the datalist. Duplicate spellings keep
 // the highest count, and invalid/negative counts rank as zero.
-export function peopleFacetNames(people, key) {
+export function peopleFacetEntries(people, key) {
   const entries = people && Array.isArray(people[key]) ? people[key] : [];
   const ranked = new Map();
   for (const entry of entries) {
@@ -75,6 +79,20 @@ export function peopleFacetNames(people, key) {
     else ranked.set(lower, { name, count });
   }
   return rankPeople(ranked);
+}
+
+export function peopleFacetNames(people, key) {
+  return peopleFacetEntries(people, key).map((entry) => entry.name);
+}
+
+// Datalist labels surface the title count before the user commits to a name, so
+// a person carried by a dozen titles reads differently from a one-off. Single
+// titles stay plain: most of the catalog is one-title people, and "(1)" on
+// hundreds of options is noise rather than a useful signal.
+export function peopleOptionLabel(entry) {
+  const name = String(entry && entry.name != null ? entry.name : "").trim();
+  const count = Number(entry && entry.count);
+  return Number.isFinite(count) && count > 1 ? `${name} (${count})` : name;
 }
 
 // Fetches are keyed by category + catalog total; a shared module map keeps a
@@ -159,9 +177,10 @@ export function renderLibraryFilters(ctx) {
   // free text with a native datalist of catalog names: typing only updates
   // state so a re-render cannot steal focus mid-word, and Enter or leaving the
   // field applies the filter. Suggestions come from /api/media/facets (one
-  // cheap request per category, ranked by title count so recurring people lead
-  // the list) so the whole catalog is covered without paging every row into the
-  // browser; loaded rows are only the first-paint fallback.
+  // cheap request per category) so the whole catalog is covered without paging
+  // every row into the browser; loaded rows are only the first-paint fallback.
+  // Names are ranked by title count and repeating people carry that count in
+  // the option label, so the dropdown shows popularity before a pick.
   const cacheTotal = Number(state.catalogTotal) || 0;
   if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {
     state.library.peopleFacets = {};
@@ -172,7 +191,7 @@ export function renderLibraryFilters(ctx) {
   const cachedPeople = () => peopleCache[facetKey] || null;
   const peopleOptions = (key) => {
     const facet = cachedPeople();
-    return facet ? peopleFacetNames(facet, key) : libraryPeopleNames(state.items, key, state.cat);
+    return facet ? peopleFacetEntries(facet, key) : libraryPeopleEntries(state.items, key, state.cat);
   };
   const peopleLists = {
     director: el("datalist", { id: "v6-director-options" }),
@@ -180,7 +199,10 @@ export function renderLibraryFilters(ctx) {
   };
   const fillPeopleList = (list, key) => {
     if (!list) return;
-    list.replaceChildren(...peopleOptions(key).map((name) => el("option", { value: name })));
+    list.replaceChildren(...peopleOptions(key).map((entry) => el("option", {
+      value: entry.name,
+      label: peopleOptionLabel(entry),
+    })));
   };
   const fillPeopleLists = () => {
     for (const key of Object.keys(peopleLists)) fillPeopleList(peopleLists[key], key);

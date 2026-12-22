@@ -226,9 +226,11 @@ SCENARIOS: dict[str, list[dict]] = {
                " const list = document.getElementById('v6-cast-options');"
                " const suggested = !!list && [...list.options]"
                "   .some((opt) => opt.value === name);"
-               " return suggested && location.hash.indexOf('cast=') !== -1"
+               " const labelled = !!list && [...list.options]"
+               "   .some((opt) => opt.label && opt.label !== opt.value);"
+               " return suggested && labelled && location.hash.indexOf('cast=') !== -1"
                "   && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
-         "timeout": 30, "note": "hasil filter pemeran tampil, tersimpan di hash, dan ada di autocomplete"},
+         "timeout": 30, "note": "hasil filter pemeran tampil, tersimpan di hash, ada di autocomplete, dan saran populer berlabel hitungan"},
         {"action": "back", "js": HOME_TASTE_READY, "timeout": 30,
          "note": "tombol Back kembali ke panel taste asal"},
         {"action": "wait", "js": "location.pathname === '/' && location.hash === ''",

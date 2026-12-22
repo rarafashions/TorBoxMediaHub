@@ -89,7 +89,7 @@ class ScenarioTests(unittest.TestCase):
             f"{step.get('js') or ''} {step.get('after') or ''}"
             for step in live.SCENARIOS["tour"]
         )
-        for needle in ("v6-director-options", "v6-cast-options", "nolan"):
+        for needle in ("v6-director-options", "v6-cast-options", "nolan", "opt.label"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, joined)
 
