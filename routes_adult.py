@@ -298,6 +298,9 @@ def api_discovery_drunkenslug_browse():
     merged server-side. The response never includes the API key or the
     key-bearing download URL, and no site domain is ever contacted.
     """
+    _refresh = (request.args.get("refresh") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
     payload = adult_nzb.browse_drunkenslug(
         site_id=request.args.get("site") or "",
         sites=request.args.get("sites") or None,
@@ -305,6 +308,7 @@ def api_discovery_drunkenslug_browse():
         page=request.args.get("page") or 1,
         per_page=request.args.get("per_page") or adult_nzb._DS_PER_PAGE,
         order=request.args.get("order") or "newest",
+        refresh=_refresh,
     )
     if payload.get("items"):
         payload["items"] = annotate_adult_library(payload["items"])

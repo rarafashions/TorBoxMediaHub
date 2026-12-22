@@ -714,8 +714,10 @@ class GuiV6ContractTests(unittest.TestCase):
             "v6-discover-toolbar",
             "v6-discover-meta",
             "v6-pagination",
-            "loadFinderBrowse(false, true)",
-            "b.viewPage",
+            "loadFinderBrowse(true, 1, true)",
+            "goFinderBrowsePage",
+            "ds_page",
+            "ds_order",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -730,7 +732,9 @@ class GuiV6ContractTests(unittest.TestCase):
             "toolbarLead(orderBar)",
             "v6-discover-meta",
             "v6-pagination",
-            "Page ${numberLabel(viewPage)} of ${numberLabel(totalPages)}",
+            "Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}",
+            "of ${numberLabel(savedTotal)} releases",
+            "const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, browse)
@@ -761,7 +765,7 @@ class GuiV6ContractTests(unittest.TestCase):
             '"Sort DrunkenSlug browse results"',
             '"DrunkenSlug releases"',
             "finderBrowseNode()",
-            "loadFinderBrowse(true)",
+            "loadFinderBrowse(true, ds.page || 1)",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -1420,7 +1424,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function syncLibraryFilterHash() {",
             'if (!raw || raw.startsWith("/")) return {};',
             'filters: view === "library" ? libraryFiltersFromHash(location.hash) : {},',
-            'const target = pathForView(view, tab) + (view === "library" ? libraryFilterHash() : "");',
+            "const target = pathForView(view, tab) + hash;",
             'history.replaceState({ view: "library", tab: "" }, "", target);',
             'syncRoute("library", "", "push");',
             'if (state.view === "library") applyLibraryFilterHash(initialRoute.filters);',
@@ -1431,6 +1435,29 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(needle, self.js)
         # Filter edits replace, deep links push: Back must not walk the edits.
         self.assertNotIn('history.replaceState(null, "", "#/library")', self.js)
+
+    def test_drunkenslug_browse_hash_keeps_page_and_sort_without_the_keyword(self):
+        # The DrunkenSlug tab stores only the page and sort in the hash, so a
+        # reload or Back restores the same slice while a keyword never lands
+        # in the URL.
+        for needle in (
+            "const DS_BROWSE_MAX_PAGE = 40;",
+            "function discoverDsRouteFromHash(hash) {",
+            "function discoverDsHash(view, tab) {",
+            "function applyDiscoverDsRoute(route) {",
+            "function syncDiscoverDsHash() {",
+            'params.set("ds_order", b.order)',
+            'params.set("ds_page", String(Math.min(Number(b.page), DS_BROWSE_MAX_PAGE)))',
+            'if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(initialRoute.ds);',
+            'if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(route.ds);',
+            'syncRoute("discover", "drunkenslug", "replace");',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        ds_hash = self.js.split("function discoverDsHash(view, tab) {", 1)[1]
+        ds_hash = ds_hash.split("function syncDiscoverDsHash()", 1)[0]
+        self.assertNotIn('params.set("q"', ds_hash)
+        self.assertNotIn('params.set("ds_q"', ds_hash)
 
     def test_intelligence_shows_the_full_taste_profile(self):
         for needle in (

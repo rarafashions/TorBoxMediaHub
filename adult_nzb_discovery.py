@@ -392,6 +392,10 @@ def search(query: Any, sort: Any = "newest", stage: str = "all") -> Dict[str, An
 _DS_ORDER_SORT = {"relevance": "", "newest": "age", "size": "size", "grabs": "grabs"}
 _DS_PER_PAGE = 50
 _DS_MAX_PER_PAGE = 100
+# A browse URL can name any page. The saved feed only ever holds what a person
+# paged through, so cap the request: asking for page 10,000 would otherwise
+# walk the indexer one API call per missing page.
+_DS_MAX_BROWSE_PAGE = 40
 
 # The browser only ever sends the opaque DrunkenSlug item id back, so the last
 # cards the user saw are kept in memory to rebuild one release without another
@@ -720,6 +724,7 @@ def browse_drunkenslug(
     page: Any = 1,
     per_page: Any = _DS_PER_PAGE,
     order: Any = "newest",
+    refresh: Any = False,
 ) -> Dict[str, Any]:
     """Browse/search DrunkenSlug for the Adults Media Finder and the DS chip.
 
@@ -797,7 +802,7 @@ def browse_drunkenslug(
         )
 
     try:
-        current_page = max(1, int(page))
+        current_page = max(1, min(int(page), _DS_MAX_BROWSE_PAGE))
     except (TypeError, ValueError):
         current_page = 1
     try:
@@ -903,6 +908,10 @@ def browse_drunkenslug(
                 order=order_key,
                 fetch=_fetch_page,
                 ttl_seconds=adult_ds_browse.BROWSE_TTL_SECONDS,
+                refresh=(
+                    refresh is True
+                    or str(refresh).strip().lower() in {"1", "true", "yes", "on"}
+                ),
             )
             items = result["items"]
             has_more = bool(result["has_more"])

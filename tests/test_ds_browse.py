@@ -250,6 +250,43 @@ class BrowseFeedTests(unittest.TestCase):
         self.assertEqual(len(again["items"]), 50)
         self.assertEqual(calls, [1, 2])
 
+    def test_explicit_refresh_ignores_the_ttl_and_keeps_the_saved_rows(self):
+        first_batch = self._batch(0)
+        ds_browse.store_items(
+            "newest|50||", first_batch, page=1, has_more=True, synced=True
+        )
+        fresh = self._batch(1000, published="2026-02-15T00:00:00+00:00")
+        calls = []
+
+        def fetch(page):
+            calls.append(page)
+            return fresh
+
+        # The saved copy is still inside the TTL, so only the explicit refresh
+        # flag forces a DrunkenSlug call.
+        cached = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=lambda _page: (_ for _ in ()).throw(AssertionError("unexpected fetch")),
+        )
+        self.assertTrue(cached["from_cache"])
+        refreshed = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=fetch,
+            refresh=True,
+        )
+        self.assertEqual(calls, [1])
+        self.assertEqual(refreshed["fetched_pages"], 1)
+        self.assertFalse(refreshed["from_cache"])
+        self.assertEqual(refreshed["total"], 100)
+        self.assertEqual(refreshed["items"][0]["nzb_item_id"], f"{1000:040x}")
+        self.assertIsNotNone(ds_browse.item_by_guid(f"{0:040x}"))
+
     def test_stale_first_page_refresh_appends_newer_rows_without_deleting(self):
         old_cards = self._batch(0, published="2026-01-15T00:00:00+00:00")
         ds_browse.store_items(
@@ -483,6 +520,40 @@ class BrowseRouteCacheTests(unittest.TestCase):
         self.assertEqual(second_body["covered_pages"], 1)
         self.assertTrue(second_body["from_cache"])
 
+    def test_route_reports_the_saved_total_not_just_the_page_in_hand(self):
+        # Regression: a 149-row table used to render "Showing 1-50 of 50
+        # loaded listings" because the UI counted the page it held. The route
+        # must report every saved row in the scope.
+        import app as app_module
+
+        scope = "newest|50||"
+        for page in (1, 2, 3):
+            ds_browse.store_items(
+                scope,
+                [
+                    _row(f"{page * 100 + index:040x}", f"Saved release {page}-{index}")
+                    for index in range(50)
+                ],
+                page=page,
+                has_more=page < 3,
+                synced=True,
+            )
+        client = app_module.app.test_client()
+        settings = {"drunkenslug_api_key": "k" * 32}
+        with patch("database_manager.get_settings", return_value=settings), \
+                patch.object(
+                    disc_idx,
+                    "search_drunkenslug",
+                    side_effect=AssertionError("saved scope must not call DrunkenSlug"),
+                ):
+            res = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest")
+        body = res.get_json()
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(body["items"]), 50)
+        self.assertEqual(body["total"], 150)
+        self.assertEqual(body["covered_pages"], 3)
+        self.assertTrue(body["from_cache"])
+
     def test_load_more_append_calls_the_next_offset_only_when_missing(self):
         import app as app_module
 
@@ -511,3 +582,25 @@ class BrowseRouteCacheTests(unittest.TestCase):
             page2_again.get_json()["items"][0]["nzb_item_id"],
         )
         self.assertEqual(page2.get_json()["offset"], 50)
+
+    def test_route_forwards_refresh_and_caps_an_extreme_page(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        settings = {"drunkenslug_api_key": "k" * 32}
+        payload = {
+            "items": [],
+            "has_more": False,
+            "total": 0,
+            "covered_pages": 0,
+            "from_cache": True,
+            "stale": False,
+        }
+        with patch("database_manager.get_settings", return_value=settings), \
+                patch.object(ds_browse, "browse_feed", return_value=payload) as feed:
+            res = client.get(
+                "/api/discovery/drunkenslug/browse?page=9999&per_page=50&order=newest&refresh=1"
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(feed.call_args.kwargs["page"], 40)
+        self.assertTrue(feed.call_args.kwargs["refresh"])

@@ -256,9 +256,10 @@ import {
       },
       drunkenslug: {
         approved: false,
-        q: "", order: "newest",
-        items: [], page: 1, viewPage: 1, hasMore: false, loading: false, pending: false,
-        loadedQuery: "", error: "", hint: "", message: "", configured: null, loadedKey: "",
+        q: "", draft: "", order: "newest",
+        items: [], page: 1, hasMore: false, loading: false, loadingPage: 0,
+        pending: null, error: "", errorPage: 0, hint: "", message: "",
+        configured: null, loadedKey: "",
         status: null, statusLoading: false, statusLoaded: false, statusError: "",
         statusOpen: null,
         total: 0, coveredPages: 0, fromCache: false, stale: false,
@@ -1124,6 +1125,67 @@ import {
     }
   }
 
+  // DrunkenSlug keeps its page and sort in the hash (query string after #), so
+  // a refresh or Back returns to the same slice without putting a search
+  // keyword in the URL. `#ds_page=2&ds_order=size`.
+  const DS_BROWSE_MAX_PAGE = 40;
+
+  function discoverDsRouteFromHash(hash) {
+    const raw = String(hash || "").replace(/^#/, "");
+    if (!raw || raw.startsWith("/")) return { order: "", page: 1 };
+    let params;
+    try {
+      params = new URLSearchParams(raw);
+    } catch (_) {
+      return { order: "", page: 1 };
+    }
+    const order = String(params.get("ds_order") || "").trim().toLowerCase();
+    const page = Number.parseInt(String(params.get("ds_page") || ""), 10);
+    return {
+      order: FINDER_BROWSE_ORDERS.some(([id]) => id === order) ? order : "",
+      page: Number.isFinite(page) && page > 1 ? Math.min(page, DS_BROWSE_MAX_PAGE) : 1,
+    };
+  }
+
+  function discoverDsHash(view, tab) {
+    if (view !== "discover" || tab !== "drunkenslug") return "";
+    const b = state.discover.drunkenslug;
+    const params = new URLSearchParams();
+    if (b.order && b.order !== "newest") params.set("ds_order", b.order);
+    if (Number(b.page) > 1) {
+      params.set("ds_page", String(Math.min(Number(b.page), DS_BROWSE_MAX_PAGE)));
+    }
+    const query = params.toString();
+    return query ? `#${query}` : "";
+  }
+
+  function syncDiscoverDsHash() {
+    if (state.view !== "discover" || state.discover.tab !== "drunkenslug") return;
+    syncRoute("discover", "drunkenslug", "replace");
+  }
+
+  function applyDiscoverDsRoute(route) {
+    const b = state.discover.drunkenslug;
+    const next = route || {};
+    const order = next.order || "newest";
+    const page = Math.max(1, Math.min(Number(next.page) || 1, DS_BROWSE_MAX_PAGE));
+    // Back to a tab whose state still matches the link (items kept in memory)
+    // must not throw those items away.
+    if (b.order === order && b.page === page && (b.items.length || b.loading)) return;
+    b.order = order;
+    b.page = page;
+    b.loadedKey = "";
+    b.items = [];
+    b.hasMore = false;
+    b.total = 0;
+    b.coveredPages = 0;
+    b.fromCache = false;
+    b.stale = false;
+    b.error = "";
+    b.hint = "";
+    b.message = "";
+  }
+
   // Filter tweaks replace the current entry instead of pushing one per
   // keystroke, so Back still returns to the panel that opened the slice.
   function syncLibraryFilterHash() {
@@ -1166,12 +1228,18 @@ import {
       known,
       alias: first === "gui-v6",
       filters: view === "library" ? libraryFiltersFromHash(location.hash) : {},
+      ds: view === "discover"
+        ? discoverDsRouteFromHash(location.hash)
+        : { order: "", page: 1 },
     };
   }
 
   function syncRoute(view, tab, mode) {
     if (mode === "none") return;
-    const target = pathForView(view, tab) + (view === "library" ? libraryFilterHash() : "");
+    const hash = view === "library"
+      ? libraryFilterHash()
+      : discoverDsHash(view, tab);
+    const target = pathForView(view, tab) + hash;
     if (location.pathname + location.hash === target) return;
     try {
       const method = mode === "replace" ? "replaceState" : "pushState";
@@ -5300,9 +5368,7 @@ import {
   function resetFinderBrowseResults() {
     const b = state.discover.drunkenslug;
     b.page = 1;
-    b.viewPage = 1;
     b.loadedKey = "";
-    b.loadedQuery = "";
     b.items = [];
     b.hasMore = false;
     b.total = 0;
@@ -5310,6 +5376,7 @@ import {
     b.fromCache = false;
     b.stale = false;
     b.error = "";
+    b.errorPage = 0;
     b.hint = "";
     b.message = "";
   }
@@ -5319,130 +5386,129 @@ import {
     if (!FINDER_BROWSE_ORDERS.some((entry) => entry[0] === value) || b.order === value) return;
     b.order = value;
     resetFinderBrowseResults();
-    loadFinderBrowse(true);
+    syncDiscoverDsHash();
+    loadFinderBrowse(true, 1);
   }
 
-  async function loadFinderBrowse(force, append) {
+  async function loadFinderBrowse(force, page, refresh) {
     const b = state.discover.drunkenslug;
+    const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
     if (b.loading) {
-      b.pending = true;
+      b.pending = { force: force !== false, page: target, refresh: Boolean(refresh) };
       return;
     }
-    // `append` means "load one more page" (the Update data button and the
-    // pagination tail share it); a plain call loads page 1 again. The request
-    // key freezes the query so a late response cannot overwrite a newer search,
-    // and an append keeps the query of the listings already on screen even
-    // while a new draft sits in the search box.
-    const page = append ? b.page + 1 : 1;
-    const query = append
-      ? (b.loadedQuery == null ? b.q.trim() : b.loadedQuery)
-      : b.q.trim();
-    const key = `${query}|${b.order}|${page}`;
-    const isCurrent = () => {
-      const active = append
-        ? (b.loadedQuery == null ? b.q.trim() : b.loadedQuery)
-        : b.q.trim();
-      return key === `${active}|${b.order}|${page}`;
-    };
-    if (!force && !append && b.loadedKey === key && b.items.length) {
+    // One request loads exactly one saved page. `refresh` asks the server to
+    // ignore the 15-minute saved copy and fetch the newest page from
+    // DrunkenSlug; paging never carries it, so Next only spends an API call
+    // when the requested page is not in the table yet.
+    const query = b.q.trim();
+    const key = `${query}|${b.order}|${target}`;
+    const isCurrent = () => key === `${b.q.trim()}|${b.order}|${target}`;
+    if (!force && !refresh && b.loadedKey === key && b.items.length) {
       render();
       return;
     }
     b.loading = true;
+    b.loadingPage = target;
     b.error = "";
+    b.errorPage = 0;
     render();
     try {
       const params = new URLSearchParams({
-        page: String(page),
+        page: String(target),
         per_page: String(FINDER_BROWSE_PER_PAGE),
         order: b.order,
       });
       if (query) params.set("q", query);
+      if (refresh) params.set("refresh", "1");
       const data = await api(`/api/discovery/drunkenslug/browse?${params.toString()}`);
       if (!isCurrent()) return;
       if (data.ok === false) {
-        if (!append) b.items = [];
         b.error = String(data.error || data.message || "Could not browse DrunkenSlug.");
+        b.errorPage = target;
         return;
       }
       const rows = Array.isArray(data.items) ? data.items : [];
-      const merged = append ? b.items.concat(rows) : rows;
-      const seen = new Set();
-      b.items = merged.filter((row) => {
-        const id = row.id || row.nzb_item_id || row.title;
-        if (!id || seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
-      b.page = page;
-      if (append) {
-        if (rows.length) {
-          b.viewPage = Math.max(1, Math.ceil(b.items.length / FINDER_BROWSE_PER_PAGE));
-        }
-      } else {
-        b.viewPage = 1;
-      }
-      b.hasMore = Boolean(data.has_more);
-      b.total = Number(data.total) || b.items.length;
-      b.coveredPages = Number(data.covered_pages) || 0;
+      b.total = Number(data.total) || b.total;
+      b.coveredPages = Number(data.covered_pages) || b.coveredPages;
       b.fromCache = data.from_cache === true;
       b.stale = data.stale === true;
       b.configured = data.configured !== false;
       b.hint = String(data.hint || "");
       b.message = String(data.message || "");
-      b.loadedQuery = query;
+      if (!rows.length && target > 1) {
+        // The table had no page this far; keep the current grid and say so
+        // instead of showing an empty page with live Previous/Next controls.
+        b.hasMore = false;
+        b.message = "No more releases are available.";
+        return;
+      }
+      b.items = rows;
+      b.page = target;
+      b.hasMore = Boolean(data.has_more);
+      if (!b.total) {
+        b.total = (target - 1) * FINDER_BROWSE_PER_PAGE + rows.length;
+      }
       b.loadedKey = key;
+      syncDiscoverDsHash();
     } catch (err) {
       if (!isCurrent()) return;
-      if (!append) b.items = [];
       b.error = err.message;
+      b.errorPage = target;
     } finally {
       b.loading = false;
-      if (b.pending) {
-        b.pending = false;
-        loadFinderBrowse(true);
+      b.loadingPage = 0;
+      const pending = b.pending;
+      b.pending = null;
+      if (pending) {
+        loadFinderBrowse(pending.force, pending.page, pending.refresh);
         return;
       }
       render();
     }
   }
 
-  function showFinderBrowsePage(page) {
+  function goFinderBrowsePage(page) {
     const b = state.discover.drunkenslug;
-    const totalPages = Math.max(1, Math.ceil(b.items.length / FINDER_BROWSE_PER_PAGE));
-    b.viewPage = Math.min(Math.max(1, page), totalPages);
-    render();
-    const node = document.querySelector(".v6-finder-browse");
-    if (!node || typeof node.scrollIntoView !== "function") return;
-    const reduceMotion = window.matchMedia
-      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : false;
-    node.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+    const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
+    if (target === b.page || b.loading) return;
+    loadFinderBrowse(false, target).then(() => {
+      const node = document.querySelector(".v6-finder-browse");
+      if (!node || typeof node.scrollIntoView !== "function") return;
+      const reduceMotion = window.matchMedia
+        ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        : false;
+      node.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+    });
   }
 
   function finderBrowseNode() {
     const b = state.discover.drunkenslug;
     const wrap = el("section", { class: "v6-finder-browse" });
     const search = discoverySearchCapsule({
-      value: b.q,
+      value: b.draft != null ? b.draft : b.q,
       label: "Search DrunkenSlug releases",
       placeholder: "Keyword (optional): studio, performer, or title...",
       submitText: b.loading ? "Searching..." : "Search",
       disabled: b.loading,
       onSearch: (q) => {
         b.q = q;
+        b.draft = q;
         resetFinderBrowseResults();
-        loadFinderBrowse(true);
+        syncDiscoverDsHash();
+        loadFinderBrowse(true, 1);
       },
       onClear: () => {
         const hadQuery = Boolean(b.q.trim());
         b.q = "";
+        b.draft = "";
         resetFinderBrowseResults();
-        if (hadQuery) loadFinderBrowse(true);
+        syncDiscoverDsHash();
+        if (hadQuery) loadFinderBrowse(true, 1);
         else render();
       },
     });
-    search.input.addEventListener("input", () => { b.q = search.input.value; });
+    search.input.addEventListener("input", () => { b.draft = search.input.value; });
     const orderSelect = selectInput(
       FINDER_BROWSE_ORDERS, b.order, setFinderBrowseOrder,
       "Sort DrunkenSlug browse results",
@@ -5453,13 +5519,13 @@ import {
       orderSelect,
       el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
     );
-    const totalPages = Math.max(1, Math.ceil(b.items.length / FINDER_BROWSE_PER_PAGE));
-    const viewPage = Math.min(Math.max(1, b.viewPage || 1), totalPages);
-    const pageItems = b.items.slice(
-      (viewPage - 1) * FINDER_BROWSE_PER_PAGE,
-      viewPage * FINDER_BROWSE_PER_PAGE
+    const offset = (Math.max(1, b.page) - 1) * FINDER_BROWSE_PER_PAGE;
+    const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);
+    const totalPages = Math.min(
+      DS_BROWSE_MAX_PAGE,
+      Math.max(1, Math.ceil(savedTotal / FINDER_BROWSE_PER_PAGE))
     );
-    const canLoadMore = Boolean(b.hasMore);
+    const canNext = b.page < totalPages || (b.hasMore && b.page < DS_BROWSE_MAX_PAGE);
     wrap.append(
       el("div", { class: "v6-discover-toolbar" },
         toolbarLead(orderBar),
@@ -5469,37 +5535,31 @@ import {
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button",
           text: b.loading ? "Updating..." : "Update data",
-          disabled: b.loading || !canLoadMore,
-          title: canLoadMore
-            ? "Load the next 50 DrunkenSlug releases."
-            : "Every saved DrunkenSlug page is already loaded.",
-          onclick: () => loadFinderBrowse(false, true),
+          disabled: b.loading,
+          title: "Fetch the newest DrunkenSlug releases now, ignoring the 15-minute saved copy.",
+          onclick: () => loadFinderBrowse(true, 1, true),
         })
       )
     );
-    const savedTotal = Math.max(Number(b.total) || 0, b.items.length);
     const metaParts = [];
-    if (pageItems.length) {
-      const first = (viewPage - 1) * FINDER_BROWSE_PER_PAGE + 1;
-      const last = first + pageItems.length - 1;
+    if (b.items.length) {
+      const first = offset + 1;
+      const last = offset + b.items.length;
       metaParts.push(
-        `Showing ${numberLabel(first)}\u2013${numberLabel(last)} of ${numberLabel(b.items.length)} loaded listings`
+        `Showing ${numberLabel(first)}\u2013${numberLabel(last)} of ${numberLabel(savedTotal)} releases`
       );
+    } else if (savedTotal) {
+      metaParts.push(`${numberLabel(savedTotal)} releases saved`);
     }
     metaParts.push(
       totalPages > 1
-        ? `Page ${numberLabel(viewPage)} of ${numberLabel(totalPages)}`
-        : `Page ${numberLabel(viewPage)}`
+        ? `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}`
+        : `Page ${numberLabel(b.page)}`
     );
-    if (canLoadMore) metaParts.push("more available");
+    if (b.hasMore && b.page >= totalPages) metaParts.push("more available");
     metaParts.push((FINDER_BROWSE_ORDERS.find(([id]) => id === b.order) || [b.order, b.order])[1]);
-    if (savedTotal > b.items.length) {
-      const pagesSaved = Math.max(1, Number(b.coveredPages) || 0);
-      metaParts.push(
-        `${numberLabel(savedTotal)} saved across ${numberLabel(pagesSaved)} page${pagesSaved === 1 ? "" : "s"}`
-      );
-    }
-    if (b.fromCache) metaParts.push(b.stale ? "saved copy, refresh failed" : "saved copy");
+    if (b.loading) metaParts.push(`Loading page ${numberLabel(b.loadingPage || b.page)}...`);
+    else if (b.fromCache) metaParts.push(b.stale ? "saved copy, refresh failed" : "saved copy");
     wrap.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
     if (b.message) wrap.append(el("p", { class: "v6-panel__note", text: b.message }));
     if (b.configured === false) {
@@ -5511,18 +5571,22 @@ import {
       ));
     }
     if (b.error && !b.items.length) {
+      const retryPage = b.errorPage || b.page;
       wrap.append(emptyState("Could not browse DrunkenSlug", b.error, [
-        el("button", { class: "v6-btn", type: "button", text: "Try again", onclick: () => loadFinderBrowse(true) }),
+        el("button", {
+          class: "v6-btn", type: "button", text: "Try again",
+          onclick: () => loadFinderBrowse(true, retryPage),
+        }),
       ]));
       return wrap;
     }
     if (b.error) {
       wrap.append(el("p", {
         class: "v6-panel__note",
-        text: `Could not load the next page: ${b.error}`,
+        text: `Could not load page ${numberLabel(b.errorPage || b.page)}: ${b.error}`,
       }));
     }
-    if (b.loading && !b.items.length) {
+    if (b.loading) {
       wrap.append(skeletonReleaseList(6));
       return wrap;
     }
@@ -5534,28 +5598,23 @@ import {
       return wrap;
     }
     const grid = el("div", { class: "v6-release-list" });
-    pageItems.forEach((item) => grid.append(finderNzbCard(item)));
+    b.items.forEach((item) => grid.append(finderNzbCard(item)));
     wrap.append(grid);
-    if (totalPages > 1 || canLoadMore) {
+    if (totalPages > 1 || b.hasMore || b.page > 1) {
       wrap.append(el("div", { class: "v6-pagination" },
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Previous",
-          disabled: b.loading || viewPage <= 1,
-          onclick: () => showFinderBrowsePage(viewPage - 1),
+          disabled: b.loading || b.page <= 1,
+          onclick: () => goFinderBrowsePage(b.page - 1),
         }),
         el("span", {
           class: "v6-pagination__info",
-          text: `Page ${numberLabel(viewPage)} of ${numberLabel(totalPages)} \u00B7 ${numberLabel(b.items.length)} listings loaded`,
+          text: `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)} \u00B7 ${numberLabel(b.items.length)} on this page`,
         }),
         el("button", {
-          class: "v6-btn v6-btn--sm", type: "button",
-          text: b.loading ? "Loading..." : "Next",
-          disabled: b.loading || (viewPage >= totalPages && !canLoadMore),
-          onclick: () => (
-            viewPage < totalPages
-              ? showFinderBrowsePage(viewPage + 1)
-              : loadFinderBrowse(false, true)
-          ),
+          class: "v6-btn v6-btn--sm", type: "button", text: "Next",
+          disabled: b.loading || !canNext,
+          onclick: () => goFinderBrowsePage(b.page + 1),
         })
       ));
     }
@@ -5671,7 +5730,7 @@ import {
       return;
     }
     if (!ds.loadedKey && !ds.items.length && !ds.loading && !ds.error) {
-      loadFinderBrowse(true);
+      loadFinderBrowse(true, ds.page || 1);
       return;
     }
     host.append(
@@ -12066,7 +12125,10 @@ function selectCuratedSub(subId) {
     const initialRoute = routeFromLocation();
     state.view = initialRoute.view;
     if (state.view === "library") applyLibraryFilterHash(initialRoute.filters);
-    if (state.view === "discover") state.discover.tab = initialRoute.tab || "mainstream";
+    if (state.view === "discover") {
+      state.discover.tab = initialRoute.tab || "mainstream";
+      if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(initialRoute.ds);
+    }
     if (!location.search && !initialRoute.alias) {
       syncRoute(state.view, state.discover.tab, "replace");
     }
@@ -12074,7 +12136,10 @@ function selectCuratedSub(subId) {
     window.addEventListener("popstate", () => {
       const route = routeFromLocation();
       if (route.view === "library") applyLibraryFilterHash(route.filters);
-      if (route.view === "discover") state.discover.tab = route.tab || "mainstream";
+      if (route.view === "discover") {
+        state.discover.tab = route.tab || "mainstream";
+        if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(route.ds);
+      }
       showView(route.view, { history: "none" });
       if (route.view === "discover") primeDiscoverTab(state.discover.tab);
     });

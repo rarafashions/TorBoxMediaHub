@@ -473,14 +473,16 @@ def browse_feed(
     order: Any,
     fetch: Callable[[int], List[Dict[str, Any]]],
     ttl_seconds: int = BROWSE_TTL_SECONDS,
+    refresh: bool = False,
 ) -> Dict[str, Any]:
     """Serve one browse page from SQLite, fetching only missing pages.
 
     ``fetch(page_number)`` must return the DrunkenSlug rows for that page.
     The first page is refreshed when its saved copy is older than
-    ``ttl_seconds``; "Load more" fetches only pages the table has not covered
-    yet. A network failure keeps the previous rows and reports ``stale`` instead
-    of emptying the surface.
+    ``ttl_seconds`` or when ``refresh`` is true (the Update data button); other
+    pages are fetched only when the table has not covered them yet. A network
+    failure keeps the previous rows and reports ``stale`` instead of emptying
+    the surface.
     """
     key = str(scope or "").strip()
     size = max(1, int(per_page or 50))
@@ -491,7 +493,7 @@ def browse_feed(
     pages: List[int] = []
     if current > covered:
         pages.extend(range(max(1, covered + 1), current + 1))
-    if current == 1 and stale:
+    if current == 1 and (refresh or stale):
         pages.append(1)
     pages = sorted(set(pages))
 
