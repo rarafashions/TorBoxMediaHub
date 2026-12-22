@@ -313,6 +313,7 @@ def api_discovery_drunkenslug_browse():
         order=request.args.get("order") or "newest",
         refresh=_refresh,
         older=_older,
+        anchor=request.args.get("anchor") or "",
     )
     if payload.get("items"):
         payload["items"] = annotate_adult_library(payload["items"])

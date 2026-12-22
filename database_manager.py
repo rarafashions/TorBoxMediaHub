@@ -4201,9 +4201,11 @@ def migrate_ds_browse_schema(conn: Optional[sqlite3.Connection] = None) -> None:
       cached page renders without contacting DrunkenSlug and a detail sheet can
       rebuild the card after a restart.
     * ``ds_browse_state`` keeps the append-only coverage of each scope: row
-      count, the highest page fetched, the last sync timestamp and whether the
-      last fetched page was full, so "Load more" only spends an API call for a
-      page that is not in the table yet.
+      count, the highest API scan page fetched, the last sync timestamp and
+      whether the last fetched page was full, so "Load more" only spends an API
+      call for a page that is not in the table yet. ``new_sync_at`` remembers
+      the last page-1 check and ``page_sync`` maps each scanned API page to its
+      fetch timestamp, so Fetch older never makes the page-1 copy look fresh.
     """
     own_conn = conn is None
     if own_conn:
@@ -4245,8 +4247,30 @@ def migrate_ds_browse_schema(conn: Optional[sqlite3.Connection] = None) -> None:
                 last_error TEXT DEFAULT '',
                 pages_fetched INTEGER NOT NULL DEFAULT 0,
                 last_has_more INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT DEFAULT ''
+                created_at TEXT DEFAULT '',
+                new_sync_at TEXT DEFAULT '',
+                page_sync TEXT NOT NULL DEFAULT '{}'
             )"""
+        )
+        # Older databases already have the state table without the per-page
+        # columns; add them in place so a live upgrade keeps its saved rows.
+        existing_state = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(ds_browse_state)").fetchall()
+        }
+        if "new_sync_at" not in existing_state:
+            conn.execute(
+                "ALTER TABLE ds_browse_state ADD COLUMN new_sync_at TEXT DEFAULT ''"
+            )
+        if "page_sync" not in existing_state:
+            conn.execute(
+                "ALTER TABLE ds_browse_state ADD COLUMN page_sync TEXT NOT NULL DEFAULT '{}'"
+            )
+        # A live row's last sync was a page-1 check before per-page tracking
+        # existed; seed the new column so Fetch older cannot refresh that stamp.
+        conn.execute(
+            "UPDATE ds_browse_state SET new_sync_at = COALESCE(last_sync_at, '') "
+            "WHERE COALESCE(new_sync_at, '') = ''"
         )
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",

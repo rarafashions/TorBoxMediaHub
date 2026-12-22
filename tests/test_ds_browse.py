@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import queue
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -81,10 +82,48 @@ class BrowseMigrationTests(unittest.TestCase):
              "size_bytes", "published", "grabs", "created_at", "updated_at"}
             <= columns
         )
-        self.assertTrue({"scope", "item_count", "pages_fetched", "last_has_more"} <= state_columns)
+        self.assertTrue(
+            {"scope", "item_count", "pages_fetched", "last_has_more",
+             "new_sync_at", "page_sync"} <= state_columns
+        )
         self.assertIn("idx_ds_browse_scope", indexes)
         self.assertIn("idx_ds_browse_guid", indexes)
         self.assertEqual(applied, 1)
+
+    def test_existing_state_table_gains_per_page_columns_without_losing_rows(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute(
+                "CREATE TABLE schema_migrations (migration_id TEXT PRIMARY KEY, applied_at TEXT)"
+            )
+            conn.execute(
+                """CREATE TABLE ds_browse_state (
+                    scope TEXT PRIMARY KEY,
+                    item_count INTEGER NOT NULL DEFAULT 0,
+                    last_sync_at TEXT,
+                    last_error TEXT DEFAULT '',
+                    pages_fetched INTEGER NOT NULL DEFAULT 0,
+                    last_has_more INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT DEFAULT ''
+                )"""
+            )
+            conn.execute(
+                "INSERT INTO ds_browse_state (scope, item_count, last_sync_at, "
+                "pages_fetched, last_has_more, created_at) VALUES (?,?,?,?,?,?)",
+                ("newest|50||", 300, "2026-12-22T18:51:46+00:00", 6, 1, "2026-12-20T00:00:00+00:00"),
+            )
+            db.migrate_ds_browse_schema(conn)
+            row = conn.execute(
+                "SELECT * FROM ds_browse_state WHERE scope = ?", ("newest|50||",)
+            ).fetchone()
+        finally:
+            conn.close()
+        # The live coverage row survives and its old sync becomes the page-1 stamp.
+        self.assertEqual(row["pages_fetched"], 6)
+        self.assertEqual(row["last_has_more"], 1)
+        self.assertEqual(row["new_sync_at"], "2026-12-22T18:51:46+00:00")
+        self.assertEqual(row["page_sync"], "{}")
 
 
 class BrowseScopeTests(unittest.TestCase):
@@ -221,6 +260,10 @@ class BrowseFeedTests(unittest.TestCase):
         self.assertEqual([row["nzb_item_id"] for row in second["items"]],
                          [row["nzb_item_id"] for row in first["items"]])
         self.assertTrue(second["has_more"])
+        self.assertEqual(first["next_page"], 2)
+        self.assertEqual(first["last_scan_at"], "")
+        self.assertTrue(first["last_fetched"])
+        self.assertFalse(first["expired"])
 
     def test_fetch_new_releases_only_checks_page_one(self):
         calls = []
@@ -253,6 +296,9 @@ class BrowseFeedTests(unittest.TestCase):
         self.assertEqual(updated["total"], 50)
         self.assertFalse(updated["from_cache"])
         self.assertTrue(updated["scope_has_more"])
+        self.assertEqual(updated["next_page"], 2)
+        self.assertEqual(updated["last_scan_at"], "")
+        self.assertTrue(updated["last_fetched"])
 
     def test_fetch_older_appends_the_next_saved_page_and_paging_stays_local(self):
         calls = []
@@ -281,6 +327,13 @@ class BrowseFeedTests(unittest.TestCase):
         self.assertEqual(older["added"], 50)
         self.assertEqual(older["total"], 100)
         self.assertEqual(older["covered_pages"], 2)
+        self.assertEqual(older["next_page"], 3)
+        self.assertEqual(older["last_fetched"], first["last_fetched"])
+        self.assertTrue(older["last_scan_at"])
+        self.assertEqual(
+            sorted(json.loads(ds_browse.scope_state("newest|50||")["page_sync"])),
+            ["1", "2"],
+        )
         self.assertEqual(len(older["items"]), 50)
         self.assertEqual(older["items"][0]["nzb_item_id"], f"{0:040x}")
         self.assertIsNotNone(ds_browse.item_by_guid(f"{50:040x}"))
@@ -321,6 +374,7 @@ class BrowseFeedTests(unittest.TestCase):
         )
         self.assertFalse(finished["scope_has_more"])
         self.assertEqual(finished["fetched_page"], 0)
+        self.assertEqual(finished["next_page"], 0)
         self.assertEqual(finished["total"], 50)
 
         # A feed that already reached the 40-page cap never asks for page 41.
@@ -340,6 +394,112 @@ class BrowseFeedTests(unittest.TestCase):
         )
         self.assertEqual(capped["fetched_page"], 0)
         self.assertEqual(capped["covered_pages"], ds_browse.BROWSE_MAX_PAGES)
+        self.assertEqual(capped["next_page"], 0)
+
+    def test_fetch_older_sweeps_the_next_api_page_even_when_rows_repeat(self):
+        # The live feed grows at the top, so page 2 can hold releases that are
+        # already saved. The scan still advances to page 3 instead of claiming
+        # the archive is finished (a stable page number, not a row count).
+        ds_browse.store_items(
+            "newest|50||", self._batch(0), page=1, has_more=True, synced=True
+        )
+        calls = []
+
+        def fetch(page):
+            calls.append(page)
+            return self._batch(0)
+
+        older = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=fetch,
+            older=True,
+        )
+        self.assertEqual(calls, [2])
+        self.assertEqual(older["added"], 0)
+        self.assertEqual(older["fetched_page"], 2)
+        self.assertEqual(older["total"], 50)
+        self.assertTrue(older["scope_has_more"])
+        self.assertEqual(older["next_page"], 3)
+
+    def test_fetch_older_does_not_make_page_one_look_fresh(self):
+        ds_browse.store_items(
+            "newest|50||", self._batch(0), page=1, has_more=True, synced=True
+        )
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE ds_browse_state SET last_sync_at = ?, new_sync_at = ? "
+                "WHERE scope = ?",
+                (
+                    "2020-01-01T00:00:00+00:00",
+                    "2020-01-01T00:00:00+00:00",
+                    "newest|50||",
+                ),
+            )
+        older = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=lambda page: self._batch((page - 1) * 50),
+            older=True,
+        )
+        self.assertEqual(older["fetched_page"], 2)
+        # The tail has a fresh per-page stamp, but page 1 still needs Fetch new
+        # releases before the tab can call the copy fresh.
+        self.assertTrue(older["last_scan_at"])
+        self.assertTrue(older["expired"])
+        self.assertEqual(older["last_fetched"], "2020-01-01T00:00:00+00:00")
+
+    def test_anchor_page_follows_the_saved_release_when_new_rows_arrive(self):
+        first = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=lambda _page: self._batch(0),
+        )
+        anchor = first["items"][10]["nzb_item_id"]
+        older = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=lambda _page: self._batch(50),
+            older=True,
+            anchor=anchor,
+        )
+        self.assertEqual(older["anchor_page"], 1)
+        self.assertEqual(
+            ds_browse.page_of_guid(
+                "newest|50||", anchor, per_page=50, order="newest"
+            ),
+            1,
+        )
+
+        # Fifty newer releases push the anchored row to page 2; the tab follows
+        # the release instead of assuming page 3 still starts with it.
+        grown = ds_browse.browse_feed(
+            "newest|50||",
+            page=1,
+            per_page=50,
+            order="newest",
+            fetch=lambda _page: self._batch(1000, published="2026-02-15T00:00:00+00:00"),
+            refresh=True,
+            anchor=anchor,
+        )
+        self.assertEqual(grown["added"], 50)
+        self.assertEqual(grown["anchor_page"], 2)
+        page_two = ds_browse.read_page(
+            "newest|50||", page=2, per_page=50, order="newest"
+        )
+        self.assertIn(anchor, [row["nzb_item_id"] for row in page_two])
+        self.assertEqual(
+            ds_browse.page_of_guid("newest|50||", "f" * 40, per_page=50, order="newest"),
+            0,
+        )
 
     def test_explicit_refresh_ignores_the_ttl_and_keeps_the_saved_rows(self):
         first_batch = self._batch(0)
@@ -385,8 +545,13 @@ class BrowseFeedTests(unittest.TestCase):
         )
         with db.get_connection() as conn:
             conn.execute(
-                "UPDATE ds_browse_state SET last_sync_at = ? WHERE scope = ?",
-                ("2020-01-01T00:00:00+00:00", "newest|50||"),
+                "UPDATE ds_browse_state SET last_sync_at = ?, new_sync_at = ? "
+                "WHERE scope = ?",
+                (
+                    "2020-01-01T00:00:00+00:00",
+                    "2020-01-01T00:00:00+00:00",
+                    "newest|50||",
+                ),
             )
         fresh = self._batch(1000, published="2026-02-15T00:00:00+00:00")
         calls = []
@@ -704,12 +869,32 @@ class BrowseRouteCacheTests(unittest.TestCase):
         self.assertEqual(older.get_json()["fetched_page"], 2)
         self.assertEqual(older.get_json()["added"], 50)
         self.assertEqual(older.get_json()["total"], 100)
+        # Fetch older advances the API scan page; the tab pages the saved rows.
+        self.assertEqual(older.get_json()["next_page"], 3)
+        self.assertTrue(older.get_json()["last_scan_at"])
         self.assertEqual(len(page2.get_json()["items"]), 50)
         self.assertEqual(
             page2.get_json()["items"][0]["nzb_item_id"],
             page2_again.get_json()["items"][0]["nzb_item_id"],
         )
         self.assertEqual(page2.get_json()["offset"], 50)
+
+        anchor = page1.get_json()["items"][5]["nzb_item_id"]
+        expected_anchor_page = ds_browse.page_of_guid(
+            "newest|50||", anchor, per_page=50, order="newest"
+        )
+        with patch("database_manager.get_settings", return_value=settings), \
+                patch.object(
+                    disc_idx,
+                    "search_drunkenslug",
+                    side_effect=AssertionError("anchor read must stay local"),
+                ):
+            anchored = client.get(
+                f"/api/discovery/drunkenslug/browse?page=2&per_page=50&order=newest&anchor={anchor}"
+            )
+        self.assertGreater(expected_anchor_page, 0)
+        self.assertEqual(anchored.get_json()["anchor_page"], expected_anchor_page)
+        self.assertEqual(anchored.get_json()["next_page"], 3)
 
     def test_route_forwards_refresh_and_older_and_caps_an_extreme_page(self):
         import app as app_module
@@ -733,11 +918,14 @@ class BrowseRouteCacheTests(unittest.TestCase):
         self.assertEqual(feed.call_args.kwargs["page"], 40)
         self.assertTrue(feed.call_args.kwargs["refresh"])
         self.assertFalse(feed.call_args.kwargs["older"])
+        self.assertEqual(feed.call_args.kwargs["anchor"], "")
         with patch("database_manager.get_settings", return_value=settings), \
                 patch.object(ds_browse, "browse_feed", return_value=payload) as feed:
             res = client.get(
                 "/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest&older=1"
+                f"&anchor={GUID}"
             )
         self.assertEqual(res.status_code, 200)
         self.assertFalse(feed.call_args.kwargs["refresh"])
         self.assertTrue(feed.call_args.kwargs["older"])
+        self.assertEqual(feed.call_args.kwargs["anchor"], GUID)

@@ -97,14 +97,20 @@ _UPSERT_ITEM_SQL = """INSERT INTO ds_browse_items
 
 _UPSERT_STATE_SQL = """INSERT INTO ds_browse_state
        (scope, item_count, last_sync_at, last_error, pages_fetched,
-        last_has_more, created_at)
-       VALUES (?,?,?,?,?,?,?)
+        last_has_more, created_at, new_sync_at, page_sync)
+       VALUES (?,?,?,?,?,?,?,?,?)
        ON CONFLICT(scope) DO UPDATE SET
            item_count=excluded.item_count,
            last_sync_at=COALESCE(excluded.last_sync_at, ds_browse_state.last_sync_at),
            last_error=excluded.last_error,
            pages_fetched=MAX(ds_browse_state.pages_fetched, excluded.pages_fetched),
            last_has_more=excluded.last_has_more,
+           new_sync_at=CASE WHEN COALESCE(excluded.new_sync_at, '')<>''
+                            THEN excluded.new_sync_at
+                            ELSE ds_browse_state.new_sync_at END,
+           page_sync=CASE WHEN excluded.page_sync NOT IN ('', '{}')
+                          THEN excluded.page_sync
+                          ELSE ds_browse_state.page_sync END,
            created_at=CASE WHEN ds_browse_state.created_at<>''
                            THEN ds_browse_state.created_at
                            ELSE excluded.created_at END"""
@@ -263,8 +269,23 @@ def _write_state(
         keep_more = int(previous.get("last_has_more") or 0)
     else:
         keep_more = int(bool(has_more))
-    last_sync = _now() if synced else previous.get("last_sync_at")
-    created = str(previous.get("created_at") or "") or _now()
+    now = _now()
+    last_sync = now if synced else previous.get("last_sync_at")
+    new_sync = str(previous.get("new_sync_at") or "")
+    page_sync = _page_sync_map(previous.get("page_sync"))
+    if synced and page is not None:
+        page_number = max(1, int(page))
+        page_sync[str(page_number)] = now
+        if page_number == 1:
+            # Only a page-1 check keeps the newest copy fresh; an older scan
+            # must not reset the age shown in the tab.
+            new_sync = now
+        page_sync = {
+            key: value
+            for key, value in page_sync.items()
+            if 1 <= int(key) <= BROWSE_MAX_PAGES
+        }
+    created = str(previous.get("created_at") or "") or now
     conn.execute(
         _UPSERT_STATE_SQL,
         (
@@ -275,8 +296,25 @@ def _write_state(
             pages,
             keep_more,
             created,
+            new_sync,
+            json.dumps(page_sync, separators=(",", ":")) if page_sync else "{}",
         ),
     )
+
+
+def _page_sync_map(value: Any) -> Dict[str, str]:
+    """Load the per-API-page fetch timestamps stored as compact JSON."""
+    try:
+        loaded = json.loads(str(value or "{}"))
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(loaded, dict):
+        return {}
+    return {
+        str(page): str(stamp)
+        for page, stamp in loaded.items()
+        if str(page).isdigit() and str(stamp)
+    }
 
 
 def store_items(
@@ -472,6 +510,57 @@ def read_page(scope: Any, *, page: int, per_page: int, order: Any) -> List[Dict[
     return [_row_to_item(row) for row in rows]
 
 
+def page_of_guid(scope: Any, guid: Any, *, per_page: int, order: Any) -> int:
+    """Return the 1-based saved page that holds a release GUID (0 if unknown).
+
+    The saved table is sorted independently from DrunkenSlug's live feed, so a
+    new release can push every page down. The tab keeps its place by asking for
+    the page of the release that was at the top of the grid instead of trusting
+    the page number.
+    """
+    key = str(scope or "").strip()
+    target = str(guid or "").strip()
+    if not key or not adult_ds_catalog.is_safe_guid(target):
+        return 0
+    size = max(1, int(per_page or 50))
+    try:
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT id, published, size_bytes, grabs FROM ds_browse_items "
+                "WHERE scope = ? AND guid = ?",
+                (key, target),
+            ).fetchone()
+            if row is None:
+                return 0
+            order_key = str(order or "newest").strip().lower()
+            if order_key == "size":
+                before = conn.execute(
+                    "SELECT COUNT(*) AS total FROM ds_browse_items "
+                    "WHERE scope = ? AND "
+                    "(size_bytes > ? OR (size_bytes = ? AND id > ?))",
+                    (key, row["size_bytes"], row["size_bytes"], row["id"]),
+                ).fetchone()
+            elif order_key == "grabs":
+                grabs = int(row["grabs"]) if row["grabs"] is not None else -1
+                before = conn.execute(
+                    "SELECT COUNT(*) AS total FROM ds_browse_items "
+                    "WHERE scope = ? AND "
+                    "(COALESCE(grabs, -1) > ? OR "
+                    "(COALESCE(grabs, -1) = ? AND id > ?))",
+                    (key, grabs, grabs, row["id"]),
+                ).fetchone()
+            else:
+                before = conn.execute(
+                    "SELECT COUNT(*) AS total FROM ds_browse_items "
+                    "WHERE scope = ? AND "
+                    "(published > ? OR (published = ? AND id > ?))",
+                    (key, row["published"], row["published"], row["id"]),
+                ).fetchone()
+    except Exception:
+        return 0
+    return int(before["total"] or 0) // size + 1
+
+
 def browse_feed(
     scope: Any,
     *,
@@ -482,17 +571,20 @@ def browse_feed(
     ttl_seconds: int = BROWSE_TTL_SECONDS,
     refresh: bool = False,
     older: bool = False,
+    anchor: Any = "",
 ) -> Dict[str, Any]:
     """Serve one saved page; only an empty feed or a fetch button calls the API.
 
-    ``fetch(page_number)`` must return the DrunkenSlug rows for that page.
+    ``fetch(page_number)`` must return the DrunkenSlug rows for that API page.
     Previous/Next read SQLite only, so pagination stops at the last saved page
-    and never spends an API call. ``refresh`` (Fetch new releases) fetches
-    page 1 to catch newly published releases; ``older`` (Fetch older) fetches
-    the next unsaved page so the saved feed grows by one page per click. A
-    network failure keeps the previous rows and reports ``stale`` instead of
-    emptying the surface; ``expired`` marks a saved copy older than
-    ``ttl_seconds``.
+    and never spends an API call. ``refresh`` (Fetch new releases) fetches API
+    page 1; ``older`` (Fetch older) sweeps the next API page by number, so new
+    releases that push older rows down only create harmless duplicates instead
+    of leaving gaps. ``anchor`` is the GUID that was at the top of the grid;
+    ``anchor_page`` reports which saved page holds it after the fetch, letting
+    the tab keep its place while the live feed grows. A network failure keeps
+    the previous rows and reports ``stale`` instead of emptying the surface;
+    ``expired`` marks the page-1 copy older than ``ttl_seconds``.
     """
     key = str(scope or "").strip()
     size = max(1, int(per_page or 50))
@@ -542,15 +634,25 @@ def browse_feed(
     state = scope_state(key)
     total = int(state.get("item_count") or 0)
     covered = max(covered, int(state.get("pages_fetched") or 0))
+    scope_has_more = bool(state.get("last_has_more"))
     end = (current - 1) * size + len(items)
     if not items:
         has_more = False
     elif total > end:
         has_more = True
     elif current >= covered:
-        has_more = bool(state.get("last_has_more"))
+        has_more = scope_has_more
     else:
         has_more = False
+    # Page 1 is the freshness stamp; older scans get their own per-page stamp.
+    new_stamp = str(state.get("new_sync_at") or state.get("last_sync_at") or "")
+    sync_map = _page_sync_map(state.get("page_sync"))
+    last_scan_at = sync_map.get(str(covered), "") if covered > 1 else ""
+    next_page = (
+        covered + 1
+        if total > 0 and scope_has_more and covered < BROWSE_MAX_PAGES
+        else 0
+    )
     return {
         "items": items,
         "has_more": has_more,
@@ -559,9 +661,14 @@ def browse_feed(
         "fetched_pages": len(fetched_pages),
         "fetched_page": fetched_page,
         "added": added,
-        "scope_has_more": bool(state.get("last_has_more")),
-        "last_fetched": str(state.get("last_sync_at") or ""),
-        "expired": _is_stale(state.get("last_sync_at"), ttl_seconds),
+        "scope_has_more": scope_has_more,
+        "next_page": next_page,
+        "last_fetched": new_stamp,
+        "last_scan_at": last_scan_at,
+        "anchor_page": (
+            page_of_guid(key, anchor, per_page=size, order=order) if anchor else 0
+        ),
+        "expired": _is_stale(new_stamp, ttl_seconds),
         "from_cache": len(fetched_pages) == 0,
         "stale": bool(last_error),
         "error": last_error if items else "",

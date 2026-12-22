@@ -726,6 +726,7 @@ def browse_drunkenslug(
     order: Any = "newest",
     refresh: Any = False,
     older: Any = False,
+    anchor: Any = "",
 ) -> Dict[str, Any]:
     """Browse/search DrunkenSlug for the Adults Media Finder and the DS chip.
 
@@ -917,6 +918,7 @@ def browse_drunkenslug(
                     older is True
                     or str(older).strip().lower() in {"1", "true", "yes", "on"}
                 ),
+                anchor=str(anchor or "")[:80],
             )
             items = result["items"]
             has_more = bool(result["has_more"])
@@ -929,7 +931,10 @@ def browse_drunkenslug(
                 "fetched_page": int(result.get("fetched_page") or 0),
                 "added": int(result.get("added") or 0),
                 "scope_has_more": bool(result.get("scope_has_more")),
+                "next_page": int(result.get("next_page") or 0),
                 "last_fetched": str(result.get("last_fetched") or ""),
+                "last_scan_at": str(result.get("last_scan_at") or ""),
+                "anchor_page": int(result.get("anchor_page") or 0),
                 "expired": bool(result.get("expired")),
             }
             _remember_ds_memory(items)
