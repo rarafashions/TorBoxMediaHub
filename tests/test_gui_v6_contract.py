@@ -709,12 +709,31 @@ class GuiV6ContractTests(unittest.TestCase):
             "function finderBrowseNode(",
             "FINDER_BROWSE_PER_PAGE = 50",
             "setFinderBrowseOrder",
-            '"Load 50 more"',
-            "Page ${numberLabel(b.page)} \u00b7 offset",
-            "Browse DrunkenSlug \u00b7 XXX 6000",
+            "discoverySearchCapsule({",
+            '"Update data"',
+            "v6-discover-toolbar",
+            "v6-discover-meta",
+            "v6-pagination",
+            "loadFinderBrowse(false, true)",
+            "b.viewPage",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        # The browse surface borrows the Discovery toolbar shape: capsule,
+        # order, the Update data command, one honest meta line, then page
+        # navigation instead of a lone load-more button at the tail.
+        browse = self.js.split("function finderBrowseNode()", 1)[1]
+        browse = browse.split("// Fase 6:", 1)[0]
+        for needle in (
+            "discoverySearchCapsule({",
+            '"Update data"',
+            "toolbarLead(orderBar)",
+            "v6-discover-meta",
+            "v6-pagination",
+            "Page ${numberLabel(viewPage)} of ${numberLabel(totalPages)}",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, browse)
         finder = self.js.split("function renderFinder(host)", 1)[1]
         finder = finder.split("function renderFinderManualTab(", 1)[0]
         self.assertNotIn("Browse DrunkenSlug", finder)
@@ -723,9 +742,9 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("state.discover.drunkenslug.active", self.js)
 
     def test_drunkenslug_discovery_tab_is_standalone(self):
-        # Fase 6: the DrunkenSlug tab is its own browse surface: key/caps status
-        # box with the account link, its own search/order/paging, and the 18+
-        # gate. It no longer needs the Finder to host its controls.
+        # Fase 6: the DrunkenSlug tab is its own browse surface: a foldable
+        # key/caps box with the account link, its own search/order/paging, and
+        # the 18+ gate. It no longer needs the Finder to host its controls.
         for needle in (
             '["finder", "Adults Media Finder"], ["selected", "Selected Adults Media"], ["drunkenslug", "DrunkenSlug"]',
             "function renderDrunkenSlug(",
@@ -734,12 +753,13 @@ class GuiV6ContractTests(unittest.TestCase):
             "state.discover.drunkenslug",
             '"Buy/manage account \\u2197"',
             "DrunkenSlug API key status",
+            "DrunkenSlug API status",
+            "v6-warning-fold v6-ds-fold",
             "category XXX 6000 available",
             "limit ${numberLabel(limit)} results per request",
             "Could not read DrunkenSlug caps",
-            '"aria-label": "Sort DrunkenSlug browse results"',
+            '"Sort DrunkenSlug browse results"',
             '"DrunkenSlug releases"',
-            "v6-finder-browse__status",
             "finderBrowseNode()",
             "loadFinderBrowse(true)",
         ):

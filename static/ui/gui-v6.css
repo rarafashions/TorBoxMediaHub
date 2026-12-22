@@ -3788,6 +3788,8 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 }
 .v6-ds-status .v6-key-field__top { margin-bottom: 6px; }
 .v6-ds-status .v6-panel__note:last-child { margin-bottom: 0; }
+.v6-ds-fold > summary { font-weight: 600; }
+.v6-ds-fold .v6-ds-status { margin-bottom: 0; }
 .v6-finder-browse .v6-panel__note:last-child { margin-bottom: 0; }
 .v6-finder-browse__controls {
   display: flex;

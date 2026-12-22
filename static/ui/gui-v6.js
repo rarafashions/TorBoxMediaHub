@@ -257,9 +257,11 @@ import {
       drunkenslug: {
         approved: false,
         q: "", order: "newest",
-        items: [], page: 1, hasMore: false, loading: false, pending: false,
-        error: "", hint: "", message: "", configured: null, loadedKey: "",
+        items: [], page: 1, viewPage: 1, hasMore: false, loading: false, pending: false,
+        loadedQuery: "", error: "", hint: "", message: "", configured: null, loadedKey: "",
         status: null, statusLoading: false, statusLoaded: false, statusError: "",
+        statusOpen: null,
+        total: 0, coveredPages: 0, fromCache: false, stale: false,
       },
       finder: {
         approved: false,
@@ -5295,13 +5297,28 @@ import {
     ["grabs", "Most grabbed"],
   ];
 
+  function resetFinderBrowseResults() {
+    const b = state.discover.drunkenslug;
+    b.page = 1;
+    b.viewPage = 1;
+    b.loadedKey = "";
+    b.loadedQuery = "";
+    b.items = [];
+    b.hasMore = false;
+    b.total = 0;
+    b.coveredPages = 0;
+    b.fromCache = false;
+    b.stale = false;
+    b.error = "";
+    b.hint = "";
+    b.message = "";
+  }
+
   function setFinderBrowseOrder(value) {
     const b = state.discover.drunkenslug;
     if (!FINDER_BROWSE_ORDERS.some((entry) => entry[0] === value) || b.order === value) return;
     b.order = value;
-    b.page = 1;
-    b.loadedKey = "";
-    b.items = [];
+    resetFinderBrowseResults();
     loadFinderBrowse(true);
   }
 
@@ -5311,16 +5328,28 @@ import {
       b.pending = true;
       return;
     }
+    // `append` means "load one more page" (the Update data button and the
+    // pagination tail share it); a plain call loads page 1 again. The request
+    // key freezes the query so a late response cannot overwrite a newer search,
+    // and an append keeps the query of the listings already on screen even
+    // while a new draft sits in the search box.
     const page = append ? b.page + 1 : 1;
-    const query = b.q.trim();
+    const query = append
+      ? (b.loadedQuery == null ? b.q.trim() : b.loadedQuery)
+      : b.q.trim();
     const key = `${query}|${b.order}|${page}`;
+    const isCurrent = () => {
+      const active = append
+        ? (b.loadedQuery == null ? b.q.trim() : b.loadedQuery)
+        : b.q.trim();
+      return key === `${active}|${b.order}|${page}`;
+    };
     if (!force && !append && b.loadedKey === key && b.items.length) {
       render();
       return;
     }
     b.loading = true;
     b.error = "";
-    b.page = page;
     render();
     try {
       const params = new URLSearchParams({
@@ -5330,10 +5359,9 @@ import {
       });
       if (query) params.set("q", query);
       const data = await api(`/api/discovery/drunkenslug/browse?${params.toString()}`);
-      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
+      if (!isCurrent()) return;
       if (data.ok === false) {
-        if (append) b.page = page - 1;
-        else b.items = [];
+        if (!append) b.items = [];
         b.error = String(data.error || data.message || "Could not browse DrunkenSlug.");
         return;
       }
@@ -5346,15 +5374,27 @@ import {
         seen.add(id);
         return true;
       });
+      b.page = page;
+      if (append) {
+        if (rows.length) {
+          b.viewPage = Math.max(1, Math.ceil(b.items.length / FINDER_BROWSE_PER_PAGE));
+        }
+      } else {
+        b.viewPage = 1;
+      }
       b.hasMore = Boolean(data.has_more);
+      b.total = Number(data.total) || b.items.length;
+      b.coveredPages = Number(data.covered_pages) || 0;
+      b.fromCache = data.from_cache === true;
+      b.stale = data.stale === true;
       b.configured = data.configured !== false;
       b.hint = String(data.hint || "");
       b.message = String(data.message || "");
+      b.loadedQuery = query;
       b.loadedKey = key;
     } catch (err) {
-      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
-      if (append) b.page = page - 1;
-      else b.items = [];
+      if (!isCurrent()) return;
+      if (!append) b.items = [];
       b.error = err.message;
     } finally {
       b.loading = false;
@@ -5367,60 +5407,100 @@ import {
     }
   }
 
+  function showFinderBrowsePage(page) {
+    const b = state.discover.drunkenslug;
+    const totalPages = Math.max(1, Math.ceil(b.items.length / FINDER_BROWSE_PER_PAGE));
+    b.viewPage = Math.min(Math.max(1, page), totalPages);
+    render();
+    const node = document.querySelector(".v6-finder-browse");
+    if (!node || typeof node.scrollIntoView !== "function") return;
+    const reduceMotion = window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false;
+    node.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
   function finderBrowseNode() {
     const b = state.discover.drunkenslug;
     const wrap = el("section", { class: "v6-finder-browse" });
-    const input = el("input", {
-      class: "v6-input", type: "search", value: b.q,
+    const search = discoverySearchCapsule({
+      value: b.q,
+      label: "Search DrunkenSlug releases",
       placeholder: "Keyword (optional): studio, performer, or title...",
-      "aria-label": "Search DrunkenSlug keyword",
-    });
-    input.addEventListener("input", () => { b.q = input.value; });
-    const form = el("form", {
-      class: "v6-searchbar",
-      onsubmit: (event) => {
-        event.preventDefault();
-        b.q = input.value;
-        b.page = 1;
-        b.loadedKey = "";
-        b.items = [];
+      submitText: b.loading ? "Searching..." : "Search",
+      disabled: b.loading,
+      onSearch: (q) => {
+        b.q = q;
+        resetFinderBrowseResults();
         loadFinderBrowse(true);
       },
-    },
-      input,
-      el("button", {
-        class: "v6-btn v6-btn--primary", type: "submit",
-        text: b.loading ? "Searching..." : "Search DrunkenSlug",
-        disabled: b.loading,
-      })
+      onClear: () => {
+        const hadQuery = Boolean(b.q.trim());
+        b.q = "";
+        resetFinderBrowseResults();
+        if (hadQuery) loadFinderBrowse(true);
+        else render();
+      },
+    });
+    search.input.addEventListener("input", () => { b.q = search.input.value; });
+    const orderSelect = selectInput(
+      FINDER_BROWSE_ORDERS, b.order, setFinderBrowseOrder,
+      "Sort DrunkenSlug browse results",
     );
-    const orderSelect = el("select", {
-      class: "v6-sort__select", "aria-label": "Sort DrunkenSlug browse results",
-      onchange: (event) => setFinderBrowseOrder(event.target.value),
-    }, ...FINDER_BROWSE_ORDERS.map(([id, label]) => el("option", {
-      value: id, selected: b.order === id, text: label,
-    })));
-    const orderRow = el("label", { class: "v6-sort" },
+    orderSelect.className = "v6-sort__select";
+    const orderBar = el("label", { class: "v6-sort" },
       el("span", { class: "v6-sort__label", text: "Sort" }),
       orderSelect,
       el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
     );
-    const offset = Math.max(0, (b.page - 1) * FINDER_BROWSE_PER_PAGE);
+    const totalPages = Math.max(1, Math.ceil(b.items.length / FINDER_BROWSE_PER_PAGE));
+    const viewPage = Math.min(Math.max(1, b.viewPage || 1), totalPages);
+    const pageItems = b.items.slice(
+      (viewPage - 1) * FINDER_BROWSE_PER_PAGE,
+      viewPage * FINDER_BROWSE_PER_PAGE
+    );
+    const canLoadMore = Boolean(b.hasMore);
     wrap.append(
-      el("div", { class: "v6-finder-browse__controls" },
-        form,
-        orderRow
-      ),
-      el("p", { class: "v6-panel__note v6-finder-browse__status" },
-        el("span", { text: "Browse DrunkenSlug · XXX 6000" }),
-        el("span", { text: " · " }),
-        el("span", {
-          text: `Page ${numberLabel(b.page)} · offset ${numberLabel(offset)}`,
-        }),
-        el("span", { text: " · " }),
-        el("span", { text: "Source: category 6000 API (XXX), 50 per page." })
+      el("div", { class: "v6-discover-toolbar" },
+        toolbarLead(orderBar),
+        el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+        search.form,
+        el("span", { style: "flex:1 1 auto" }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: b.loading ? "Updating..." : "Update data",
+          disabled: b.loading || !canLoadMore,
+          title: canLoadMore
+            ? "Load the next 50 DrunkenSlug releases."
+            : "Every saved DrunkenSlug page is already loaded.",
+          onclick: () => loadFinderBrowse(false, true),
+        })
       )
     );
+    const savedTotal = Math.max(Number(b.total) || 0, b.items.length);
+    const metaParts = [];
+    if (pageItems.length) {
+      const first = (viewPage - 1) * FINDER_BROWSE_PER_PAGE + 1;
+      const last = first + pageItems.length - 1;
+      metaParts.push(
+        `Showing ${numberLabel(first)}\u2013${numberLabel(last)} of ${numberLabel(b.items.length)} loaded listings`
+      );
+    }
+    metaParts.push(
+      totalPages > 1
+        ? `Page ${numberLabel(viewPage)} of ${numberLabel(totalPages)}`
+        : `Page ${numberLabel(viewPage)}`
+    );
+    if (canLoadMore) metaParts.push("more available");
+    metaParts.push((FINDER_BROWSE_ORDERS.find(([id]) => id === b.order) || [b.order, b.order])[1]);
+    if (savedTotal > b.items.length) {
+      const pagesSaved = Math.max(1, Number(b.coveredPages) || 0);
+      metaParts.push(
+        `${numberLabel(savedTotal)} saved across ${numberLabel(pagesSaved)} page${pagesSaved === 1 ? "" : "s"}`
+      );
+    }
+    if (b.fromCache) metaParts.push(b.stale ? "saved copy, refresh failed" : "saved copy");
+    wrap.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
     if (b.message) wrap.append(el("p", { class: "v6-panel__note", text: b.message }));
     if (b.configured === false) {
       wrap.append(el("div", { class: "v6-inline" },
@@ -5430,11 +5510,17 @@ import {
         })
       ));
     }
-    if (b.error) {
+    if (b.error && !b.items.length) {
       wrap.append(emptyState("Could not browse DrunkenSlug", b.error, [
         el("button", { class: "v6-btn", type: "button", text: "Try again", onclick: () => loadFinderBrowse(true) }),
       ]));
       return wrap;
+    }
+    if (b.error) {
+      wrap.append(el("p", {
+        class: "v6-panel__note",
+        text: `Could not load the next page: ${b.error}`,
+      }));
     }
     if (b.loading && !b.items.length) {
       wrap.append(skeletonReleaseList(6));
@@ -5448,15 +5534,28 @@ import {
       return wrap;
     }
     const grid = el("div", { class: "v6-release-list" });
-    b.items.forEach((item) => grid.append(finderNzbCard(item)));
+    pageItems.forEach((item) => grid.append(finderNzbCard(item)));
     wrap.append(grid);
-    if (b.hasMore) {
+    if (totalPages > 1 || canLoadMore) {
       wrap.append(el("div", { class: "v6-pagination" },
         el("button", {
-          class: "v6-btn", type: "button",
-          text: b.loading ? "Loading..." : "Load 50 more",
-          disabled: b.loading,
-          onclick: () => loadFinderBrowse(false, true),
+          class: "v6-btn v6-btn--sm", type: "button", text: "Previous",
+          disabled: b.loading || viewPage <= 1,
+          onclick: () => showFinderBrowsePage(viewPage - 1),
+        }),
+        el("span", {
+          class: "v6-pagination__info",
+          text: `Page ${numberLabel(viewPage)} of ${numberLabel(totalPages)} \u00B7 ${numberLabel(b.items.length)} listings loaded`,
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: b.loading ? "Loading..." : "Next",
+          disabled: b.loading || (viewPage >= totalPages && !canLoadMore),
+          onclick: () => (
+            viewPage < totalPages
+              ? showFinderBrowsePage(viewPage + 1)
+              : loadFinderBrowse(false, true)
+          ),
         })
       ));
     }
@@ -5491,7 +5590,7 @@ import {
     const status = ds.status || {};
     const configured = status.configured === true;
     const keyText = configured
-      ? `Stored · ${numberLabel(Number(status.key_length) || 0)} characters`
+      ? `Stored \u00B7 ${numberLabel(Number(status.key_length) || 0)} characters`
       : "Not saved yet";
     const facts = [];
     if (status.server) facts.push(`Server ${status.server}`);
@@ -5507,33 +5606,54 @@ import {
       }),
     ];
     const capsError = ds.statusError || status.caps_error;
-    return el("section", { class: "v6-ds-status" },
-      el("div", { class: "v6-key-field__top" },
-        el("h3", { class: "v6-panel__title", text: "DrunkenSlug API key status" }),
-        el("span", { class: "v6-tag" + (configured ? " v6-tag--ok" : ""), text: keyText }),
-        el("span", { style: "flex:1 1 auto" }),
-        ...actions
-      ),
-      ds.statusLoading && !ds.status
-        ? el("p", { class: "v6-panel__note", text: "Reading DrunkenSlug caps..." })
-        : null,
-      facts.length
-        ? el("p", { class: "v6-panel__note", text: facts.join(" · ") })
-        : null,
-      capsError
-        ? el("div", { class: "v6-inline" },
-          el("span", { class: "v6-panel__note", text: `Could not read DrunkenSlug caps: ${capsError}` }),
-          el("button", {
-            class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
-            disabled: ds.statusLoading,
-            onclick: () => loadDsStatus(true),
+    // The key box is reference material, not an everyday control: it folds to
+    // one muted line so the toolbar and the release grid stay above the fold.
+    // A missing key or a failed caps read opens it so the fix is visible.
+    const openDefault = !configured || Boolean(capsError);
+    const open = ds.statusOpen == null ? openDefault : Boolean(ds.statusOpen);
+    const summaryParts = [
+      "DrunkenSlug API status",
+      configured ? keyText : (capsError ? "Status unavailable" : keyText),
+    ];
+    if (status.server) summaryParts.push(status.server);
+    return el("details", {
+      class: "v6-warning-fold v6-ds-fold",
+      open,
+      ontoggle: (event) => {
+        if (event && event.target) ds.statusOpen = Boolean(event.target.open);
+      },
+    },
+      el("summary", { text: summaryParts.join(" \u00B7 ") }),
+      el("div", { class: "v6-warning-fold__body" },
+        el("section", { class: "v6-ds-status" },
+          el("div", { class: "v6-key-field__top" },
+            el("h3", { class: "v6-panel__title", text: "DrunkenSlug API key status" }),
+            el("span", { class: "v6-tag" + (configured ? " v6-tag--ok" : ""), text: keyText }),
+            el("span", { style: "flex:1 1 auto" }),
+            ...actions
+          ),
+          ds.statusLoading && !ds.status
+            ? el("p", { class: "v6-panel__note", text: "Reading DrunkenSlug caps..." })
+            : null,
+          facts.length
+            ? el("p", { class: "v6-panel__note", text: facts.join(" \u00B7 ") })
+            : null,
+          capsError
+            ? el("div", { class: "v6-inline" },
+              el("span", { class: "v6-panel__note", text: `Could not read DrunkenSlug caps: ${capsError}` }),
+              el("button", {
+                class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
+                disabled: ds.statusLoading,
+                onclick: () => loadDsStatus(true),
+              })
+            )
+            : null,
+          el("p", {
+            class: "v6-panel__note v6-ds-status__note",
+            text: "Read via the DrunkenSlug category 6000 (XXX) API; no requests are made to site domains.",
           })
         )
-        : null,
-      el("p", {
-        class: "v6-panel__note v6-ds-status__note",
-        text: "Read via the DrunkenSlug category 6000 (XXX) API; no requests are made to site domains.",
-      })
+      )
     );
   }
 

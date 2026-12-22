@@ -458,6 +458,31 @@ class BrowseRouteCacheTests(unittest.TestCase):
         )
         self.assertNotIn("k" * 32, second.get_data(as_text=True))
 
+    def test_route_reports_saved_listing_count_and_cache_flags(self):
+        # The DrunkenSlug tab prints a listing count and whether the page came
+        # from the local table; both fields are additive to the browse payload.
+        import app as app_module
+
+        rows = [
+            _row(f"{index:040x}", f"Count release {index}")
+            for index in range(50)
+        ]
+        client = app_module.app.test_client()
+        settings = {"drunkenslug_api_key": "k" * 32}
+        with patch("database_manager.get_settings", return_value=settings), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=rows):
+            first = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest")
+            second = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest")
+        first_body = first.get_json()
+        second_body = second.get_json()
+        self.assertEqual(first_body["total"], 50)
+        self.assertEqual(first_body["covered_pages"], 1)
+        self.assertFalse(first_body["from_cache"])
+        self.assertFalse(first_body["stale"])
+        self.assertEqual(second_body["total"], 50)
+        self.assertEqual(second_body["covered_pages"], 1)
+        self.assertTrue(second_body["from_cache"])
+
     def test_load_more_append_calls_the_next_offset_only_when_missing(self):
         import app as app_module
 

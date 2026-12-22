@@ -886,6 +886,10 @@ def browse_drunkenslug(
     cache_browse = not selected and order_key in {"newest", "size", "grabs"}
     items: List[Dict[str, Any]] = []
     has_more = False
+    # Browse DrunkenSlug reads a saved page first, so the tab can report how
+    # many listings it has and whether the page came from the local table. The
+    # keys are additive: a site search keeps the previous payload shape.
+    browse_info: Dict[str, Any] = {}
     try:
         if cache_browse:
             def _fetch_page(page_number: int) -> List[Dict[str, Any]]:
@@ -902,6 +906,12 @@ def browse_drunkenslug(
             )
             items = result["items"]
             has_more = bool(result["has_more"])
+            browse_info = {
+                "total": int(result.get("total") or 0),
+                "covered_pages": int(result.get("covered_pages") or 0),
+                "from_cache": bool(result.get("from_cache")),
+                "stale": bool(result.get("stale")),
+            }
             _remember_ds_memory(items)
         else:
             if not selected:
@@ -969,6 +979,7 @@ def browse_drunkenslug(
         "has_more": has_more,
         "message": message,
         "hint": hint,
+        **browse_info,
         **base,
     }
 
