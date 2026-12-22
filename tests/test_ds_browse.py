@@ -1,0 +1,488 @@
+"""Offline tests for the DrunkenSlug Browse release table and cover cache.
+
+The Browse tab used to spend one Newznab call per page view and persisted cards
+in ``cache/drunkenslug_items.json``. These tests pin the replacement contract:
+rows live in SQLite (name, release URL, cover, meta), "Load more" fetches only
+missing pages, refreshes append without deleting, public covers warm the poster
+cache without an API key, and the HTTP route never leaks the key.
+"""
+
+import hashlib
+import json
+import os
+import queue
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import adult_ds_browse as ds_browse
+import adult_nzb_discovery as adult_nzb
+import database_manager as db
+import discovery_indexers as disc_idx
+
+db.init_db()
+
+GUID = "a8bec31d4049513b6d3acf7f23a972c7e125ab11"
+
+
+def _row(guid, title="Scene 1080p", *, size=2048, published="2026-01-01T00:00:00+00:00", grabs=5):
+    return {
+        "kind": "usenet",
+        "hash": "abc",
+        "title": title,
+        "source": "DrunkenSlug",
+        "indexer": "drunkenslug",
+        "indexer_label": "DrunkenSlug",
+        "nzb_indexer": "drunkenslug",
+        "nzb_item_id": guid,
+        "file_size": size,
+        "published": published,
+        "category": "XXX",
+        "grabs": grabs,
+    }
+
+
+def _cards(rows):
+    return [adult_nzb._drunkenslug_catalog_item(row, site=None) for row in rows]
+
+
+def _clear_tables():
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM ds_browse_items")
+        conn.execute("DELETE FROM ds_browse_state")
+
+
+class BrowseMigrationTests(unittest.TestCase):
+    def test_migration_is_idempotent_and_records_its_id(self):
+        db.migrate_ds_browse_schema()
+        db.migrate_ds_browse_schema()
+        with db.get_connection() as conn:
+            columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(ds_browse_items)").fetchall()
+            }
+            state_columns = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(ds_browse_state)").fetchall()
+            }
+            applied = conn.execute(
+                "SELECT COUNT(*) AS total FROM schema_migrations WHERE migration_id = ?",
+                (db.DS_BROWSE_MIGRATION_ID,),
+            ).fetchone()["total"]
+            indexes = {
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' "
+                    "AND tbl_name = 'ds_browse_items'"
+                ).fetchall()
+            }
+        self.assertTrue(
+            {"scope", "guid", "title", "release_url", "cover_url", "meta",
+             "size_bytes", "published", "grabs", "created_at", "updated_at"}
+            <= columns
+        )
+        self.assertTrue({"scope", "item_count", "pages_fetched", "last_has_more"} <= state_columns)
+        self.assertIn("idx_ds_browse_scope", indexes)
+        self.assertIn("idx_ds_browse_guid", indexes)
+        self.assertEqual(applied, 1)
+
+
+class BrowseScopeTests(unittest.TestCase):
+    def test_scope_normalizes_order_query_page_size_and_site_order(self):
+        self.assertEqual(
+            ds_browse.scope_for(
+                site_ids=["Brazzers", "pornhub", "pornhub"],
+                query="  Office  ",
+                order="SIZE",
+                per_page=40,
+            ),
+            "size|40|brazzers,pornhub|office",
+        )
+        self.assertEqual(
+            ds_browse.scope_for(query="", order="newest", per_page=50),
+            "newest|50||",
+        )
+
+
+class BrowseStoreTests(unittest.TestCase):
+    def setUp(self):
+        _clear_tables()
+        adult_nzb.reset_drunkenslug_item_cache(disk=False)
+
+    def test_store_writes_name_release_url_cover_and_meta(self):
+        card = _cards([_row(GUID, "Pornhub scene 1080p")])[0]
+        result = ds_browse.store_items("newest|50||", [card])
+        self.assertEqual(result["stored"], 1)
+        self.assertEqual(result["added"], 1)
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM ds_browse_items WHERE scope = ? AND guid = ?",
+                ("newest|50||", GUID),
+            ).fetchone()
+        self.assertEqual(row["title"], "Pornhub scene 1080p")
+        self.assertEqual(row["release_url"], f"https://drunkenslug.com/details/{GUID}")
+        self.assertEqual(
+            row["cover_url"],
+            f"https://drunkenslug.com/covers/sample/{GUID}_thumb.jpg",
+        )
+        meta = json.loads(row["meta"])
+        self.assertEqual(meta["indexer"], "drunkenslug")
+        self.assertEqual(meta["source"], "DrunkenSlug")
+        self.assertEqual(meta["poster"]["status"], "found")
+        self.assertNotIn("apikey", row["meta"].lower())
+
+    def test_store_is_append_only_and_upserts_the_same_guid(self):
+        first_card = _cards([_row(GUID, "First title")])[0]
+        ds_browse.store_items("s", [first_card])
+        updated_card = _cards([_row(GUID, "Updated title")])[0]
+        again = ds_browse.store_items("s", [updated_card, _cards([_row("b" * 40, "Second")])[0]])
+        self.assertEqual(again["stored"], 2)
+        self.assertEqual(again["added"], 1)
+        saved = ds_browse.item_by_guid(GUID)
+        self.assertEqual(saved["title"], "Updated title")
+        self.assertEqual(saved["cover_url"], f"https://drunkenslug.com/covers/sample/{GUID}_thumb.jpg")
+        self.assertEqual(saved["poster"]["source"], "drunkenslug")
+
+    def test_invalid_guids_are_skipped(self):
+        card = _cards([_row(GUID)])[0]
+        bad = dict(card, nzb_item_id="../../etc/passwd")
+        result = ds_browse.store_items("s", [bad, dict(card, title="")])
+        self.assertEqual(result["stored"], 0)
+        self.assertIsNone(ds_browse.item_by_guid("../../etc/passwd"))
+
+    def test_read_page_orders_by_newest_size_and_grabs(self):
+        cards = _cards([
+            _row("1" * 40, "Small old", size=10, published="2025-01-01T00:00:00+00:00", grabs=1),
+            _row("2" * 40, "Big newest", size=900, published="2026-02-01T00:00:00+00:00", grabs=9),
+            _row("3" * 40, "Middle grabbed", size=100, published="2026-01-15T00:00:00+00:00", grabs=50),
+        ])
+        ds_browse.store_items("s", cards)
+        self.assertEqual(
+            [row["nzb_item_id"] for row in ds_browse.read_page("s", page=1, per_page=10, order="newest")],
+            ["2" * 40, "3" * 40, "1" * 40],
+        )
+        self.assertEqual(
+            [row["nzb_item_id"] for row in ds_browse.read_page("s", page=1, per_page=10, order="size")],
+            ["2" * 40, "3" * 40, "1" * 40],
+        )
+        self.assertEqual(
+            [row["nzb_item_id"] for row in ds_browse.read_page("s", page=1, per_page=10, order="grabs")],
+            ["3" * 40, "2" * 40, "1" * 40],
+        )
+
+
+class BrowseFeedTests(unittest.TestCase):
+    def setUp(self):
+        _clear_tables()
+        adult_nzb.reset_drunkenslug_item_cache(disk=False)
+
+    def _batch(self, start, count=50, *, published="2026-01-31T00:00:00+00:00"):
+        from datetime import datetime, timedelta, timezone
+
+        base = datetime.fromisoformat(published)
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
+        rows = [
+            _row(
+                f"{start + index:040x}",
+                f"Release {start + index}",
+                published=(
+                    base - timedelta(seconds=start + index)
+                ).isoformat(timespec="seconds"),
+            )
+            for index in range(count)
+        ]
+        return _cards(rows)
+
+    def test_first_page_is_cached_and_the_second_view_skips_the_api(self):
+        calls = []
+
+        def fetch(page):
+            calls.append(page)
+            return self._batch((page - 1) * 50)
+
+        first = ds_browse.browse_feed(
+            "newest|50||", page=1, per_page=50, order="newest", fetch=fetch
+        )
+        self.assertEqual(calls, [1])
+        self.assertFalse(first["from_cache"])
+        self.assertEqual(len(first["items"]), 50)
+        self.assertTrue(first["has_more"])
+        self.assertEqual(first["total"], 50)
+
+        def explode(_page):
+            raise AssertionError("saved page must not call DrunkenSlug")
+
+        second = ds_browse.browse_feed(
+            "newest|50||", page=1, per_page=50, order="newest", fetch=explode
+        )
+        self.assertTrue(second["from_cache"])
+        self.assertEqual(second["fetched_pages"], 0)
+        self.assertEqual([row["nzb_item_id"] for row in second["items"]],
+                         [row["nzb_item_id"] for row in first["items"]])
+        self.assertTrue(second["has_more"])
+
+    def test_load_more_appends_only_the_next_page(self):
+        calls = []
+
+        def fetch(page):
+            calls.append(page)
+            return self._batch((page - 1) * 50)
+
+        ds_browse.browse_feed("newest|50||", page=1, per_page=50, order="newest", fetch=fetch)
+        second = ds_browse.browse_feed(
+            "newest|50||", page=2, per_page=50, order="newest", fetch=fetch
+        )
+        self.assertEqual(calls, [1, 2])
+        self.assertEqual(second["fetched_pages"], 1)
+        self.assertEqual(len(second["items"]), 50)
+        self.assertEqual(second["items"][0]["nzb_item_id"], f"{50:040x}")
+        self.assertEqual(ds_browse.scope_state("newest|50||")["item_count"], 100)
+        # Asking for page 2 again reads the table and never hits the API.
+        again = ds_browse.browse_feed(
+            "newest|50||",
+            page=2,
+            per_page=50,
+            order="newest",
+            fetch=lambda _page: (_ for _ in ()).throw(AssertionError("unexpected fetch")),
+        )
+        self.assertTrue(again["from_cache"])
+        self.assertEqual(len(again["items"]), 50)
+        self.assertEqual(calls, [1, 2])
+
+    def test_stale_first_page_refresh_appends_newer_rows_without_deleting(self):
+        old_cards = self._batch(0, published="2026-01-15T00:00:00+00:00")
+        ds_browse.store_items(
+            "newest|50||", old_cards, page=1, has_more=True, synced=True
+        )
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE ds_browse_state SET last_sync_at = ? WHERE scope = ?",
+                ("2020-01-01T00:00:00+00:00", "newest|50||"),
+            )
+        fresh = self._batch(1000, published="2026-02-15T00:00:00+00:00")
+        calls = []
+
+        def fetch(page):
+            calls.append(page)
+            return fresh
+
+        result = ds_browse.browse_feed(
+            "newest|50||", page=1, per_page=50, order="newest", fetch=fetch
+        )
+        self.assertEqual(calls, [1])
+        self.assertEqual(result["fetched_pages"], 1)
+        self.assertEqual(result["total"], 100)
+        self.assertEqual(result["items"][0]["nzb_item_id"], f"{1000:040x}")
+        # The old rows are still in the table and findable by guid.
+        self.assertIsNotNone(ds_browse.item_by_guid(f"{0:040x}"))
+
+    def test_fetch_failure_keeps_the_saved_page(self):
+        ds_browse.store_items(
+            "newest|50||", self._batch(0), page=1, has_more=True, synced=True
+        )
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE ds_browse_state SET last_sync_at = ? WHERE scope = ?",
+                ("2020-01-01T00:00:00+00:00", "newest|50||"),
+            )
+
+        def fail(_page):
+            raise RuntimeError("upstream down")
+
+        result = ds_browse.browse_feed(
+            "newest|50||", page=1, per_page=50, order="newest", fetch=fail
+        )
+        self.assertTrue(result["stale"])
+        self.assertEqual(len(result["items"]), 50)
+        self.assertIn("upstream down", ds_browse.scope_state("newest|50||")["last_error"])
+
+    def test_fetch_failure_with_no_saved_page_raises(self):
+        with self.assertRaises(RuntimeError):
+            ds_browse.browse_feed(
+                "newest|50||",
+                page=1,
+                per_page=50,
+                order="newest",
+                fetch=lambda _page: (_ for _ in ()).throw(RuntimeError("upstream down")),
+            )
+
+
+class _FakeCoverResponse:
+    def __init__(self, body=b"\xff\xd8" + b"x" * 400, status=200, content_type="image/jpeg"):
+        self.status_code = status
+        self.headers = {"Content-Type": content_type}
+        self._body = body
+        self.closed = False
+
+    def iter_content(self, _size=65536):
+        yield self._body
+
+    def close(self):
+        self.closed = True
+
+
+class CoverCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cache_patch = patch.object(db, "CACHE_DIR", self.tmp.name)
+        cache_patch.start()
+        self.addCleanup(cache_patch.stop)
+        _clear_tables()
+
+    def test_cache_cover_writes_the_proxy_cache_file_without_an_api_key(self):
+        url = f"https://drunkenslug.com/covers/sample/{GUID}_thumb.jpg"
+        response = _FakeCoverResponse()
+        with patch.object(ds_browse._COVER_HTTP, "get", return_value=response) as get:
+            path = ds_browse._cache_cover(url)
+        expected_dir = os.path.join(self.tmp.name, "discover_posters")
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+        self.assertEqual(path, os.path.join(expected_dir, f"{digest}.jpg"))
+        self.assertTrue(os.path.isfile(path))
+        self.assertGreater(os.path.getsize(path), 256)
+        self.assertTrue(response.closed)
+        called_url = get.call_args.args[0]
+        self.assertEqual(called_url, url)
+        self.assertNotIn("apikey", called_url.lower())
+        self.assertEqual(get.call_args.kwargs["allow_redirects"], False)
+        # A saved cover is reused without another network request.
+        with patch.object(ds_browse._COVER_HTTP, "get", side_effect=AssertionError("refetch")):
+            self.assertEqual(ds_browse._cache_cover(url), path)
+
+    def test_poster_proxy_serves_the_warmed_cover_without_a_network_call(self):
+        """The warmed file must match the proxy's cache key, or the card still misses."""
+        import app as app_module
+        import requests
+
+        url = f"https://drunkenslug.com/covers/sample/{GUID}_thumb.jpg"
+        with patch.object(ds_browse._COVER_HTTP, "get", return_value=_FakeCoverResponse()):
+            path = ds_browse._cache_cover(url)
+        self.assertTrue(os.path.isfile(path))
+        client = app_module.app.test_client()
+        with patch(
+            "routes_discovery.meta_eng._poster_url_is_public", return_value=(True, "")
+        ), patch.object(
+            requests.Session, "get", side_effect=AssertionError("proxy must not fetch")
+        ):
+            res = client.get("/api/discover/poster-proxy", query_string={"url": url})
+        try:
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.mimetype, "image/jpeg")
+            body = res.get_data()
+        finally:
+            res.close()
+        self.assertEqual(len(body), 402)
+
+    def test_cover_cache_only_accepts_public_drunkenslug_hosts(self):
+        for url in (
+            "http://drunkenslug.com/covers/sample/x_thumb.jpg",
+            "https://evil.example/covers/sample/x_thumb.jpg",
+            "https://drunkenslug.com.evil.example/cover.jpg",
+            "",
+        ):
+            with self.subTest(url=url):
+                self.assertFalse(ds_browse._is_drunkenslug_cover(url))
+                with patch.object(ds_browse._COVER_HTTP, "get") as get:
+                    self.assertEqual(ds_browse._cache_cover(url), "")
+                get.assert_not_called()
+
+    def test_cover_cache_rejects_non_image_or_tiny_responses(self):
+        url = f"https://drunkenslug.com/covers/sample/{GUID}_thumb.jpg"
+        for response in (
+            _FakeCoverResponse(content_type="text/html"),
+            _FakeCoverResponse(body=b"tiny"),
+            _FakeCoverResponse(status=404),
+        ):
+            with self.subTest(response=response):
+                with patch.object(ds_browse._COVER_HTTP, "get", return_value=response):
+                    self.assertEqual(ds_browse._cache_cover(url), "")
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "discover_posters", "x")))
+
+    def test_enqueue_warms_only_public_uncached_covers_when_enabled(self):
+        queue_stub = queue.Queue()
+        pending = set()
+        started = []
+
+        def fake_start():
+            started.append(True)
+
+        urls = [
+            f"https://drunkenslug.com/covers/sample/{GUID}_thumb.jpg",
+            "https://evil.example/cover.jpg",
+        ]
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "_COVER_QUEUE", queue_stub), \
+                patch.object(ds_browse, "_COVER_PENDING", pending), \
+                patch.object(ds_browse, "_start_cover_worker", side_effect=fake_start):
+            ds_browse._enqueue_covers(urls)
+        self.assertEqual(started, [True])
+        self.assertEqual(queue_stub.qsize(), 1)
+        self.assertEqual(queue_stub.get_nowait(), urls[0])
+        self.assertIn(urls[0], pending)
+
+
+class BrowseRouteCacheTests(unittest.TestCase):
+    def setUp(self):
+        _clear_tables()
+        adult_nzb.reset_drunkenslug_item_cache(disk=False)
+
+    def test_route_reuses_the_saved_page_and_never_returns_the_key(self):
+        import app as app_module
+
+        rows = [
+            _row(f"{index:040x}", f"Route release {index}")
+            for index in range(50)
+        ]
+        client = app_module.app.test_client()
+        settings = {"drunkenslug_api_key": "k" * 32}
+        with patch("database_manager.get_settings", return_value=settings), \
+                patch.object(disc_idx, "search_drunkenslug", return_value=rows) as spy:
+            first = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(len(first.get_json()["items"]), 50)
+        self.assertNotIn("k" * 32, first.get_data(as_text=True))
+
+        with patch("database_manager.get_settings", return_value=settings), \
+                patch.object(
+                    disc_idx,
+                    "search_drunkenslug",
+                    side_effect=AssertionError("saved page must not call DrunkenSlug"),
+                ):
+            second = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest")
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(
+            [item["nzb_item_id"] for item in second.get_json()["items"]],
+            [item["nzb_item_id"] for item in first.get_json()["items"]],
+        )
+        self.assertNotIn("k" * 32, second.get_data(as_text=True))
+
+    def test_load_more_append_calls_the_next_offset_only_when_missing(self):
+        import app as app_module
+
+        calls = []
+
+        def fake_search(keyword, **kwargs):
+            offset = int(kwargs.get("offset") or 0)
+            calls.append(offset)
+            return [
+                _row(f"{offset + index:040x}", f"Route release {offset + index}")
+                for index in range(50)
+            ]
+
+        client = app_module.app.test_client()
+        settings = {"drunkenslug_api_key": "k" * 32}
+        with patch("database_manager.get_settings", return_value=settings), \
+                patch.object(disc_idx, "search_drunkenslug", side_effect=fake_search):
+            page1 = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=newest")
+            page2 = client.get("/api/discovery/drunkenslug/browse?page=2&per_page=50&order=newest")
+            page2_again = client.get("/api/discovery/drunkenslug/browse?page=2&per_page=50&order=newest")
+        self.assertEqual(calls, [0, 50])
+        self.assertEqual(len(page1.get_json()["items"]), 50)
+        self.assertEqual(len(page2.get_json()["items"]), 50)
+        self.assertEqual(
+            page2.get_json()["items"][0]["nzb_item_id"],
+            page2_again.get_json()["items"][0]["nzb_item_id"],
+        )
+        self.assertEqual(page2.get_json()["offset"], 50)

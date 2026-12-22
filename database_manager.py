@@ -82,6 +82,7 @@ RICH_DETAIL_MIGRATION_ID = "tbh_v1_12_8_rich_media_detail"
 CURATED_FILMS_MIGRATION_ID = "tbh_v1_5_curated_films_feed"
 DS_CATALOG_MIGRATION_ID = "tbh_v1_9_drunkenslug_catalog"
 SELECTED_CATALOG_MIGRATION_ID = "tbh_v1_9_selected_keywords_catalog"
+DS_BROWSE_MIGRATION_ID = "tbh_v1_11_drunkenslug_browse"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -1314,6 +1315,30 @@ def _ds_catalog_migration_already_applied() -> bool:
         probe.close()
 
 
+def _ds_browse_migration_already_applied() -> bool:
+    """Return True when the DrunkenSlug Browse release table is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        browse_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ds_browse_items'"
+        ).fetchone()
+        migrations_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not browse_table and not migrations_table:
+            return True
+        if not migrations_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (DS_BROWSE_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def _selected_catalog_migration_already_applied() -> bool:
     """Return True when the Selected Adults Media keyword catalogue is recorded."""
     if not os.path.isfile(DB_PATH):
@@ -1358,6 +1383,7 @@ def init_db() -> None:
         and _curated_films_migration_already_applied()
         and _ds_catalog_migration_already_applied()
         and _selected_catalog_migration_already_applied()
+        and _ds_browse_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -1655,6 +1681,7 @@ def init_db() -> None:
         migrate_curated_films_schema(conn)
         migrate_ds_catalog_schema(conn)
         migrate_selected_catalog_schema(conn)
+        migrate_ds_browse_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
 
@@ -4148,6 +4175,82 @@ def migrate_selected_catalog_schema(conn: Optional[sqlite3.Connection] = None) -
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
             (SELECTED_CATALOG_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_ds_browse_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the DrunkenSlug Browse release table (additive, idempotent).
+
+    The Browse DrunkenSlug surface used to spend one Newznab API call per 50
+    releases on every page view and kept the cards in a small JSON file. The
+    release rows now live in SQLite:
+
+    * ``ds_browse_items`` keeps one row per release per browse scope. It stores
+      the release name, the public release page, the public cover URL, and a
+      JSON ``meta`` blob (site label, provider, grabs, poster source), so a
+      cached page renders without contacting DrunkenSlug and a detail sheet can
+      rebuild the card after a restart.
+    * ``ds_browse_state`` keeps the append-only coverage of each scope: row
+      count, the highest page fetched, the last sync timestamp and whether the
+      last fetched page was full, so "Load more" only spends an API call for a
+      page that is not in the table yet.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_ds_browse_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_browse_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                guid TEXT NOT NULL,
+                title TEXT NOT NULL,
+                release_url TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                published TEXT NOT NULL DEFAULT '',
+                grabs INTEGER,
+                meta TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(scope, guid)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_browse_scope "
+            "ON ds_browse_items(scope, published DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_browse_guid "
+            "ON ds_browse_items(guid)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_browse_state (
+                scope TEXT PRIMARY KEY,
+                item_count INTEGER NOT NULL DEFAULT 0,
+                last_sync_at TEXT,
+                last_error TEXT DEFAULT '',
+                pages_fetched INTEGER NOT NULL DEFAULT 0,
+                last_has_more INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT DEFAULT ''
+            )"""
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
+            (DS_BROWSE_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         if own_conn:

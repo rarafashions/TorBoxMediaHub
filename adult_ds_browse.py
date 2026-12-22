@@ -1,0 +1,753 @@
+"""Persistent DrunkenSlug releases for the Browse DrunkenSlug surface.
+
+The Browse tab used to spend one Newznab API call per 50 releases on every
+page view and kept the last cards in ``cache/drunkenslug_items.json``. The
+release rows now live in SQLite (``ds_browse_items``) and are append-only:
+opening the tab again renders the saved page without contacting the indexer,
+"Load more" only fetches a page that is not in the table yet, and an older
+release is never deleted when a refresh adds newer ones.
+
+DrunkenSlug publishes a free thumbnail for every release::
+
+    https://drunkenslug.com/covers/sample/<guid>_thumb.jpg
+
+That path needs no account and no API key, so the cover worker fetches it
+directly and stores it in the same ``cache/discover_posters`` directory as the
+poster proxy. The browser then hits the cached proxy file instead of making a
+second network request.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import re
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlparse
+
+import requests
+
+import adult_ds_catalog
+import database_manager as db
+
+# A saved page is reused for 15 minutes. New releases arrive slowly, and this
+# still caps the surface at four API calls per hour per keyword/sort.
+BROWSE_TTL_SECONDS = 15 * 60
+
+COVER_CACHE_MAX_FILES = 1500
+COVER_CACHE_TARGET_FILES = 1200
+COVER_CACHE_PRUNE_INTERVAL = 1800
+COVER_MAX_BYTES = 8 * 1024 * 1024
+COVER_TIMEOUT = (4, 8)
+
+_COVER_QUEUE: "queue.Queue[str]" = queue.Queue(maxsize=256)
+_COVER_PENDING: set[str] = set()
+_COVER_LOCK = threading.Lock()
+_COVER_THREAD: Optional[threading.Thread] = None
+_COVER_LAST_PRUNE = 0.0
+_COVER_HTTP = requests.Session()
+_COVER_HTTP.headers.update({
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+})
+
+_META_FIELDS = (
+    "kind",
+    "source_kind",
+    "media_type",
+    "content",
+    "provider",
+    "site",
+    "site_id",
+    "source",
+    "indexer",
+    "indexer_label",
+    "nzb_indexer",
+    "hash",
+    "query",
+    "poster",
+)
+
+_UPSERT_ITEM_SQL = """INSERT INTO ds_browse_items
+       (scope, guid, title, release_url, cover_url, category, size_bytes,
+        published, grabs, meta, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(scope, guid) DO UPDATE SET
+           title=excluded.title,
+           release_url=excluded.release_url,
+           cover_url=excluded.cover_url,
+           category=excluded.category,
+           size_bytes=excluded.size_bytes,
+           published=CASE WHEN excluded.published<>'' THEN excluded.published
+                          ELSE ds_browse_items.published END,
+           grabs=COALESCE(excluded.grabs, ds_browse_items.grabs),
+           meta=excluded.meta,
+           updated_at=excluded.updated_at"""
+
+_UPSERT_STATE_SQL = """INSERT INTO ds_browse_state
+       (scope, item_count, last_sync_at, last_error, pages_fetched,
+        last_has_more, created_at)
+       VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(scope) DO UPDATE SET
+           item_count=excluded.item_count,
+           last_sync_at=COALESCE(excluded.last_sync_at, ds_browse_state.last_sync_at),
+           last_error=excluded.last_error,
+           pages_fetched=MAX(ds_browse_state.pages_fetched, excluded.pages_fetched),
+           last_has_more=excluded.last_has_more,
+           created_at=CASE WHEN ds_browse_state.created_at<>''
+                           THEN ds_browse_state.created_at
+                           ELSE excluded.created_at END"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def scope_for(
+    *,
+    site_ids: Iterable[Any] = (),
+    query: Any = "",
+    order: Any = "newest",
+    per_page: Any = 50,
+) -> str:
+    """Stable key for one browse feed (sort + page size + sites + keyword)."""
+    ids = ",".join(sorted({
+        str(value or "").strip().lower()
+        for value in site_ids or ()
+        if str(value or "").strip()
+    }))
+    text = " ".join(str(query or "").split())[:160].lower()
+    try:
+        size = max(1, int(per_page))
+    except (TypeError, ValueError):
+        size = 50
+    sort = str(order or "newest").strip().lower() or "newest"
+    return f"{sort}|{size}|{ids}|{text}"
+
+
+def _as_int(value: Any) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _as_grabs(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _safe_https(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text.startswith("https://") or len(text) > 600:
+        return ""
+    try:
+        parsed = urlparse(text)
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or not parsed.hostname:
+        return ""
+    return text
+
+
+def _clean_item(item: Dict[str, Any], now: str) -> Optional[Dict[str, Any]]:
+    """Shape one Browse card for the table; invalid rows are skipped."""
+    if not isinstance(item, dict):
+        return None
+    guid = str(item.get("nzb_item_id") or "").strip()
+    if not adult_ds_catalog.is_safe_guid(guid):
+        return None
+    title = " ".join(str(item.get("title") or "").split())[:400]
+    if not title:
+        return None
+    release_url = adult_ds_catalog.release_url_for_guid(guid)
+    cover_url = adult_ds_catalog.cover_url_for_guid(guid)
+    if not cover_url:
+        cover_url = _safe_https(item.get("cover_url"))
+    poster = item.get("poster")
+    if not isinstance(poster, dict) or str(poster.get("url") or "") != cover_url:
+        poster = {
+            "url": cover_url,
+            "source": (
+                "drunkenslug" if "drunkenslug.com" in cover_url
+                else "site" if cover_url else "none"
+            ),
+            "status": "found" if cover_url else "missing",
+        }
+    meta: Dict[str, Any] = {}
+    for field in _META_FIELDS:
+        if field == "poster":
+            meta[field] = poster
+            continue
+        value = item.get(field)
+        if value not in (None, ""):
+            meta[field] = value
+    return {
+        "guid": guid,
+        "title": title,
+        "release_url": release_url,
+        "cover_url": cover_url,
+        "category": str(item.get("category") or "XXX")[:80],
+        "size_bytes": _as_int(
+            item.get("size_bytes") or item.get("file_size") or item.get("size")
+        ),
+        "published": str(item.get("published") or "").strip()[:80],
+        "grabs": _as_grabs(item.get("grabs")),
+        "meta": json.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+def _scope_count(conn: Any, scope: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS total FROM ds_browse_items WHERE scope = ?", (scope,)
+    ).fetchone()
+    return int(row["total"] or 0) if row else 0
+
+
+def _existing_guids(conn: Any, scope: str, guids: List[str]) -> set[str]:
+    found: set[str] = set()
+    for start in range(0, len(guids), 400):
+        chunk = guids[start:start + 400]
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            "SELECT guid FROM ds_browse_items "
+            f"WHERE scope = ? AND guid IN ({placeholders})",
+            (scope, *chunk),
+        ).fetchall()
+        found.update(str(row["guid"]) for row in rows)
+    return found
+
+
+def _write_state(
+    conn: Any,
+    scope: str,
+    item_count: int,
+    *,
+    page: Optional[int],
+    has_more: Optional[bool],
+    synced: bool,
+    error: str,
+) -> None:
+    existing = conn.execute(
+        "SELECT * FROM ds_browse_state WHERE scope = ?", (scope,)
+    ).fetchone()
+    previous = dict(existing) if existing else {}
+    pages = max(
+        int(previous.get("pages_fetched") or 0),
+        max(0, int(page or 0)),
+    )
+    if has_more is None:
+        keep_more = int(previous.get("last_has_more") or 0)
+    else:
+        keep_more = int(bool(has_more))
+    last_sync = _now() if synced else previous.get("last_sync_at")
+    created = str(previous.get("created_at") or "") or _now()
+    conn.execute(
+        _UPSERT_STATE_SQL,
+        (
+            scope,
+            item_count,
+            last_sync,
+            str(error or "")[:400],
+            pages,
+            keep_more,
+            created,
+        ),
+    )
+
+
+def store_items(
+    scope: Any,
+    items: Iterable[Dict[str, Any]],
+    *,
+    page: Optional[int] = None,
+    has_more: Optional[bool] = None,
+    synced: bool = True,
+    error: str = "",
+) -> Dict[str, Any]:
+    """Append/refresh the scope rows and return ``{stored, added, scope}``."""
+    key = str(scope or "").strip()
+    if not key:
+        return {"stored": 0, "added": 0, "scope": ""}
+    now = _now()
+    clean: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items or ():
+        row = _clean_item(item, now)
+        if not row or row["guid"] in seen:
+            continue
+        seen.add(row["guid"])
+        clean.append(row)
+    with db.get_connection() as conn:
+        existing = _existing_guids(conn, key, [row["guid"] for row in clean])
+        added = sum(1 for row in clean if row["guid"] not in existing)
+        if clean:
+            conn.executemany(
+                _UPSERT_ITEM_SQL,
+                [
+                    (
+                        key,
+                        row["guid"],
+                        row["title"],
+                        row["release_url"],
+                        row["cover_url"],
+                        row["category"],
+                        row["size_bytes"],
+                        row["published"],
+                        row["grabs"],
+                        row["meta"],
+                        row["created_at"],
+                        row["updated_at"],
+                    )
+                    for row in clean
+                ],
+            )
+        count = _scope_count(conn, key)
+        _write_state(
+            conn,
+            key,
+            count,
+            page=page,
+            has_more=has_more,
+            synced=synced,
+            error=error,
+        )
+    if clean:
+        _enqueue_covers(row["cover_url"] for row in clean)
+    return {"stored": count, "added": added, "scope": key}
+
+
+def _set_error(scope: str, message: str) -> None:
+    """Record a fetch failure without dropping the rows already saved."""
+    try:
+        with db.get_connection() as conn:
+            count = _scope_count(conn, scope)
+            _write_state(
+                conn,
+                scope,
+                count,
+                page=None,
+                has_more=None,
+                synced=False,
+                error=message,
+            )
+    except Exception:
+        pass
+
+
+def scope_state(scope: Any) -> Dict[str, Any]:
+    """Return the saved coverage for one browse scope (empty when unknown)."""
+    key = str(scope or "").strip()
+    if not key:
+        return {}
+    try:
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM ds_browse_state WHERE scope = ?", (key,)
+            ).fetchone()
+            count = _scope_count(conn, key)
+    except Exception:
+        return {}
+    state = dict(row) if row else {}
+    state["item_count"] = count
+    return state
+
+
+def _is_stale(stamp: Any, ttl_seconds: int) -> bool:
+    text = str(stamp or "").strip()
+    if not text:
+        return True
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - parsed).total_seconds() > ttl_seconds
+    except (TypeError, ValueError, OverflowError):
+        return True
+
+
+def _order_sql(order: Any) -> str:
+    key = str(order or "newest").strip().lower()
+    if key == "size":
+        return "size_bytes DESC, id DESC"
+    if key == "grabs":
+        return "COALESCE(grabs, -1) DESC, id DESC"
+    return "published DESC, id DESC"
+
+
+def _row_to_item(row: Any) -> Dict[str, Any]:
+    meta: Dict[str, Any] = {}
+    try:
+        loaded = json.loads(row["meta"] or "{}")
+        if isinstance(loaded, dict):
+            meta = loaded
+    except (TypeError, ValueError):
+        meta = {}
+    guid = str(row["guid"] or "")
+    cover = str(row["cover_url"] or "")
+    published = str(row["published"] or "")
+    size = int(row["size_bytes"] or 0)
+    poster = meta.get("poster")
+    if not isinstance(poster, dict) or str(poster.get("url") or "") != cover:
+        poster = {
+            "url": cover,
+            "source": (
+                "drunkenslug" if "drunkenslug.com" in cover
+                else "site" if cover else "none"
+            ),
+            "status": "found" if cover else "missing",
+        }
+    return {
+        "id": f"drunkenslug:{guid}",
+        "title": str(row["title"] or ""),
+        "kind": str(meta.get("kind") or "usenet"),
+        "source_kind": str(meta.get("source_kind") or "drunkenslug"),
+        "media_type": str(meta.get("media_type") or "adult"),
+        "content": str(meta.get("content") or "english_adult"),
+        "provider": str(meta.get("provider") or "DrunkenSlug"),
+        "site": str(meta.get("site") or meta.get("provider") or "DrunkenSlug"),
+        "site_id": str(meta.get("site_id") or ""),
+        "source": str(meta.get("source") or "DrunkenSlug"),
+        "indexer": str(meta.get("indexer") or "drunkenslug"),
+        "indexer_label": str(meta.get("indexer_label") or "DrunkenSlug"),
+        "nzb_indexer": str(meta.get("nzb_indexer") or "drunkenslug"),
+        "nzb_item_id": guid,
+        "hash": str(meta.get("hash") or ""),
+        "file_size": size,
+        "size": size,
+        "size_bytes": size,
+        "published": published,
+        "date": (
+            published[:10]
+            if re.match(r"^\d{4}-\d{2}-\d{2}", published)
+            else ""
+        ),
+        "category": str(row["category"] or ""),
+        "grabs": row["grabs"],
+        "release_url": str(row["release_url"] or ""),
+        "query": str(meta.get("query") or ""),
+        "cover_url": cover,
+        "poster_url": cover,
+        "poster": poster,
+    }
+
+
+def read_page(scope: Any, *, page: int, per_page: int, order: Any) -> List[Dict[str, Any]]:
+    """Read one saved page from SQLite, newest/largest/most-grabbed first."""
+    key = str(scope or "").strip()
+    if not key:
+        return []
+    size = max(1, int(per_page or 50))
+    current = max(1, int(page or 1))
+    offset = (current - 1) * size
+    with db.get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM ds_browse_items WHERE scope = ? "
+            f"ORDER BY {_order_sql(order)} LIMIT ? OFFSET ?",
+            (key, size, offset),
+        ).fetchall()
+    return [_row_to_item(row) for row in rows]
+
+
+def browse_feed(
+    scope: Any,
+    *,
+    page: int,
+    per_page: int,
+    order: Any,
+    fetch: Callable[[int], List[Dict[str, Any]]],
+    ttl_seconds: int = BROWSE_TTL_SECONDS,
+) -> Dict[str, Any]:
+    """Serve one browse page from SQLite, fetching only missing pages.
+
+    ``fetch(page_number)`` must return the DrunkenSlug rows for that page.
+    The first page is refreshed when its saved copy is older than
+    ``ttl_seconds``; "Load more" fetches only pages the table has not covered
+    yet. A network failure keeps the previous rows and reports ``stale`` instead
+    of emptying the surface.
+    """
+    key = str(scope or "").strip()
+    size = max(1, int(per_page or 50))
+    current = max(1, int(page or 1))
+    state = scope_state(key)
+    covered = int(state.get("pages_fetched") or 0)
+    stale = _is_stale(state.get("last_sync_at"), ttl_seconds)
+    pages: List[int] = []
+    if current > covered:
+        pages.extend(range(max(1, covered + 1), current + 1))
+    if current == 1 and stale:
+        pages.append(1)
+    pages = sorted(set(pages))
+
+    fetched = 0
+    last_error = ""
+    for page_number in pages:
+        try:
+            rows = fetch(page_number) or []
+        except Exception as exc:
+            last_error = str(exc)[:400]
+            _set_error(key, last_error)
+            break
+        full = len(rows) >= size
+        store_items(
+            key,
+            rows,
+            page=page_number,
+            has_more=full,
+            synced=True,
+            error="",
+        )
+        fetched += 1
+        if not full:
+            break
+
+    items = read_page(key, page=current, per_page=size, order=order)
+    if not items and last_error:
+        raise RuntimeError(last_error)
+    state = scope_state(key)
+    total = int(state.get("item_count") or 0)
+    covered = max(covered, int(state.get("pages_fetched") or 0))
+    end = (current - 1) * size + len(items)
+    if not items:
+        has_more = False
+    elif total > end:
+        has_more = True
+    elif current >= covered:
+        has_more = bool(state.get("last_has_more"))
+    else:
+        has_more = False
+    return {
+        "items": items,
+        "has_more": has_more,
+        "total": total,
+        "covered_pages": covered,
+        "fetched_pages": fetched,
+        "from_cache": fetched == 0,
+        "stale": bool(last_error),
+        "error": last_error if items else "",
+    }
+
+
+def item_by_guid(guid: Any) -> Optional[Dict[str, Any]]:
+    """Rebuild one saved Browse card by its opaque release hash."""
+    key = str(guid or "").strip()
+    if not adult_ds_catalog.is_safe_guid(key):
+        return None
+    try:
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM ds_browse_items WHERE guid = ? "
+                "ORDER BY updated_at DESC, id DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+    except Exception:
+        return None
+    return _row_to_item(row) if row else None
+
+
+def clear_cache() -> None:
+    """Delete the saved Browse rows (tests and explicit cache resets)."""
+    try:
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM ds_browse_items")
+            conn.execute("DELETE FROM ds_browse_state")
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Public DrunkenSlug cover cache
+
+
+def cover_warm_enabled() -> bool:
+    """Cover warming is on in production and off in the offline test suite."""
+    value = os.environ.get("TBH_DS_COVER_WARM")
+    if value is None:
+        # Even when a runner imports modules outside the tests package bootstrap
+        # (so the env default is missing), pytest must never fetch a real cover.
+        return "PYTEST_CURRENT_TEST" not in os.environ
+    return value.strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _is_drunkenslug_cover(url: Any) -> bool:
+    text = str(url or "").strip()
+    if not text.startswith("https://"):
+        return False
+    try:
+        host = (urlparse(text).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == "drunkenslug.com" or host.endswith(".drunkenslug.com")
+
+
+def _cover_cache_dir() -> str:
+    return os.path.join(db.CACHE_DIR, "discover_posters")
+
+
+def _cover_hash(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+
+
+def _cached_cover_path(url: str) -> str:
+    """Existing proxy-cache file for ``url``, or "" when it is not cached."""
+    if not _is_drunkenslug_cover(url):
+        return ""
+    cache_dir = _cover_cache_dir()
+    digest = _cover_hash(url)
+    for ext in (".jpg", ".webp", ".png"):
+        path = os.path.join(cache_dir, f"{digest}{ext}")
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) > 256:
+                return path
+        except OSError:
+            continue
+    return ""
+
+
+def _prune_cover_cache(cache_dir: str) -> None:
+    """Keep the shared poster cache bounded; newest files win."""
+    global _COVER_LAST_PRUNE
+    now = time.time()
+    with _COVER_LOCK:
+        if now - _COVER_LAST_PRUNE < COVER_CACHE_PRUNE_INTERVAL:
+            return
+        _COVER_LAST_PRUNE = now
+    try:
+        entries = [
+            (entry.stat().st_mtime, entry.path)
+            for entry in os.scandir(cache_dir)
+            if entry.is_file()
+        ]
+    except OSError:
+        return
+    if len(entries) <= COVER_CACHE_MAX_FILES:
+        return
+    entries.sort()
+    for _mtime, path in entries[: len(entries) - COVER_CACHE_TARGET_FILES]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _cache_cover(url: Any) -> str:
+    """Fetch one public DrunkenSlug cover without an API key; return its path."""
+    text = str(url or "").strip()
+    if not _is_drunkenslug_cover(text):
+        return ""
+    cached = _cached_cover_path(text)
+    if cached:
+        return cached
+    cache_dir = _cover_cache_dir()
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+    except OSError:
+        return ""
+    response = None
+    try:
+        response = _COVER_HTTP.get(
+            text,
+            timeout=COVER_TIMEOUT,
+            stream=True,
+            allow_redirects=False,
+        )
+        if response.status_code != 200:
+            return ""
+        content_type = (response.headers.get("Content-Type") or "image/jpeg").lower()
+        if "image" not in content_type and "octet-stream" not in content_type:
+            return ""
+        ext = ".webp" if "webp" in content_type else (
+            ".png" if "png" in content_type else ".jpg"
+        )
+        chunks: List[bytes] = []
+        total = 0
+        for chunk in response.iter_content(65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > COVER_MAX_BYTES:
+                return ""
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if len(data) < 256:
+            return ""
+        path = os.path.join(cache_dir, f"{_cover_hash(text)}{ext}")
+        temp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(temp_path, "wb") as handle:
+            handle.write(data)
+        os.replace(temp_path, path)
+        _prune_cover_cache(cache_dir)
+        return path
+    except (requests.RequestException, OSError, ValueError):
+        return ""
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def _cover_worker() -> None:
+    while True:
+        url = _COVER_QUEUE.get()
+        try:
+            _cache_cover(url)
+        except Exception:
+            pass
+        finally:
+            with _COVER_LOCK:
+                _COVER_PENDING.discard(url)
+            _COVER_QUEUE.task_done()
+
+
+def _start_cover_worker() -> None:
+    global _COVER_THREAD
+    with _COVER_LOCK:
+        if _COVER_THREAD is not None and _COVER_THREAD.is_alive():
+            return
+        thread = threading.Thread(
+            target=_cover_worker, name="tbh-ds-cover-cache", daemon=True
+        )
+        thread.start()
+        _COVER_THREAD = thread
+
+
+def _enqueue_covers(urls: Iterable[Any]) -> None:
+    """Queue public covers that the poster proxy has not cached yet."""
+    if not cover_warm_enabled():
+        return
+    queued = False
+    for raw in urls or ():
+        url = str(raw or "").strip()
+        if not _is_drunkenslug_cover(url) or _cached_cover_path(url):
+            continue
+        with _COVER_LOCK:
+            if url in _COVER_PENDING:
+                continue
+            _COVER_PENDING.add(url)
+        try:
+            _COVER_QUEUE.put_nowait(url)
+            queued = True
+        except queue.Full:
+            with _COVER_LOCK:
+                _COVER_PENDING.discard(url)
+            break
+    if queued:
+        _start_cover_worker()

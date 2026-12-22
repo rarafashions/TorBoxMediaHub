@@ -1,7 +1,6 @@
 """Search public NZB indexers for the English Adult Discovery view."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import threading
@@ -395,16 +394,14 @@ _DS_PER_PAGE = 50
 _DS_MAX_PER_PAGE = 100
 
 # The browser only ever sends the opaque DrunkenSlug item id back, so the last
-# cards the user saw are kept to rebuild one release without another indexer
-# search. The newest cards are also written to a small JSON cache file under
-# cache/ so a card that is still open in the browser survives a server restart;
-# bounded by age and count and expired entries are dropped on read.
+# cards the user saw are kept in memory to rebuild one release without another
+# indexer search. Durable cards now live in the ds_browse_items table managed by
+# adult_ds_browse: the old cache/drunkenslug_items.json write was removed, and
+# the constant only remains so reset can delete the legacy file on upgrade.
 _DS_ITEMS: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _DS_ITEM_TTL = 6 * 3600
 _DS_ITEM_LIMIT = 500
 _DS_ITEMS_FILE = "drunkenslug_items.json"
-_DS_DISK_LOCK = threading.Lock()
-_DS_DISK_LOADED = False
 _DS_NZB_HASHES: Dict[str, Tuple[float, str]] = {}
 _DS_NZB_HASH_TTL = 30 * 60
 _DS_MAX_SITES = 8
@@ -424,105 +421,57 @@ def _trim_ds_items_locked(now: float) -> None:
         _DS_ITEMS.pop(oldest, None)
 
 
-def _read_ds_items_file() -> Dict[str, Tuple[float, Dict[str, Any]]]:
-    try:
-        with open(_ds_items_path(), "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except Exception:
-        return {}
-    rows = payload.get("items") if isinstance(payload, dict) else None
-    if not isinstance(rows, dict):
-        return {}
-    now = time.time()
-    loaded: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-    for key, entry in rows.items():
-        if not isinstance(entry, dict) or not isinstance(entry.get("item"), dict):
-            continue
-        if not re.fullmatch(r"[A-Za-z0-9._~-]{1,200}", str(key)):
-            continue
-        try:
-            stamp = float(entry.get("seen_at"))
-        except (TypeError, ValueError):
-            continue
-        if now - stamp > _DS_ITEM_TTL:
-            continue
-        loaded[str(key)] = (stamp, dict(entry["item"]))
-    return loaded
-
-
-def _merge_disk_ds_items() -> None:
-    global _DS_DISK_LOADED
-    if _DS_DISK_LOADED:
-        return
-    loaded = _read_ds_items_file()
-    with _LOCK:
-        for key, (stamp, item) in loaded.items():
-            existing = _DS_ITEMS.get(key)
-            if not existing or existing[0] < stamp:
-                _DS_ITEMS[key] = (stamp, item)
-        _trim_ds_items_locked(time.time())
-    _DS_DISK_LOADED = True
-
-
-def _write_ds_items_file() -> None:
-    with _LOCK:
-        payload = {
-            "version": 1,
-            "items": {
-                key: {"seen_at": stamp, "item": item}
-                for key, (stamp, item) in _DS_ITEMS.items()
-            },
-        }
-    path = ""
-    try:
-        path = _ds_items_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        temp_path = f"{path}.tmp"
-        with _DS_DISK_LOCK:
-            with open(temp_path, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, ensure_ascii=False)
-            os.replace(temp_path, path)
-    except Exception:
-        # The item cache is best-effort; a read-only data dir must never break
-        # search or the detail sheet.
-        if path:
-            try:
-                os.remove(f"{path}.tmp")
-            except OSError:
-                pass
-
-
 def reset_drunkenslug_item_cache(*, disk: bool = False) -> None:
-    """Clear the in-memory card cache (tests); optionally delete the file."""
-    global _DS_DISK_LOADED
+    """Clear the in-memory cards (tests); with ``disk`` also the saved rows."""
     with _LOCK:
         _DS_ITEMS.clear()
-    _DS_DISK_LOADED = False
     if disk:
         try:
             os.remove(_ds_items_path())
         except OSError:
             pass
+        try:
+            import adult_ds_browse
+
+            adult_ds_browse.clear_cache()
+        except Exception:
+            pass
 
 
-def _remember_ds_items(items: List[Dict[str, Any]]) -> None:
+def _remember_ds_memory(items: List[Dict[str, Any]]) -> None:
     now = time.time()
-    _merge_disk_ds_items()
     with _LOCK:
         for item in items:
             guid = str(item.get("nzb_item_id") or "")
             if guid:
                 _DS_ITEMS[guid] = (now, dict(item))
         _trim_ds_items_locked(now)
-    _write_ds_items_file()
+
+
+def _remember_ds_items(items: List[Dict[str, Any]], scope: str = "") -> None:
+    """Keep the cards for the detail sheet and append them to SQLite.
+
+    The table write is best-effort: a read-only data directory must never break
+    search or the card detail. The Browse cache path writes through
+    adult_ds_browse.browse_feed directly, so it does not call this twice.
+    """
+    _remember_ds_memory(items)
+    if not scope:
+        return
+    try:
+        import adult_ds_browse
+
+        adult_ds_browse.store_items(scope, items)
+    except Exception:
+        pass
 
 
 def drunkenslug_item(guid: Any) -> Optional[Dict[str, Any]]:
     """Return one DS card seen earlier by id, or ``None`` when unknown.
 
     Only opaque item ids are accepted, so a browser cannot ask the server to
-    rebuild an arbitrary indexer row. A memory miss also checks the small
-    persisted cache file so an open detail sheet survives a server restart.
+    rebuild an arbitrary indexer row. A memory miss reads the durable
+    ``ds_browse_items`` table, so an open detail sheet survives a restart.
     """
     key = str(guid or "").strip()
     if not key or not re.fullmatch(r"[A-Za-z0-9._~-]{1,200}", key):
@@ -531,37 +480,34 @@ def drunkenslug_item(guid: Any) -> Optional[Dict[str, Any]]:
         entry = _DS_ITEMS.get(key)
     if entry and time.time() - entry[0] <= _DS_ITEM_TTL:
         return dict(entry[1])
-    loaded = _read_ds_items_file()
-    if key not in loaded:
-        # The Adults Media Finder serves its cached DrunkenSlug catalogue from
-        # SQLite, so a card opened from that grid may not be in the small
-        # in-memory/page cache. Fall back to the catalogue row by opaque guid.
-        try:
-            import adult_ds_catalog
+    try:
+        import adult_ds_browse
 
-            catalog_item = adult_ds_catalog.item_by_guid(key)
-        except Exception:
-            catalog_item = None
-        if catalog_item:
-            return dict(catalog_item)
-        # Selected Adults Media has its own per-keyword catalogue table.
-        try:
-            import adult_selected_catalog
+        saved = adult_ds_browse.item_by_guid(key)
+    except Exception:
+        saved = None
+    if saved:
+        return dict(saved)
+    # The Adults Media Finder serves its cached DrunkenSlug catalogue from
+    # SQLite, so a card opened from that grid may not be in the recent-card
+    # table. Fall back to the catalogue row by opaque guid.
+    try:
+        import adult_ds_catalog
 
-            selected_item = adult_selected_catalog.item_by_guid(key)
-        except Exception:
-            selected_item = None
-        return dict(selected_item) if selected_item else None
-    with _LOCK:
-        for item_key, (stamp, item) in loaded.items():
-            existing = _DS_ITEMS.get(item_key)
-            if not existing or existing[0] < stamp:
-                _DS_ITEMS[item_key] = (stamp, item)
-        _trim_ds_items_locked(time.time())
-        entry = _DS_ITEMS.get(key)
-    if not entry or time.time() - entry[0] > _DS_ITEM_TTL:
-        return None
-    return dict(entry[1])
+        catalog_item = adult_ds_catalog.item_by_guid(key)
+    except Exception:
+        catalog_item = None
+    if catalog_item:
+        return dict(catalog_item)
+    # Selected Adults Media has its own per-keyword catalogue table.
+    try:
+        import adult_selected_catalog
+
+        selected_item = adult_selected_catalog.item_by_guid(key)
+    except Exception:
+        selected_item = None
+    return dict(selected_item) if selected_item else None
+
 
 
 def drunkenslug_nzb_hash(item: Dict[str, Any], api_key: str) -> Dict[str, Any]:
@@ -899,28 +845,96 @@ def browse_drunkenslug(
             **base,
         }
 
+    import adult_ds_browse
     import discovery_indexers as disc_idx
 
-    def _search(keyword_text: str) -> List[Dict[str, Any]]:
+    def _search(keyword_text: str, page_number: int = 1) -> List[Dict[str, Any]]:
         return disc_idx.search_drunkenslug(
             keyword_text,
             category="english_adult",
             limit=page_size,
-            offset=offset,
+            offset=(max(1, int(page_number)) - 1) * page_size,
             sort=_DS_ORDER_SORT[order_key],
             api_key=api_key,
         )
 
+    def _cards(
+        site: Any,
+        rows: List[Dict[str, Any]],
+        seen_ids: set,
+    ) -> List[Dict[str, Any]]:
+        cover = adult_registry.cover_url(site) if site is not None else ""
+        cards = []
+        for row in rows:
+            item = _drunkenslug_catalog_item(row, site=site, cover=cover)
+            if not item["title"] or not item["nzb_item_id"] or item["id"] in seen_ids:
+                continue
+            seen_ids.add(item["id"])
+            cards.append(item)
+        return cards
+
+    site_ids = [str(site.get("id") or "") for site, _ in selected]
+    scope = adult_ds_browse.scope_for(
+        site_ids=site_ids,
+        query=keyword if not selected else extra,
+        order=order_key,
+        per_page=page_size,
+    )
+    # The Browse DrunkenSlug tab (free keyword or empty category browse) is
+    # served from the ds_browse_items table. Registry site searches keep the
+    # live path, but still append their cards for the detail sheet.
+    cache_browse = not selected and order_key in {"newest", "size", "grabs"}
+    items: List[Dict[str, Any]] = []
+    has_more = False
     try:
-        if not selected:
-            groups: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = [
-                (None, _search(keyword))
-            ]
+        if cache_browse:
+            def _fetch_page(page_number: int) -> List[Dict[str, Any]]:
+                rows = _search(keyword, page_number)
+                return _cards(None, rows, set())[:page_size]
+
+            result = adult_ds_browse.browse_feed(
+                scope,
+                page=current_page,
+                per_page=page_size,
+                order=order_key,
+                fetch=_fetch_page,
+                ttl_seconds=adult_ds_browse.BROWSE_TTL_SECONDS,
+            )
+            items = result["items"]
+            has_more = bool(result["has_more"])
+            _remember_ds_memory(items)
         else:
-            groups = [
-                (site, _search(f"{site_keyword} {extra}".strip()[:160]))
-                for site, site_keyword in selected
-            ]
+            if not selected:
+                groups: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = [
+                    (None, _search(keyword, current_page))
+                ]
+            else:
+                groups = [
+                    (
+                        site,
+                        _search(
+                            f"{site_keyword} {extra}".strip()[:160],
+                            current_page,
+                        ),
+                    )
+                    for site, site_keyword in selected
+                ]
+            seen: set = set()
+            if len(groups) == 1:
+                rows = groups[0][1]
+                items = _cards(groups[0][0], rows, seen)[:page_size]
+                has_more = len(rows) >= page_size and bool(items)
+            else:
+                buckets = [_cards(site, rows, seen) for site, rows in groups]
+                cursor = 0
+                while len(items) < page_size and any(cursor < len(bucket) for bucket in buckets):
+                    for bucket in buckets:
+                        if cursor >= len(bucket) or len(items) >= page_size:
+                            continue
+                        items.append(bucket[cursor])
+                    cursor += 1
+                has_more = any(len(bucket) >= page_size for bucket in buckets) and bool(items)
+            _remember_ds_items(items, scope)
     except ValueError as exc:
         return {**base, "ok": False, "items": [], "has_more": False, "error": str(exc)}
     except Exception as exc:
@@ -932,36 +946,6 @@ def browse_drunkenslug(
             "error": str(exc)[:240],
         }
 
-    items: List[Dict[str, Any]] = []
-    seen = set()
-
-    def _cards(site: Any, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        cover = adult_registry.cover_url(site) if site is not None else ""
-        cards = []
-        for row in rows:
-            item = _drunkenslug_catalog_item(row, site=site, cover=cover)
-            if not item["title"] or not item["nzb_item_id"] or item["id"] in seen:
-                continue
-            seen.add(item["id"])
-            cards.append(item)
-        return cards
-
-    if len(groups) == 1:
-        rows = groups[0][1]
-        items = _cards(groups[0][0], rows)[:page_size]
-        has_more = len(rows) >= page_size and bool(items)
-    else:
-        buckets = [_cards(site, rows) for site, rows in groups]
-        cursor = 0
-        while len(items) < page_size and any(cursor < len(bucket) for bucket in buckets):
-            for bucket in buckets:
-                if cursor >= len(bucket) or len(items) >= page_size:
-                    continue
-                items.append(bucket[cursor])
-            cursor += 1
-        has_more = any(len(bucket) >= page_size for bucket in buckets) and bool(items)
-
-    _remember_ds_items(items)
     message = ""
     hint = ""
     if not items:
