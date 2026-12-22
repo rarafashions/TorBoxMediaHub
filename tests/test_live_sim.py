@@ -84,6 +84,15 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn("location.hash", str(reloads[0].get("js") or ""))
         self.assertIn("taste", str(backs[0].get("js") or ""))
 
+    def test_tour_checks_person_autocomplete_from_the_catalog(self):
+        joined = " ".join(
+            f"{step.get('js') or ''} {step.get('after') or ''}"
+            for step in live.SCENARIOS["tour"]
+        )
+        for needle in ("v6-director-options", "v6-cast-options", "nolan"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, joined)
+
     def test_list_js_targets_selector_index_and_text(self):
         js = live.list_js(".v6-channel-tab", index=1, text="Movies & series")
         self.assertIn('document.querySelectorAll(".v6-channel-tab")', js)

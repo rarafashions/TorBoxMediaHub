@@ -7,6 +7,41 @@
 
 import { ICON } from "../core/dom.js";
 
+// Pure suggestion rules for the Library person filters: TMDb cast objects and
+// legacy plain-name rows merge into one de-duplicated, sorted name list, and a
+// category view only suggests people who appear in it. Node behaviour tests
+// cover the shape handling, trimming, and case-insensitive dedupe.
+export function libraryPeopleNames(items, key, category) {
+  const names = [];
+  const seen = new Set();
+  const push = (raw) => {
+    const name = String(raw == null ? "" : raw).trim();
+    const lower = name.toLowerCase();
+    if (!name || name.length > 120 || seen.has(lower)) return;
+    seen.add(lower);
+    names.push(name);
+  };
+  const pushCast = (item) => {
+    for (const source of [item.cast, item.actresses]) {
+      for (const entry of Array.isArray(source) ? source : []) {
+        const name = typeof entry === "string"
+          ? entry
+          : (entry && typeof entry === "object" ? entry.name : "");
+        const clean = String(name || "").trim();
+        if (clean) push(clean);
+      }
+    }
+  };
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || typeof item !== "object") continue;
+    if (category && category !== "all" && item.content_category !== category) continue;
+    if (key === "director") push(item.director);
+    else pushCast(item);
+  }
+  names.sort((a, b) => a.localeCompare(b));
+  return names;
+}
+
 export function renderHomeExplore(ctx) {
   const {
     state, el, catalogTotals, catalogCategoryCounts, CAT_LABELS,
@@ -52,7 +87,7 @@ export function renderHomeExplore(ctx) {
 }
 
 export function renderLibraryFilters(ctx) {
-  const { state, el, filterField, selectInput, render } = ctx;
+  const { state, el, filterField, selectInput, render, ensureFullCatalog } = ctx;
   const f = state.library.filters;
   const update = (patch) => {
     Object.assign(f, patch);
@@ -82,15 +117,55 @@ export function renderLibraryFilters(ctx) {
   const genreOptions = [["", "All genres"], ...genreNames.map((name) => [name, name])];
 
   // Director and cast have too many distinct names for a select, so they stay
-  // free text: typing only updates state so a re-render cannot steal focus
-  // mid-word, and Enter or leaving the field applies the filter.
+  // free text with a native datalist of catalog names: typing only updates
+  // state so a re-render cannot steal focus mid-word, and Enter or leaving the
+  // field applies the filter. Suggestions follow the active category.
+  const peopleOptions = (key) => libraryPeopleNames(state.items, key, state.cat);
+  const peopleLists = {
+    director: el("datalist", { id: "v6-director-options" }),
+    cast: el("datalist", { id: "v6-cast-options" }),
+  };
+  const fillPeopleList = (list, key) => {
+    if (!list) return;
+    list.replaceChildren(...peopleOptions(key).map((name) => el("option", { value: name })));
+  };
+  const fillPeopleLists = () => {
+    for (const key of Object.keys(peopleLists)) fillPeopleList(peopleLists[key], key);
+  };
+  // The drain can finish after a filter edit re-rendered the panel, so refresh
+  // whichever datalists are live now instead of the detached ones.
+  const refreshPeopleLists = () => {
+    fillPeopleList(document.getElementById("v6-director-options"), "director");
+    fillPeopleList(document.getElementById("v6-cast-options"), "cast");
+  };
+  fillPeopleLists();
+
+  // The first page only carries 250 rows. When someone types into a person
+  // filter, drain the rest once and refresh the datalists in place so the
+  // suggestion list covers the whole catalog without closing the field.
+  let peopleDrain = false;
+  const drainPeopleCatalog = () => {
+    if (peopleDrain || !state.catalogHasMore || state.catalogLoading) return;
+    if (typeof ensureFullCatalog !== "function") return;
+    peopleDrain = true;
+    ensureFullCatalog().then(() => {
+      peopleDrain = false;
+      if (state.view === "library") refreshPeopleLists();
+    });
+  };
+
   const textFilter = (key, label, placeholder) => filterField(label, el("input", {
     class: "v6-input",
     type: "search",
     placeholder,
     "aria-label": placeholder,
+    list: `v6-${key}-options`,
+    autocomplete: "off",
     value: f[key] || "",
-    oninput: (e) => { f[key] = e.target.value; },
+    oninput: (e) => {
+      f[key] = e.target.value;
+      drainPeopleCatalog();
+    },
     onchange: (e) => update({ [key]: e.target.value }),
     onkeydown: (e) => {
       if (e.key !== "Enter") return;
@@ -118,6 +193,9 @@ export function renderLibraryFilters(ctx) {
     textFilter("director", "Director", "Any director"),
     textFilter("cast", "Cast", "Any cast")
   );
+  // A datalist is never painted, so it can sit beside the fields without
+  // touching the filter grid layout.
+  panel.append(peopleLists.director, peopleLists.cast);
 
   // The fold matters on a phone only (CSS hides the toggle elsewhere). Start
   // closed there so ten selects do not fill the viewport, open on a desktop.

@@ -165,11 +165,17 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "wait",
          "js": "(() => { const main = document.getElementById('v6-main');"
                " if (!main || main.querySelector('.v6-skeleton')) return false;"
-               " const active = [...main.querySelectorAll('.v6-chip.is-active')]"
-               "   .some((chip) => /^Director:/.test(chip.textContent || ''));"
-               " return active && location.hash.indexOf('director=') !== -1"
+               " const chip = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .find((node) => /^Director:/.test(node.textContent || ''));"
+               " if (!chip) return false;"
+               " const name = String(chip.textContent || '')"
+               "   .replace(/^Director:/, '').replace(/×$/, '').trim();"
+               " const list = document.getElementById('v6-director-options');"
+               " const suggested = !!list && [...list.options]"
+               "   .some((opt) => opt.value === name);"
+               " return suggested && location.hash.indexOf('director=') !== -1"
                "   && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
-         "timeout": 30, "note": "hasil filter sutradara tampil dan tersimpan di hash"},
+         "timeout": 30, "note": "hasil filter sutradara tampil, tersimpan di hash, dan ada di autocomplete"},
         {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear director filter']",
          "note": "hapus filter sutradara dari chip",
          "after": "(() => { const main = document.getElementById('v6-main');"
@@ -179,6 +185,13 @@ SCENARIOS: dict[str, list[dict]] = {
          "timeout": 20},
         {"action": "type", "selector": "input[aria-label='Any director']", "text": "Nol",
          "submit": True, "note": "ketik filter sutradara bebas"},
+        {"action": "wait",
+         "js": "(() => { const input = document.querySelector(\"input[aria-label='Any director']\");"
+               " if (!input || input.getAttribute('list') !== 'v6-director-options') return false;"
+               " const list = document.getElementById('v6-director-options');"
+               " return !!list && [...list.options]"
+               "   .some((opt) => /nolan/i.test(opt.value || '')); })()",
+         "timeout": 30, "note": "autocomplete sutradara memuat nama dari katalog penuh"},
         {"action": "wait",
          "js": "(() => { const main = document.getElementById('v6-main');"
                " if (!main || main.querySelector('.v6-skeleton')) return false;"
@@ -205,11 +218,17 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "wait",
          "js": "(() => { const main = document.getElementById('v6-main');"
                " if (!main || main.querySelector('.v6-skeleton')) return false;"
-               " const active = [...main.querySelectorAll('.v6-chip.is-active')]"
-               "   .some((chip) => /^Cast:/.test(chip.textContent || ''));"
-               " return active && location.hash.indexOf('cast=') !== -1"
+               " const chip = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .find((node) => /^Cast:/.test(node.textContent || ''));"
+               " if (!chip) return false;"
+               " const name = String(chip.textContent || '')"
+               "   .replace(/^Cast:/, '').replace(/×$/, '').trim();"
+               " const list = document.getElementById('v6-cast-options');"
+               " const suggested = !!list && [...list.options]"
+               "   .some((opt) => opt.value === name);"
+               " return suggested && location.hash.indexOf('cast=') !== -1"
                "   && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
-         "timeout": 30, "note": "hasil filter pemeran tampil dan tersimpan di hash"},
+         "timeout": 30, "note": "hasil filter pemeran tampil, tersimpan di hash, dan ada di autocomplete"},
         {"action": "back", "js": HOME_TASTE_READY, "timeout": 30,
          "note": "tombol Back kembali ke panel taste asal"},
         {"action": "wait", "js": "location.pathname === '/' && location.hash === ''",

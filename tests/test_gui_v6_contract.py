@@ -1324,6 +1324,35 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, grid)
 
+    def test_library_person_filters_suggest_catalog_names(self):
+        # Director/cast stay free text, but a native datalist offers the names
+        # already in the catalog (TMDb cast objects and plain-name rows) and
+        # drains the remaining pages once when the user starts typing.
+        components = (
+            ROOT / "static" / "ui" / "views" / "home-library-components.js"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "export function libraryPeopleNames(items, key, category) {",
+            "for (const source of [item.cast, item.actresses]) {",
+            'if (category && category !== "all" && item.content_category !== category) continue;',
+            "const peopleOptions = (key) => libraryPeopleNames(state.items, key, state.cat);",
+            'director: el("datalist", { id: "v6-director-options" }),',
+            'cast: el("datalist", { id: "v6-cast-options" }),',
+            "list.replaceChildren(...peopleOptions(key).map((name) => el(\"option\", { value: name })));",
+            'fillPeopleList(document.getElementById("v6-director-options"), "director");',
+            'fillPeopleList(document.getElementById("v6-cast-options"), "cast");',
+            'list: `v6-${key}-options`,',
+            'autocomplete: "off",',
+            "drainPeopleCatalog();",
+            "if (peopleDrain || !state.catalogHasMore || state.catalogLoading) return;",
+            "ensureFullCatalog().then(() => {",
+            "panel.append(peopleLists.director, peopleLists.cast);",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, components)
+        # The module receives the full-catalog drainer from the controller.
+        self.assertIn("ensureFullCatalog, runTask,", self.js)
+
     def test_library_filter_hash_survives_reload_and_back_returns_to_origin(self):
         # Deep-linked genre/director/cast live in the hash next to the real
         # /library path, so a reload restores the slice and Back returns to the
