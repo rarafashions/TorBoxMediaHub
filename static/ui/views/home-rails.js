@@ -45,6 +45,101 @@ export function cancelHomeRequests(state) {
     top.controller.abort();
     top.controller = null;
   }
+  const taste = state && state.taste;
+  if (taste && taste.controller) {
+    taste.controller.abort();
+    taste.controller = null;
+  }
+}
+
+function tasteGroup(el, label, entries, getName, numberLabel) {
+  const list = (Array.isArray(entries) ? entries : [])
+    .filter((entry) => entry && String(getName(entry) || "").trim())
+    .slice(0, 5);
+  if (!list.length) return null;
+  return el("div", { class: "v6-taste__group" },
+    el("span", { class: "v6-taste__label", text: label }),
+    el("div", { class: "v6-taste__chips" },
+      ...list.map((entry) => el("span", { class: "v6-taste__chip" },
+        el("span", { class: "v6-taste__chip-name", text: String(getName(entry)) }),
+        el("span", { class: "v6-taste__chip-count", text: numberLabel(entry.count) })
+      ))
+    )
+  );
+}
+
+export function renderTasteProfile(ctx) {
+  const { state, el, numberLabel, loadTasteProfile, runAsyncAction, showView } = ctx;
+  const taste = state && state.taste;
+  if (!taste) return null;
+
+  const actionButton = (label, busyText) => el("button", {
+    class: "v6-btn v6-btn--sm", type: "button", text: label,
+    onclick: async (e) => {
+      const btn = e.currentTarget;
+      const run = async () => {
+        if (typeof loadTasteProfile === "function") await loadTasteProfile(true);
+      };
+      if (typeof runAsyncAction === "function") {
+        await runAsyncAction(btn, run, { busyText });
+      } else {
+        await run();
+      }
+    },
+  });
+
+  if (taste.error) {
+    return el("section", { class: "v6-taste v6-taste--error", "aria-labelledby": "v6-taste-title" },
+      el("div", { class: "v6-section-head" },
+        el("h2", { class: "v6-section-title", id: "v6-taste-title", text: "Your taste" }),
+        actionButton("Try again", "Loading...")
+      ),
+      el("p", { class: "v6-panel__note", text: `Taste profile could not load: ${taste.error}` })
+    );
+  }
+
+  const profile = taste.profile;
+  if (!profile) {
+    if (!taste.loading) return null;
+    return el("section", { class: "v6-taste", "aria-labelledby": "v6-taste-title" },
+      el("div", { class: "v6-section-head" },
+        el("h2", { class: "v6-section-title", id: "v6-taste-title", text: "Your taste" })
+      ),
+      el("p", { class: "v6-panel__empty", text: "Loading taste profile..." })
+    );
+  }
+
+  const basis = profile.basis || {};
+  const hasBasis = Number(basis.titles || 0) > 0;
+  const summary = String(profile.summary || "").trim();
+  const groups = [
+    tasteGroup(el, "Top genres", profile.top_genres, (entry) => entry.name, numberLabel),
+    tasteGroup(el, "Top directors", profile.top_directors, (entry) => entry.name, numberLabel),
+    tasteGroup(el, "Top cast", profile.top_cast, (entry) => entry.name, numberLabel),
+    tasteGroup(el, "Favorite categories", profile.favorite_categories,
+      (entry) => entry.label || entry.id, numberLabel),
+  ].filter(Boolean);
+
+  const actions = hasBasis
+    ? el("div", { class: "v6-taste__actions" },
+        el("span", { class: "v6-panel__note", text: "Local taste profile" }),
+        actionButton("Refresh", "Refreshing...")
+      )
+    : el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Open library",
+        onclick: () => showView("library"),
+      });
+
+  return el("section", { class: "v6-taste", "aria-labelledby": "v6-taste-title" },
+    el("div", { class: "v6-section-head" },
+      el("h2", { class: "v6-section-title", id: "v6-taste-title", text: "Your taste" }),
+      actions
+    ),
+    el("div", { class: "v6-taste__panel" },
+      summary ? el("p", { class: "v6-taste__summary", text: summary }) : null,
+      groups.length ? el("div", { class: "v6-taste__groups" }, ...groups) : null
+    )
+  );
 }
 
 export function renderSmartHome(ctx) {

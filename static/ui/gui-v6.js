@@ -236,6 +236,7 @@ import {
     taskTimer: null,
     taskLabel: "",
     homeTop: { loading: false, loaded: false, error: "", region: "US", sections: [] },
+    taste: { loading: false, loaded: false, error: "", profile: null, controller: null },
     smart: {
       profile: null, loading: false, error: "",
       home: { loading: false, loaded: false, error: "", message: "", rails: [] },
@@ -1124,8 +1125,15 @@ import {
   function showView(view, options) {
     const opts = options || {};
     if (!VIEWS.has(view)) view = "home";
+    const previousView = state.view;
     state.view = view;
     state.page = 1;
+    // Returning to Home re-reads the taste profile so a watch or rating made
+    // elsewhere is reflected without a full page reload.
+    if (view === "home" && previousView !== "home" && state.taste.loaded) {
+      state.taste.loaded = false;
+      state.taste.error = "";
+    }
     if (view !== "yourvideos" && yvDrawerClose) yvDrawerClose();
     if (view !== "downloads") stopDownloadsPoll();
     if (view === "series") {
@@ -2638,6 +2646,36 @@ import {
 
   function ensureSmartProfile() {
     if (!state.smart.profile && !state.smart.loading) loadSmartProfile(false);
+  }
+
+  /* ------------------------- Local taste profile --------------------------- */
+
+  // The recommendation engine already serves an on-demand taste summary from
+  // watched and highly rated titles. Home shows it once per visit so the
+  // "For you" rails have a visible, honest explanation.
+  async function loadTasteProfile(force) {
+    const taste = state.taste;
+    if (taste.loading) return;
+    if (!force && taste.loaded) return;
+    taste.loading = true;
+    taste.error = "";
+    const controller = new AbortController();
+    taste.controller = controller;
+    try {
+      const data = await api("/api/recommendations/taste-profile", { signal: controller.signal });
+      taste.profile = data.profile || null;
+      taste.loaded = true;
+    } catch (err) {
+      // A cancelled request on navigation must not surface as an error.
+      if (!err.cancelled && err.code !== "cancelled") {
+        taste.error = err.message;
+        taste.loaded = true;
+      }
+    } finally {
+      if (taste.controller === controller) taste.controller = null;
+      taste.loading = false;
+      if (state.view === "home") render();
+    }
   }
 
   /* -------------------------- TMDb Top 10 home rails ----------------------- */
@@ -11347,7 +11385,7 @@ function selectCuratedSub(subId) {
   function homeContext() {
     return {
       state, el, renderHome, appendAll, render, skeletonGrid, emptyState,
-      refreshBootstrap, loadHomeTop10, loadSmartHome, runAsyncAction,
+      refreshBootstrap, loadHomeTop10, loadSmartHome, loadTasteProfile, runAsyncAction,
       catalogTotals, catalogCategoryCounts, CAT_LABELS, numberLabel, pct, posterUrl,
       entryUpdated, entryStar, truthyFlag, goLibrary, showView, runTask,
       mediaCard, initials, discoveryBadgeNode, openDiscoverDetail,

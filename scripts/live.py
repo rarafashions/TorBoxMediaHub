@@ -106,6 +106,16 @@ SCENARIOS: dict[str, list[dict]] = {
     "tour": [
         {"action": "nav", "view": "home", "note": "Beranda"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
+        {"action": "wait",
+         "js": "(() => { const s = document.querySelector('.v6-taste');"
+               " if (!s) return false;"
+               " const summary = s.querySelector('.v6-taste__summary');"
+               " if (!summary || !(summary.textContent || '').trim()) return false;"
+               " const text = s.innerText || '';"
+               " return /Your taste/.test(text)"
+               "   && !/Loading taste profile/.test(text)"
+               "   && s.scrollWidth <= s.clientWidth + 1; })()",
+         "timeout": 30, "note": "panel taste profile di beranda"},
         {"action": "scroll", "to": "bottom", "note": "gulir beranda ke rail bawah"},
         {"action": "scroll", "to": "top"},
         {"action": "nav", "view": "discover", "note": "Jelajahi"},
@@ -259,6 +269,16 @@ SCENARIOS: dict[str, list[dict]] = {
     "mobile": [
         {"action": "nav", "view": "home", "note": "Beranda (390px)"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
+        {"action": "wait",
+         "js": "(() => { const s = document.querySelector('.v6-taste');"
+               " if (!s) return false;"
+               " const summary = s.querySelector('.v6-taste__summary');"
+               " if (!summary || !(summary.textContent || '').trim()) return false;"
+               " const box = s.getBoundingClientRect();"
+               " return /Your taste/.test(s.innerText || '')"
+               "   && s.scrollWidth <= s.clientWidth + 1"
+               "   && box.left >= -1 && box.right <= window.innerWidth + 1; })()",
+         "timeout": 30, "note": "panel taste muat di 390px"},
         {"action": "scroll", "to": "bottom"},
         {"action": "nav", "view": "discover", "note": "Jelajahi di layar ponsel"},
         {"action": "tab", "label": "Movies & series"},

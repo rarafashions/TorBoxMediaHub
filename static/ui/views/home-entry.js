@@ -1,15 +1,15 @@
 /* Home view module owns home rendering contract and funnel composition. */
 import { renderHomeHero } from "./home-hero.js";
 import { renderHomeExplore } from "./home-library-components.js";
-import { renderHomeRail, renderSmartHome, renderHomeTop10, cancelHomeRequests } from "./home-rails.js";
+import { renderHomeRail, renderSmartHome, renderHomeTop10, renderTasteProfile, cancelHomeRequests } from "./home-rails.js";
 
 export const HOME_VIEW = Object.freeze({ name: "home", fallback: "gui-v6.js", status: "native" });
-export { renderHomeExplore, renderHomeHero, renderHomeRail, renderSmartHome, renderHomeTop10, cancelHomeRequests };
+export { renderHomeExplore, renderHomeHero, renderHomeRail, renderSmartHome, renderHomeTop10, renderTasteProfile, cancelHomeRequests };
 
 export function renderHomeContent(host, ctx) {
   const {
     state, el, appendAll, render, skeletonGrid, emptyState,
-    refreshBootstrap, loadHomeTop10, loadSmartHome, runAsyncAction,
+    refreshBootstrap, loadHomeTop10, loadSmartHome, loadTasteProfile, runAsyncAction,
     posterUrl, truthyFlag, entryUpdated, entryStar, goLibrary, runTask,
   } = ctx;
 
@@ -66,6 +66,10 @@ export function renderHomeContent(host, ctx) {
     .filter((x) => Number(x.watch_position_sec || 0) > 5 && !truthyFlag(x.is_watched))
     .slice(0, 14);
   appendAll(host, renderHomeRail(ctx, "Continue watching", resume, () => goLibrary({ sort: "progress" })));
+
+  // Local taste profile — the visible reason behind the For You rails.
+  if (!state.taste.loaded && !state.taste.loading) loadTasteProfile();
+  appendAll(host, renderTasteProfile(ctx));
 
   // Smart personal rails.
   appendAll(host, renderSmartHome(ctx));

@@ -1143,9 +1143,10 @@ class GuiV6ContractTests(unittest.TestCase):
 
     def test_home_composition_is_compact_and_actionable(self):
         # The home page is a funnel, not a dump: hero, then continue watching,
-        # smart rails, newest, top rated, one explore hub, then TMDb top 10.
-        # The old four stat tiles, six quick tiles and nine per-category rails
-        # are gone; categories live in a single clickable grid.
+        # the local taste panel, smart rails, newest, top rated, one explore
+        # hub, then TMDb top 10. The old four stat tiles, six quick tiles and
+        # nine per-category rails are gone; categories live in a single
+        # clickable grid.
         home_components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
         for needle in (
             'text: "Explore your catalog"',
@@ -1169,6 +1170,7 @@ class GuiV6ContractTests(unittest.TestCase):
         funnel = home_entry.split("const recent = state.items.slice()", 1)[1]
         order = [
             'renderHomeRail(ctx, "Continue watching"',
+            "renderTasteProfile(ctx)",
             "renderSmartHome(ctx)",
             'renderHomeRail(ctx, "Newly added"',
             'renderHomeRail(ctx, "Highest rated"',
@@ -1184,6 +1186,54 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)
         self.assertNotIn(".v6-quick", self.css)
+
+    def test_home_renders_the_local_taste_profile_panel(self):
+        # Film Filters Fase 5: the on-demand taste profile now has a compact
+        # Home panel, so the For You rails have a visible explanation.
+        for needle in (
+            'taste: { loading: false, loaded: false, error: "", profile: null, controller: null }',
+            "async function loadTasteProfile(force) {",
+            '"/api/recommendations/taste-profile"',
+            'if (view === "home" && previousView !== "home" && state.taste.loaded) {',
+            "loadTasteProfile, runAsyncAction",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "renderTasteProfile",
+            "loadTasteProfile",
+            "appendAll(host, renderTasteProfile(ctx));",
+            "if (!state.taste.loaded && !state.taste.loading) loadTasteProfile();",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, home_entry)
+        home_rails = (ROOT / "static" / "ui" / "views" / "home-rails.js").read_text(encoding="utf-8")
+        for needle in (
+            "export function renderTasteProfile(",
+            'text: "Your taste"',
+            'text: "Local taste profile"',
+            '"Top genres"',
+            '"Top directors"',
+            '"Top cast"',
+            '"Favorite categories"',
+            "Taste profile could not load",
+            "Loading taste profile...",
+            '"Open library"',
+            "taste.controller.abort();",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, home_rails)
+        for css_rule in (
+            ".v6-taste",
+            ".v6-taste__panel",
+            ".v6-taste__summary",
+            ".v6-taste__groups",
+            ".v6-taste__chip",
+            ".v6-taste__chip-count",
+        ):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
 
     def test_design_system_is_prime_cyan_and_centred(self):
         # One accent family (Prime Cyan) and one type stack, so the shell does
@@ -2946,7 +2996,7 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("new AbortController()", top_block)
         self.assertIn("signal: controller.signal", top_block)
         self.assertIn('if (state.view !== "home") cancelHomeRequests(state);', self.js)
-        self.assertIn('renderHomeTop10, cancelHomeRequests } from "./home-rails.js"', home_entry)
+        self.assertIn('renderHomeTop10, renderTasteProfile, cancelHomeRequests } from "./home-rails.js"', home_entry)
 
     def test_smart_engine_ui_contract(self):
         # Local affinity rails, Smart Indo sort, and related-video panels stay
