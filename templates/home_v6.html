@@ -4,20 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <title>TorBox Media Hub {{ app_version }} · GUI v6</title>
+  <title>TorBox Media Hub {{ app_version }} · Cinematic Blue</title>
   <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
   <link rel="preload" href="{{ url_for('static', filename='fonts/inter-variable-latin.woff2') }}?v=1" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('static', filename='ui/gui-v6.css') }}?v={{ asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='your-videos/your-videos.css') }}?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/cinematic.css') }}?v={{ asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/catalog-blue.css') }}?v={{ asset_version }}">
 </head>
 <body class="v6-body">
   <a class="v6-skip" href="#v6-main">Skip to main content</a>
   <div class="v6-shell">
     <header class="v6-header">
       <a class="v6-brand" href="/" data-v6-home="1">
-        <img src="{{ url_for('static', filename='logo.png') }}" alt="">
+        <svg class="tmh-symbol" viewBox="0 0 40 40" fill="currentColor" aria-hidden="true"><path d="M2 8Q2 0 9 3L34 16Q40 20 34 24L9 37Q2 40 2 32V26L10 22V29L27 20 10 11L2 16Z"/><path d="M3 20 16 14 23 18 3 28Z"/></svg>
         <span>TorBox <span style="color:var(--v6-accent)">Media Hub</span></span>
-        <span class="v6-pill-badge">GUI-v6</span>
+
       </a>
 
       <div class="v6-navwrap">
@@ -83,8 +85,8 @@
 
         <div class="v6-actions">
           <button type="button" class="v6-task-chip" id="v6-task-chip" hidden role="status" aria-live="polite" aria-atomic="true">Loading tasks...</button>
-          <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sync TorBox Cloud">Sync Cloud</button>
-          <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Scan local folders">Scan local</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-sync-btn" title="Sync TorBox Cloud"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6 19A5 5 0 0 1 5 9A7 7 0 0 1 19 10A4.5 4.5 0 0 1 18 19Z"/></svg>Sync Cloud</button>
+          <button type="button" class="v6-btn v6-btn--sm" id="v6-scan-btn" title="Scan local folders"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 6V4H9L12 7H22V20H2Z M12 10V17M9 13.5H15"/></svg>Scan local</button>
         </div>
       </div>
     </header>
@@ -95,7 +97,7 @@
 
     <footer class="v6-footer">
       <div class="v6-footer__info">
-        <span>TorBox Media Hub · GUI v6 modern cinema catalog {{ app_version }}</span>
+        <span>TorBox Media Hub · Cinematic Blue {{ app_version }}</span>
         <span>TorBox Cloud + Local · HTML5 player + VLC/MPV</span>
       </div>
     </footer>

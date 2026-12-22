@@ -100,6 +100,10 @@ export function renderLibraryFilters(ctx) {
   }));
 
   const panel = el("div", { class: "v6-filters", id: "v6-library-filters" },
+    filterField("Category", selectInput(Object.entries(ctx.CAT_LABELS), state.cat, (v) => {
+      state.cat = v;
+      update({});
+    }, "Filter category")),
     filterField("Sort", selectInput([
       ["newest", "Newest"], ["oldest", "Oldest"], ["title", "Title A-Z"],
       ["rating", "Star rating"], ["rated", "Metadata rating"], ["runtime", "Longest duration"],
@@ -119,14 +123,14 @@ export function renderLibraryFilters(ctx) {
     textFilter("cast", "Cast", "Any cast")
   );
 
-  // The fold matters on a phone only (CSS hides the toggle elsewhere). Start
-  // closed there so ten selects do not fill the viewport, open on a desktop.
-  if (typeof state.library.filtersOpen !== "boolean") {
-    const narrow = typeof window !== "undefined" && window.matchMedia
-      && window.matchMedia("(max-width: 899px)").matches;
-    state.library.filtersOpen = !narrow;
+  const primary = el("div", {class:"film-primary"});
+  for (const selector of ["Filter category","Sort catalog","Filter source","Filter watch status"]) {
+    primary.append(panel.querySelector('[aria-label="'+selector+'"]').closest("label"));
   }
-  const activeCount = Object.values(f).filter((v) => v && v !== "all").length;
+  if (typeof state.library.filtersOpen !== "boolean") {
+    state.library.filtersOpen = Object.entries(f).some(([key,value]) => !["source","watched"].includes(key) && value !== "all");
+  }
+  const activeCount = Number(state.cat !== "all") + Number(state.library.sort !== "newest") + Object.values(f).filter((v) => v && v !== "all").length;
 
   // Toggling in place keeps keyboard focus; the flag survives a re-render.
   const toggle = el("button", {
@@ -146,7 +150,7 @@ export function renderLibraryFilters(ctx) {
     },
   },
     el("span", { class: "v6-filters-icon", html: ICON.filter }),
-    el("span", { text: "Filter & sort" }),
+    el("span", { text: "More filters" }),
     activeCount
       ? el("span", {
         class: "v6-filters-count", text: String(activeCount),
@@ -157,6 +161,13 @@ export function renderLibraryFilters(ctx) {
   );
 
   return el("div", {
-    class: "v6-filters-wrap" + (state.library.filtersOpen ? "" : " is-collapsed"),
-  }, el("div", { class: "v6-filters-head" }, toggle), panel);
+    class: "v6-filters-wrap film-filters" + (state.library.filtersOpen ? "" : " is-collapsed"),
+  }, primary, el("div", { class: "v6-filters-head" }, toggle,
+    el("button", {class:"v6-btn v6-btn--sm tmh-reset", type:"button", text:"Reset", title:"Reset filters and sorting",
+      onclick: () => {
+        state.cat = "all";
+        state.library.sort = "newest";
+        update(Object.fromEntries(Object.keys(f).map(key => [key, "all"])));
+      }
+    })), panel);
 }

@@ -1142,11 +1142,6 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("<iframe", discover.lower())
 
     def test_home_composition_is_compact_and_actionable(self):
-        # The home page is a funnel, not a dump: hero, then continue watching,
-        # the local taste panel, smart rails, newest, top rated, one explore
-        # hub, then TMDb top 10. The old four stat tiles, six quick tiles and
-        # nine per-category rails are gone; categories live in a single
-        # clickable grid.
         home_components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
         for needle in (
             'text: "Explore your catalog"',
@@ -1165,17 +1160,18 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, self.js)
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
-        # Rail order matters: continue watching first, discovery last. Skip the
-        # empty-catalog early-return branch.
-        funnel = home_entry.split("const recent = state.items.slice()", 1)[1]
+        # Personalized shelves precede the local profile and explore panel.
+        funnel = home_entry.split("function renderViewing(ctx,host)", 1)[1]
         order = [
-            'renderHomeRail(ctx, "Continue watching"',
+            'add("resume","Continue watching"',
+            'shelf(ctx,"tonight"',
+            'shelf(ctx,"saved"',
+            'add("recent","Recently added"',
+            'add("rated","Your highest ratings"',
+            "renderHomeTop10(ctx)",
             "renderTasteProfile(ctx)",
             "renderSmartHome(ctx)",
-            'renderHomeRail(ctx, "Newly added"',
-            'renderHomeRail(ctx, "Highest rated"',
             "renderHomeExplore(ctx)",
-            "renderHomeTop10(ctx)",
         ]
         positions = [funnel.index(token) for token in order]
         self.assertEqual(positions, sorted(positions), "home sections must keep this funnel order")
@@ -1447,7 +1443,8 @@ class GuiV6ContractTests(unittest.TestCase):
         # a two-column grid.
         self.assertIn("function isDetailBody(", self.js)
         self.assertIn('"v6-modal v6-modal--wide"', self.js)
-        self.assertIn("el(\"div\", { class: \"v6-modal__detail\" }, poster, info)", self.js)
+        self.assertIn('class:"v6-modal__detail film-sheet"', self.js)
+        self.assertIn('class:"film-availability"', self.js)
         self.assertIn(".v6-modal--wide {", self.css)
         self.assertIn("width: min(1340px, 100%);", self.css)
         tools = re.search(r"\.v6-detail-tools \{([^}]*)\}", self.css)
@@ -1648,12 +1645,12 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "const HERO_SLIDE_MS = 6000;",
             "export function renderHomeHero(host, ctx)",
-            "const slides = heroSlides(ctx);",
-            "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba",
-            "https://images.unsplash.com/photo-1558494949-ef010cbdcc31",
-            "https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37",
-            "TORBOX CLOUD • +7 DAYS BONUS",
-            "ROXXY HUB • CURATED VIDEO FEEDS",
+            "const slides = heroSlides();",
+            "/static/ui/cinematic/promo0.jpg",
+            "/static/ui/cinematic/promo1.jpg",
+            "/static/ui/cinematic/promo2.jpg",
+            "TORBOX CLOUD",
+            "ROXXY HUB",
             "https://bit.ly/TorBox7DaysAdditions",
             "https://bit.ly/VideoFeeds",
             'rel: "noopener noreferrer sponsored"',
@@ -1668,7 +1665,7 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, hero if needle != "heroCarouselDestroy" else self.js)
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
-        self.assertIn("renderHomeHero(host, ctx)", home_entry)
+        self.assertIn("renderHomeHero(host,{...ctx,jump})", home_entry)
         self.assertIn("let heroCarouselDestroy = null;", self.js)
         self.assertIn("let heroSlideIndex = 0;", self.js)
         self.assertIn("heroCarouselDestroy = renderHomeContent(host, homeContext())", self.js)
@@ -1708,9 +1705,10 @@ class GuiV6ContractTests(unittest.TestCase):
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
         ui_js = self.js + "\n" + series_entry + "\n" + library_grid + "\n" + home_entry
         for call in (
-            "appendAll(host, renderHomeRail(",
+            "if(resume && duration>0) picture.append(",
+            "appendAll(host, renderSmartHome(ctx),",
             'modeBar ? el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }) : null',
-            'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header" },',
+            'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header film-header" },',
             'mountAll(box,\n          completeness,\n          seasonBar,',
             'mountAll(host,\n      detailHead(poster, info),',
         ):
@@ -2638,7 +2636,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'text: "Delete playlist"',
             'node.classList.add("v6-row--playlist")',
             "sub.title = fileLabel",
-            '${numberLabel(count)} ${count === 1 ? "item" : "items"}',
+            'numberLabel(count) + (count===1 ? " video" : " videos")',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, entry)
@@ -2664,7 +2662,8 @@ class GuiV6ContractTests(unittest.TestCase):
             'class: "v6-pl-preview"',
             '"aria-hidden": "true"',
             'class: "v6-pl-preview__item"',
-            "node.prepend(playlistPreview(ctx, items));",
+            'node.prepend(el("button", {type:"button",class:"collection-cover"',
+            "playlistPreview(ctx,items)",
             "disabled: count === 0,",
             'title: count === 0 ? "This playlist is empty" : `Play ${name}`',
             "if (count === 0) return;",
@@ -3126,7 +3125,7 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "async function loadSmartProfile(",
             "async function loadSmartHome(",
-            "/api/smart/home?limit=12",
+            "/api/smart/home?limit=14&viewing=1",
             "/api/smart/profile",
             '["smart", "For you"]',
             "function relatedGrid(",
@@ -3367,7 +3366,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "export function renderLibraryPagination(",
             "export function renderLibraryGrid(",
             "export function renderLibraryContent(",
-            'class: "v6-grid"',
+            'class: "v6-grid film-grid"',
             'class: "v6-pagination"',
             "state.library.selectMode",
             "state.library.selection",
@@ -3377,7 +3376,7 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, library_grid)
-        self.assertIn('import { renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";', self.js)
+        self.assertIn('import { durationText, renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";', self.js)
         self.assertIn("return renderLibraryCard(libraryContext(), item, selectable);", self.js)
         self.assertIn("return renderLibraryContent(host, libraryContext());", self.js)
         ctx = self.js.split("function libraryContext()", 1)[1].split("}", 1)[0]

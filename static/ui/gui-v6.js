@@ -12,9 +12,9 @@ import { renderIntelligenceView } from "./views/intelligence-entry.js";
 import { renderStatsView } from "./views/stats-entry.js";
 import { renderPlaylistsView } from "./views/playlists-entry.js";
 import { renderTraktView, cancelTraktRequests } from "./views/trakt-entry.js";
-import { renderHomeView, renderHomeContent } from "./views/home-entry.js";
+import { renderHomeView, renderHomeContent, bookmark, journal, savedTitles } from "./views/home-entry.js";
 import { renderLibraryView } from "./views/library-entry.js";
-import { renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";
+import { durationText, renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";
 import { renderLibraryFilters } from "./views/home-library-components.js";
 import { cancelHomeRequests } from "./views/home-rails.js";
 import { renderRoxxyView } from "./views/roxxy-native-entry.js";
@@ -942,7 +942,11 @@ import {
       bodyEl
     );
     if (wide) {
-      const art = modalArtUrl(bodyEl);
+      if (bodyEl.classList.contains("film-sheet")) {
+        modal.classList.add("film-modal");
+        modal.querySelector(".v6-modal__title").textContent=state.view==="home"?"Film details":"Library  /  Details";
+      }
+      const art = bodyEl.classList.contains("film-protected") ? "" : modalArtUrl(bodyEl);
       if (art) {
         modal.classList.add("v6-modal--art");
         modal.style.setProperty("--v6-hero-art", `url("${art}")`);
@@ -1127,6 +1131,15 @@ import {
     const opts = options || {};
     if (!VIEWS.has(view)) view = "home";
     const previousView = state.view;
+    if(view==="home" && state.view!=="home"){
+      state.smart.home.loaded=false;
+      const input=document.getElementById("v6-search-input");
+      if(input) input.value="";
+    }
+    if(state.view==="home" && view==="library"){
+      const input=document.getElementById("v6-search-input");
+      if(input) input.value=state.q;
+    }
     state.view = view;
     state.page = 1;
     // Returning to Home re-reads the taste profile so a watch or rating made
@@ -1174,6 +1187,7 @@ import {
       const data = await api("/api/bootstrap?playlist_scope=all&limit=250");
       state.bootError = "";
       state.items = Array.isArray(data.items) ? data.items : [];
+      state.smart.home.loaded=false;
       // The catalog is paginated: `items` is only the first page. Keep the
       // server-side total so displays never report the page length as the size
       // of the whole catalog.
@@ -1337,7 +1351,7 @@ import {
     });
     // Tracks must be attached before the source so the browser loads them.
     video.src = info.url;
-    const resume = Number(info.watch_position_sec || 0);
+    const resume = info.is_watched ? 0 : Number(info.watch_position_sec || 0);
     if (resume > 5) {
       video.addEventListener("loadedmetadata", () => {
         if (video.duration && resume < video.duration - 10) video.currentTime = resume;
@@ -1363,6 +1377,12 @@ import {
       ) return;
       lastSave = now;
       lastSavedPosition = payload.position_sec;
+      if(final && payload.position_sec<1 && !video.ended) return;
+      if(final && state.view==="home"){
+        api(`/api/media/${item.id}/progress`, {...jsonBody(payload),keepalive:true})
+          .then(()=>{if(state.view==="home") loadSmartHome();}).catch(()=>{});
+        return;
+      }
       if (final && typeof navigator.sendBeacon === "function") {
         const body = new Blob([JSON.stringify(payload)], { type: "application/json" });
         if (navigator.sendBeacon(`/api/media/${item.id}/progress`, body)) return;
@@ -1719,7 +1739,7 @@ import {
         img.addEventListener("error", () => img.remove());
         avatar.append(img);
       }
-      return el("div", { class: "v6-cast" }, avatar,
+      return el("button", {class:"v6-cast credit-link",type:"button",title:"Find other titles with "+p.name,onclick:()=>personTitles(p.name,"cast")}, avatar,
         el("p", { class: "v6-cast__name", text: p.name }),
         el("p", { class: "v6-cast__role", text: p.character || " " }));
     });
@@ -1781,13 +1801,14 @@ import {
       openMediaDetail(item);
     };
 
+    const cc=el("span",{text:subtitleSummary(item)});
     const subtitleLine = el("p", { class: "v6-panel__note", text: subtitleSummary(item) });
     const subtitleExtras = el("div");
     const paintSubtitleExtras = () => {
       const row = subtitleShiftRow(item, paintSubtitleLineSafe);
       subtitleExtras.replaceChildren(...(row ? [row] : []));
     };
-    const paintSubtitleLineSafe = () => { subtitleLine.textContent = subtitleSummary(item); };
+    const paintSubtitleLineSafe = () => { cc.textContent = subtitleLine.textContent = subtitleSummary(item); };
     const paintSubtitleLine = () => { paintSubtitleLineSafe(); paintSubtitleExtras(); };
     paintSubtitleExtras();
 
@@ -1817,22 +1838,25 @@ import {
       });
     }
 
-    const actions = el(
-      "div",
-      { style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:14px" },
-      el("button", {
-        class: "v6-btn", type: "button", text: item.is_watched ? "Watched" : "Mark watched",
+    const watchedButton = el("button", {
+        class: "v6-btn", type: "button", text: truthyFlag(item.is_watched) ? "Watched" : "Mark watched",
         onclick: async (e) => {
           const btn = e.currentTarget;
-          const next = item.is_watched ? 0 : 1;
+          const next = truthyFlag(item.is_watched) ? 0 : 1;
           try {
             await api(`/api/media/${item.id}/watched`, jsonBody({ is_watched: next }));
             item.is_watched = next;
+            const record=state.items.find(row=>Number(row.id)===Number(item.id));
+            if(record) record.is_watched=next;
+            refreshPosition();
+            if(state.view==="library") render();
+            if(state.view==="home") loadSmartHome();
             btn.textContent = next ? "Watched" : "Mark watched";
             toast(next ? "Marked as watched" : "Marked as unwatched");
           } catch (err) { toast(err.message); }
         },
-      }),
+      });
+    const subtitleActions = el("div",{class:"film-buttons"},
       el("button", {
         class: "v6-btn", type: "button", text: "Find ID subtitle",
         onclick: async (e) => {
@@ -1845,6 +1869,10 @@ import {
           if (await findSubtitle(item, "en", e.currentTarget)) paintSubtitleLine();
         },
       }),
+    );
+    const actions = el(
+      "div",
+      { style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:14px" },
       el("button", {
         class: "v6-btn", type: "button", text: "Enrich metadata",
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
@@ -2223,7 +2251,7 @@ import {
       el("h3", { class: "v6-tool__title", text: "Playlist" }),
       playlistToolHost
     );
-    if (state.playlists.length) mountPlaylistTool();
+    mountPlaylistTool();
 
     const dangerTool = el("section", { class: "v6-tool v6-tool--danger" },
       el("h3", { class: "v6-tool__title", text: "Delete permanently" }),
@@ -2290,61 +2318,119 @@ import {
       relatedHost
     );
 
-    const tools = el("div", { class: "v6-detail-tools" },
-      metadataTool, classificationTool, classificationHistoryTool, playlistTool,
-      coverTool, subtitleTool, historyTool, relatedTool, dangerTool
-    );
-
     const rich = isRichDetailItem(item);
-    const trailerButton = rich && trailerKeyValid(item.trailer_key)
-      ? el("button", {
-        class: "v6-btn v6-btn--primary", type: "button", text: "Play trailer",
-        onclick: () => openTrailerModal(item),
-      })
-      : null;
-    if (trailerButton) actions.prepend(trailerButton);
+    const title = item.title || item.file_name || "Untitled";
+    const restricted = HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase()) || truthyFlag(item.is_adult);
+    const headline = el("div", {class:"film-headline"});
+    const source = item.source_type === "cloud" ? "TorBox Cloud" : item.source_type === "local" ? "Local" : "";
+    const metadata = [item.year, durationText(item.runtime), item.age_rating, item.quality || qualityLabel(item)].filter(Boolean);
+    const score = Number(item.rating);
+    const progress = entryProgress(item);
+    const resumable = Number(item.watch_position_sec)>5 && Number(item.watch_duration_sec)>Number(item.watch_position_sec)+10;
+    const play = el("button",{class:"v6-btn v6-btn--primary film-play",type:"button",
+      text:"Play in browser", onclick:()=>openBrowserPlayer(item)});
+    const trailer = rich && trailerKeyValid(item.trailer_key) ? el("button",{
+      class:"v6-btn",type:"button",text:"Play trailer",onclick:()=>openTrailerModal(item)}) : null;
+    const genres = Array.isArray(item.genres) ? item.genres.filter(Boolean) : [];
+    const players = el("div",{class:"film-buttons"},play,trailer,bookmark({el,toast,state},item),watchedButton);
+    // Keep the exact title for details, search, and playback. Only shorten the visible heading.
+    function expandableText(text,tag,className,max,label) {
+      const block=el("div",{class:className+"-block"});
+      const chars=Array.from(text);
+      const short=chars.length>max ? chars.slice(0,max-8).join("").replace(/\s+\S{0,16}$/u,"")+"…" : text;
+      const size=tag==="h2" ? (chars.length>54 ? " is-long" : chars.length>26 ? " is-medium" : "") : "";
+      const content=el(tag,{class:className+size,text:short,"aria-label":tag==="h2" ? text : null});
+      block.append(content);
+      if(short!==text) block.append(el("button",{class:"film-expand",type:"button",text:label,"aria-expanded":"false",
+        onclick:e=>{
+          const button=e.currentTarget;
+          const expanded=button.getAttribute("aria-expanded")!=="true";
+          content.textContent=expanded ? text : short;
+          button.setAttribute("aria-expanded",String(expanded));
+          button.textContent=expanded ? "Show less" : label;
+          if(!expanded) block.scrollIntoView({block:"nearest"});
+        }}));
+      return block;
+    }
+    const titleBlock=expandableText(title,"h2","film-name",90,"Show full title");
+    titleBlock.classList.add("film-title-block");
 
-    const richMeta = rich
-      ? el("div", { class: "v6-richmeta" },
-        item.rating
-          ? el("span", { class: "v6-tmdbbadge", title: "TMDb rating" },
-            el("span", { class: "v6-tmdbbadge__star", text: "★" }),
-            el("span", { text: Number(item.rating).toFixed(1) }),
-            el("span", { class: "v6-tmdbbadge__label", text: "TMDB" }))
-          : null,
-        item.age_rating
-          ? el("span", { class: ageChipClass(item.age_rating), text: item.age_rating })
-          : null)
-      : null;
-
-    const castBlock = castRowBlock(item);
-
-    const info = el(
-      "div",
-      null,
-      el("p", { style: "color:var(--v6-text-muted);font-size:var(--v6-text-sm);margin:0 0 8px;overflow-wrap:anywhere", text: facts.join(" · ") }),
-      richMeta,
-      ratingStars(item, () => { if (state.library.sort === "rating") render(); }),
-      el("p", { style: "font-size:var(--v6-text-base);line-height:var(--v6-leading);color:#cbd5e1", text: item.plot || "No synopsis yet." }),
-      castBlock,
-      (Array.isArray(item.genres) && item.genres.length) || (!rich && Array.isArray(item.actresses) && item.actresses.length)
-        ? el("div", { class: "v6-tagrow" },
-          ...(Array.isArray(item.genres) ? item.genres : []).filter(Boolean).slice(0, 8)
-            .map((genre) => el("span", { class: "v6-tag", text: genre })),
-          ...(rich ? [] : (Array.isArray(item.actresses) ? item.actresses : [])).filter(Boolean).slice(0, 8)
-            .map((name) => el("span", { class: "v6-tag", text: name }))
-        )
-        : null,
-      subtitleLine,
-      subtitleExtras,
-      torboxButton ? torboxStatusLine : null,
-      actions,
-      playerTabs,
-      tools
+    headline.append(
+      el("div",{class:"film-kicker",text:[CAT_LABELS[item.content_category],source].filter(Boolean).join("  /  ")}),
+      titleBlock,
+      el("div",{class:"film-line"},
+        Number.isFinite(score) && score>0 ? el("strong",{title:"Metadata rating",text:"★ "+score.toFixed(1)+"/10 · Metadata"}) : null,
+        ...metadata.map(value=>el("span",{text:value}))),
+      el("div",{class:"film-availability"},
+        cc,
+        item.file_size ? el("span",{text:formatBytes(item.file_size)}) : null),
+      players,
+      el("div",{class:"film-rating"},el("span",{text:"Your rating (1–5)"}),ratingStars(item,()=>{
+        const record=state.items.find(x=>Number(x.id)===Number(item.id));
+        if(record)record.rating_star=item.rating_star;
+        if(state.view==="home") loadSmartHome();
+        else if(state.library.sort==="rating")render();
+      }))
     );
-    modal = openModal(item.title || item.file_name, el("div", { class: "v6-modal__detail" }, poster, info));
-    refreshHistory();
+    function refreshPosition() {
+      const resume = resumable && !truthyFlag(item.is_watched);
+      play.textContent = resume ? "Resume in browser" : truthyFlag(item.is_watched) ? "Watch again" : "Play in browser";
+      const position = headline.querySelector(".film-position");
+      if (position) position.hidden = !resume;
+    }
+    if (resumable) {
+      const label=Math.ceil((item.watch_duration_sec-item.watch_position_sec)/60)+" min left";
+      players.before(el("div",{class:"film-position"},
+        el("progress",{max:1,value:progress,"aria-label":"Watch progress"}),label));
+    }
+    refreshPosition();
+    const synopsis = el("div",{class:"film-overview"},
+      item.plot ? expandableText(String(item.plot),"p","film-story",320,"Read full synopsis") :
+        el("p",{class:"film-director",text:state.view==="home"?"No synopsis available.":"No synopsis yet. Open Manage to review the metadata."}),
+      item.director ? el("div",{class:"film-director"},"Directed by ",el("button",{class:"credit-link",type:"button",text:item.director,onclick:()=>personTitles(item.director,"director")})) : null,
+      journal(el,item,toast),
+      castRowBlock(item),
+      el("dl",{class:"film-credits"},...[
+        ["Original title",item.original_title!==title && item.original_title],
+        ["Series",item.series_title!==title && item.series_title],
+        ["Season",item.season_num ?? ""],["Episode",item.episode_num ?? ""],
+        ["Studio",item.studio],["Released",item.release_date],["Genres",genres.join(", ")],
+        ["Featuring",!rich && Array.isArray(item.actresses) && item.actresses.join(", ")],
+        ...(state.view==="home" ? [] : [
+          ["File",item.file_name],["Size",item.file_size && formatBytes(item.file_size)],
+          ["Media ID",code],["Folder",item.parent_name]
+        ]),
+      ].filter(([,v])=>v || v===0).flatMap(([name,value])=>[el("dt",{text:name}),el("dd",{text:value})]))
+    );
+    const management=el("div",{class:"film-management"},
+      el("p",{class:"v6-panel__note",text:facts.join(" · ")}), actions,torboxStatusLine,
+      el("div",{class:"v6-detail-tools"},metadataTool,coverTool,classificationTool,classificationHistoryTool,historyTool),
+      el("details",{class:"film-danger"},el("summary",{text:"Permanent deletion"}),dangerTool));
+    const subPanel=el("div",{class:"film-subtitles"},subtitleLine,subtitleExtras,subtitleActions,subtitleTool);
+    const guide = (text,node)=>el("div",{},el("p",{class:"film-help",text}),node);
+    const tabs=detailTabs([
+      {id:"overview",label:"Overview",node:synopsis},
+      {id:"players",label:"Players",node:guide("Choose a player for this video. Desktop players need to be installed on the server computer.",playerTabs)},
+      {id:"subtitles",label:"Subtitles",node:guide("Check available tracks, find subtitles or adjust timing for this video.",subPanel)},
+      {id:"playlists",label:"Playlists",node:guide("Add this video to an existing playlist or start a new one.",playlistTool)},
+      {id:"related",label:"Related",node:relatedTool},
+      ...(state.view==="home" ? [] : [{id:"manage",label:"Manage",node:guide("Edit the cover, metadata or category here. Permanent file deletion is a separate action below.",management)}])
+    ],{ariaLabel:"Film details",className:"film-tabs"});
+    if(restricted && pUrl){
+      poster.classList.add("film-private");
+      poster.tabIndex=0;
+      poster.setAttribute("aria-label","Focus to reveal artwork");
+    }
+    if(!pUrl){
+      const blank=poster.querySelector(".v6-card__fallback");
+      if(blank) blank.replaceChildren(el("strong",{text:code || initials(title)}),el("span",{text:"No cover"}));
+    }
+    const sheet=el("div",{class:"v6-modal__detail film-sheet"+(restricted?" film-protected":"")},
+      el("div",{class:"film-feature"},poster,headline),tabs);
+    modal=openModal(title,sheet);
+    if(state.view!=="home") refreshHistory();
   }
+
 
   /* --------------------------- Catalog & series --------------------------- */
 
@@ -2395,6 +2481,8 @@ import {
     if (q) {
       const extras = [
         ...(Array.isArray(item.genres) ? item.genres : []),
+        ...(Array.isArray(item.cast) ? item.cast.map(p=>p?.name || "") : []),
+        item.original_title || "",
         ...(Array.isArray(item.actresses) ? item.actresses : []),
         item.studio || "",
         item.director || "",
@@ -2665,7 +2753,13 @@ import {
     const controller = new AbortController();
     home.controller = controller;
     try {
-      const data = await api("/api/smart/home?limit=12", { signal: controller.signal });
+      const saved=savedTitles();
+      const data=await api("/api/smart/home?limit=14&viewing=1",{
+        ...(saved.length ? jsonBody({saved}) : {}), signal: controller.signal
+      });
+      if(controller.signal.aborted) return;
+      home.viewing=data.viewing||null;
+      home.savedRows=[...(home.viewing?.saved||[]),...(home.savedRows||[]).filter(x=>!saved.includes(String(x.id)+"|"+(x.created_at||"")))];
       home.rails = Array.isArray(data.rails) ? data.rails : [];
       home.message = String(data.message || "");
       if (data.profile) state.smart.profile = data.profile;
@@ -2674,6 +2768,7 @@ import {
       // A cancelled request on navigation must not surface as an error.
       if (!err.cancelled && err.code !== "cancelled") {
         home.error = err.message;
+        home.loaded = true;
         home.rails = [];
       }
     } finally {
@@ -2726,7 +2821,6 @@ import {
     top.error = "";
     const controller = new AbortController();
     top.controller = controller;
-    if (state.view === "home") render();
     try {
       const data = await api(`/api/discover/top10?region=${encodeURIComponent(top.region || "US")}`, { signal: controller.signal });
       top.region = data.region || top.region || "US";
@@ -2843,6 +2937,7 @@ import {
       query: state.q,
       posterUrl,
       remoteM3u: (item) => `/api/media/${item.id}/remote-m3u`,
+      openMediaDetail,
       playBrowser: (item) => openBrowserPlayer(item),
       playExternal: (item, player) => playExternal(item, player),
       setWatched: async (item, next) => {
@@ -3422,6 +3517,8 @@ import {
               },
             })
             : null,
+          libraryMedia ? el("button",{class:"v6-btn",type:"button",text:"Library details",
+            onclick:()=>{modal.close();openMediaDetail(libraryMedia);}}) : null,
           searchButton,
           cancelButton
         ),
@@ -11407,7 +11504,7 @@ function selectCuratedSub(subId) {
 
   function playlistsContext() {
     return {
-      state, api, el, jsonBody, toast, render, row, emptyState, pill,
+      state, api, el, jsonBody, toast, render, row, emptyState, pill, showView,
       numberLabel, confirmDialog, openModal, refreshBootstrap, runAsyncAction,
       formatBytes, CAT_LABELS, posterUrl, initials, HOVER_REVEAL_CATEGORIES,
     };
@@ -11428,6 +11525,7 @@ function selectCuratedSub(subId) {
       catalogTotals, catalogCategoryCounts, CAT_LABELS, numberLabel, pct, posterUrl,
       entryUpdated, entryStar, truthyFlag, goLibrary, showView, runTask,
       mediaCard, initials, discoveryBadgeNode, openDiscoverDetail,
+      HOVER_REVEAL_CATEGORIES, openBrowserPlayer, openMediaDetail, toast, discoveryGlobalLibraryMatch,
       getSlideIndex: () => heroSlideIndex,
       setSlideIndex: (index) => { heroSlideIndex = index; },
     };
@@ -11439,7 +11537,7 @@ function selectCuratedSub(subId) {
       bulkBar, subtitleAuditPanel, startSubtitleAudit, filterField, selectInput,
       filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
       statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters,
-      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog,
+      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog, qualityLabel, truthyFlag,
       ensureFullCatalog, runTask,
       AUDIT_BADGE_TEXT, AUDIT_STATUS_LABEL, HOVER_REVEAL_CATEGORIES,
     };
@@ -11536,6 +11634,9 @@ function selectCuratedSub(subId) {
       group.classList.toggle("is-active", Boolean(group.querySelector("[data-v6-view].is-active")));
     });
     closeHeaderMenu();
+    document.body.classList.toggle("viewing-home",state.view==="home");
+    const headerQuery=document.getElementById("v6-search-input");
+    if(headerQuery) headerQuery.placeholder=state.view==="home"?"Search titles, directors, cast…":"Search movies, series, JAV codes, genres...";
     const host = document.getElementById("v6-main");
     if (!host) return;
     if (state.view !== "yourvideos" && window.TorBoxYourVideos?.cancelPendingRequests) {
@@ -11632,6 +11733,86 @@ function selectCuratedSub(subId) {
     if (!input) return;
     if (open) input.focus({ preventScroll: true });
     else input.blur();
+  }
+
+  // Search from the sofa without navigating to the management grid.
+  function homeFinder(input){
+    const panel=el("section",{id:"home-finder","aria-label":"Matching titles",hidden:true});
+    const search=input.closest(".v6-search");
+    search.append(panel);
+    let pending=null;
+    function dismiss(){
+      pending?.abort();
+      pending=null;
+      panel.hidden=true;
+      panel.replaceChildren();
+    }
+    function all(){
+      const q=input.value.trim();
+      if(!q) return;
+      dismiss();
+      state.q=q;
+      showView("library");
+    }
+    async function find(){
+      dismiss();
+      const q=input.value.trim();
+      if(state.view!=="home" || !q || document.activeElement!==input) return;
+      const task=new AbortController();
+      pending=task;
+      panel.hidden=false;
+      panel.append(el("p",{role:"status",text:"Searching your videos…"}));
+      try{
+        const data=await api("/api/media?compact=1&playlist_scope=all&limit=6&search="+encodeURIComponent(q),{signal:task.signal,silent:true});
+        if(task!==pending || state.view!=="home") return;
+        panel.replaceChildren();
+        const rows=data.items||[];
+        if(!rows.length) panel.append(el("p",{role:"status",text:"No matches. Try a title, director or actor."}));
+        for(const row of rows){
+          const name=row.title||row.file_name||"Untitled";
+          const img=!HOVER_REVEAL_CATEGORIES.has(row.content_category)&&!truthyFlag(row.is_adult)&&posterUrl(row);
+          panel.append(el("button",{type:"button",onclick:()=>{
+            dismiss();input.value="";setHeaderSearch(false);openMediaDetail(row);
+          }},img?el("img",{src:img,alt:""}):el("b",{text:initials(name)}),
+            el("span",{},el("strong",{text:name}),el("small",{text:[CAT_LABELS[row.content_category],row.year,durationText(row.runtime)].filter(Boolean).join(" · ")}))));
+        }
+        if(rows.length) panel.append(el("button",{class:"find-more",type:"button",text:"Search in Catalog →",onclick:all}));
+      }catch(err){
+        if(task===pending) panel.replaceChildren(el("p",{text:"Search unavailable. Try again."}));
+      }
+    }
+    input.addEventListener("input",dismiss);
+    input.addEventListener("focus",()=>{if(panel.hidden)find();});
+    search.addEventListener("focusout",e=>{if(!search.contains(e.relatedTarget)) dismiss();});
+    document.addEventListener("pointerdown",e=>{if(!search.contains(e.target)) dismiss();});
+    search.addEventListener("keydown",e=>{
+      if(state.view!=="home") return;
+      const buttons=Array.from(panel.querySelectorAll("button"));
+      const current=buttons.indexOf(document.activeElement);
+      if(e.key==="Escape"&&!panel.hidden){e.stopPropagation();e.preventDefault();input.focus();dismiss();return;}
+      if(e.key==="Enter" && e.target===input && !e.isComposing){e.preventDefault();buttons.length?buttons[0].click():all();return;}
+      if(["ArrowDown","ArrowUp"].includes(e.key)&&buttons.length){
+        e.preventDefault();
+        const next=current+(e.key==="ArrowDown"?1:-1);
+        if(next<0) input.focus();else buttons[Math.min(next,buttons.length-1)].focus();
+      }
+    });
+    return find;
+  }
+
+  async function personTitles(name,field) {
+    const body=el("div",{class:"person-titles"},el("p",{text:"Looking for films…"}));
+    const dialog=openModal("In your library · "+name,body);
+    try{
+      const data=await api("/api/media?compact=1&playlist_scope=all&limit=40&"+field+"="+encodeURIComponent(name));
+      body.replaceChildren();
+      if(!data.items?.length) body.append(el("p",{text:"No matching credits in your library."}));
+      for(const row of data.items||[]){
+        body.append(el("button",{type:"button",onclick:()=>{dialog.close();openMediaDetail(row);}},
+          el("strong",{text:row.title||row.file_name}),el("small",{text:[row.year,durationText(row.runtime)].filter(Boolean).join(" · ")})));
+      }
+      if(data.has_more) body.append(el("p",{text:"Showing 40 results. Search Your Videos for more."}));
+    }catch {body.replaceChildren(el("p",{text:"Could not load matching titles."}));}
   }
 
   function initHeaderShell() {
@@ -11781,7 +11962,9 @@ function selectCuratedSub(subId) {
     let searchTimer = null;
     const searchInput = document.getElementById("v6-search-input");
     if (searchInput) {
+      const findHome=homeFinder(searchInput);
       const applyHeaderSearch = () => {
+        if(state.view==="home"){findHome();return;}
         state.q = searchInput.value;
         if (state.view === "series") {
           // Series owns a local title filter; searching must not bounce the
@@ -11803,7 +11986,8 @@ function selectCuratedSub(subId) {
       };
       searchInput.addEventListener("input", () => {
         clearTimeout(searchTimer);
-        searchTimer = setTimeout(applyHeaderSearch, 250);
+        const view=state.view;
+        searchTimer = setTimeout(()=>{if(view===state.view) applyHeaderSearch();}, 250);
       });
     }
     const syncBtn = document.getElementById("v6-sync-btn");
