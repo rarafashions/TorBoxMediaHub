@@ -6,7 +6,9 @@
 
 import { coverAttrs, coverUrlFrom } from "../core/cover.js";
 import { subRow, videoCard } from "../core/video-card.js";
-import { tasteActionButton, tasteChipsNode, tasteFactsNode } from "./taste-panel.js";
+import {
+  tasteActionButton, tasteChipsNode, tasteFactsNode, tasteLibraryLink,
+} from "./taste-panel.js";
 
 export function renderHomeRail(ctx, title, items, onMore) {
   const { el, mediaCard } = ctx;
@@ -84,12 +86,10 @@ export function renderTasteProfile(ctx) {
   const basis = profile.basis || {};
   const hasBasis = Number(basis.titles || 0) > 0;
   const summary = String(profile.summary || "").trim();
-  const showGenre = (entry) => {
-    if (typeof goLibrary === "function") goLibrary({ cat: "all", filters: { genre: entry.name } });
-  };
-  const showCategory = (entry) => {
-    if (typeof goLibrary === "function") goLibrary({ cat: entry.id, filters: { genre: "" } });
-  };
+  const showGenre = (entry) => tasteLibraryLink(goLibrary, "genre", entry);
+  const showCategory = (entry) => tasteLibraryLink(goLibrary, "category", entry);
+  const showDirector = (entry) => tasteLibraryLink(goLibrary, "director", entry);
+  const showCast = (entry) => tasteLibraryLink(goLibrary, "cast", entry);
   const groups = [
     tasteChipsNode(ctx, "Top genres", profile.top_genres, {
       getName: (entry) => entry.name,
@@ -98,10 +98,12 @@ export function renderTasteProfile(ctx) {
     }),
     tasteChipsNode(ctx, "Top directors", profile.top_directors, {
       getName: (entry) => entry.name,
+      onSelect: showDirector,
       limit: 5,
     }),
     tasteChipsNode(ctx, "Top cast", profile.top_cast, {
       getName: (entry) => entry.name,
+      onSelect: showCast,
       limit: 5,
     }),
     tasteChipsNode(ctx, "Favorite categories", profile.favorite_categories, {

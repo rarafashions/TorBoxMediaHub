@@ -1236,8 +1236,8 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(css_rule, self.css)
 
     def test_home_taste_panel_shows_basis_facts_and_links_to_library(self):
-        # The compact Home strip grew basis facts and clickable genre/category
-        # chips; directors and cast stay informational.
+        # The compact Home strip grew basis facts and clickable genre,
+        # category, director, and cast chips.
         home_rails = (ROOT / "static" / "ui" / "views" / "home-rails.js").read_text(encoding="utf-8")
         taste_panel = (ROOT / "static" / "ui" / "views" / "taste-panel.js").read_text(encoding="utf-8")
         for needle in (
@@ -1245,8 +1245,12 @@ class GuiV6ContractTests(unittest.TestCase):
             "tasteFactsNode(ctx, profile)",
             "onSelect: showGenre",
             "onSelect: showCategory",
-            'goLibrary({ cat: "all", filters: { genre: entry.name } })',
-            'goLibrary({ cat: entry.id, filters: { genre: "" } })',
+            "onSelect: showDirector",
+            "onSelect: showCast",
+            'tasteLibraryLink(goLibrary, "genre", entry)',
+            'tasteLibraryLink(goLibrary, "category", entry)',
+            'tasteLibraryLink(goLibrary, "director", entry)',
+            'tasteLibraryLink(goLibrary, "cast", entry)',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, home_rails)
@@ -1260,6 +1264,11 @@ class GuiV6ContractTests(unittest.TestCase):
             '"aria-label": `Show ${name} in Library`',
             "export function tasteBarsNode(",
             "v6-taste__bar-fill",
+            "export function tasteLibraryLink(",
+            'goLibrary({ cat: entry.id, filters: { genre: "", director: "", cast: "" } })',
+            'goLibrary({ cat: "all", filters: { genre: name, director: "", cast: "" } })',
+            'goLibrary({ cat: "all", filters: { genre: "", director: name, cast: "" } })',
+            'goLibrary({ cat: "all", filters: { genre: "", cast: name, director: "" } })',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, taste_panel)
@@ -1278,17 +1287,26 @@ class GuiV6ContractTests(unittest.TestCase):
         # Taste chips deep-link with one exact genre; the Library select and a
         # removable active chip keep that filter visible and reversible.
         for needle in (
-            'genre: "",',
+            'genre: "", director: "", cast: "",',
             "const wanted = String(f.genre).trim().toLowerCase();",
             'genres.some((genre) => String(genre || "").trim().toLowerCase() === wanted)',
             '|| (f.genre && f.genre !== "all")',
+            "function libraryCastNames(item)",
+            "if (f.director) {",
+            'if (wanted && !String(item.director || "").toLowerCase().includes(wanted)) return false;',
+            "if (wanted && !libraryCastNames(item).some((name) => name.toLowerCase().includes(wanted))) return false;",
+            'Boolean(String(f.director || "").trim())',
+            'Boolean(String(f.cast || "").trim())',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
         components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
         for needle in (
             "const genreOptions = [[\"\", \"All genres\"], ...genreNames.map((name) => [name, name])];",
+            "const textFilter = (key, label, placeholder) => filterField(label, el(\"input\", {",
             'filterField("Genre", selectInput(genreOptions, f.genre || "", (v) => update({ genre: v }), "Filter genre"))',
+            'textFilter("director", "Director", "Any director"),',
+            'textFilter("cast", "Cast", "Any cast")',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, components)
@@ -1298,6 +1316,10 @@ class GuiV6ContractTests(unittest.TestCase):
             "text: `Genre: ${activeGenre} ×`",
             '"aria-label": `Clear genre filter ${activeGenre}`',
             'state.library.filters.genre = "";',
+            'for (const [key, label] of [["director", "Director"], ["cast", "Cast"]]) {',
+            "text: `${label}: ${activePerson} ×`,",
+            '"aria-label": `Clear ${label.toLowerCase()} filter ${activePerson}`',
+            'state.library.filters[key] = "";',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, grid)
@@ -1318,11 +1340,15 @@ class GuiV6ContractTests(unittest.TestCase):
             'tasteBarsNode(ctx, "Top directors", tasteProfile.top_directors',
             'tasteChipsNode(ctx, "Top cast", tasteProfile.top_cast',
             'tasteChipsNode(ctx, "Favorite categories", tasteProfile.favorite_categories',
+            "onSelect: showDirector",
+            "onSelect: showCast",
             "tasteFactsNode(ctx, tasteProfile)",
             "loadTasteProfile();",
             "Loading taste profile...",
             "Taste profile could not load:",
-            'goLibrary({ cat: "all", filters: { genre: entry.name } })',
+            'tasteLibraryLink(goLibrary, "genre", entry)',
+            'tasteLibraryLink(goLibrary, "director", entry)',
+            'tasteLibraryLink(goLibrary, "cast", entry)',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, entry)

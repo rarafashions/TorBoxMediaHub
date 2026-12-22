@@ -1,6 +1,6 @@
 /* Intelligence view module (migrated from gui-v6.js with full parity). */
 import {
-  tasteActionButton, tasteBarsNode, tasteChipsNode, tasteFactsNode,
+  tasteActionButton, tasteBarsNode, tasteChipsNode, tasteFactsNode, tasteLibraryLink,
 } from "./taste-panel.js";
 
 export const INTELLIGENCE_VIEW = Object.freeze({
@@ -198,12 +198,10 @@ export function renderIntelligenceView(host, ctx) {
   // Full taste profile: the Home strip keeps five entries per group, this
   // panel shows the whole top ten with proportional bars and the rating mix.
   const tasteProfile = taste.profile || null;
-  const showGenre = (entry) => {
-    if (typeof goLibrary === "function") goLibrary({ cat: "all", filters: { genre: entry.name } });
-  };
-  const showCategory = (entry) => {
-    if (typeof goLibrary === "function") goLibrary({ cat: entry.id, filters: { genre: "" } });
-  };
+  const showGenre = (entry) => tasteLibraryLink(goLibrary, "genre", entry);
+  const showCategory = (entry) => tasteLibraryLink(goLibrary, "category", entry);
+  const showDirector = (entry) => tasteLibraryLink(goLibrary, "director", entry);
+  const showCast = (entry) => tasteLibraryLink(goLibrary, "cast", entry);
   const tasteBasis = (tasteProfile && tasteProfile.basis) || {};
   const tasteHasBasis = Number(tasteBasis.titles || 0) > 0;
   const tasteGroups = tasteProfile ? [
@@ -216,9 +214,11 @@ export function renderIntelligenceView(host, ctx) {
     }),
     tasteBarsNode(ctx, "Top directors", tasteProfile.top_directors, {
       getName: (entry) => entry.name,
+      onSelect: showDirector,
     }),
     tasteChipsNode(ctx, "Top cast", tasteProfile.top_cast, {
       getName: (entry) => entry.name,
+      onSelect: showCast,
       limit: 10,
     }),
     tasteChipsNode(ctx, "Favorite categories", tasteProfile.favorite_categories, {

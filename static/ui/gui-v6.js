@@ -354,7 +354,8 @@ import {
       sort: "newest",
       filters: {
         scope: "all", source: "all", quality: "all", watched: "all",
-        sub: "all", meta: "all", poster: "all", review: "all", subq: "all", genre: "",
+        sub: "all", meta: "all", poster: "all", review: "all", subq: "all",
+        genre: "", director: "", cast: "",
       },
       selectMode: false,
       selection: new Set(),
@@ -2351,6 +2352,22 @@ import {
     return renderLibraryCard(libraryContext(), item, selectable);
   }
 
+  // Library rows store TMDb cast as objects and adult/imported titles as
+  // plain names; a cast deep-link must match either shape.
+  function libraryCastNames(item) {
+    const names = [];
+    for (const source of [item && item.cast, item && item.actresses]) {
+      for (const entry of Array.isArray(source) ? source : []) {
+        const name = typeof entry === "string"
+          ? entry
+          : (entry && typeof entry === "object" ? entry.name : "");
+        const clean = String(name || "").trim();
+        if (clean) names.push(clean);
+      }
+    }
+    return names;
+  }
+
   function passesLibraryFilters(item) {
     const f = state.library.filters;
     if (state.cat !== "all" && item.content_category !== state.cat) return false;
@@ -2361,6 +2378,17 @@ import {
       const wanted = String(f.genre).trim().toLowerCase();
       const genres = Array.isArray(item.genres) ? item.genres : [];
       if (!genres.some((genre) => String(genre || "").trim().toLowerCase() === wanted)) return false;
+    }
+
+    // Directors and cast are free-text filters: typing a surname is enough,
+    // and a chip click passes the exact billing name.
+    if (f.director) {
+      const wanted = String(f.director).trim().toLowerCase();
+      if (wanted && !String(item.director || "").toLowerCase().includes(wanted)) return false;
+    }
+    if (f.cast) {
+      const wanted = String(f.cast).trim().toLowerCase();
+      if (wanted && !libraryCastNames(item).some((name) => name.toLowerCase().includes(wanted))) return false;
     }
 
     const q = state.q.trim().toLowerCase();
@@ -2523,6 +2551,8 @@ import {
       || (f.poster && f.poster !== "all")
       || (f.review && f.review !== "all")
       || (f.genre && f.genre !== "all")
+      || Boolean(String(f.director || "").trim())
+      || Boolean(String(f.cast || "").trim())
     );
   }
 

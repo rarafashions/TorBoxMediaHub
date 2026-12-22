@@ -73,6 +73,23 @@ VIEW_READY = (
     " if (!m || !m.children.length) return false;"
     " return !m.querySelector('.v6-skeleton'); })()"
 )
+# The Home taste strip is ready once the summary, the basis facts, and at
+# least one deep-link chip have painted inside the viewport.
+HOME_TASTE_READY = (
+    "(() => { const s = document.querySelector('.v6-taste');"
+    " if (!s) return false;"
+    " const summary = s.querySelector('.v6-taste__summary');"
+    " if (!summary || !(summary.textContent || '').trim()) return false;"
+    " const facts = s.querySelector('.v6-taste__facts');"
+    " if (!facts || !(facts.textContent || '').trim()) return false;"
+    " const links = [...s.querySelectorAll('.v6-taste__chip--link')];"
+    " if (!links.length) return false;"
+    " const text = s.innerText || '';"
+    " return /Your taste/.test(text)"
+    "   && !/Loading taste profile/.test(text)"
+    "   && links.every((btn) => btn.getBoundingClientRect().height >= 30)"
+    "   && s.scrollWidth <= s.clientWidth + 1; })()"
+)
 MODAL_OPEN = "!!document.querySelector('.v6-modal')"
 CATALOG_SETTLED = (
     "(() => { const m = document.getElementById('v6-main');"
@@ -106,20 +123,7 @@ SCENARIOS: dict[str, list[dict]] = {
     "tour": [
         {"action": "nav", "view": "home", "note": "Beranda"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
-        {"action": "wait",
-         "js": "(() => { const s = document.querySelector('.v6-taste');"
-               " if (!s) return false;"
-               " const summary = s.querySelector('.v6-taste__summary');"
-               " if (!summary || !(summary.textContent || '').trim()) return false;"
-               " const facts = s.querySelector('.v6-taste__facts');"
-               " if (!facts || !(facts.textContent || '').trim()) return false;"
-               " const links = [...s.querySelectorAll('.v6-taste__chip--link')];"
-               " if (!links.length) return false;"
-               " const text = s.innerText || '';"
-               " return /Your taste/.test(text)"
-               "   && !/Loading taste profile/.test(text)"
-               "   && links.every((btn) => btn.getBoundingClientRect().height >= 30)"
-               "   && s.scrollWidth <= s.clientWidth + 1; })()",
+        {"action": "wait", "js": HOME_TASTE_READY,
          "timeout": 30, "note": "panel taste profile di beranda"},
         {"action": "click", "selector": ".v6-taste__chip--link",
          "note": "chip genre membuka Katalog terfilter",
@@ -134,6 +138,68 @@ SCENARIOS: dict[str, list[dict]] = {
                   " if (!main || main.querySelector('.v6-skeleton')) return false;"
                   " return ![...main.querySelectorAll('.v6-chip.is-active')]"
                   "   .some((chip) => /^Genre:/.test(chip.textContent || '')); })()",
+         "timeout": 20},
+        {"action": "nav", "view": "home", "note": "kembali ke beranda"},
+        {"action": "wait", "js": HOME_TASTE_READY, "timeout": 30},
+        {"action": "click", "selector": ".v6-taste__group:nth-child(2) .v6-taste__chip--link",
+         "note": "chip sutradara membuka Katalog terfilter",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return [...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Director:/.test(chip.textContent || '')); })()",
+         "timeout": 30},
+        {"action": "wait",
+         "js": "(() => { const main = document.getElementById('v6-main');"
+               " if (!main || main.querySelector('.v6-skeleton')) return false;"
+               " const active = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .some((chip) => /^Director:/.test(chip.textContent || ''));"
+               " return active && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
+         "timeout": 30, "note": "hasil filter sutradara tampil"},
+        {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear director filter']",
+         "note": "hapus filter sutradara dari chip",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return ![...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Director:/.test(chip.textContent || '')); })()",
+         "timeout": 20},
+        {"action": "type", "selector": "input[aria-label='Any director']", "text": "Nol",
+         "submit": True, "note": "ketik filter sutradara bebas"},
+        {"action": "wait",
+         "js": "(() => { const main = document.getElementById('v6-main');"
+               " if (!main || main.querySelector('.v6-skeleton')) return false;"
+               " const chip = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .some((node) => (node.textContent || '').trim() === 'Director: Nol ×');"
+               " return chip && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
+         "timeout": 20, "note": "filter sutradara bebas cocok sebagian"},
+        {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear director filter']",
+         "note": "hapus filter sutradara bebas",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return ![...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Director:/.test(chip.textContent || '')); })()",
+         "timeout": 20},
+        {"action": "nav", "view": "home", "note": "kembali ke beranda"},
+        {"action": "wait", "js": HOME_TASTE_READY, "timeout": 30},
+        {"action": "click", "selector": ".v6-taste__group:nth-child(3) .v6-taste__chip--link",
+         "note": "chip pemeran membuka Katalog terfilter",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return [...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Cast:/.test(chip.textContent || '')); })()",
+         "timeout": 30},
+        {"action": "wait",
+         "js": "(() => { const main = document.getElementById('v6-main');"
+               " if (!main || main.querySelector('.v6-skeleton')) return false;"
+               " const active = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .some((chip) => /^Cast:/.test(chip.textContent || ''));"
+               " return active && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
+         "timeout": 30, "note": "hasil filter pemeran tampil"},
+        {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear cast filter']",
+         "note": "hapus filter pemeran dari chip",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return ![...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Cast:/.test(chip.textContent || '')); })()",
          "timeout": 20},
         {"action": "nav", "view": "home", "note": "kembali ke beranda"},
         {"action": "wait", "js": VIEW_READY, "timeout": 25},
@@ -193,6 +259,8 @@ SCENARIOS: dict[str, list[dict]] = {
                " const text = panel.innerText || '';"
                " return !/Loading taste profile/.test(text)"
                "   && panel.querySelectorAll('.v6-taste__bar').length >= 1"
+               "   && panel.querySelectorAll('.v6-taste__bar--link').length >= 1"
+               "   && panel.querySelectorAll('.v6-taste__chip--link').length >= 1"
                "   && panel.scrollWidth <= panel.clientWidth + 1; })()",
          "timeout": 30, "note": "panel taste lengkap di Intelligence"},
         {"action": "nav", "view": "playlists", "note": "Playlists lewat drop-down Catalog"},

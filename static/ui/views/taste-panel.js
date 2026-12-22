@@ -21,6 +21,26 @@ function countLabel(ctx, value) {
   return String(value);
 }
 
+// One taste chip opens one Library slice. Genre, director, and cast are
+// mutually exclusive deep links, so each jump clears the other identity
+// filters and a stale previous click never hides the new result.
+export function tasteLibraryLink(goLibrary, kind, entry) {
+  if (typeof goLibrary !== "function" || !entry) return;
+  if (kind === "category") {
+    goLibrary({ cat: entry.id, filters: { genre: "", director: "", cast: "" } });
+    return;
+  }
+  const name = String(entry.name || "").trim();
+  if (!name) return;
+  if (kind === "genre") {
+    goLibrary({ cat: "all", filters: { genre: name, director: "", cast: "" } });
+  } else if (kind === "director") {
+    goLibrary({ cat: "all", filters: { genre: "", director: name, cast: "" } });
+  } else if (kind === "cast") {
+    goLibrary({ cat: "all", filters: { genre: "", cast: name, director: "" } });
+  }
+}
+
 // Basis counts and averages come straight from the endpoint, so the panel
 // never re-derives a number the recommendation engine already computed.
 export function tasteFactsNode(ctx, profile) {

@@ -185,8 +185,15 @@ def _row_cast(row: Dict[str, Any]) -> List[str]:
     values: List[str] = []
     for field in ("cast", "actresses"):
         source = row.get(field)
-        if isinstance(source, (list, tuple)):
-            values.extend(str(name).strip() for name in source if str(name).strip())
+        if not isinstance(source, (list, tuple)):
+            continue
+        for entry in source:
+            # TMDb rows keep billings as objects (name/character/profile_url);
+            # adult rows and older imports keep plain names.
+            name = entry.get("name") if isinstance(entry, dict) else entry
+            text = str(name or "").strip()
+            if text:
+                values.append(text)
     seen = set()
     out = []
     for name in values:

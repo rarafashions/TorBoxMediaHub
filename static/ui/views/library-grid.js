@@ -202,6 +202,24 @@ export function renderLibraryContent(host, ctx) {
       },
     }));
   }
+  // Director and cast chips mirror the genre chip: one click removes the
+  // filter, so a taste deep-link is always reversible from the grid.
+  for (const [key, label] of [["director", "Director"], ["cast", "Cast"]]) {
+    const activePerson = String(state.library.filters[key] || "").trim();
+    if (!activePerson) continue;
+    chips.append(el("button", {
+      class: "v6-chip is-active",
+      type: "button",
+      text: `${label}: ${activePerson} ×`,
+      "aria-label": `Clear ${label.toLowerCase()} filter ${activePerson}`,
+      onclick: () => {
+        state.library.filters[key] = "";
+        state.page = 1;
+        state.library.selection.clear();
+        render();
+      },
+    }));
+  }
   const knownIds = new Set(state.items.map((item) => Number(item.id)));
   for (const id of Array.from(state.library.selection)) {
     if (!knownIds.has(id)) state.library.selection.delete(id);

@@ -81,6 +81,24 @@ export function renderLibraryFilters(ctx) {
   }
   const genreOptions = [["", "All genres"], ...genreNames.map((name) => [name, name])];
 
+  // Director and cast have too many distinct names for a select, so they stay
+  // free text: typing only updates state so a re-render cannot steal focus
+  // mid-word, and Enter or leaving the field applies the filter.
+  const textFilter = (key, label, placeholder) => filterField(label, el("input", {
+    class: "v6-input",
+    type: "search",
+    placeholder,
+    "aria-label": placeholder,
+    value: f[key] || "",
+    oninput: (e) => { f[key] = e.target.value; },
+    onchange: (e) => update({ [key]: e.target.value }),
+    onkeydown: (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      update({ [key]: e.currentTarget.value });
+    },
+  }));
+
   const panel = el("div", { class: "v6-filters", id: "v6-library-filters" },
     filterField("Sort", selectInput([
       ["newest", "Newest"], ["oldest", "Oldest"], ["title", "Title A-Z"],
@@ -96,7 +114,9 @@ export function renderLibraryFilters(ctx) {
     filterField("Cover", selectInput([["all", "All"], ["has", "Has cover"], ["missing", "No cover"]], f.poster, (v) => update({ poster: v }), "Filter cover")),
     filterField("Classification", selectInput([["all", "All"], ["classified", "Classified"], ["needs_review", "Needs review"], ["manual", "Manual"], ["pending", "Not recorded"]], f.review, (v) => update({ review: v }), "Filter classification")),
     filterField("Playlist", selectInput([["all", "All items"], ["unassigned", "Not in a playlist"], ["assigned", "In a playlist"]], f.scope, (v) => update({ scope: v }), "Filter playlist")),
-    filterField("Genre", selectInput(genreOptions, f.genre || "", (v) => update({ genre: v }), "Filter genre"))
+    filterField("Genre", selectInput(genreOptions, f.genre || "", (v) => update({ genre: v }), "Filter genre")),
+    textFilter("director", "Director", "Any director"),
+    textFilter("cast", "Cast", "Any cast")
   );
 
   // The fold matters on a phone only (CSS hides the toggle elsewhere). Start

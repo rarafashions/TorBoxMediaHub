@@ -175,6 +175,19 @@ class SimilarityScoreTests(unittest.TestCase):
                      "director": "Other", "cast": ["B"]}
         self.assertEqual(film_recommendations._similarity(seed, candidate), (0, []))
 
+    def test_row_cast_reads_tmdb_objects_and_plain_names_once(self):
+        row = {
+            "cast": [
+                {"name": "Leighton Meester", "character": "Hannah"},
+                {"name": "Jared Padalecki", "character": "Jack"},
+            ],
+            "actresses": ["Leighton Meester", "Andie MacDowell"],
+        }
+        self.assertEqual(
+            film_recommendations._row_cast(row),
+            ["Leighton Meester", "Jared Padalecki", "Andie MacDowell"],
+        )
+
     def test_limit_parser_rejects_zero_and_garbage(self):
         self.assertEqual(film_recommendations.parse_limit(None), film_recommendations.LIMIT_DEFAULT)
         self.assertEqual(film_recommendations.parse_limit("7"), 7)
