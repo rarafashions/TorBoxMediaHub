@@ -7,60 +7,74 @@
 
 import { ICON } from "../core/dom.js";
 
+// Suggestion order for the Library person filters: the names carried by the
+// most titles lead, because long cast lists (JAV, Indonesian adult) repeat the
+// same people across dozens of rows and the alphabetical head of that list is
+// mostly noise. Ties and entries without a count keep locale order so the list
+// stays deterministic. Node behaviour tests cover ranking, shape handling,
+// trimming, and case-insensitive dedupe.
+function rankPeople(people) {
+  return [...people.values()]
+    .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))
+    .map((entry) => entry.name);
+}
+
 // Pure suggestion rules for the Library person filters: TMDb cast objects and
-// legacy plain-name rows merge into one de-duplicated, sorted name list, and a
-// category view only suggests people who appear in it. Node behaviour tests
-// cover the shape handling, trimming, and case-insensitive dedupe.
+// legacy plain-name rows merge into one name list with a per-title count, and a
+// category view only suggests people who appear in it. A person is counted once
+// per row even when cast_json and actresses_json both carry them, matching the
+// server facet counts.
 export function libraryPeopleNames(items, key, category) {
-  const names = [];
-  const seen = new Set();
-  const push = (raw) => {
+  const people = new Map();
+  const push = (raw, rowSeen) => {
     const name = String(raw == null ? "" : raw).trim();
     const lower = name.toLowerCase();
-    if (!name || name.length > 120 || seen.has(lower)) return;
-    seen.add(lower);
-    names.push(name);
+    if (!name || name.length > 120 || rowSeen.has(lower)) return;
+    rowSeen.add(lower);
+    const entry = people.get(lower);
+    if (entry) entry.count += 1;
+    else people.set(lower, { name, count: 1 });
   };
-  const pushCast = (item) => {
+  const pushCast = (item, rowSeen) => {
     for (const source of [item.cast, item.actresses]) {
       for (const entry of Array.isArray(source) ? source : []) {
         const name = typeof entry === "string"
           ? entry
           : (entry && typeof entry === "object" ? entry.name : "");
-        const clean = String(name || "").trim();
-        if (clean) push(clean);
+        push(name, rowSeen);
       }
     }
   };
   for (const item of Array.isArray(items) ? items : []) {
     if (!item || typeof item !== "object") continue;
     if (category && category !== "all" && item.content_category !== category) continue;
-    if (key === "director") push(item.director);
-    else pushCast(item);
+    const rowSeen = new Set();
+    if (key === "director") push(item.director, rowSeen);
+    else pushCast(item, rowSeen);
   }
-  names.sort((a, b) => a.localeCompare(b));
-  return names;
+  return rankPeople(people);
 }
 
 // Server facets carry `{name, count}` entries; accept plain strings too so a
-// cached or mocked payload cannot break the datalist. The list is sorted with
-// the same locale rule as the browser-side fallback.
+// cached or mocked payload cannot break the datalist. Duplicate spellings keep
+// the highest count, and invalid/negative counts rank as zero.
 export function peopleFacetNames(people, key) {
   const entries = people && Array.isArray(people[key]) ? people[key] : [];
-  const names = [];
-  const seen = new Set();
+  const ranked = new Map();
   for (const entry of entries) {
     const raw = typeof entry === "string"
       ? entry
       : (entry && typeof entry === "object" ? entry.name : "");
     const name = String(raw == null ? "" : raw).trim();
     const lower = name.toLowerCase();
-    if (!name || name.length > 120 || seen.has(lower)) continue;
-    seen.add(lower);
-    names.push(name);
+    if (!name || name.length > 120) continue;
+    const rawCount = entry && typeof entry === "object" ? Number(entry.count) : 0;
+    const count = Number.isFinite(rawCount) && rawCount > 0 ? rawCount : 0;
+    const seen = ranked.get(lower);
+    if (seen) seen.count = Math.max(seen.count, count);
+    else ranked.set(lower, { name, count });
   }
-  names.sort((a, b) => a.localeCompare(b));
-  return names;
+  return rankPeople(ranked);
 }
 
 // Fetches are keyed by category + catalog total; a shared module map keeps a
@@ -145,8 +159,9 @@ export function renderLibraryFilters(ctx) {
   // free text with a native datalist of catalog names: typing only updates
   // state so a re-render cannot steal focus mid-word, and Enter or leaving the
   // field applies the filter. Suggestions come from /api/media/facets (one
-  // cheap request per category) so the whole catalog is covered without paging
-  // every row into the browser; loaded rows are only the first-paint fallback.
+  // cheap request per category, ranked by title count so recurring people lead
+  // the list) so the whole catalog is covered without paging every row into the
+  // browser; loaded rows are only the first-paint fallback.
   const cacheTotal = Number(state.catalogTotal) || 0;
   if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {
     state.library.peopleFacets = {};

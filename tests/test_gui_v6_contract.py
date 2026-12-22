@@ -1327,8 +1327,9 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_library_person_filters_suggest_catalog_names(self):
         # Director/cast stay free text, but a native datalist offers the unique
         # names from /api/media/facets so the whole catalog is covered without
-        # paging every row into the browser; loaded rows are the first-paint
-        # fallback and the fetch is cached per category.
+        # paging every row into the browser; the names are ranked by title count
+        # so recurring people lead long lists, the loaded rows are the
+        # first-paint fallback, and the fetch is cached per category.
         components = (
             ROOT / "static" / "ui" / "views" / "home-library-components.js"
         ).read_text(encoding="utf-8")
@@ -1336,6 +1337,10 @@ class GuiV6ContractTests(unittest.TestCase):
             "export function libraryPeopleNames(items, key, category) {",
             "for (const source of [item.cast, item.actresses]) {",
             'if (category && category !== "all" && item.content_category !== category) continue;',
+            "function rankPeople(people) {",
+            ".sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))",
+            "const rowSeen = new Set();",
+            "if (seen) seen.count = Math.max(seen.count, count);",
             "export function peopleFacetNames(people, key) {",
             "const { state, el, filterField, selectInput, render, api } = ctx;",
             "if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {",
