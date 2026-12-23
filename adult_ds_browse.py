@@ -73,6 +73,10 @@ COVER_BACKFILL_COOLDOWN_SECONDS = 10 * 60
 # unreachable answers in a row pause the sweep instead of hammering the host.
 COVER_SWEEP_DELAY_SECONDS = 0.75
 COVER_SWEEP_MAX_FAILURES = 5
+# A batch click retries the highest-priority covers first. Unchecked covers
+# come before covers with a fresh 404, so a long list shrinks predictably.
+COVER_SWEEP_BATCH_SIZE = 25
+COVER_SWEEP_BATCH_MAX = 100
 
 _COVER_QUEUE: "queue.Queue[str]" = queue.Queue(maxsize=256)
 _COVER_PENDING: set[str] = set()
@@ -90,6 +94,10 @@ _COVER_SWEEP: Dict[str, Any] = {
     "cached": 0,
     "missing": 0,
     "failed": 0,
+    # A batch click covers ``batch`` covers and leaves ``remaining`` for a
+    # later click; a full sweep reports zero for both.
+    "batch": 0,
+    "remaining": 0,
     "started_at": "",
     "finished_at": "",
     "error": "",
@@ -1155,20 +1163,52 @@ def cover_missing(guid: Any) -> bool:
         return False
 
 
-def mark_cover_missing(guid: Any) -> None:
+def _cover_missing_tries(guid: Any) -> int:
+    """Fresh 404 count for one release, or 0 when no fresh entry exists.
+
+    Manual sweeps and single retries forget the old answer so the TTL cannot
+    block a fresh request. They pass this value back through ``_cache_cover``
+    so a second 404 still counts as repeated and the sweep can rank it below
+    a cover that was only checked once.
+    """
+    key = str(guid or "").strip()
+    if not key or not adult_ds_catalog.is_safe_guid(key):
+        return 0
+    try:
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT checked_at, tries FROM ds_cover_status "
+                "WHERE guid = ? AND status = 'missing'",
+                (key,),
+            ).fetchone()
+    except Exception:
+        return 0
+    if not row:
+        return 0
+    age = _stamp_age_seconds(row["checked_at"])
+    if age is None or age > COVER_MISSING_TTL_SECONDS:
+        return 0
+    return max(0, int(row["tries"] or 0))
+
+
+def mark_cover_missing(guid: Any, *, previous_tries: int = 0) -> None:
     """Remember a 404 for one release cover until the weekly TTL expires."""
     key = str(guid or "").strip()
     if not key or not adult_ds_catalog.is_safe_guid(key):
         return
     try:
+        carried = max(0, int(previous_tries))
+    except (TypeError, ValueError):
+        carried = 0
+    try:
         with db.get_connection() as conn:
             conn.execute(
                 "INSERT INTO ds_cover_status (guid, status, checked_at, tries) "
-                "VALUES (?, 'missing', ?, 1) "
+                "VALUES (?, 'missing', ?, ?) "
                 "ON CONFLICT(guid) DO UPDATE SET "
                 "status = 'missing', checked_at = excluded.checked_at, "
                 "tries = ds_cover_status.tries + 1",
-                (key, _now()),
+                (key, _now(), max(1, carried + 1)),
             )
     except Exception:
         pass
@@ -1198,7 +1238,9 @@ def clear_cover_missing_for_url(url: Any) -> None:
         clear_cover_missing(guid)
 
 
-def _missing_cover_guids(conn: Any, guids: List[str]) -> set[str]:
+def _missing_cover_guids(
+    conn: Any, guids: List[str], *, prune_expired: bool = True
+) -> set[str]:
     keys = [
         key for key in {str(value or "").strip() for value in guids}
         if key and adult_ds_catalog.is_safe_guid(key)
@@ -1221,32 +1263,43 @@ def _missing_cover_guids(conn: Any, guids: List[str]) -> set[str]:
                 found.add(str(row["guid"]))
             else:
                 expired.append(str(row["guid"]))
-    for guid in expired:
-        conn.execute("DELETE FROM ds_cover_status WHERE guid = ?", (guid,))
+    if prune_expired:
+        for guid in expired:
+            conn.execute("DELETE FROM ds_cover_status WHERE guid = ?", (guid,))
     return found
 
 
 def cover_status_counts(conn: Optional[Any] = None) -> Dict[str, int]:
     """Saved-row cover counts for the Settings cover health panel.
 
-    ``cached`` counts distinct DrunkenSlug covers the proxy cache already holds;
-    ``missing`` counts saved covers that have no cache file yet, whether the
-    sample answered 404 or the worker has not checked it. ``rows`` is the total
-    distinct covers across saved Browse scopes.
+    ``cached`` counts distinct DrunkenSlug covers the proxy cache already holds.
+    ``missing`` counts saved covers that have no cache file yet, split into
+    ``unchecked`` (no fresh 404 record) and ``not_found`` (DrunkenSlug answered
+    404 within the weekly TTL). ``rows`` is the total distinct covers across
+    saved Browse scopes.
     """
     own_conn = conn is None
     if own_conn:
         conn = db.get_connection()
-    counts = {"rows": 0, "cached": 0, "missing": 0}
+    counts = {
+        "rows": 0,
+        "cached": 0,
+        "missing": 0,
+        "unchecked": 0,
+        "not_found": 0,
+    }
     try:
         rows = conn.execute(
             "SELECT DISTINCT guid, cover_url FROM ds_browse_items "
             "WHERE cover_url <> ''"
         ).fetchall()
-        by_guid = {
-            str(row["guid"] or ""): str(row["cover_url"] or "") for row in rows
-        }
-        urls = {url for url in by_guid.values() if url}
+        guid_by_url: Dict[str, str] = {}
+        for row in rows:
+            guid = str(row["guid"] or "").strip()
+            url = str(row["cover_url"] or "").strip()
+            if guid and url:
+                guid_by_url.setdefault(url, guid)
+        urls = set(guid_by_url)
         counts["rows"] = len(urls)
         cached_hashes: set[str] = set()
         try:
@@ -1269,7 +1322,21 @@ def cover_status_counts(conn: Optional[Any] = None) -> Dict[str, int]:
             1 for url in urls
             if _is_drunkenslug_cover(url) and _cover_hash(url) in cached_hashes
         )
-        counts["missing"] = max(0, counts["rows"] - counts["cached"])
+        missing_urls = {
+            url for url in urls
+            if not (_is_drunkenslug_cover(url) and _cover_hash(url) in cached_hashes)
+        }
+        counts["missing"] = len(missing_urls)
+        # A read-only health check must not delete expired 404 rows; pruning
+        # stays in the worker path. An expired record simply counts as unchecked.
+        known_404 = _missing_cover_guids(
+            conn, list(guid_by_url.values()), prune_expired=False
+        )
+        counts["not_found"] = sum(
+            1 for url in missing_urls
+            if guid_by_url.get(url) in known_404
+        )
+        counts["unchecked"] = max(0, counts["missing"] - counts["not_found"])
     except Exception:
         pass
     finally:
@@ -1281,6 +1348,7 @@ def cover_status_counts(conn: Optional[Any] = None) -> Dict[str, int]:
 def cover_health_snapshot() -> Dict[str, Any]:
     """Settings cover health: saved-row counts plus the manual sweep state."""
     counts: Dict[str, Any] = dict(cover_status_counts())
+    counts["batch_size"] = COVER_SWEEP_BATCH_SIZE
     counts["sweep"] = cover_sweep_state()
     return counts
 
@@ -1476,8 +1544,12 @@ def detail_cover_plan(item: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]
     return copy
 
 
-def _cache_cover(url: Any) -> str:
-    """Fetch one public DrunkenSlug cover without an API key; return its path."""
+def _cache_cover(url: Any, *, previous_tries: int = 0) -> str:
+    """Fetch one public DrunkenSlug cover without an API key; return its path.
+
+    ``previous_tries`` only carries the cleared 404 count from a manual retry
+    so a repeated 404 keeps its priority history.
+    """
     text = str(url or "").strip()
     if not _is_drunkenslug_cover(text):
         return ""
@@ -1504,7 +1576,7 @@ def _cache_cover(url: Any) -> str:
         )
         if response.status_code != 200:
             if response.status_code == 404 and guid:
-                mark_cover_missing(guid)
+                mark_cover_missing(guid, previous_tries=previous_tries)
             return ""
         content_type = (response.headers.get("Content-Type") or "image/jpeg").lower()
         if "image" not in content_type and "octet-stream" not in content_type:
@@ -1554,9 +1626,12 @@ def retry_cover(guid: Any) -> Dict[str, Any]:
     key = str(guid or "").strip()
     if not key or not adult_ds_catalog.is_safe_guid(key):
         return {"ok": False, "error": "Unknown DrunkenSlug release."}
+    previous_tries = _cover_missing_tries(key)
     clear_cover_missing(key)
     url = adult_ds_catalog.cover_url_for_guid(key)
-    cached = bool(url) and bool(_cache_cover(url))
+    cached = bool(url) and bool(
+        _cache_cover(url, previous_tries=previous_tries)
+    )
     result: Dict[str, Any] = {
         "ok": True,
         "guid": key,
@@ -1576,7 +1651,13 @@ def cover_sweep_state() -> Dict[str, Any]:
 
 
 def _saved_uncached_covers() -> List[Tuple[str, str]]:
-    """Saved rows whose public cover has no cache file yet, newest first."""
+    """Saved rows whose public cover has no cache file yet, priority first.
+
+    Rows are ordered by how many fresh 404 answers they already have: covers
+    never checked come first, then covers that answered 404 once, and covers
+    with more 404 answers later. Equal priority keeps the newest-first order,
+    so a batch click does not start with the same repeated 404 rows forever.
+    """
     try:
         with db.get_connection() as conn:
             rows = conn.execute(
@@ -1584,8 +1665,23 @@ def _saved_uncached_covers() -> List[Tuple[str, str]]:
                 "WHERE cover_url <> '' "
                 "ORDER BY published DESC, id DESC"
             ).fetchall()
+            status_rows = conn.execute(
+                "SELECT guid, checked_at, tries FROM ds_cover_status "
+                "WHERE status = 'missing'"
+            ).fetchall()
     except Exception:
         return []
+    # 0 means never checked (or the old 404 expired); a fresh 404 contributes
+    # its count, so more repeated misses rank further down the sweep.
+    priority: Dict[str, int] = {}
+    for status in status_rows:
+        key = str(status["guid"] or "").strip()
+        if not key or not adult_ds_catalog.is_safe_guid(key):
+            continue
+        age = _stamp_age_seconds(status["checked_at"])
+        if age is None or age > COVER_MISSING_TTL_SECONDS:
+            continue
+        priority[key] = max(1, int(status["tries"] or 0))
     seen: set[str] = set()
     result: List[Tuple[str, str]] = []
     for row in rows:
@@ -1599,6 +1695,7 @@ def _saved_uncached_covers() -> List[Tuple[str, str]]:
             continue
         seen.add(url)
         result.append((guid, url))
+    result.sort(key=lambda pair: priority.get(pair[0], 0))
     return result
 
 
@@ -1617,9 +1714,11 @@ def _run_cover_sweep(rows: List[Tuple[str, str]]) -> None:
                 error = "Cover warming is off in this run."
                 break
             # A manual sweep overrides the weekly 404 cache, so forget the old
-            # answer just before the fresh request; a second 404 records a new one.
+            # answer just before the fresh request. The previous count travels
+            # into the fresh 404 so repeated misses keep their low priority.
+            previous_tries = _cover_missing_tries(guid)
             clear_cover_missing(guid)
-            path = _cache_cover(url)
+            path = _cache_cover(url, previous_tries=previous_tries)
             cached = bool(path)
             missing = bool(not cached and cover_missing(guid))
             with _COVER_SWEEP_LOCK:
@@ -1648,18 +1747,31 @@ def _run_cover_sweep(rows: List[Tuple[str, str]]) -> None:
             _COVER_SWEEP["error"] = error
 
 
-def start_cover_sweep() -> Dict[str, Any]:
-    """Start, or report, the paced retry of every uncached saved cover.
+def start_cover_sweep(limit: Optional[int] = None) -> Dict[str, Any]:
+    """Start, or report, the paced retry of uncached saved covers.
 
-    Only one sweep runs at a time; a second request joins the running one
-    instead of starting a parallel fetch loop. The caller gets counts only,
-    and the Settings panel polls the additive cover health payload for
-    progress, so no URL leaves the server.
+    Without ``limit`` every saved uncached cover is queued. With ``limit``
+    only the first covers in priority order are queued, so a batch click
+    retries unchecked covers before covers that already answered 404. Only
+    one sweep runs at a time; a second request joins the running one instead
+    of starting a parallel fetch loop. The caller gets counts only, and the
+    Settings panel polls the additive cover health payload for progress, so
+    no URL leaves the server.
     """
     global _COVER_SWEEP_THREAD
     if not cover_warm_enabled():
         return {"ok": False, "error": "Cover warming is off in this run."}
-    rows = _saved_uncached_covers()
+    all_rows = _saved_uncached_covers()
+    batch_size = 0
+    if limit is not None:
+        try:
+            requested = int(limit)
+        except (TypeError, ValueError):
+            requested = 0
+        batch_size = max(1, min(requested, int(COVER_SWEEP_BATCH_MAX)))
+        rows = all_rows[:batch_size]
+    else:
+        rows = all_rows
     thread: Optional[threading.Thread] = None
     with _COVER_SWEEP_LOCK:
         if _COVER_SWEEP["running"]:
@@ -1679,6 +1791,8 @@ def start_cover_sweep() -> Dict[str, Any]:
                 "cached": 0,
                 "missing": 0,
                 "failed": 0,
+                "batch": len(rows) if limit is not None else 0,
+                "remaining": max(0, len(all_rows) - len(rows)),
                 "started_at": _now() if rows else "",
                 "finished_at": "" if rows else _now(),
                 "error": "",

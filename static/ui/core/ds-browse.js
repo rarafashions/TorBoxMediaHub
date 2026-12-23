@@ -159,12 +159,13 @@ export function dsUploadCount(siblings, declared) {
   return Math.max(listed + 1, total + 1);
 }
 
-/* Marker for a grid card whose cover would come from another upload.
+/* Marker for a grid card whose cover would come from another upload, or whose
+ * own DrunkenSlug sample already answered 404.
  *
  * The DrunkenSlug grid still uses a monogram tile, so this marker is plain
- * text beside the facts. When the grid switches to thumbnails it already
- * tells the reader the artwork belongs to a matching sibling upload, not to
- * this release's own missing or uncached sample.
+ * text beside the facts. A sibling marker comes first because it means the
+ * card has artwork to borrow; ``poster_missing`` is only set for a fresh 404,
+ * never for a cover the worker has not checked yet.
  */
 export function dsCardCoverNote(item) {
   const row = item && typeof item === "object" ? item : {};
@@ -173,5 +174,6 @@ export function dsCardCoverNote(item) {
     return "Cover from another upload";
   }
   if (httpsUrl(row.fallback_cover_url)) return "Cover from another upload";
+  if (row.poster_missing === true) return "No thumbnail on DrunkenSlug";
   return "";
 }

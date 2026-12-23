@@ -144,5 +144,36 @@ assert.equal(
 );
 assert.equal(dsCardCoverNote({ fallback_cover_url: "http://insecure.example/x.jpg" }), "");
 assert.equal(dsCardCoverNote(null), "");
+// A fresh 404 says so on the card; an unchecked cover stays silent.
+assert.equal(
+  dsCardCoverNote({
+    poster_missing: true,
+    poster: {
+      url: "https://drunkenslug.com/covers/sample/a_thumb.jpg",
+      source: "drunkenslug",
+      status: "missing",
+    },
+  }),
+  "No thumbnail on DrunkenSlug"
+);
+assert.equal(
+  dsCardCoverNote({
+    poster_missing: false,
+    poster: {
+      url: "https://drunkenslug.com/covers/sample/a_thumb.jpg",
+      source: "drunkenslug",
+      status: "found",
+    },
+  }),
+  ""
+);
+// Borrowed artwork still wins over the 404 marker.
+assert.equal(
+  dsCardCoverNote({
+    poster_missing: true,
+    fallback_cover_url: "https://drunkenslug.com/covers/sample/b_thumb.jpg",
+  }),
+  "Cover from another upload"
+);
 
 console.log("ds-browse behaviour tests passed");

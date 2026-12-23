@@ -421,8 +421,10 @@ function coverHealthSummary(ctx, data) {
     `Proxy: ${numberLabel(proxy.hits || 0)} hit, ${numberLabel(proxy.fetches || 0)} fetch, ${numberLabel(proxy.errors || 0)} error`,
   ];
   if (ds) {
+    const unchecked = Math.max(0, Number(ds.unchecked) || 0);
+    const notFound = Math.max(0, Number(ds.not_found) || 0);
     parts.push(
-      `DrunkenSlug: ${numberLabel(ds.cached || 0)} of ${numberLabel(ds.rows || 0)} cached, ${numberLabel(ds.missing || 0)} missing`
+      `DrunkenSlug: ${numberLabel(ds.cached || 0)} of ${numberLabel(ds.rows || 0)} cached, ${numberLabel(ds.missing || 0)} missing (${numberLabel(unchecked)} unchecked, ${numberLabel(notFound)} not found)`
     );
   }
   return parts.join(" \u00b7 ");
@@ -453,7 +455,13 @@ function coverSweepNote(ctx, sweep) {
   const failed = Number(sweep.failed) || 0;
   if (failed) parts.push(`${numberLabel(failed)} failed`);
   const error = String(sweep.error || "").trim();
-  return `Last cover retry: ${parts.join(" \u00b7 ")}${error ? ` \u00b7 ${error}` : ""}.`;
+  const label = Number(sweep.batch) > 0 ? "Last cover batch:" : "Last cover retry:";
+  let line = `${label} ${parts.join(" \u00b7 ")}${error ? ` \u00b7 ${error}` : ""}.`;
+  const remaining = Math.max(0, Number(sweep.remaining) || 0);
+  if (!error && remaining > 0) {
+    line += ` ${numberLabel(remaining)} left for the next batch.`;
+  }
+  return line;
 }
 
 // The sweep runs in a server thread, so the panel polls the same read-only
@@ -481,15 +489,22 @@ function scheduleCoverSweepPoll(ctx) {
   }, 1200);
 }
 
-async function startCoverSweep(ctx) {
+async function startCoverSweep(ctx, limit = 0) {
   const { state, api, render, toast } = ctx;
   const h = state.settings.coverHealth;
   if (h.busy || h.sweepBusy) return;
+  const batchLimit = Math.max(0, Math.floor(Number(limit) || 0));
   h.sweepBusy = true;
   h.error = "";
   render();
   try {
-    const data = await api("/api/adult/drunkenslug/cover/retry-all", { method: "POST" });
+    const data = batchLimit > 0
+      ? await api("/api/adult/drunkenslug/cover/retry-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ limit: batchLimit }),
+      })
+      : await api("/api/adult/drunkenslug/cover/retry-all", { method: "POST" });
     const total = Number(data && data.total) || 0;
     if (data && data.sweep && h.data && h.data.drunkenslug) {
       // Adopt the returned sweep snapshot so the button disables and the
@@ -500,7 +515,8 @@ async function startCoverSweep(ctx) {
       };
     }
     if (total > 0) {
-      toast(`Retrying ${total} missing cover${total === 1 ? "" : "s"} in the background.`);
+      const scope = batchLimit > 0 ? `the next ${total}` : `${total}`;
+      toast(`Retrying ${scope} missing cover${total === 1 ? "" : "s"} in the background.`);
       scheduleCoverSweepPoll(ctx);
     } else {
       toast("Every saved DrunkenSlug cover is already cached.");
@@ -572,6 +588,11 @@ function coverHealthPanel(ctx) {
   const sweepStopping = Boolean(sweep && sweep.stop_requested);
   const stopBusy = Boolean(h.sweepStopBusy) || sweepStopping;
   const missingCovers = Math.max(0, Number(data && data.drunkenslug && data.drunkenslug.missing) || 0);
+  const batchSize = Math.max(
+    1,
+    Number(data && data.drunkenslug && data.drunkenslug.batch_size) || 25
+  );
+  const batchCovers = Math.min(batchSize, missingCovers);
   const sweepNote = coverSweepNote(ctx, sweep);
   const body = !data
     ? el("p", { class: "v6-panel__note", text: h.busy ? "Checking covers..." : "Click Check to read cover health." })
@@ -602,6 +623,15 @@ function coverHealthPanel(ctx) {
       onclick: () => startCoverSweep(ctx),
     })
     : null;
+  const batchSweep = data && missingCovers > 0
+    ? el("button", {
+      class: "v6-btn v6-btn--sm", type: "button",
+      text: `Retry next ${batchCovers}`,
+      disabled: sweepBusy || h.busy,
+      title: `Retry the next ${batchCovers} covers, unchecked covers first, then covers that answered 404.`,
+      onclick: () => startCoverSweep(ctx, batchSize),
+    })
+    : null;
   const stopSweep = sweepRunning
     ? el("button", {
       class: "v6-btn v6-btn--sm", type: "button",
@@ -617,11 +647,15 @@ function coverHealthPanel(ctx) {
     note,
     [
       body,
-      sweepNote
-        ? el("p", { class: "v6-panel__note v6-ds-cover-sweep", text: sweepNote })
-        : null,
+      el("p", {
+        class: "v6-panel__note v6-ds-cover-sweep",
+        role: "status",
+        "aria-live": "polite",
+        "aria-atomic": "true",
+        text: sweepNote,
+      }),
     ],
-    [retryAll, stopSweep, el("button", {
+    [retryAll, batchSweep, stopSweep, el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Checking..." : "Check",
       disabled: h.busy,
       onclick: async () => {

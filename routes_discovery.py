@@ -952,6 +952,9 @@ def api_discovery_cover_health():
         "rows": 0,
         "cached": 0,
         "missing": 0,
+        "unchecked": 0,
+        "not_found": 0,
+        "batch_size": 0,
         "sweep": {
             "running": False,
             "stop_requested": False,
@@ -960,6 +963,8 @@ def api_discovery_cover_health():
             "cached": 0,
             "missing": 0,
             "failed": 0,
+            "batch": 0,
+            "remaining": 0,
             "started_at": "",
             "finished_at": "",
             "error": "",

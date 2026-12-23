@@ -12,8 +12,9 @@ DrunkenSlug detail sheet, verifies focus stays inside the dialog, opens a
 nested sheet from the uploads fold, and checks the repaint after a cover retry.
 
 The third check boots the Settings view against a mocked cover health payload.
-It clicks Try all missing covers, observes the disabled button and running
-progress, then reads the final sweep summary and stops a second sweep.
+It starts the sweep with the keyboard, observes the disabled button and the
+polite live-region progress, reads the final summary, stops a second sweep from
+the keyboard, and checks that a batch click sends only its batch limit.
 """
 
 import base64
@@ -469,6 +470,7 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
         from playwright.sync_api import sync_playwright
 
         calls = []
+        posted_bodies = []
         unexpected = []
         mock = {"runs": 0, "health_calls": {}}
 
@@ -481,6 +483,8 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                 "cached": 0,
                 "missing": 0,
                 "failed": 0,
+                "batch": 0,
+                "remaining": 0,
                 "started_at": "2026-12-23T09:00:00+00:00",
                 "finished_at": "",
                 "error": "",
@@ -488,7 +492,11 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
             state.update(overrides)
             return state
 
-        def health_payload(cached, missing, sweep):
+        def health_payload(cached, missing, sweep, *, unchecked=None, not_found=None):
+            if unchecked is None:
+                unchecked = missing
+            if not_found is None:
+                not_found = max(0, missing - unchecked)
             return {
                 "ok": True,
                 "library": {"found": 0, "pending": 0, "missing": 0},
@@ -498,6 +506,9 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                     "rows": 2,
                     "cached": cached,
                     "missing": missing,
+                    "unchecked": unchecked,
+                    "not_found": not_found,
+                    "batch_size": 25,
                     "sweep": sweep,
                 },
                 "retry_endpoint": "/api/media/<id>/poster/retry",
@@ -532,39 +543,71 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
             elif path == "/api/discovery/cover/health":
                 run = mock["runs"]
                 if run == 0:
-                    payload = health_payload(0, 2, sweep_state(total=0))
+                    payload = health_payload(
+                        0, 2, sweep_state(total=0), unchecked=1, not_found=1,
+                    )
                 elif run == 1:
                     # Keep the running state visible across two polls so a slow
                     # CI runner cannot miss the intermediate progress line
                     # between the start snapshot and the final summary.
                     if take_health_call(1) < 2:
-                        payload = health_payload(0, 2, sweep_state(
-                            running=True, done=1, cached=1, missing=0,
-                        ))
+                        payload = health_payload(
+                            0, 2, sweep_state(
+                                running=True, done=1, cached=1, missing=0,
+                            ),
+                            unchecked=1, not_found=1,
+                        )
                     else:
-                        payload = health_payload(1, 1, sweep_state(
-                            done=2, cached=1, missing=1,
-                            finished_at="2026-12-23T09:00:03+00:00",
-                        ))
-                else:
+                        payload = health_payload(
+                            1, 1, sweep_state(
+                                done=2, cached=1, missing=1,
+                                finished_at="2026-12-23T09:00:03+00:00",
+                            ),
+                            unchecked=0, not_found=1,
+                        )
+                elif run == 2:
                     if take_health_call(2) == 0:
-                        payload = health_payload(0, 2, sweep_state(
-                            running=True, stop_requested=True,
-                            done=1, cached=1, missing=0,
-                        ))
+                        payload = health_payload(
+                            0, 2, sweep_state(
+                                running=True, stop_requested=True,
+                                done=1, cached=1, missing=0,
+                            ),
+                            unchecked=1, not_found=1,
+                        )
                     else:
-                        payload = health_payload(1, 1, sweep_state(
-                            done=1, cached=1, missing=0,
-                            finished_at="2026-12-23T09:00:06+00:00",
-                            error="The cover sweep was stopped.",
-                        ))
+                        payload = health_payload(
+                            1, 1, sweep_state(
+                                done=1, cached=1, missing=0,
+                                finished_at="2026-12-23T09:00:06+00:00",
+                                error="The cover sweep was stopped.",
+                            ),
+                            unchecked=0, not_found=1,
+                        )
+                else:
+                    payload = health_payload(
+                        1, 1, sweep_state(
+                            total=1, done=1, cached=0, missing=1,
+                            batch=1, remaining=0,
+                            finished_at="2026-12-23T09:00:09+00:00",
+                        ),
+                        unchecked=0, not_found=1,
+                    )
             elif path == "/api/adult/drunkenslug/cover/retry-all":
                 mock["runs"] += 1
+                raw_body = request.post_data
+                body = json.loads(raw_body) if raw_body else {}
+                if body:
+                    posted_bodies.append(body)
+                batch = int(body.get("limit") or 0)
+                total = 1 if batch else 2
                 payload = {
                     "ok": True,
                     "started": True,
-                    "total": 2,
-                    "sweep": sweep_state(running=True),
+                    "total": total,
+                    "sweep": sweep_state(
+                        running=True, total=total,
+                        batch=total if batch else 0, remaining=0,
+                    ),
                 }
             elif path == "/api/adult/drunkenslug/cover/retry-all/stop":
                 payload = {
@@ -609,14 +652,22 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                     panel.wait_for()
                     panel.get_by_role("button", name="Check", exact=True).click()
                     panel.get_by_text(
-                        "DrunkenSlug: 0 of 2 cached, 2 missing"
+                        "DrunkenSlug: 0 of 2 cached, 2 missing (1 unchecked, 1 not found)"
                     ).wait_for()
+                    # The sweep line is a polite live region and starts empty.
+                    sweep_note = panel.locator(".v6-ds-cover-sweep")
+                    self.assertEqual(sweep_note.get_attribute("role"), "status")
+                    self.assertEqual(sweep_note.get_attribute("aria-live"), "polite")
+                    self.assertEqual(sweep_note.get_attribute("aria-atomic"), "true")
+                    self.assertEqual(sweep_note.inner_text().strip(), "")
 
-                    # Starting the sweep disables the start button and shows
-                    # Stop sweep before the first health poll arrives.
-                    panel.get_by_role(
+                    # Starting the sweep with the keyboard disables the start
+                    # button and shows Stop sweep before the first health poll.
+                    retry_all = panel.get_by_role(
                         "button", name="Try all missing covers", exact=True
-                    ).click()
+                    )
+                    retry_all.focus()
+                    page.keyboard.press("Enter")
                     retrying = panel.get_by_role(
                         "button", name="Retrying...", exact=True
                     )
@@ -628,6 +679,12 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                     panel.get_by_text(
                         "Retrying covers: 1 of 2 checked."
                     ).wait_for()
+                    sweep_note = panel.locator(".v6-ds-cover-sweep")
+                    self.assertEqual(sweep_note.get_attribute("aria-live"), "polite")
+                    self.assertEqual(
+                        sweep_note.inner_text().strip(),
+                        "Retrying covers: 1 of 2 checked.",
+                    )
                     panel.get_by_text(
                         "Last cover retry: 2 checked \u00b7 1 cached \u00b7 1 still missing."
                     ).wait_for()
@@ -637,15 +694,22 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                         ).count(),
                         0,
                     )
+                    batch_button = panel.get_by_role(
+                        "button", name="Retry next 1", exact=True
+                    )
+                    batch_button.wait_for()
+                    self.assertFalse(batch_button.is_disabled())
 
-                    # A second sweep can be stopped; the state becomes Stopping
-                    # and the final summary keeps the stopped note.
+                    # A second sweep can be stopped from the keyboard; the
+                    # state becomes Stopping and the summary keeps the note.
                     panel.get_by_role(
                         "button", name="Try all missing covers", exact=True
                     ).click()
-                    panel.get_by_role(
+                    stop_button = panel.get_by_role(
                         "button", name="Stop sweep", exact=True
-                    ).click()
+                    )
+                    stop_button.focus()
+                    page.keyboard.press("Space")
                     stopping = panel.get_by_role(
                         "button", name="Stopping...", exact=True
                     )
@@ -655,6 +719,15 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                     panel.get_by_text(
                         "The cover sweep was stopped."
                     ).wait_for()
+
+                    # A batch click retries only the highest-priority covers
+                    # and reports its own summary.
+                    panel.get_by_role(
+                        "button", name="Retry next 1", exact=True
+                    ).click()
+                    panel.get_by_text(
+                        "Last cover batch: 1 checked \u00b7 0 cached \u00b7 1 still missing."
+                    ).wait_for()
                 finally:
                     browser.close()
         finally:
@@ -663,6 +736,7 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
             thread.join(timeout=5)
 
         self.assertEqual(unexpected, [])
+        self.assertEqual(posted_bodies, [{"limit": 25}])
         paths = {path for _method, path in calls}
         for path in (
             "/api/bootstrap",

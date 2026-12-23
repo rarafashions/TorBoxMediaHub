@@ -1080,6 +1080,8 @@ class CoverFallbackTests(unittest.TestCase):
                 "cached": 0,
                 "missing": 0,
                 "failed": 0,
+                "batch": 0,
+                "remaining": 0,
                 "started_at": "",
                 "finished_at": "",
                 "error": "",
@@ -1431,6 +1433,8 @@ class CoverFallbackTests(unittest.TestCase):
         self.assertTrue(result["poster_missing"])
         self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
         self.assertTrue(result["item"]["poster_missing"])
+        # The cleared entry keeps its history so a repeated 404 ranks lower.
+        self.assertEqual(ds_browse._cover_missing_tries(FNS_404_GUID), 2)
 
     def test_cover_status_counts_and_prune_keep_the_health_numbers_honest(self):
         scope = "newest|50||"
@@ -1446,22 +1450,39 @@ class CoverFallbackTests(unittest.TestCase):
         )
         self._cache_cover_file(FNS_200_GUID)
         ds_browse.mark_cover_missing(FNS_404_GUID)
+        counts = ds_browse.cover_status_counts()
+        self.assertEqual(
+            counts,
+            {
+                "rows": 3, "cached": 1, "missing": 2,
+                "unchecked": 1, "not_found": 1,
+            },
+        )
         ds_browse.mark_cover_missing(third)
         counts = ds_browse.cover_status_counts()
-        self.assertEqual(counts, {"rows": 3, "cached": 1, "missing": 2})
+        self.assertEqual(counts["unchecked"], 0)
+        self.assertEqual(counts["not_found"], 2)
+        # An expired 404 counts as unchecked again; the read-only health check
+        # never deletes the row itself.
         with db.get_connection() as conn:
             conn.execute(
                 "UPDATE ds_cover_status SET checked_at = ? WHERE guid = ?",
                 ("2020-01-01T00:00:00+00:00", third),
             )
-        self.assertEqual(ds_browse.cover_status_counts()["missing"], 2)
+        counts = ds_browse.cover_status_counts()
+        self.assertEqual(counts["missing"], 2)
+        self.assertEqual(counts["unchecked"], 1)
+        self.assertEqual(counts["not_found"], 1)
         self.assertEqual(ds_browse.prune_cover_status(max_age_days=30), 1)
         with db.get_connection() as conn:
             left = conn.execute(
                 "SELECT COUNT(*) AS total FROM ds_cover_status"
             ).fetchone()["total"]
         self.assertEqual(left, 1)
-        self.assertEqual(ds_browse.cover_status_counts()["missing"], 2)
+        counts = ds_browse.cover_status_counts()
+        self.assertEqual(counts["missing"], 2)
+        self.assertEqual(counts["unchecked"], 1)
+        self.assertEqual(counts["not_found"], 1)
 
     def test_cover_retry_route_returns_the_refreshed_plan(self):
         import app as app_module
@@ -1506,7 +1527,7 @@ class CoverFallbackTests(unittest.TestCase):
         self._cache_cover_file(FNS_200_GUID)
         calls = []
 
-        def fake_cache(url):
+        def fake_cache(url, **_kwargs):
             calls.append(url)
             if url == self._cover_url(FNS_404_GUID):
                 ds_browse.mark_cover_missing(FNS_404_GUID)
@@ -1554,6 +1575,84 @@ class CoverFallbackTests(unittest.TestCase):
         self.assertFalse(second["started"])
         self.assertEqual(second["total"], 1)
 
+    def test_cover_sweep_puts_unchecked_covers_before_repeated_404s(self):
+        scope = "newest|50||"
+        unchecked = "a" * 40
+        once = "b" * 40
+        twice = "c" * 40
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(unchecked, "Fresh Scene", published="2026-01-03T00:00:00+00:00"),
+                _row(once, "Once Scene", published="2026-01-02T00:00:00+00:00"),
+                _row(twice, "Twice Scene", published="2026-01-01T00:00:00+00:00"),
+            ]),
+            page=1,
+        )
+        ds_browse.mark_cover_missing(once)
+        ds_browse.mark_cover_missing(twice)
+        ds_browse.mark_cover_missing(twice)
+        ordered = [guid for guid, _url in ds_browse._saved_uncached_covers()]
+        self.assertEqual(ordered, [unchecked, once, twice])
+
+    def test_cover_sweep_keeps_the_404_count_across_manual_retries(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope, _cards([_row(FNS_404_GUID, "FNS-288")]), page=1
+        )
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        self.assertEqual(ds_browse._cover_missing_tries(FNS_404_GUID), 2)
+        response = _FakeCoverResponse(status=404, body=b"x" * 18307)
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "COVER_SWEEP_DELAY_SECONDS", 0), \
+                patch.object(
+                    ds_browse._COVER_HTTP, "get", return_value=response
+                ):
+            ds_browse._run_cover_sweep([
+                (FNS_404_GUID, self._cover_url(FNS_404_GUID))
+            ])
+        self.assertEqual(ds_browse._cover_missing_tries(FNS_404_GUID), 3)
+        self.assertEqual(ds_browse.cover_sweep_state()["missing"], 1)
+
+    def test_cover_sweep_batch_queues_only_the_limit_and_reports_the_rest(self):
+        scope = "newest|50||"
+        guids = ["a" * 40, "b" * 40, "c" * 40]
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(guid, f"Scene {index}", published=f"2026-01-0{3 - index}T00:00:00+00:00")
+                for index, guid in enumerate(guids)
+            ]),
+            page=1,
+        )
+        release = threading.Event()
+        captured = []
+        try:
+            with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                    patch.object(
+                        ds_browse, "_run_cover_sweep",
+                        side_effect=lambda rows: (
+                            captured.append(rows),
+                            release.wait(2),
+                        ),
+                    ):
+                started = ds_browse.start_cover_sweep(limit=1)
+                deadline = time.time() + 5
+                while not captured and time.time() < deadline:
+                    time.sleep(0.01)
+        finally:
+            release.set()
+        self.assertTrue(started["started"])
+        self.assertEqual(started["total"], 1)
+        self.assertEqual(started["sweep"]["total"], 1)
+        self.assertEqual(started["sweep"]["batch"], 1)
+        self.assertEqual(started["sweep"]["remaining"], 2)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(
+            captured[0], [(guids[0], self._cover_url(guids[0]))]
+        )
+
     def test_cover_sweep_pauses_after_repeated_unreachable_answers(self):
         scope = "newest|50||"
         guids = ["e" * 40, "f" * 40, "1" * 40]
@@ -1589,11 +1688,15 @@ class CoverFallbackTests(unittest.TestCase):
         self.assertEqual(snapshot["rows"], 1)
         self.assertEqual(snapshot["cached"], 0)
         self.assertEqual(snapshot["missing"], 1)
+        self.assertEqual(snapshot["unchecked"], 1)
+        self.assertEqual(snapshot["not_found"], 0)
+        self.assertEqual(snapshot["batch_size"], ds_browse.COVER_SWEEP_BATCH_SIZE)
         self.assertEqual(
             set(snapshot["sweep"]),
             {
                 "running", "stop_requested", "total", "done", "cached",
-                "missing", "failed", "started_at", "finished_at", "error",
+                "missing", "failed", "batch", "remaining", "started_at",
+                "finished_at", "error",
             },
         )
         self.assertFalse(snapshot["sweep"]["stop_requested"])
@@ -1607,7 +1710,7 @@ class CoverFallbackTests(unittest.TestCase):
             page=1,
         )
 
-        def fake_cache(url):
+        def fake_cache(url, **_kwargs):
             ds_browse.mark_cover_missing(str(url).split("/")[-1].split("_")[0])
             return ""
 
@@ -1655,6 +1758,25 @@ class CoverFallbackTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.get_json(), payload)
         start.assert_called_once_with()
+
+        with patch("routes_adult._ds_source_rate_allowed", return_value=True), \
+                patch.object(
+                    ds_browse, "start_cover_sweep", return_value=payload
+                ) as start:
+            res = client.post(
+                "/api/adult/drunkenslug/cover/retry-all", json={"limit": 25}
+            )
+        self.assertEqual(res.status_code, 200)
+        start.assert_called_once_with(limit=25)
+
+        with patch("routes_adult._ds_source_rate_allowed", return_value=True), \
+                patch.object(ds_browse, "start_cover_sweep") as start:
+            res = client.post(
+                "/api/adult/drunkenslug/cover/retry-all", json={"limit": 0}
+            )
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(res.get_json()["ok"])
+        start.assert_not_called()
 
         with patch("routes_adult._ds_source_rate_allowed", return_value=True), \
                 patch.object(

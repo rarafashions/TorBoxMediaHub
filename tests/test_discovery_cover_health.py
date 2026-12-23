@@ -30,13 +30,22 @@ class CoverHealthEndpointTests(unittest.TestCase):
         self.assertEqual(data["retry_endpoint"], "/api/media/<id>/poster/retry")
         self.assertEqual(
             set(data["drunkenslug"]),
-            {"rows", "cached", "missing", "sweep"},
+            {
+                "rows", "cached", "missing", "unchecked", "not_found",
+                "batch_size", "sweep",
+            },
         )
+        self.assertEqual(
+            data["drunkenslug"]["missing"],
+            data["drunkenslug"]["unchecked"] + data["drunkenslug"]["not_found"],
+        )
+        self.assertGreaterEqual(data["drunkenslug"]["batch_size"], 1)
         self.assertEqual(
             set(data["drunkenslug"]["sweep"]),
             {
                 "running", "stop_requested", "total", "done", "cached",
-                "missing", "failed", "started_at", "finished_at", "error",
+                "missing", "failed", "batch", "remaining", "started_at",
+                "finished_at", "error",
             },
         )
         self.assertFalse(data["drunkenslug"]["sweep"]["running"])
@@ -80,6 +89,13 @@ class CoverHealthWiringTests(unittest.TestCase):
         self.assertIn("coverSweepStateOf(h.data)", self.settings)
         self.assertIn("Retrying covers:", self.settings)
         self.assertIn("Last cover retry:", self.settings)
+        self.assertIn("Last cover batch", self.settings)
+        self.assertIn("left for the next batch.", self.settings)
+        self.assertIn('"aria-live": "polite"', self.settings)
+        self.assertIn("unchecked", self.settings)
+        self.assertIn("not found", self.settings)
+        self.assertIn("Retry next ${batchCovers}", self.settings)
+        self.assertIn("batch_size", self.settings)
         # One additive payload carries progress; there is no GET status route.
         self.assertNotIn("cover/sweep", self.settings)
         self.assertNotIn('"/api/adult/drunkenslug/cover/sweep"', self.routes_adult)

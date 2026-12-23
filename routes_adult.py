@@ -534,11 +534,13 @@ def api_adult_drunkenslug_cover_retry():
 
 @bp.route("/api/adult/drunkenslug/cover/retry-all", methods=["POST"])
 def api_adult_drunkenslug_cover_retry_all():
-    """Start retrying every saved cover that is not in the proxy cache yet.
+    """Start retrying saved covers that are not in the proxy cache yet.
 
-    One paced sweep runs at a time server-side; the Settings panel polls
-    ``GET /api/discovery/cover/health`` for its count-only progress instead of
-    retrying each cover from the browser.
+    Without a ``limit`` every saved cover is queued. With ``limit`` (JSON body
+    or query string, additive) only that many covers are queued, highest
+    priority first. One paced sweep runs at a time server-side; the Settings
+    panel polls ``GET /api/discovery/cover/health`` for its count-only
+    progress instead of retrying each cover from the browser.
     """
     if not _ds_source_rate_allowed(request.remote_addr or "local"):
         return (
@@ -547,7 +549,29 @@ def api_adult_drunkenslug_cover_retry_all():
         )
     import adult_ds_browse
 
-    result = adult_ds_browse.start_cover_sweep()
+    payload = request.get_json(silent=True) or {}
+    raw_limit = payload.get("limit", request.args.get("limit"))
+    limit = None
+    if raw_limit not in (None, ""):
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            limit = 0
+        if limit < 1:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "Batch limit must be a positive whole number.",
+                    }
+                ),
+                400,
+            )
+    result = (
+        adult_ds_browse.start_cover_sweep()
+        if limit is None
+        else adult_ds_browse.start_cover_sweep(limit=limit)
+    )
     if not result.get("ok"):
         return jsonify(result), 409
     return jsonify(result)
