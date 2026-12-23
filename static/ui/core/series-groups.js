@@ -40,12 +40,17 @@ export function groupSeriesItems(items, posterUrl) {
     if (!String(item.series_title || "").trim() && item.episode_num == null) continue;
     const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
     if (!key) continue;
-    let group = map.get(key);
+    // A shared title alone must never merge an adult Series with a
+    // mainstream show; the first row otherwise determines the whole group's gate.
+    const isAdult = ADULT_SERIES_CATEGORIES.has(item.content_category);
+    const groupKey = (isAdult ? "adult:" : "mainstream:") + key + (isAdult && item.series_source_key ? ":" + item.series_source_key : "");
+    let group = map.get(groupKey);
     if (!group) {
       group = {
         key,
         title: String(item.series_title || item.title || item.file_name || "Untitled").trim(),
         category: item.content_category,
+        sourceScoped: Boolean(isAdult && item.series_source_key),
         items: [],
         seasons: new Map(),
         watched: 0,
@@ -57,7 +62,7 @@ export function groupSeriesItems(items, posterUrl) {
         year: item.year || null,
         aliases: new Set(),
       };
-      map.set(key, group);
+      map.set(groupKey, group);
     }
     if (item.parent_name) group.aliases.add(String(item.parent_name).toLowerCase());
     group.items.push(item);

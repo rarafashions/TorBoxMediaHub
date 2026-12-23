@@ -5,6 +5,43 @@ export const DOWNLOADS_VIEW = Object.freeze({
   status: "migrated",
 });
 
+// Cloud counters belong to a phase. Older servers leave the inventory
+// count at 100% while they check subtitles.
+export function taskDisplay(task) {
+  const total = Number(task.total) || 0;
+  const current = Number(task.current) || 0;
+  const cloud = task.running && ["sync_torbox", "auto_import_torbox"].includes(task.task_type);
+  const message = task.message || task.task_type || "No background task is running.";
+  if (!cloud) {
+    if (task.task_type === "batch_subtitle" && task.running) {
+      const elapsed = Number(task.elapsed_seconds) || 0;
+      const seconds = task.stage_remaining_seconds;
+      const estimate = Number.isFinite(seconds) && seconds >= 0
+        ? (seconds < 60 ? "less than 1 minute" : `about ${Math.ceil(seconds / 60)} min`)
+        : "still estimating";
+      return { label: "Searching subtitles", detail: `${message} · ${Math.floor(elapsed / 60)}m ${elapsed % 60}s elapsed · Estimated remaining: ${estimate}`, current, total };
+    }
+    return { label: message, detail: message, current, total };
+  }
+  const elapsed = Number(task.elapsed_seconds) || 0;
+  const idle = Number(task.idle_seconds) || 0;
+  const timing = elapsed ? " · " + Math.floor(elapsed / 60) + "m " + elapsed % 60 + "s elapsed" : "";
+  const quiet = idle >= 30 ? " · Last update " + idle + "s ago" : "";
+  const seconds = task.stage_remaining_seconds;
+  const estimate = Number.isFinite(seconds) && seconds >= 0
+    ? " · Estimated time for this stage: " + (seconds < 60 ? "less than 1 minute" : "about " + Math.ceil(seconds / 60) + " min")
+    : " · Estimating time for this stage";
+  if (total && current >= total) {
+    return {
+      label: "Sync still running",
+      detail: "File count reached. Cloud sync is still running. Waiting for the next update." + timing + quiet,
+      current: 0, total: 0,
+    };
+  }
+  const label = task.stage || "Cloud sync";
+  return { label, detail: label + " · " + message + timing + quiet + (task.stage && total > 0 ? estimate : ""), current, total };
+}
+
 const ACTIVE_LOCAL_STATUSES = new Set(["queued", "downloading", "starting", "running", "retrying"]);
 const PENDING_LIBRARY_STATUSES = new Set([
   "queued", "validating", "identified", "registering",
@@ -40,6 +77,7 @@ export function downloadsSnapshotKey(downloadsState, globalTask) {
     queue: Array.isArray(d.queue) ? d.queue : [],
     library: Array.isArray(d.library) ? d.library : [],
     error: d.error || "",
+    taskStatusKnown: Boolean(d.taskStatusKnown),
   });
 }
 
@@ -59,6 +97,7 @@ export async function loadDownloadsView(ctx) {
   ]);
   const [watch, task, queue, library] = jobs;
   if (watch.status === "fulfilled") state.downloads.watch = watch.value;
+  state.downloads.taskStatusKnown = task.status === "fulfilled";
   if (task.status === "fulfilled") {
     state.downloads.task = task.value.task || null;
     if (task.value.task) state.task = task.value.task;
@@ -76,7 +115,7 @@ export async function loadDownloadsView(ctx) {
   const nextKey = downloadsSnapshotKey(state.downloads, state.task);
   state.downloads.snapshotKey = nextKey;
   if (state.view === "downloads") {
-    if (nextKey !== prevKey) render();
+    if (nextKey !== prevKey || !state.downloads.taskStatusKnown) render();
     if (hasActiveDownloadsWork(state.downloads, state.task)) {
       if (typeof startDownloadsPoll === "function") startDownloadsPoll();
     } else if (typeof stopDownloadsPoll === "function") {
@@ -252,16 +291,102 @@ function buildLibraryQueuePanel(ctx) {
   );
 }
 
+function dashboardIcon(name) {
+  const paths = {
+    cover: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+    metadata: "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 16v4m-2-2h4",
+    subtitles: "M3 12h4l3-7 4 14 3-7h4",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", paths[name] || paths.cover);
+  svg.append(path);
+  return svg;
+}
+
+function builtinInspectionPanel(ctx, task) {
+  const { el, panel, numberLabel } = ctx;
+  const progress = task && task.builtin_progress;
+  const groups = [["cover", "Cover", "Artwork included with videos"], ["metadata", "Metadata", "Video and supplied details"], ["subtitles", "Subtitles", "Embedded and supplied files"]];
+  const rows = groups.map(([key, label, description]) => {
+    const item = (progress && progress[key]) || {};
+    const total = Math.max(0, Number(item.total) || 0);
+    const checked = Math.min(total, Math.max(0, Number(item.checked) || 0));
+    const count = total ? `${numberLabel(checked)} of ${numberLabel(total)}` : "No checks yet";
+    const detail = `${numberLabel(item.found || 0)} found · ${numberLabel(item.not_found || 0)} not found · ${numberLabel(item.failed || 0)} could not be checked`;
+    return el("div", { class: "tmh-inspection__row" },
+      el("div", { class: "tmh-inspection__top" },
+        el("span", { class: "tmh-dashboard-icon" }, dashboardIcon(key)),
+        el("div", { class: "tmh-inspection__name" }, el("strong", { text: label }), el("small", { text: description })),
+        el("div", { class: "tmh-inspection__count" }, el("strong", { text: total ? `${Math.round(100 * checked / total)}%` : "—" }), el("small", { text: count }))),
+      el("progress", { class: "tmh-inspection__meter", max: String(total || 1), value: String(checked), "aria-label": `${label}: ${count}` }),
+      el("p", { class: "tmh-inspection__detail", text: progress ? detail : task && task.task_type === "batch_subtitle" ? "Not part of this subtitle search" : "Waiting for inspection results" }));
+  });
+  const details = el("details", { class: "tmh-inspection-details" },
+    el("summary", { text: "View details" }),
+    el("p", { text: "The checks run together for each video. A completed check does not mean an item was found. Found counts include embedded details and supplied files; failed checks remain unknown." }));
+  return panel("What we are checking", [], el("div", { class: "tmh-inspection-wrap" },
+    el("p", { class: "tmh-inspection__intro", text: "Progress for details included with your videos" }),
+    details,
+    el("div", { class: "tmh-inspection" }, ...rows),
+    !progress ? el("p", { class: "tmh-inspection__footnote", text: task && task.task_type === "batch_subtitle" ? "These cards describe built-in checks during Scan local or Sync cloud, not external subtitle search." : task && task.running ? "Inspection results appear after videos are discovered." : "Run Scan local or Sync cloud to see inspection results." }) : null));
+}
+
+function recentActivityPanel(ctx, task) {
+  const { el, panel } = ctx;
+  const logs = Array.isArray(task && task.logs) ? task.logs : [];
+  const rows = logs.slice(-3).map(line => {
+    const match = String(line).match(/^\[([^\]]+)\]\s*(.*)$/);
+    return el("div", { class: "tmh-activity-row" },
+      el("time", { text: match ? match[1] : "" }),
+      el("span", { text: match ? match[2] : String(line) }));
+  });
+  return panel("Recent activity", [el("button", {
+    class: "tmh-text-action", type: "button", text: "View task log",
+    onclick: () => document.getElementById("tmh-full-task-log")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+  })], el("div", null,
+    el("p", { class: "v6-panel__note", text: "A record of the current task" }),
+    rows.length ? el("div", { class: "tmh-activity-list" }, ...rows) : el("p", { class: "v6-panel__empty", text: "No task activity yet." })));
+}
+
+function watchWhileWaitingPanel(ctx) {
+  const { el, panel, showView } = ctx;
+  return panel("Make the wait yours", [], el("div", { class: "tmh-watch-card" },
+    el("span", { class: "tmh-watch-icon", "aria-hidden": "true", text: "▶" }),
+    el("div", null,
+      el("p", { class: "v6-panel__note", text: "Your library is still available while tasks run." }),
+      el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "▶  Browse catalog", onclick: () => showView("library") }))));
+}
+
 export function renderDownloadsView(host, ctx) {
   const {
     state, el, progressBar, numberLabel, pct,
     dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat, panel, pill,
-    TASKS, runTask, loadDownloads,
+    TASKS, runTask, loadDownloads, showView, api, jsonBody, toast,
   } = ctx;
   if (!state.downloads.lastLoaded && !state.downloads.loading) loadDownloads();
 
   const d = state.downloads;
-  const task = d.task || state.task || {};
+  if (!d.lastLoaded || !d.taskStatusKnown) {
+    const loading = !d.lastLoaded || d.loading;
+    const layout = dashWrap(
+      dashHead("Activity and downloads", "Follow library scans, cloud sync and downloads in one place.", []),
+      panel("Background tasks", [], el("div", null,
+        loading
+          ? el("p", { class: "v6-panel__note v6-inline", role: "status", "aria-live": "polite" },
+            el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+            el("span", { text: "Loading task status... Please wait." }))
+          : el("p", { class: "v6-panel__note", role: "alert", text: "Unable to load task status. Try again before starting a task." }),
+        !loading ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Retry", onclick: () => { loadDownloads(); ctx.render(); } }) : null
+      ))
+    );
+    host.append(layout);
+    return;
+  }
+  const task = state.task || d.task || {};
+  const display = taskDisplay(task);
   const queue = Array.isArray(d.queue) ? d.queue : [];
   const library = Array.isArray(d.library) ? d.library : [];
   const watch = d.watch || {};
@@ -270,10 +395,10 @@ export function renderDownloadsView(host, ctx) {
   const localFailed = queue.filter((job) => String(job.status || "").toLowerCase() === "failed").length;
   const running = Boolean(task && task.running);
 
-  host.append(dashWrap(
+  const layout = dashWrap(
     dashHead(
-      "Downloads",
-      "TorBox Cloud, local downloads, and the Library queue on one screen.",
+      "Dashboard",
+      "Follow library scans, cloud sync and downloads in one place.",
       // F16: the task launchers live once, in the Background tasks panel.
       // The header used to repeat Enrich and Fetch Subtitles under different
       // labels, so the same job had two entry points with two names.
@@ -282,12 +407,6 @@ export function renderDownloadsView(host, ctx) {
       ]
     ),
     d.error ? el("p", { class: "v6-panel__note", text: d.error }) : null,
-    miniStats(
-      miniStat(numberLabel(activeCount), "TorBox active", "Cloud queue"),
-      miniStat(numberLabel(localActive), "Local active", `${numberLabel(queue.length)} ${queue.length === 1 ? "job" : "jobs"}`),
-      miniStat(numberLabel(localFailed), "Local failed", `${numberLabel(library.length)} Library`),
-      miniStat(running ? "Running" : "Idle", "Background task", task.task_type || "none")
-    ),
     dashGrid(
       dashCol(
         panel("Background tasks", [running
@@ -295,30 +414,112 @@ export function renderDownloadsView(host, ctx) {
             el("span", { class: "v6-spinner", "aria-hidden": "true" }),
             pill("running"))
           : pill("idle")], el("div", null,
-          el("p", { class: "v6-panel__note", text: (task && task.message) || "No background task is running." }),
-          Number(task.total) > 0
+          el("div", { class: "tmh-task-headline" },
+            el("strong", { text: running ? display.label : task.task_type === "batch_subtitle" ? "Subtitle search finished" : "Your library is ready" }),
+            display.total > 0 ? el("span", { text: `${Math.round(pct(display.current, display.total))}%` }) : null),
+          el("p", { class: "v6-panel__note", text: display.detail }),
+          running ? el("p", { class: "v6-panel__note", text: "Please wait until this task finishes before starting another. You can browse your catalog and watch available videos while it runs." }) : el("p", { class: "v6-panel__note", text: "Scan and sync read your videos and included details. Afterward, use Enrich metadata or Search subtitles to find additional information from configured providers." }),
+          display.total > 0
             ? el("div", { class: "v6-meterline" },
-              progressBar(pct(task.current || 0, task.total)),
+              progressBar(task.stage ? Math.min(99, pct(display.current, display.total)) : pct(display.current, display.total)),
               el("span", { class: "v6-meterline__val", text: `${numberLabel(task.current || 0)}/${numberLabel(task.total)}` }))
             : null,
-          el("div", { class: "v6-chips v6-chips--tasks", style: "margin:10px 0 0" },
-            ...Object.entries(TASKS).map(([key, cfg]) => el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: cfg.label,
-              disabled: running, onclick: () => runTask(key),
-            }))
+          running && task.task_type === "batch_enrich" ? el("button", {
+            class: "v6-btn v6-btn--sm", type: "button", text: task.cancel_requested ? "Stopping..." : "Cancel task",
+            disabled: Boolean(task.cancel_requested),
+            onclick: async (event) => {
+              event.currentTarget.disabled = true;
+              try {
+                const result = await api("/api/tasks/cancel", jsonBody({}));
+                state.task = result.task || state.task;
+                await loadDownloads();
+              } catch (error) {
+                event.currentTarget.disabled = false;
+                toast(error.message);
+              }
+            },
+          }) : null,
+          running && task.task_type === "batch_enrich" ? el("p", { class: "v6-panel__note", text: "Stopping waits for active requests. Changes already saved will remain." }) : null,
+          running && task.task_type !== "batch_enrich" ? el("p", { class: "v6-panel__note", text: "Stopping this background task is not available yet." }) : null,
+          el("section", { class: "tmh-monitor-actions", "aria-label": "Library tasks" },
+            el("h3", { text: "Library tasks" }),
+            el("p", { class: "v6-panel__note", text: "After scanning, enrich metadata first, then find subtitles." }),
+            el("div", { class: "v6-chips v6-chips--tasks" },
+              ...[["enrich", "Enrich metadata"], ["subtitle", "Find subtitles"]].map(([key, label]) => el("button", {
+                class: "v6-btn v6-btn--sm " + (key === "enrich" ? "tmh-action-primary" : "tmh-action-secondary"), type: "button", text: label,
+                disabled: running, title: running ? "Wait for the current task to finish" : null, onclick: () => runTask(key),
+              }))
+            ),
+            el("h4", { text: "Advanced metadata" }),
+            el("div", { class: "v6-chips v6-chips--tasks" },
+              ...["classify", "enrichFilmAdult", "dsCatalog", "selectedKeywords"].map((key) => el("button", {
+                class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
+                disabled: running, onclick: () => runTask(key),
+              }))
+            ),
+            el("h4", { text: "Scan and sync" }),
+            el("div", { class: "v6-chips v6-chips--tasks" },
+              ...["sync", "scan", "retryCloud"].map((key) => el("button", {
+                class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
+                disabled: running, onclick: () => runTask(key),
+              }))
+            )
           )
         ), running ? "active" : ""),
+        builtinInspectionPanel(ctx, task),
         panel("Task log", [], (task && Array.isArray(task.logs) && task.logs.length)
           ? el("pre", { class: "v6-task-log", text: task.logs.slice(-14).join("\n") })
           : el("p", { class: "v6-panel__empty", text: "No task log yet." }))
       ),
       dashCol(
         buildTorboxPanel(ctx),
-        buildLibraryQueuePanel(ctx)
-      ),
-      dashCol(
+        buildLibraryQueuePanel(ctx),
         buildLocalQueuePanel(ctx)
       )
+    ),
+    miniStats(
+      miniStat(numberLabel(activeCount), "TorBox active", "Cloud queue"),
+      miniStat(numberLabel(localActive), "Local active", `${numberLabel(queue.length)} ${queue.length === 1 ? "job" : "jobs"}`),
+      miniStat(numberLabel(localFailed), "Local failed", `${numberLabel(library.length)} Library`),
+      miniStat(running ? "Running" : "Idle", "Background task", task.task_type || "none")
     )
-  ));
+  );
+  layout.classList.add("v6-activity-flow");
+  const taskColumn = layout.querySelector(".v6-dash__grid > .v6-dash__col");
+  const taskActions = taskColumn && taskColumn.querySelector(".tmh-monitor-actions");
+  if (taskActions) {
+    taskActions.querySelector("h3")?.remove();
+    taskColumn.insertBefore(panel("Library tasks", [], taskActions), taskColumn.children[2] || null);
+  }
+  if (taskColumn) {
+    const grid = taskColumn.parentElement;
+    const hero = taskColumn.children[0];
+    const inspection = taskColumn.children[1];
+    if (hero && inspection && grid) {
+      hero.classList.add("tmh-task-hero");
+      const heroBody = hero.querySelector(".v6-panel__body");
+      const main = heroBody && heroBody.firstElementChild;
+      if (heroBody && main) {
+        main.classList.add("tmh-task-main");
+        const seconds = task.stage_remaining_seconds;
+        const estimate = running && task.stage && Number.isFinite(seconds) && seconds >= 0
+          ? (seconds < 60 ? "Less than 1 minute estimated for this stage" : `About ${Math.ceil(seconds / 60)} min estimated for this stage`)
+          : running ? "Estimating time for this stage" : "Start a task to see its progress.";
+        const status = running ? (Number(task.idle_seconds || 0) >= 30 ? "Waiting for an update" : "Task in progress") : "No task running";
+        heroBody.append(el("aside", {class: "tmh-task-stage", "aria-label": "Current task stage"},
+          el("span", {class: "tmh-task-stage__status", text: status}),
+          el("span", {class: "tmh-task-stage__label", text: "Current stage"}),
+          el("strong", {text: running ? (task.stage || display.label) : "Ready"}),
+          el("p", {text: estimate})));
+      }
+      inspection.classList.add("tmh-inspection-section");
+      layout.insertBefore(hero, grid);
+      layout.insertBefore(inspection, grid);
+      const activity = el("div", { class: "tmh-dashboard-activity" }, recentActivityPanel(ctx, task), watchWhileWaitingPanel(ctx));
+      layout.insertBefore(activity, grid);
+      const taskLog = Array.from(taskColumn.querySelectorAll(":scope > .v6-panel")).find(node => node.querySelector(".v6-panel__title")?.textContent === "Task log");
+      if (taskLog) taskLog.id = "tmh-full-task-log";
+    }
+  }
+  host.append(layout);
 }

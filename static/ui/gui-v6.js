@@ -6,7 +6,7 @@ import { renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, detailTabs, setDetailCover } from "./core/discovery/detail.js";
 import { downloadRequest } from "./core/discovery/download.js";
 import { renderSeriesView } from "./views/series-entry.js";
-import { renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
+import { taskDisplay, renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
 import { renderIntelligenceView } from "./views/intelligence-entry.js";
 import { renderStatsView } from "./views/stats-entry.js";
@@ -134,6 +134,7 @@ import {
   const TASKS = {
     sync: { path: "/api/tasks/sync-torbox", label: "Sync TorBox Cloud" },
     scan: { path: "/api/tasks/scan-local", label: "Scan local folders" },
+    retryCloud: { path: "/api/tasks/retry-cloud-inspection", label: "Retry cloud inspection" },
     classify: { path: "/api/tasks/classify-pending", label: "Reclassify pending" },
     enrich: { path: "/api/tasks/batch-enrich", label: "Enrich metadata" },
     enrichFilmAdult: { path: "/api/tasks/batch-enrich-film-adult", label: "Enrich film-adult" },
@@ -425,7 +426,6 @@ import {
 
   let pendingApi = 0;
   let pendingVisibleApi = 0;
-  let busyIndicator = null;
   const clickBusyButtons = new Set();
   let clickCandidates = [];
   let heroCarouselDestroy = null;
@@ -441,26 +441,6 @@ import {
     const value = active ? Number(active.progress ?? active.percent ?? active.percentage) : NaN;
     const label = Number.isFinite(value) ? ` ${Math.round(Math.max(0, Math.min(100, value)))}%` : "";
     document.title = pendingApi > 0 ? `◌${label} ${baseTitle}` : (active ? `▶${label} ${baseTitle}` : baseTitle);
-  }
-
-  function ensureBusyIndicator() {
-    if (busyIndicator && busyIndicator.isConnected) return busyIndicator;
-    busyIndicator = el("div", {
-      class: "v6-busy-indicator", role: "status", "aria-live": "polite",
-      "aria-label": "Request in progress",
-    },
-      el("span", { class: "v6-spinner", "aria-hidden": "true" }),
-      el("span", { text: "Processing…" }),
-      el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Cancel search",
-        title: "Cancel the running search or analysis",
-        onclick: () => {
-          if (apiClient) apiClient.cancelCancellable();
-        },
-      })
-    );
-    document.body.append(busyIndicator);
-    return busyIndicator;
   }
 
   // Remember the button that started a request burst so its own ring can spin.
@@ -512,7 +492,6 @@ import {
     const busy = pendingVisibleApi > 0;
     document.documentElement.classList.toggle("is-api-busy", busy);
     if (busy) {
-      ensureBusyIndicator();
       if (before === 0) markClickBusyButton();
     } else {
       clearClickBusyButtons();
@@ -1035,6 +1014,7 @@ import {
       };
       const body = el("div", null,
         el("p", { class: "v6-panel__note", style: "margin:0 0 16px;white-space:pre-line;line-height:1.55", text: opts.message || "" }),
+        opts.option || null,
         el("div", { class: "v6-inline", style: "justify-content:flex-end" },
           el("button", { class: "v6-btn v6-btn--sm", type: "button", text: opts.cancelLabel || "Cancel", onclick: () => finish(false) }),
           el("button", {
@@ -1276,39 +1256,57 @@ import {
     }
   }
 
+  let taskStarting = false;
+
   function syncTaskChip() {
+    const busy = taskStarting || Boolean(state.task && state.task.running);
+    for (const id of ["v6-sync-btn", "v6-scan-btn"]) {
+      const button = document.getElementById(id);
+      if (button) {
+        button.disabled = busy;
+        button.title = busy ? "Wait for the current task to finish" : (id === "v6-sync-btn" ? "Sync TorBox Cloud" : "Scan local folders");
+      }
+    }
     const chip = document.getElementById("v6-task-chip");
     if (!chip) return;
     const task = state.task;
     const running = Boolean(task && task.running);
     chip.hidden = !running;
     if (!running) return;
-    const total = Number(task.total) || 0;
-    const current = Number(task.current) || 0;
-    const p = total > 0 ? `${Math.round(pct(current, total))}%` : "";
-    const label = task.message || task.task_type || "Task running";
-    chip.textContent = `${label}${p ? ` · ${p}` : ""}`;
-    chip.title = label;
+    const { current, total, label, detail } = taskDisplay(task);
+    const percent = total ? Math.round(pct(current, total)) : 0;
+    const progress = total > 0 ? (task.stage ? Math.min(99, percent) : percent) + "% " : "";
+    chip.textContent = progress + label;
+    chip.title = detail;
+    chip.setAttribute("aria-label", progress + detail + ". Open Download monitor.");
   }
 
   async function runTask(kind) {
     const task = TASKS[kind];
-    if (!task) return;
+    if (!task || taskStarting) return;
     if (state.task && state.task.running) {
       toast("Another task is still running. Wait for it to finish.", "warn");
       return;
     }
+    taskStarting = true;
+    syncTaskChip();
     try {
-      const data = await api(task.path, jsonBody({ auto_enrich: false }));
+      const payload = { auto_enrich: false };
+      if (kind === "sync") payload.check_subtitles = true;
+      const data = await api(task.path, jsonBody(payload));
       state.task = data.task || state.task;
       state.taskLabel = task.label;
       syncTaskChip();
       startTaskWatch();
       toast(`${task.label} started`, "ok");
       state.downloads.lastLoaded = 0;
-      if (state.view === "downloads") loadDownloads();
+      showView("downloads");
+      loadDownloads();
     } catch (err) {
       toast(err.message, "error");
+    } finally {
+      taskStarting = false;
+      syncTaskChip();
     }
   }
 
@@ -1346,8 +1344,26 @@ import {
       controls: true, autoplay: true, playsinline: true,
       style: "width:100%;max-height:68vh;background:#000;border-radius:12px;",
     });
-    (info.subtitles || []).forEach((tr, idx) => {
-      video.append(el("track", { kind: "subtitles", srclang: tr.language, label: tr.label, src: tr.vtt_url, default: idx === 0 }));
+    const builtIn = Array.isArray(info.built_in_subtitles) ? info.built_in_subtitles : [];
+    const tracks = [...builtIn, ...(info.subtitles || [])];
+    const available = tracks.filter((track) => track.supported !== false);
+    available.forEach((tr) => {
+      const track = el("track", { kind: "subtitles", srclang: tr.language || "und", label: tr.label, src: tr.vtt_url });
+      track.addEventListener("error", () => toast("This subtitle could not be loaded. Try an external player.", "warn"));
+      video.append(track);
+    });
+    const subtitleSelect = el("select", { class: "v6-input", "aria-label": "Subtitles" },
+      el("option", { value: "", text: "Subtitles off" }));
+    tracks.forEach((track) => {
+      const supported = track.supported !== false;
+      subtitleSelect.append(el("option", { value: supported ? String(available.indexOf(track)) : "",
+        disabled: !supported, text: track.label + (supported ? "" : " · Use external player") }));
+    });
+    subtitleSelect.addEventListener("change", () => {
+      const selected = subtitleSelect.value;
+      Array.from(video.textTracks || []).forEach((track, index) => {
+        track.mode = selected !== "" && Number(selected) === index ? "showing" : "disabled";
+      });
     });
     // Tracks must be attached before the source so the browser loads them.
     video.src = info.url;
@@ -1405,7 +1421,9 @@ import {
     video.addEventListener("stalled", () => {
       if (!video.readyState) note.textContent = "The stream is responding slowly. Wait a moment or try VLC/MPV.";
     });
-    openModal(item.title || item.file_name, el("div", null, video, note, fallback), () => {
+    openModal(item.title || item.file_name, el("div", null, video,
+      tracks.length ? el("label", { class: "v6-inline" }, "Subtitles", subtitleSelect) : null,
+      note, fallback), () => {
       if (!closing) {
         closing = true;
         save(true, true);
@@ -2388,6 +2406,17 @@ import {
       item.plot ? expandableText(String(item.plot),"p","film-story",320,"Read full synopsis") :
         el("p",{class:"film-director",text:state.view==="home"?"No synopsis available.":"No synopsis yet. Open Manage to review the metadata."}),
       item.director ? el("div",{class:"film-director"},"Directed by ",el("button",{class:"credit-link",type:"button",text:item.director,onclick:()=>personTitles(item.director,"director")})) : null,
+      ...(Array.isArray(item.built_in_metadata) ? item.built_in_metadata : []).map((metadata) =>
+        el("section", { class: "v6-tool" },
+          el("h3", { class: "v6-tool__title", text: "Supplied metadata" }),
+          el("dl", { class: "film-credits" },
+            ...[["Title", metadata.title], ["Year", metadata.year], ["Synopsis", metadata.plot],
+                ["Director", metadata.director], ["Genre", metadata.genre], ["Studio", metadata.studio],
+                ["Notes", metadata.notes]]
+              .filter(([, value]) => value)
+              .flatMap(([label, value]) => [el("dt", { text: label }), el("dd", { text: value })])
+          )
+        )),
       journal(el,item,toast),
       castRowBlock(item),
       el("dl",{class:"film-credits"},...[
@@ -11469,7 +11498,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, el, jsonBody, render, toast, panel, row, pill,
       progressBar, numberLabel, pct, formatBytes, normalizeProgress,
-      syncTaskChip, startTaskWatch, runTask, loadDownloads, setButtonBusy, runAsyncAction, stageChips,
+      syncTaskChip, startTaskWatch, runTask, loadDownloads, showView, setButtonBusy, runAsyncAction, stageChips,
       stageChips, TASKS, ROXXY_CANCELABLE, confirmDialog,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };
@@ -11487,7 +11516,7 @@ function selectCuratedSub(subId) {
   function intelligenceContext() {
     return {
       state, api, el, render, toast, panel, row, pill, emptyState,
-      numberLabel, confirmDialog, openMediaDetail, loadTasteProfile, goLibrary,
+      numberLabel, confirmDialog, openMediaDetail, loadTasteProfile, goLibrary, refreshBootstrap,
       discoveryDateLabel, discoveryRemovalReason, recordSearch, showView, runAsyncAction,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };
@@ -11620,6 +11649,42 @@ function selectCuratedSub(subId) {
     }
   }
 
+  function systemViewShell(currentView) {
+    const views = [
+      ["downloads", "Dashboard", "M3 12h4l3-7 4 14 3-7h4"],
+      ["intelligence", "Intelligence", "M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6z"],
+      ["stats", "Statistics", "M4 20V10m6 10V4m6 16v-7m4 7H2"],
+      ["settings", "Settings", "M4 7h9m5 0h2M4 17h2m5 0h9M13 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM6 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0z"],
+    ];
+    const nav = el("nav", { class: "tmh-system-nav", "aria-label": "System navigation" },
+      el("div", { class: "tmh-system-nav__heading" },
+        el("span", { class: "tmh-system-nav__mark", "aria-hidden": "true", text: "◈" }),
+        el("span", null, el("strong", { text: "System" }), el("small", { text: "Your library, in focus" }))),
+      el("span", { class: "tmh-system-nav__label", text: "Overview" }));
+    views.forEach(([view, label, path]) => {
+      if (view === "settings") nav.append(el("span", { class: "tmh-system-nav__label tmh-system-nav__manage", text: "Manage" }));
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const shape = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      shape.setAttribute("d", path);
+      svg.append(shape);
+      const link = el("a", {
+        class: "tmh-system-nav__link" + (currentView === view ? " is-active" : ""),
+        href: pathForView(view),
+        "aria-current": currentView === view ? "page" : null,
+        onclick: (event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          showView(view);
+        },
+      }, svg, el("span", { text: label }));
+      nav.append(link);
+    });
+    const content = el("div", { class: "tmh-system-content tmh-system-content--" + currentView });
+    return { shell: el("div", { class: "tmh-system-shell" }, nav, content), content };
+  }
+
   function render() {
     // The home hero owns a requestAnimationFrame loop; tear it down before the
     // viewport is replaced so SPA navigation cannot leak an animation frame.
@@ -11649,6 +11714,12 @@ function selectCuratedSub(subId) {
     // restoreFocus() releases the guard once the new width is settled.
     if (focusInfo) host.classList.add("v6-focus-restored");
     host.replaceChildren();
+    let viewHost = host;
+    if (["downloads", "intelligence", "stats", "settings"].includes(state.view)) {
+      const system = systemViewShell(state.view);
+      host.append(system.shell);
+      viewHost = system.content;
+    }
 
     if (state.view === "home") renderHomeView(host, homeContext());
     else if (state.view === "library") renderLibraryView(host, libraryContext());
@@ -11658,10 +11729,15 @@ function selectCuratedSub(subId) {
     else if (state.view === "series") renderSeries(host);
     else if (state.view === "roxxy") renderRoxxyView(host, roxxyContext());
     else if (state.view === "playlists") renderPlaylists(host);
-    else if (state.view === "downloads") renderDownloads(host);
-    else if (state.view === "intelligence") renderIntelligence(host);
-    else if (state.view === "stats") renderStats(host);
-    else if (state.view === "settings") renderSettings(host);
+    else if (state.view === "downloads") renderDownloads(viewHost);
+    else if (state.view === "intelligence") renderIntelligence(viewHost);
+    else if (state.view === "stats") renderStats(viewHost);
+    else if (state.view === "settings") renderSettings(viewHost);
+    if (["downloads", "intelligence", "stats"].includes(state.view) && viewHost.firstElementChild) {
+      const label = {downloads: "Dashboard", intelligence: "Intelligence", stats: "Statistics"}[state.view];
+      viewHost.prepend(el("div", {class: "tmh-system-breadcrumb", "aria-label": "Current location"},
+        el("span", {text: "System"}), el("span", {"aria-hidden": "true", text: "/"}), el("span", {text: label})));
+    }
     restoreFocus(host, focusInfo);
     syncTaskChip();
   }

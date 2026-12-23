@@ -36,6 +36,114 @@ export async function loadIntelligenceView(ctx, force) {
   render();
 }
 
+async function loadMaintenance(ctx) {
+  const { state, api, render } = ctx;
+  const intel = state.intelligence;
+  if (intel.maintenanceLoading) return;
+  intel.maintenanceLoading = true;
+  try {
+    intel.maintenance = await api("/api/library-maintenance");
+    intel.maintenanceError = "";
+  } catch (error) {
+    intel.maintenanceError = error.message;
+  } finally {
+    intel.maintenanceLoading = false;
+    if (state.view === "intelligence") render();
+  }
+}
+
+async function runMaintenance(ctx, kind, fileName) {
+  const { state, api, render, confirmDialog, toast } = ctx;
+  const intel = state.intelligence;
+  if (intel.maintenanceBusy || (state.task && state.task.running)) return;
+  const messages = {
+    reset: "A verified backup is created first. Provider metadata and non-manual provider covers are reset for eligible videos. Built-in inventory, manual choices, subtitles, watch history, playlists and source files are kept. Cache files are not deleted. Continue?",
+    restore: "This replaces the entire database, including library, settings, API keys, subtitles, playlists and watch history. A verified backup of the current state is created first. Existing conflicting cache files block restore. Continue?",
+  };
+  if (messages[kind] && !await confirmDialog({ title: kind === "reset" ? "Reset enrichment metadata" : "Restore library backup", message: messages[kind], confirmLabel: kind === "reset" ? "Reset metadata" : "Restore backup" })) return;
+  intel.maintenanceBusy = kind;
+  render();
+  try {
+    const result = await api(`/api/library-maintenance/${kind}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fileName ? { file_name: fileName } : {}), timeout: 0,
+    });
+    toast(kind === "reset" ? `Metadata reset for ${result.reset_items} videos` : kind === "restore" ? "Library backup restored" : "Verified backup created");
+    await loadMaintenance(ctx);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    intel.maintenanceBusy = false;
+    if (state.view === "intelligence") render();
+  }
+}
+
+async function repairSeries(ctx, group) {
+  const { state, api, render, confirmDialog, toast } = ctx;
+  const intel = state.intelligence;
+  if (intel.maintenanceBusy || (state.task && state.task.running)) return;
+  const message = group.ids.length + " videos in " + group.source + " will be reviewed: "
+    + group.category_changes + " category changes, " + group.metadata_resets + " TMDb metadata resets, "
+    + group.poster_resets + " provider poster resets. A verified backup is created first. "
+    + "Manual choices and protected items remain unchanged. Continue?";
+  if (!await confirmDialog({ title: "Correct Series metadata", message, confirmLabel: "Back up and correct" })) return;
+  intel.maintenanceBusy = "repair";
+  render();
+  try {
+    const result = await api("/api/library-maintenance/repair-series", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: group.source, fingerprint: group.fingerprint }), timeout: 0,
+    });
+    toast("Series corrected for " + result.classified + " videos. Verified backup created.");
+    if (typeof ctx.refreshBootstrap === "function") await ctx.refreshBootstrap(false);
+    await loadMaintenance(ctx);
+  } catch (error) { toast(error.message); }
+  finally { intel.maintenanceBusy = false; if (state.view === "intelligence") render(); }
+}
+
+function maintenancePanel(ctx) {
+  const { state, el, panel, row, numberLabel } = ctx;
+  const intel = state.intelligence;
+  const data = intel.maintenance;
+  if (!data && !intel.maintenanceLoading && !intel.maintenanceError) loadMaintenance(ctx);
+  const busy = Boolean(intel.maintenanceBusy || (state.task && state.task.running));
+  const preview = (data && data.preview) || {};
+  const backups = (data && data.backups) || [];
+  const backupRows = backups.slice(0, 12).map((backup) => row(
+    backup.file_name,
+    `${new Date(backup.created_at * 1000).toLocaleString()} · ${numberLabel(Math.round(backup.size_bytes / 1048576))} MB`,
+    el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Restore", disabled: busy,
+      onclick: () => runMaintenance(ctx, "restore", backup.file_name) })
+  ));
+  return panel("Library maintenance", [], el("div", null,
+    el("p", { class: "v6-panel__note", text: "Back up your library or reset enrichment metadata before running Enrich metadata again." }),
+    intel.maintenanceBusy ? el("p", { class: "v6-panel__note v6-inline", role: "status", "aria-live": "polite" },
+      el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: "Working... Please wait until this operation finishes." })) : null,
+    !data && !intel.maintenanceError
+      ? el("p", { class: "v6-panel__note v6-inline", role: "status", "aria-live": "polite" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("span", { text: "Loading maintenance details..." }))
+      : el("p", { class: "v6-panel__note", text: data ? `${numberLabel(preview.eligible || 0)} eligible · ${numberLabel(preview.preserved || 0)} already clear, protected or source-specific` : intel.maintenanceError }),
+    el("div", { class: "v6-chips" },
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Create backup", disabled: busy || !data, onclick: () => runMaintenance(ctx, "backup") }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reset enrichment metadata", disabled: busy || !data || !preview.eligible, onclick: () => runMaintenance(ctx, "reset") }),
+      intel.maintenanceError ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Retry", disabled: busy, onclick: () => loadMaintenance(ctx) }) : null
+    ),
+    Array.isArray(data && data.series_repair) && data.series_repair.length
+      ? el("section", { "aria-label": "Series metadata review" },
+        el("h3", { text: "Series metadata review" }),
+        el("p", { class: "v6-panel__note", text: "Review each confirmed source before correction. A verified backup is created first." }),
+        ...data.series_repair.map((group) => row(group.source,
+          numberLabel(group.ids.length) + " videos · " + numberLabel(group.category_changes) + " category changes · " + numberLabel(group.metadata_resets) + " metadata resets · " + numberLabel(group.protected) + " protected",
+          el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Review correction",
+            disabled: busy || !group.ids.length || (!group.category_changes && !group.metadata_resets), onclick: () => repairSeries(ctx, group) }))))
+      : null,
+    el("p", { class: "v6-panel__note", text: "Backups contain the database, cache and playlist files, including saved settings and API keys. Keep them private." }),
+    backupRows.length ? el("div", { class: "v6-rowlist" }, ...backupRows) : el("p", { class: "v6-panel__empty", text: "No library maintenance backups yet." })
+  ));
+}
+
 function openLibrarySearch(ctx, keyword) {
   const { state, recordSearch, showView } = ctx;
   state.q = String(keyword || "").trim();
@@ -65,7 +173,9 @@ export function renderIntelligenceView(host, ctx) {
   }
 
   if (intel.loading && !intel.data) {
-    host.append(el("p", { class: "v6-panel__empty", text: "Loading Library Intelligence..." }));
+    host.append(el("p", { class: "v6-panel__empty v6-inline", role: "status", "aria-live": "polite" },
+      el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: "Loading library intelligence..." })));
     return;
   }
   if (intel.error) {
@@ -250,10 +360,14 @@ export function renderIntelligenceView(host, ctx) {
     tasteHasBasis ? `${numberLabel(tasteBasis.titles)} titles` : ""
   );
 
-  host.append(dashWrap(
+  const insightRow = (symbol, title, description, action, onclick) => el("div", {class:"tmh-insight-row"},
+    el("span", {class:"tmh-dashboard-icon", "aria-hidden":"true", text:symbol}),
+    el("div", {class:"tmh-insight-copy"}, el("strong", {text:title}), el("small", {text:description})),
+    el("button", {class:"v6-btn v6-btn--sm tmh-action-secondary", type:"button", text:action, onclick}));
+  const layout = dashWrap(
     dashHead(
-      "Library Intelligence",
-      `Tags, top searches, and the deletion report for the last ${numberLabel(periodDays)} days.`,
+      "Intelligence",
+      "Useful signals and safe tools for your library.",
       [
         el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Refresh", disabled: intel.loading, onclick: async (e) => {
           await runAsyncAction(e.currentTarget, () => loadIntelligenceView(ctx, true), { busyText: "Loading..." });
@@ -279,13 +393,20 @@ export function renderIntelligenceView(host, ctx) {
       ]
     ),
     miniStats(
-      miniStat(numberLabel(tags.length), "Genre tags", "from metadata"),
-      miniStat(numberLabel(searches.length), "Keywords", "search history"),
-      miniStat(numberLabel(related.length), "Related", "recommendations"),
-      miniStat(numberLabel(deleteTotals.total), "Files deleted", `${numberLabel(periodDays)} days`)
+      miniStat(state.stats ? numberLabel(state.stats.classification_needs_review_count || 0) : "—", "Needs review", "classification suggestions"),
+      miniStat(state.stats && Number(state.stats.total) ? `${Math.round(100 * Number(state.stats.has_metadata_count || 0) / Number(state.stats.total))}%` : "—", "Metadata coverage", "of library videos"),
+      miniStat(state.stats && Number(state.stats.total) ? `${Math.round(100 * Number(state.stats.has_subtitle_count || 0) / Number(state.stats.total))}%` : "—", "Subtitles available", "of library videos"),
+      miniStat(numberLabel(deleteTotals.total), "Recent activity", `deletion actions in ${numberLabel(periodDays)} days`)
     ),
     dashGrid(
       dashCol(
+        panel("Library insights", [], el("div", { class: "v6-rowlist tmh-insights" },
+          el("p", {class:"v6-panel__note", text:"Start with the items that need attention"}),
+          insightRow("✧", "Review classifications", state.stats ? `${numberLabel(state.stats.classification_needs_review_count || 0)} classification suggestions` : "Statistics are not available yet", "Review", () => ctx.showView("stats")),
+          insightRow("⊞", "Complete missing covers", state.stats ? `${numberLabel(state.stats.missing_poster_count ?? Math.max(0, Number(state.stats.total || 0) - Number(state.stats.has_poster_count || 0)))} videos without a cover` : "Statistics are not available yet", "Explore", () => ctx.showView("library")),
+          insightRow("⌁", "Find subtitles", "Search after enriching metadata", "Open tasks", () => ctx.showView("downloads")),
+          row("Keywords", `${numberLabel(searches.length)} recent searches`)
+        )),
         deletionPanel,
         panel("Recent deletions", [], recentDeletions.length
           ? el("div", { class: "v6-rowlist" }, ...deletionRows)
@@ -293,6 +414,7 @@ export function renderIntelligenceView(host, ctx) {
         tastePanel
       ),
       dashCol(
+        maintenancePanel(ctx),
         panel("Tombstone failures", [], tombstoneFailures.length
           ? el("div", { class: "v6-rowlist" }, ...failureRows)
           : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "No tombstone failures." }), `${numberLabel(tombstoneFailures.length)} recent`),
@@ -312,5 +434,26 @@ export function renderIntelligenceView(host, ctx) {
           : el("p", { class: "v6-panel__empty", text: "No genre tags in the library metadata yet." }), `${numberLabel(tags.length)} tags`)
       )
     )
-  ));
+  );
+  const metricCards = layout.querySelectorAll(":scope > .v6-mini-stats .v6-mini-stat");
+  const countTotal = Number((state.stats || {}).total) || 0;
+  if (countTotal > 0 && metricCards.length >= 3) {
+    [Number(state.stats.has_metadata_count || 0), Number(state.stats.has_subtitle_count || 0)].forEach((value, index) => {
+      metricCards[index + 1].append(el("progress", {class: "tmh-metric-progress", max: String(countTotal), value: String(Math.max(0, Math.min(countTotal, value))), "aria-label": index === 0 ? "Metadata coverage" : "Subtitles available"}));
+    });
+  }
+  const grid = layout.querySelector(".v6-dash__grid");
+  const columns = grid && grid.querySelectorAll(":scope > .v6-dash__col");
+  if (columns && columns.length >= 2) {
+    const insights = columns[0].firstElementChild;
+    const maintenance = columns[1].firstElementChild;
+    if (insights && maintenance) {
+      layout.insertBefore(el("div", {class:"tmh-intel-feature"}, insights, maintenance), grid);
+      const history = panel("Recent activity", [el("button", {class:"tmh-text-action", type:"button", text:"View history", onclick: () => grid.scrollIntoView({behavior:"smooth"})})],
+        el("div", null, el("p", {class:"v6-panel__note", text:"Recent library deletion activity"}),
+          recentDeletions.length ? el("div", {class:"v6-rowlist"}, ...recentDeletions.slice(0, 3).map(entry => row(entry.title || entry.file_name || "Untitled", discoveryDateLabel(entry.created_at), pill(entry.status || "failed")))) : el("p", {class:"v6-panel__empty", text:intel.deletionsError || "No recent activity available."})));
+      layout.insertBefore(history, grid);
+    }
+  }
+  host.append(layout);
 }

@@ -13,6 +13,7 @@ export function renderStatsView(host, ctx) {
     catalogTotals, catalogCategoryCounts,
   } = ctx;
 
+  const running = Boolean(state.task && state.task.running);
   const stats = state.stats || {};
   const totals = catalogTotals();
   const total = totals.total;
@@ -86,6 +87,7 @@ export function renderStatsView(host, ctx) {
         } }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Backup database",
+          disabled: running, title: running ? "Wait for the current task to finish" : null,
           onclick: async (e) => {
             const btn = e.currentTarget;
              try {
@@ -96,7 +98,7 @@ export function renderStatsView(host, ctx) {
              } catch (err) { toast(err.message); }
           },
         }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reclassify pending", onclick: () => runTask("classify") })
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reclassify pending", disabled: running, title: running ? "Wait for the current task to finish" : null, onclick: () => runTask("classify") })
       )
     ),
     // F22: four primary metrics with a visual share bar, not six equal tiles.
@@ -123,16 +125,25 @@ export function renderStatsView(host, ctx) {
       )
     ),
     el("div", { class: "v6-stats-wrap" },
-      panel("Category distribution", [], bars.childElementCount ? bars : el("p", { class: "v6-panel__empty", text: "No category data yet." })),
       // Coverage used to mix a cover percentage with playlist readiness in
       // one row; each bar now measures one readiness signal.
-      panel("Data coverage", [], el("div", { class: "v6-bar-list" },
-        coverageRow("Covers", total - poster, coverShare),
+      panel("Library coverage", [], el("div", { class: "v6-bar-list" },
+        el("p", {class:"v6-panel__note", text:"Details available across your videos"}),
         coverageRow("Metadata", stats.missing_metadata_count ?? (total - metadata), metadataShare),
-        coverageRow("Subtitles", stats.missing_subtitle_count ?? (total - subtitles), subtitleShare)
+        coverageRow("Cover artwork", total - poster, coverShare),
+        coverageRow("Subtitles", stats.missing_subtitle_count ?? (total - subtitles), subtitleShare),
+        el("p", {class:"tmh-coverage-note", text:"A failed check is different from a missing detail. Review unavailable items before trying again."})
+      )),
+      panel("Library composition", [], el("div", null,
+        el("p", {class:"v6-panel__note", text:"Videos by source and type"}),
+        bars.childElementCount ? bars : el("p", { class: "v6-panel__empty", text: "No category data yet." }),
+        el("h3", {text:"Sources"}),
+        el("div", {class:"tmh-source-summary"},
+          el("div", null, el("strong", {text:numberLabel(cloud)}), el("span", {text:"TorBox cloud"})),
+          el("div", null, el("strong", {text:numberLabel(local)}), el("span", {text:"Local folders"})))
       )),
       panel("Classification status", [], el("div", { class: "v6-rowlist" },
-        ...classification.map(([label, value]) => row(label, "", pill(value)))
+        ...classification.map(([label, value]) => row(label, "", el("span", { class: "v6-pill v6-pill--idle", text: numberLabel(value) })))
       ))
     )
   );

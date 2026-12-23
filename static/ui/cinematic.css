@@ -12,15 +12,9 @@
 .v6-main{padding:28px var(--tmh-gutter) 44px;max-width:2000px}
 .v6-header{background:rgba(5,7,12,.92);padding-inline:var(--tmh-gutter);box-shadow:none}
 .v6-brand{font-size:clamp(1.05rem,1.55vw,1.55rem);letter-spacing:-.045em}
-.tmh-symbol{width:34px;height:36px;color:var(--v6-accent);flex:none}
+
 .v6-brand span span{font-weight:600}
-.v6-nav{border:0;background:transparent;padding:0;gap:5px}
-.v6-header .v6-nav__btn{font-size:.9rem;font-weight:520;color:#cbd4e1}
-.v6-header .v6-nav__btn.is-active,.v6-header .v6-nav__group.is-active .v6-nav__btn{
-  color:#fff;background:transparent;border-radius:0;box-shadow:inset 0 -3px var(--v6-accent)}
-.v6-header .v6-nav__group.is-active .v6-nav__caret{background:transparent;color:white}
-.v6-menu-panel{background:#111925;border-color:var(--tmh-edge);border-radius:12px}
-.v6-menu-link{padding:12px;font-size:.9rem}
+/* Navigation retains the develop appearance from gui-v6.css. */
 .v6-header .v6-actions .v6-btn{border-radius:8px;gap:7px;min-height:38px;white-space:nowrap}
 #v6-sync-btn{background:var(--v6-accent);color:#03101b;border-color:transparent}
 #v6-sync-btn:hover{background:var(--v6-accent-strong)}
@@ -43,7 +37,7 @@
 }
 @media(max-width:640px){
   .v6-header:not(.is-searching) .v6-brand>span{display:inline;font-size:1rem}
-  .v6-header .v6-brand{gap:6px}.tmh-symbol{width:28px}
+  .v6-header .v6-brand{gap:6px}
   .v6-header.is-menu-open .v6-nav{background:#0b121e;padding:14px}
 }
 @media(max-width:360px){.v6-header:not(.is-searching) .v6-brand>span{display:none}}
@@ -152,10 +146,16 @@
 .v6-body .v6-panel__title,.v6-body .v6-section-title,.v6-body .v6-detail__title{letter-spacing:-.028em}
 
 /* Home is a viewing surface. Catalog retains the complete application toolbar. */
-body.viewing-home .v6-header :is(.v6-actions,[data-nav-group="system"],[data-v6-view="settings"]){display:none!important}
+body.viewing-home .v6-header .v6-actions .v6-btn{display:none}
+body.viewing-home .v6-actions:has(.v6-task-chip[hidden]){display:none}
+@media(max-width:640px){
+  .v6-header:not(.is-searching) .v6-actions:has(.v6-task-chip:not([hidden])){display:flex}
+  .v6-header .v6-actions .v6-btn{display:none}
+  .v6-header .v6-task-chip{max-width:clamp(84px,32vw,150px)}
+  .v6-body .v6-header:has(.v6-task-chip:not([hidden])) .v6-brand>span{display:none}
+}
 body.viewing-home .v6-header .v6-search{max-width:300px}
 body.viewing-home .v6-header .v6-brand>span{display:inline}
-body.viewing-home .v6-header .v6-nav__btn{font-weight:550}
 body.viewing-home .v6-main{background:radial-gradient(ellipse 75% 580px at 9% 420px,#09203460,transparent)}
 body.viewing-home .v6-hcar__slide[data-theme=tmh] .v6-hcar__actions{margin-top:20px}
 body.viewing-home .v6-hcar__cta--primary{font-weight:700}
@@ -232,3 +232,72 @@ body:not(.viewing-home) #home-finder,#home-finder[hidden]{display:none}
 .credit-link{background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer}
 .credit-link:hover{text-decoration:underline}
 @media(max-width:640px){#home-finder{position:fixed;top:62px;right:4vw}}
+
+/* Guided setup and task monitoring retain the cinema palette while giving
+   instructions and operation status room to be read at every viewport. */
+.v6-setup-flow .v6-dash__head, .v6-activity-flow .v6-dash__head {
+  gap: 0.8rem 1.2rem; padding: 0.75rem 0 1.1rem; align-items: center;
+}
+.v6-setup-flow .v6-dash__title, .v6-activity-flow .v6-dash__title {
+  font-size: clamp(1.65rem, 2.4vw, 2.25rem); letter-spacing: -0.035em;
+}
+.v6-setup-flow .v6-dash__sub, .v6-activity-flow .v6-dash__sub {
+  white-space: normal; overflow: visible; max-width: 58rem; line-height: 1.5; font-size: 0.95rem;
+}
+.v6-setup-flow .v6-panel, .v6-activity-flow .v6-panel {
+  border-color: rgba(151, 174, 204, .25); background: rgba(20, 27, 40, .88);
+}
+.v6-setup-flow .v6-settings { gap: 1rem; }
+.v6-setup-flow .v6-panel__note, .v6-activity-flow .v6-panel__note { line-height: 1.55; }
+.v6-activity-flow .v6-dash__col:first-child .v6-panel:first-child {
+  border-color: rgba(104, 173, 220, .55);
+}
+@media (max-width: 820px) {
+  .v6-setup-flow .v6-dash__head, .v6-activity-flow .v6-dash__head { align-items: flex-start; }
+  .v6-setup-flow .v6-dash__sub, .v6-activity-flow .v6-dash__sub { flex-basis: 100%; }
+}
+
+@media (min-width: 821px) {
+  .v6-setup-flow .v6-dash__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.v6-setup-optional { margin-top: .8rem; }
+.v6-setup-optional > summary { cursor: pointer; padding: .8rem 0; color: #b8d8ef; font-weight: 600; }
+.v6-setup-optional > .v6-key-field { margin-top: 1rem; }
+.v6-setup-optional > summary:focus-visible { outline: 2px solid #75c8ff; outline-offset: 3px; }
+
+/* Download monitor: operational checks are grouped by their real outcomes. */
+.v6-activity-flow .v6-dash__grid { grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr) minmax(0, 1fr); gap: 1.2rem; }
+.v6-activity-flow .v6-dash__col:first-child { gap: 1rem; }
+.v6-activity-flow .v6-dash__col:first-child .v6-panel:first-child { border-color: rgba(82,229,194,.5); }
+.tmh-inspection__intro, .tmh-inspection__footnote, .tmh-inspection__empty p { color: #b9c8d2; line-height: 1.55; margin: 0; }
+.tmh-inspection__intro { margin-bottom: .6rem; }
+.tmh-inspection__row { padding: 1.05rem 0; border-bottom: 1px solid rgba(185,205,220,.15); }
+.tmh-inspection__heading { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; align-items: baseline; }
+.tmh-inspection__heading strong { font-size: 1rem; color: #f4f8fc; }
+.tmh-inspection__heading span { color: #d0dce4; font-size: .9rem; }
+.tmh-inspection__row p { margin: .45rem 0 .75rem; color: #b9c8d2; font-size: .9rem; line-height: 1.5; }
+.tmh-inspection__meter { display: block; width: 100%; height: .4rem; border: 0; border-radius: 1rem; overflow: hidden; accent-color: #52e5c2; background: #34414a; }
+.tmh-inspection__meter::-webkit-progress-bar { background: #34414a; }
+.tmh-inspection__meter::-webkit-progress-value { background: #52e5c2; }
+.tmh-inspection__meter::-moz-progress-bar { background: #52e5c2; }
+.tmh-inspection__footnote { margin-top: 1rem; font-size: .875rem; }
+.tmh-inspection__empty p + p { margin-top: .5rem; }
+@media (max-width: 1200px) { .v6-activity-flow .v6-dash__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 820px) { .v6-activity-flow .v6-dash__grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* The active operation and its inspection outcomes lead; queues remain available alongside. */
+@media (min-width: 821px) { .v6-activity-flow .v6-dash__grid { grid-template-columns: minmax(0, 2fr) minmax(270px, 1fr); } }
+.tmh-monitor-actions { margin-top: 1rem; border-top: 1px solid rgba(185,205,220,.16); padding-top: .85rem; }
+.tmh-monitor-actions > summary { color: #c9e2ec; cursor: pointer; font-weight: 600; padding: .25rem 0; }
+.tmh-monitor-actions .v6-chips { margin-top: .8rem; }
+.tmh-monitor-actions > summary:focus-visible { outline: 2px solid #75c8ff; outline-offset: 3px; }
+
+/* API tests show only confirmed verification as a green check. */
+.v6-probe-control { display:inline-flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.v6-probe-result { font-size:.875rem; font-weight:600; line-height:1.4; }
+.v6-probe-result[data-state="valid"] { color:#71e6a4; }
+.v6-probe-result[data-state="invalid"] { color:#ff9d9d; }
+.v6-probe-result[data-state="unknown"] { color:#f2cb77; }
+
+.tmh-monitor-actions h3 { margin: 0 0 .45rem; font-size: 1rem; color: #e4f2fa; }
+.tmh-monitor-actions h4 { margin: 1rem 0 .45rem; font-size: .88rem; color: #c9e2ec; }

@@ -335,8 +335,10 @@ class GuiV6ContractTests(unittest.TestCase):
             "function indexerConnectionButton(",
             "Test connection",
             "Prowlarr/Jackett XXX category guide",
-            "probePayload.url = String(urlOf() || \"\").trim();",
-            "jsonBody({ setting, value, url })",
+            "String(urlOf() || \"\").trim()",
+            "if (urlOf) payload.url = url;",
+            'api("/api/settings/test-key", jsonBody(payload))',
+            "requireUrl: true",
             "data.xxx_categories",
             "data.indexer_count",
             "data.categories_count",
@@ -826,9 +828,9 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("runAsyncAction(button", stage_retry)
         # Settings key validation uses the shared lifecycle too.
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
-        key_test = settings_entry.split("function keyTestButton(", 1)[1].split("function indexerConnectionButton(", 1)[0]
-        self.assertIn("runAsyncAction(btn", key_test)
-        self.assertNotIn("btn.disabled = true", key_test)
+        key_test = settings_entry.split("function keyProbeControl(", 1)[1].split("function keyTestButton(", 1)[0]
+        self.assertIn("runAsyncAction(node", key_test)
+        self.assertNotIn("node.disabled = true", key_test)
 
     def test_settings_legacy_implementation_is_gone_from_the_controller(self):
         # The live Settings view owns these helpers; a second copy in the
@@ -2743,8 +2745,8 @@ class GuiV6ContractTests(unittest.TestCase):
             'primaryStat(numberLabel(local), "Local Disk"',
             'primaryStat(numberLabel(watched), "Watched"',
             'class: "v6-stat-facts"',
-            'panel("Data coverage"',
-            'coverageRow("Covers"',
+            'panel("Library coverage"',
+            'coverageRow("Cover artwork"',
             'coverageRow("Metadata"',
             'coverageRow("Subtitles"',
         ):
@@ -3166,7 +3168,10 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_task_panel_renders_task_buttons(self):
         # A missing spread turned the task chips into "[object HTMLButtonElement]".
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
-        self.assertIn("...Object.entries(TASKS).map", downloads_entry)
+        self.assertIn('[["enrich", "Enrich metadata"], ["subtitle", "Find subtitles"]]', downloads_entry)
+        self.assertIn('["classify", "enrichFilmAdult", "dsCatalog", "selectedKeywords"]', downloads_entry)
+        self.assertIn('el("section", { class: "tmh-monitor-actions"', downloads_entry)
+        self.assertNotIn('el("details", { class: "tmh-monitor-actions"', downloads_entry)
 
     def test_global_action_listeners_are_bound_once(self):
         # The prototype embedded a scanBtn listener inside several render
@@ -3198,7 +3203,6 @@ class GuiV6ContractTests(unittest.TestCase):
             "source.error",
             "activateCard",
             'tabindex: "0"',
-            "env.lan_url",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, combined_js)
@@ -3249,9 +3253,7 @@ class GuiV6ContractTests(unittest.TestCase):
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
         for needle in (
             "function setApiBusy(",
-            "function ensureBusyIndicator(",
             "function setButtonBusy(",
-            "v6-busy-indicator",
             "AbortController",
             'from "./core/v6-api-client.js"',
             "function stageChips(",

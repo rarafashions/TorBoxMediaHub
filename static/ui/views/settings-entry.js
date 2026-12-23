@@ -214,14 +214,18 @@ function secretStatusText(ctx, cfg, setting, flag) {
 
 function keyFieldNode(ctx, opts) {
   const { el } = ctx;
-  const { label, input, config, hint, testButton, docsUrl, docsLabel } = opts;
+  const { input, config, hint, testButton, docsUrl, docsLabel } = opts;
+  const label = opts.label.replace("API Key", "API key");
+  input.setAttribute("aria-label", label);
+  if (config && config.setting) input.addEventListener("input", () => clearKeyProbeResults(config.setting));
+  if (opts.required) input.setAttribute("aria-required", "true");
   const saved = config && config.flag ? Boolean(config.cfg[config.flag]) : false;
   const stateText = config && config.cfg
     ? secretStatusText(ctx, config.cfg, config.setting, config.flag)
     : "";
   return el("div", { class: "v6-key-field" },
     el("div", { class: "v6-key-field__top" },
-      el("span", { class: "v6-key-field__label", text: label }),
+      el("span", { class: "v6-key-field__label", text: label + (opts.required ? " (required)" : "") }),
       el("span", { class: "v6-key-state" + (saved ? " v6-key-state--ok" : ""), text: stateText || "Not saved yet" }),
       el("span", { style: "flex:1 1 auto" }),
       docsUrl
@@ -269,59 +273,65 @@ function probeSummary(ctx, data) {
   return parts.join(" ");
 }
 
-function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
-  const { el, api, jsonBody, toast, runAsyncAction } = ctx;
-  return el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Test",
-    title: "Validate this key with the provider",
-    onclick: async (e) => {
-      const btn = e.currentTarget;
-      const value = String(valueOf() || "").trim();
-      if (!value && !hasSaved) {
-        toast("Enter a new key first to test it.");
-        return;
-      }
-      try {
-        await runAsyncAction(btn, async () => {
-          const probePayload = { setting, value };
-          if (urlOf) probePayload.url = String(urlOf() || "").trim();
-          const data = await api("/api/settings/test-key", jsonBody(probePayload));
-          toast(probeSummary(ctx, data));
-        }, { busyText: "Testing..." });
-      } catch (err) {
-        toast(err.message);
-      }
-    },
+function clearKeyProbeResults(setting) {
+  document.querySelectorAll(".v6-probe-control").forEach((control) => {
+    if (control.dataset.setting !== setting) return;
+    const status = control.querySelector(".v6-probe-result");
+    if (status) { status.textContent = ""; status.removeAttribute("data-state"); status.removeAttribute("title"); }
   });
 }
 
-function indexerConnectionButton(ctx, setting, urlOf, keyOf, hasSaved) {
+function keyProbeControl(ctx, options) {
   const { el, api, jsonBody, toast, runAsyncAction } = ctx;
-  return el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Test connection",
-    title: "Test the indexer URL and API key together",
-    onclick: async (e) => {
-      const btn = e.currentTarget;
-      const url = String(urlOf() || "").trim();
-      if (!url) {
-        toast("Enter the indexer URL first to test it.");
-        return;
-      }
-      const value = String(keyOf() || "").trim();
-      if (!value && !hasSaved) {
-        toast("Enter the indexer API key first to test it.");
-        return;
-      }
+  const { setting, valueOf, hasSaved, urlOf, label, requireUrl } = options;
+  const status = el("span", { class: "v6-probe-result", role: "status", "aria-live": "polite" });
+  const button = el("button", {
+    class: "v6-btn v6-btn--sm", type: "button", text: label,
+    title: urlOf ? "Test the indexer URL and API key together" : "Validate this key with the provider",
+    onclick: async (event) => {
+      const node = event.currentTarget;
+      clearKeyProbeResults(setting);
+      const value = String(valueOf() || "").trim();
+      const url = urlOf ? String(urlOf() || "").trim() : "";
+      if (requireUrl && !url) { status.textContent = "Enter the indexer URL first."; status.dataset.state = "unknown"; return; }
+      if (!value && !hasSaved) { status.textContent = "Enter an API key first."; status.dataset.state = "unknown"; return; }
       try {
-        await runAsyncAction(btn, async () => {
-          const data = await api("/api/settings/test-key", jsonBody({ setting, value, url }));
-          toast(probeSummary(ctx, data));
-        }, { busyText: "Testing connection..." });
+        await runAsyncAction(node, async () => {
+          const payload = { setting, value };
+          if (urlOf) payload.url = url;
+          const data = await api("/api/settings/test-key", jsonBody(payload));
+          if (String(valueOf() || "").trim() !== value || (urlOf && String(urlOf() || "").trim() !== url)) {
+            status.textContent = "Details changed. Test again.";
+            status.dataset.state = "unknown";
+            return;
+          }
+          const summary = probeSummary(ctx, data);
+          status.textContent = data.valid === true ? "✓ Verified" : data.valid === false ? "✕ Key rejected" : "Could not verify";
+          status.dataset.state = data.valid === true ? "valid" : data.valid === false ? "invalid" : "unknown";
+          status.title = summary;
+          toast(summary);
+        }, { busyText: urlOf ? "Testing connection..." : "Testing..." });
       } catch (err) {
-        toast(err.message);
+        if (String(valueOf() || "").trim() !== value || (urlOf && String(urlOf() || "").trim() !== url)) {
+          status.textContent = "Details changed. Test again.";
+        } else {
+          status.textContent = "Could not verify";
+          status.title = err.message || "Connection error";
+          toast(err.message);
+        }
+        status.dataset.state = "unknown";
       }
     },
   });
+  return el("span", { class: "v6-probe-control", "data-setting": setting }, button, status);
+}
+
+function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
+  return keyProbeControl(ctx, { setting, valueOf, hasSaved, urlOf, label: "Test" });
+}
+
+function indexerConnectionButton(ctx, setting, urlOf, keyOf, hasSaved) {
+  return keyProbeControl(ctx, { setting, valueOf: keyOf, hasSaved, urlOf, requireUrl: true, label: "Test connection" });
 }
 
 function indexerGuideNode(ctx) {
@@ -856,6 +866,8 @@ function settingsDbPanel(ctx) {
   );
 }
 
+let activeSettingsSection = "folders";
+
 export function renderSettingsView(host, ctx) {
   const {
     state, el, api, toast, numberLabel, render,
@@ -865,7 +877,9 @@ export function renderSettingsView(host, ctx) {
   const s = state.settings;
   if (!s.data && !s.loading) { loadSettingsView(ctx, false); return; }
   if (!s.data) {
-    host.append(el("p", { class: "v6-panel__empty", text: s.error || "Loading settings..." }));
+    host.append(el("p", { class: "v6-panel__empty v6-inline", role: "status", "aria-live": "polite" },
+      s.error ? null : el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: s.error || "Loading settings..." })));
     return;
   }
 
@@ -878,15 +892,16 @@ export function renderSettingsView(host, ctx) {
     disabled: s.saving, onclick: () => saveSettingsView(ctx),
   });
 
-  const keyFields = [];
+  const requiredKeys = [];
+  const optionalKeys = [];
   const tmdbInput = el("input", {
     class: "v6-input", type: "password", autocomplete: "off",
     placeholder: cfg.has_tmdb_api_key ? "Saved — enter a value to replace" : "Not configured",
     value: s.tmdbDraft || "",
     oninput: (e) => { s.tmdbDraft = e.target.value; },
   });
-  keyFields.push(keyFieldNode(ctx, {
-    label: "TMDb API Key",
+  requiredKeys.push(keyFieldNode(ctx, {
+    label: "TMDb API Key", required: true,
     input: tmdbInput,
     testButton: keyTestButton(ctx, "tmdb_api_key", () => s.tmdbDraft, Boolean(cfg.has_tmdb_api_key)),
     config: { cfg, setting: "tmdb_api_key", flag: "has_tmdb_api_key" },
@@ -901,8 +916,9 @@ export function renderSettingsView(host, ctx) {
       value: s.keyDrafts[field.draft] || "",
       oninput: (e) => { s.keyDrafts[field.draft] = e.target.value; },
     });
-    keyFields.push(keyFieldNode(ctx, {
+    const keyNode = keyFieldNode(ctx, {
       label: field.label,
+      required: ["torbox_api_key", "tpdb_api_key"].includes(field.setting),
       input,
       testButton: keyTestButton(
         ctx,
@@ -912,21 +928,24 @@ export function renderSettingsView(host, ctx) {
         field.urlDraft ? () => s.indexerDrafts[field.urlDraft] : null
       ),
       config: { cfg, setting: field.setting, flag: field.flag },
-      hint: field.hint,
+      hint: field.setting === "tpdb_api_key" ? "Required for adult and JAV metadata." : field.hint,
       docsUrl: field.docs,
       docsLabel: field.docsLabel,
-    }));
+    });
+    if (field.setting === "torbox_api_key") requiredKeys.unshift(keyNode);
+    else if (field.setting === "tpdb_api_key") requiredKeys.push(keyNode);
+    else optionalKeys.push(keyNode);
   });
 
   const newznabUrlInput = el("input", {
     class: "v6-input", type: "text", value: s.indexerDrafts.newznabUrl || "",
     placeholder: "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab",
-    oninput: (e) => { s.indexerDrafts.newznabUrl = e.target.value; },
+    oninput: (e) => { s.indexerDrafts.newznabUrl = e.target.value; clearKeyProbeResults("newznab_api_key"); },
   });
   const prowlarrUrlInput = el("input", {
     class: "v6-input", type: "text", value: s.indexerDrafts.prowlarrUrl || "",
     placeholder: "http://127.0.0.1:9696",
-    oninput: (e) => { s.indexerDrafts.prowlarrUrl = e.target.value; },
+    oninput: (e) => { s.indexerDrafts.prowlarrUrl = e.target.value; clearKeyProbeResults("prowlarr_api_key"); },
   });
 
   const playerSelect = el("select", { class: "v6-input" },
@@ -989,65 +1008,27 @@ export function renderSettingsView(host, ctx) {
     ? `Leave blank to use the default: ${s.downloadDefault}. The folder is created automatically when its parent exists.`
     : "Use an absolute path. The folder is created automatically when its parent exists.";
 
-  host.append(dashWrap(
+  const layout = dashWrap(
     dashHead(
       "Settings",
-      "API keys, indexers, players, and storage on one screen.",
+      "Set up your library in a few clear steps.",
       [makeSaveBtn()]
     ),
     dashGrid(
       dashCol(
-        settingsPanel(ctx, "API keys", "Saved values are only shown masked. An empty field keeps the existing key. The \u2197 link opens the official page where the key is created.", keyFields)
-      ),
-      dashCol(
-        settingsPanel(ctx, "Configured indexers", "URL and API key are read by the server, so the key is never sent to the browser. Fill in both the URL and the API key, then use Test connection to confirm XXX categories are found.", [
-          settingsField(
-            "Newznab / Jackett URL",
-            el("div", { class: "v6-inline" }, newznabUrlInput,
-              indexerConnectionButton(
-                ctx, "newznab_api_key",
-                () => s.indexerDrafts.newznabUrl,
-                () => s.keyDrafts.newznab,
-                Boolean(cfg.has_newznab_api_key)
-              )),
-            "Newznab example: https://indexer.example/api · Jackett example: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
+        settingsPanel(ctx, "Local library folders", "Add your media folders first. Scan local reads supported videos and their included artwork, metadata and subtitles.", [
+          settingsField("Local scan folders", scanArea, "One path per line. Used by the Scan local button."),
+          el("div", { class: "v6-inline" },
+            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "+ Browse folder", onclick: () => browseLocalFolder(ctx) }),
+            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Server browser", onclick: () => openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path)) })
           ),
-          settingsField(
-            "Prowlarr URL",
-            el("div", { class: "v6-inline" }, prowlarrUrlInput,
-              indexerConnectionButton(
-                ctx, "prowlarr_api_key",
-                () => s.indexerDrafts.prowlarrUrl,
-                () => s.keyDrafts.prowlarr,
-                Boolean(cfg.has_prowlarr_api_key)
-              )),
-            "Prowlarr base URL without /api, for example http://127.0.0.1:9696. The API key is entered in the API keys panel."
+          el("label", { class: "v6-toggle-row" },
+            el("input", { type: "checkbox", checked: s.indonesian, onchange: (e) => { s.indonesian = e.target.checked; } }),
+            el("span", { text: "Enable Indonesian subtitle search" })
           ),
-          indexerGuideNode(ctx),
+          el("p", { class: "v6-panel__note", text: `Subtitle — Complete ${numberLabel((s.data.subtitle_language_stats || {}).complete || 0)} · Ready ${numberLabel((s.data.subtitle_language_stats || {}).ready || 0)} · Partial ${numberLabel((s.data.subtitle_language_stats || {}).partial || 0)}` }),
         ]),
-        indexerHealthPanel(ctx),
-        packPanel(ctx),
-        syncReportPanel(ctx),
-        coverHealthPanel(ctx),
-        settingsPanel(ctx, "Runtime environment", "Set TBH_HOST=0.0.0.0 for LAN access or TBH_DATA_DIR for a Docker volume.", [
-          el("div", { class: "v6-kv" },
-            el("span", { text: "Platform" }), el("strong", { text: `${env.os_platform || "-"} (${env.arch || "-"})` }),
-            el("span", { text: "Python" }), el("strong", { text: env.python_version || "-" }),
-            el("span", { text: "Mode" }), el("strong", { text: `${env.is_headless ? "Headless" : "Desktop"}${env.is_docker ? " · Docker" : ""}` }),
-            el("span", { text: "FFprobe" }), el("strong", { text: env.ffprobe_available ? "Installed" : "Not found" }),
-            el("span", { text: "FFmpeg" }), el("strong", { text: env.ffmpeg_available ? "Installed" : "Not found" }),
-            el("span", { text: "MPV" }), el("strong", { text: env.mpv_available ? "Installed" : "Not found" }),
-            el("span", { text: "Bind host" }), el("strong", { text: `${env.host || "127.0.0.1"}:${env.port || 5050}` }),
-            el("span", { text: "LAN access" }),
-            env.lan_url
-              ? el("a", { href: env.lan_url, target: "_blank", rel: "noopener noreferrer", text: env.lan_url })
-              : el("strong", { text: "-" }),
-            el("span", { text: "Data dir" }), el("strong", { text: env.data_dir || "-" })
-          )
-        ]),
-        egressPanel(ctx)
-      ),
-      dashCol(
+
         settingsPanel(ctx, "Media player", "Player and executable path used when playing media.", [
           settingsField("Selected player", playerSelect),
           settingsField("Executable path", el("div", { class: "v6-inline" }, pathInput,
@@ -1087,20 +1068,99 @@ export function renderSettingsView(host, ctx) {
             })
           ), downloadHint),
         ]),
-        settingsPanel(ctx, "Local scan & subtitles", "Scanned folder paths and bilingual subtitle preferences.", [
-          settingsField("Local scan folders", scanArea, "One path per line. Used by the Scan local button."),
-          el("div", { class: "v6-inline" },
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "+ Browse folder", onclick: () => browseLocalFolder(ctx) }),
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Server browser", onclick: () => openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path)) })
-          ),
-          el("label", { class: "v6-toggle-row" },
-            el("input", { type: "checkbox", checked: s.indonesian, onchange: (e) => { s.indonesian = e.target.checked; } }),
-            el("span", { text: "Enable Indonesian subtitle search" })
-          ),
-          el("p", { class: "v6-panel__note", text: `Subtitle — Complete ${numberLabel((s.data.subtitle_language_stats || {}).complete || 0)} · Ready ${numberLabel((s.data.subtitle_language_stats || {}).ready || 0)} · Partial ${numberLabel((s.data.subtitle_language_stats || {}).partial || 0)}` }),
+      ),
+      dashCol(
+        settingsPanel(ctx, "Required connections", "Add TorBox, TMDb and ThePornDB keys for the complete experience. Save your settings as you go. Saved keys remain hidden; leave a field empty to keep its current value.", [
+          ...requiredKeys,
+          el("details", { class: "v6-setup-optional" },
+            el("summary", { text: "Optional provider keys" }),
+            ...optionalKeys)
         ]),
-        settingsDbPanel(ctx)
-      )
+        el("details", { class: "v6-setup-optional" },
+          el("summary", { text: "Optional indexer settings" }),
+          settingsPanel(ctx, "Configured indexers", "URL and API key are read by the server, so the key is never sent to the browser. Fill in both the URL and the API key, then use Test connection to confirm XXX categories are found.", [
+          settingsField(
+            "Newznab / Jackett URL",
+            el("div", { class: "v6-inline" }, newznabUrlInput,
+              indexerConnectionButton(
+                ctx, "newznab_api_key",
+                () => s.indexerDrafts.newznabUrl,
+                () => s.keyDrafts.newznab,
+                Boolean(cfg.has_newznab_api_key)
+              )),
+            "Newznab example: https://indexer.example/api · Jackett example: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
+          ),
+          settingsField(
+            "Prowlarr URL",
+            el("div", { class: "v6-inline" }, prowlarrUrlInput,
+              indexerConnectionButton(
+                ctx, "prowlarr_api_key",
+                () => s.indexerDrafts.prowlarrUrl,
+                () => s.keyDrafts.prowlarr,
+                Boolean(cfg.has_prowlarr_api_key)
+              )),
+            "Prowlarr base URL without /api, for example http://127.0.0.1:9696. The API key is entered in the API keys panel."
+          ),
+          indexerGuideNode(ctx),
+        ])),
+      ),
     )
-  ));
+  );
+  // Preserve the original controls and their listeners while presenting the
+  // same focused categories as the approved design.
+  const columns = layout.querySelectorAll(".v6-dash__grid > .v6-dash__col");
+  if (columns.length === 2 && columns[0].children.length >= 3 && columns[1].children.length >= 2) {
+    const [folderPanel, playerPanel, downloadPanel] = Array.from(columns[0].children);
+    const [apiPanel, indexersPanel] = Array.from(columns[1].children);
+    const optionalDetails = apiPanel.querySelector(".v6-setup-optional");
+    const optionalFields = optionalDetails ? Array.from(optionalDetails.children).filter(node => node.tagName !== "SUMMARY") : [];
+    const optionalPanel = settingsPanel(ctx, "Optional providers", "Connect indexers when you are ready to use discovery.", optionalFields);
+    optionalDetails?.remove();
+    const toggle = folderPanel.querySelector(".v6-toggle-row");
+    const subtitleSummary = Array.from(folderPanel.querySelectorAll(".v6-panel__note")).find(node => node.textContent.startsWith("Subtitle —"));
+    const subtitlePanel = settingsPanel(ctx, "Subtitles", "Choose how subtitle searches work.", [toggle, subtitleSummary]);
+    const sections = [
+      ["folders", "Library folders", [folderPanel, downloadPanel]],
+      ["connections", "API connections", [apiPanel, optionalPanel, indexersPanel]],
+      ["playback", "Playback", [playerPanel]],
+      ["subtitles", "Subtitles", [subtitlePanel]],
+    ];
+    const nav = el("nav", {class: "tmh-settings-nav", "aria-label": "Settings sections"});
+    const content = el("div", {class: "tmh-settings-sections"});
+    const selectSection = (key) => {
+      activeSettingsSection = key;
+      nav.querySelectorAll("button").forEach(button => {
+        const selected = button.dataset.section === key;
+        button.classList.toggle("is-active", selected);
+        button.setAttribute("aria-pressed", String(selected));
+      });
+      content.querySelectorAll("[data-settings-section]").forEach(section => { section.hidden = section.dataset.settingsSection !== key; });
+    };
+    const sectionIcons = {
+      folders: "M3 6h7l2 2h9v10H3z",
+      connections: "M8 12h8M8 8h2m4 8h2M5 4h14v16H5z",
+      playback: "M8 5l11 7-11 7z",
+      subtitles: "M4 6h16v12H4zM7 12h3m3 0h4m-10 3h7m2 0h1",
+    };
+    sections.forEach(([key, label, panels]) => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", sectionIcons[key]); svg.append(path);
+      const button = el("button", {type: "button", class: "tmh-settings-nav__item", onclick: () => selectSection(key)}, svg, el("span", {text:label}));
+      button.dataset.section = key;
+      nav.append(button);
+      const section = el("section", {class: "tmh-settings-section", "aria-label": label}, ...panels);
+      section.dataset.settingsSection = key;
+      content.append(section);
+    });
+    const grid = layout.querySelector(".v6-dash__grid");
+    grid.replaceWith(el("div", {class: "tmh-settings-layout"}, nav, content));
+    selectSection(activeSettingsSection);
+  }
+  layout.classList.add("v6-setup-flow");
+  const breadcrumb = el("div", {class:"tmh-settings-breadcrumb", "aria-label":"Current location"},
+    el("span", {text:"System"}), el("span", {"aria-hidden":"true", text:"/"}), el("span", {text:"Settings"}));
+  layout.insertBefore(breadcrumb, layout.firstElementChild);
+  host.append(layout);
 }
