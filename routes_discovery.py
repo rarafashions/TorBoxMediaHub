@@ -954,6 +954,7 @@ def api_discovery_cover_health():
         "missing": 0,
         "sweep": {
             "running": False,
+            "stop_requested": False,
             "total": 0,
             "done": 0,
             "cached": 0,

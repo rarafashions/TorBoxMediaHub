@@ -553,6 +553,18 @@ def api_adult_drunkenslug_cover_retry_all():
     return jsonify(result)
 
 
+@bp.route("/api/adult/drunkenslug/cover/retry-all/stop", methods=["POST"])
+def api_adult_drunkenslug_cover_retry_all_stop():
+    """Ask the running manual cover sweep to stop cooperatively.
+
+    Not rate limited: a user must always be able to stop a long sweep. The
+    worker finishes the in-flight request, then ends before the next cover.
+    """
+    import adult_ds_browse
+
+    return jsonify(adult_ds_browse.stop_cover_sweep())
+
+
 @bp.route("/api/adult/catalog/search", methods=["GET"])
 def api_adult_catalog_search():
     """Release metadata search; read-only and disabled without a TPDB key."""

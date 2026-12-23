@@ -383,7 +383,7 @@ import {
       indexerDrafts: { newznabUrl: "", prowlarrUrl: "" },
       tmdbDraft: "",
       indexerHealth: { busy: false, rows: [], error: "", checkedAt: 0 },
-      coverHealth: { busy: false, sweepBusy: false, data: null, error: "", checkedAt: 0 },
+      coverHealth: { busy: false, sweepBusy: false, sweepStopBusy: false, data: null, error: "", checkedAt: 0 },
       egress: { busy: false, data: null, error: "", checkedAt: 0 },
     },
     roxxy: {

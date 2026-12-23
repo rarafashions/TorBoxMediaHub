@@ -81,8 +81,10 @@ _COVER_THREAD: Optional[threading.Thread] = None
 _COVER_LAST_PRUNE = 0.0
 _COVER_BACKFILL_SEEN: Dict[str, float] = {}
 _COVER_SWEEP_LOCK = threading.Lock()
+_COVER_SWEEP_STOP = threading.Event()
 _COVER_SWEEP: Dict[str, Any] = {
     "running": False,
+    "stop_requested": False,
     "total": 0,
     "done": 0,
     "cached": 0,
@@ -1606,6 +1608,11 @@ def _run_cover_sweep(rows: List[Tuple[str, str]]) -> None:
     error = ""
     try:
         for index, (guid, url) in enumerate(rows):
+            # Stopping is cooperative: the caller asks after the in-flight
+            # request, so no worker thread is ever killed mid-fetch.
+            if _COVER_SWEEP_STOP.is_set():
+                error = "The cover sweep was stopped."
+                break
             if not cover_warm_enabled():
                 error = "Cover warming is off in this run."
                 break
@@ -1628,13 +1635,15 @@ def _run_cover_sweep(rows: List[Tuple[str, str]]) -> None:
                     break
             if index + 1 < len(rows):
                 delay = max(0.0, float(COVER_SWEEP_DELAY_SECONDS))
-                if delay:
-                    time.sleep(delay)
+                if delay and _COVER_SWEEP_STOP.wait(delay):
+                    error = "The cover sweep was stopped."
+                    break
     except Exception:
         error = "The cover sweep stopped before finishing."
     finally:
         with _COVER_SWEEP_LOCK:
             _COVER_SWEEP["running"] = False
+            _COVER_SWEEP["stop_requested"] = False
             _COVER_SWEEP["finished_at"] = _now()
             _COVER_SWEEP["error"] = error
 
@@ -1660,9 +1669,11 @@ def start_cover_sweep() -> Dict[str, Any]:
                 "total": int(_COVER_SWEEP["total"]),
                 "sweep": dict(_COVER_SWEEP),
             }
+        _COVER_SWEEP_STOP.clear()
         _COVER_SWEEP.update(
             {
                 "running": bool(rows),
+                "stop_requested": False,
                 "total": len(rows),
                 "done": 0,
                 "cached": 0,
@@ -1690,6 +1701,22 @@ def start_cover_sweep() -> Dict[str, Any]:
         "total": len(rows),
         "sweep": state,
     }
+
+
+def stop_cover_sweep() -> Dict[str, Any]:
+    """Ask the running manual cover sweep to stop after the current request.
+
+    The flag is cooperative: the worker checks it before the next cover and
+    while waiting out the pace delay, so an in-flight HTTP request finishes
+    cleanly and no thread or database connection is abandoned.
+    """
+    with _COVER_SWEEP_LOCK:
+        running = bool(_COVER_SWEEP["running"])
+        if running:
+            _COVER_SWEEP["stop_requested"] = True
+            _COVER_SWEEP_STOP.set()
+        state = dict(_COVER_SWEEP)
+    return {"ok": True, "stopped": running, "sweep": state}
 
 
 def _cover_worker() -> None:

@@ -1,14 +1,19 @@
 """Browser checks for the DrunkenSlug Browse tab, skipped without Playwright.
 
-CI installs only ``requirements.txt`` and no browser, so this test skips there.
-When Playwright and Chromium are available it serves the repository over
-loopback, imports the real ES module in Chromium, and pins the update-jump
+The main test job installs only ``requirements.txt`` and no browser, so these
+checks skip there; the separate browser job installs Playwright and Chromium.
+When Playwright and Chromium are available the tests serve the repository over
+loopback, import the real ES module in Chromium, and pin the update-jump
 decision that keeps the reader on their release after Fetch new releases.
 
 The second check boots the real GUI shell from ``templates/home_v6.html`` with
 the Bootstrap/Discovery API mocked at the browser route layer. It opens the
 DrunkenSlug detail sheet, verifies focus stays inside the dialog, opens a
 nested sheet from the uploads fold, and checks the repaint after a cover retry.
+
+The third check boots the Settings view against a mocked cover health payload.
+It clicks Try all missing covers, observes the disabled button and running
+progress, then reads the final sweep summary and stops a second sweep.
 """
 
 import base64
@@ -454,6 +459,222 @@ class DsGuiSheetE2ETests(unittest.TestCase):
         ):
             self.assertIn(path, paths)
         self.assertIn(("POST", "/api/adult/drunkenslug/cover/retry"), calls)
+
+
+@unittest.skipUnless(_playwright_ready(), "Playwright with Chromium is not installed")
+class DsSettingsSweepE2ETests(unittest.TestCase):
+    """Run the Settings cover sweep flow in the real GUI shell."""
+
+    def test_cover_sweep_start_progress_summary_and_stop_in_the_real_gui(self):
+        from playwright.sync_api import sync_playwright
+
+        calls = []
+        unexpected = []
+        mock = {"runs": 0, "health_calls": {}}
+
+        def sweep_state(**overrides):
+            state = {
+                "running": False,
+                "stop_requested": False,
+                "total": 2,
+                "done": 0,
+                "cached": 0,
+                "missing": 0,
+                "failed": 0,
+                "started_at": "2026-12-23T09:00:00+00:00",
+                "finished_at": "",
+                "error": "",
+            }
+            state.update(overrides)
+            return state
+
+        def health_payload(cached, missing, sweep):
+            return {
+                "ok": True,
+                "library": {"found": 0, "pending": 0, "missing": 0},
+                "items": [],
+                "proxy": {"hits": 0, "fetches": 0, "errors": 0, "hosts": {}},
+                "drunkenslug": {
+                    "rows": 2,
+                    "cached": cached,
+                    "missing": missing,
+                    "sweep": sweep,
+                },
+                "retry_endpoint": "/api/media/<id>/poster/retry",
+            }
+
+        def take_health_call(run):
+            n = mock["health_calls"].get(run, 0)
+            mock["health_calls"][run] = n + 1
+            return n
+
+        def handle(route):
+            request = route.request
+            path = urllib.parse.urlparse(request.url).path
+            calls.append((request.method, path))
+            payload = None
+            if path == "/api/bootstrap":
+                payload = {
+                    "items": [], "total": 0, "has_more": False,
+                    "marks": [], "playlists": [], "stats": {}, "env": {},
+                }
+            elif path == "/api/trakt/status":
+                payload = {"configured": False, "connected": False, "username": ""}
+            elif path == "/api/settings":
+                payload = {
+                    "settings": {},
+                    "default_paths": {},
+                    "detected_players": [],
+                    "env": {},
+                    "subtitle_preferences": {},
+                    "default_download_path": "",
+                }
+            elif path == "/api/discovery/cover/health":
+                run = mock["runs"]
+                if run == 0:
+                    payload = health_payload(0, 2, sweep_state(total=0))
+                elif run == 1:
+                    # Keep the running state visible across two polls so a slow
+                    # CI runner cannot miss the intermediate progress line
+                    # between the start snapshot and the final summary.
+                    if take_health_call(1) < 2:
+                        payload = health_payload(0, 2, sweep_state(
+                            running=True, done=1, cached=1, missing=0,
+                        ))
+                    else:
+                        payload = health_payload(1, 1, sweep_state(
+                            done=2, cached=1, missing=1,
+                            finished_at="2026-12-23T09:00:03+00:00",
+                        ))
+                else:
+                    if take_health_call(2) == 0:
+                        payload = health_payload(0, 2, sweep_state(
+                            running=True, stop_requested=True,
+                            done=1, cached=1, missing=0,
+                        ))
+                    else:
+                        payload = health_payload(1, 1, sweep_state(
+                            done=1, cached=1, missing=0,
+                            finished_at="2026-12-23T09:00:06+00:00",
+                            error="The cover sweep was stopped.",
+                        ))
+            elif path == "/api/adult/drunkenslug/cover/retry-all":
+                mock["runs"] += 1
+                payload = {
+                    "ok": True,
+                    "started": True,
+                    "total": 2,
+                    "sweep": sweep_state(running=True),
+                }
+            elif path == "/api/adult/drunkenslug/cover/retry-all/stop":
+                payload = {
+                    "ok": True,
+                    "stopped": True,
+                    "sweep": sweep_state(running=True, stop_requested=True),
+                }
+            if payload is None:
+                unexpected.append((request.method, path))
+                route.fulfill(
+                    status=404,
+                    content_type="application/json",
+                    body=b'{"ok": false, "error": "unexpected API call"}',
+                )
+                return
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(payload).encode("utf-8"),
+            )
+
+        handler = partial(_QuietHandler)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                try:
+                    page = browser.new_page()
+                    page.set_default_timeout(15000)
+                    page.add_init_script("localStorage.setItem('tbh_adult_v2_gate', '1');")
+                    page.route("**/api/**", handle)
+                    page.goto(
+                        f"http://127.0.0.1:{port}/settings",
+                        wait_until="domcontentloaded",
+                    )
+                    panel = page.locator("fieldset.v6-panel").filter(
+                        has=page.locator("legend", has_text="Cover health")
+                    )
+                    panel.wait_for()
+                    panel.get_by_role("button", name="Check", exact=True).click()
+                    panel.get_by_text(
+                        "DrunkenSlug: 0 of 2 cached, 2 missing"
+                    ).wait_for()
+
+                    # Starting the sweep disables the start button and shows
+                    # Stop sweep before the first health poll arrives.
+                    panel.get_by_role(
+                        "button", name="Try all missing covers", exact=True
+                    ).click()
+                    retrying = panel.get_by_role(
+                        "button", name="Retrying...", exact=True
+                    )
+                    retrying.wait_for()
+                    self.assertTrue(retrying.is_disabled())
+                    panel.get_by_role(
+                        "button", name="Stop sweep", exact=True
+                    ).wait_for()
+                    panel.get_by_text(
+                        "Retrying covers: 1 of 2 checked."
+                    ).wait_for()
+                    panel.get_by_text(
+                        "Last cover retry: 2 checked \u00b7 1 cached \u00b7 1 still missing."
+                    ).wait_for()
+                    self.assertEqual(
+                        panel.get_by_role(
+                            "button", name="Stop sweep", exact=True
+                        ).count(),
+                        0,
+                    )
+
+                    # A second sweep can be stopped; the state becomes Stopping
+                    # and the final summary keeps the stopped note.
+                    panel.get_by_role(
+                        "button", name="Try all missing covers", exact=True
+                    ).click()
+                    panel.get_by_role(
+                        "button", name="Stop sweep", exact=True
+                    ).click()
+                    stopping = panel.get_by_role(
+                        "button", name="Stopping...", exact=True
+                    )
+                    stopping.wait_for()
+                    self.assertTrue(stopping.is_disabled())
+                    panel.get_by_text("Stopping cover retry:").wait_for()
+                    panel.get_by_text(
+                        "The cover sweep was stopped."
+                    ).wait_for()
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(unexpected, [])
+        paths = {path for _method, path in calls}
+        for path in (
+            "/api/bootstrap",
+            "/api/trakt/status",
+            "/api/settings",
+            "/api/discovery/cover/health",
+            "/api/adult/drunkenslug/cover/retry-all",
+            "/api/adult/drunkenslug/cover/retry-all/stop",
+        ):
+            self.assertIn(path, paths)
+        self.assertIn(("POST", "/api/adult/drunkenslug/cover/retry-all"), calls)
+        self.assertIn(("POST", "/api/adult/drunkenslug/cover/retry-all/stop"), calls)
 
 
 @unittest.skipUnless(_playwright_ready(), "Playwright with Chromium is not installed")

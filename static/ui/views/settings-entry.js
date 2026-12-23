@@ -440,6 +440,9 @@ function coverSweepNote(ctx, sweep) {
   const total = Math.max(0, Number(sweep.total) || 0);
   const done = Math.max(0, Number(sweep.done) || 0);
   if (sweep.running) {
+    if (sweep.stop_requested) {
+      return `Stopping cover retry: ${numberLabel(done)} of ${numberLabel(total)} checked.`;
+    }
     return `Retrying covers: ${numberLabel(done)} of ${numberLabel(total)} checked.`;
   }
   const parts = [
@@ -517,6 +520,41 @@ async function retryCoverRow(ctx, mediaId) {
   toast(data && data.ok ? "Cover fetched again." : "Cover is still unavailable.");
 }
 
+async function stopCoverSweep(ctx) {
+  const { state, api, render, toast } = ctx;
+  const h = state.settings.coverHealth;
+  if (h.busy || h.sweepStopBusy) return;
+  h.sweepStopBusy = true;
+  h.error = "";
+  render();
+  try {
+    const data = await api(
+      "/api/adult/drunkenslug/cover/retry-all/stop",
+      { method: "POST" }
+    );
+    if (data && data.sweep && h.data && h.data.drunkenslug) {
+      // Show the stopping state immediately; the health poll then reports the
+      // finished sweep with the stopped note and final counts.
+      h.data = {
+        ...h.data,
+        drunkenslug: { ...h.data.drunkenslug, sweep: data.sweep },
+      };
+    }
+    if (data && data.stopped) {
+      toast("Stopping the cover retry after the current request.");
+      scheduleCoverSweepPoll(ctx);
+    } else {
+      toast("No cover retry is running.");
+    }
+  } catch (err) {
+    h.error = err.message;
+    toast(err.message);
+  } finally {
+    h.sweepStopBusy = false;
+    if (state.view === "settings") render();
+  }
+}
+
 function coverHealthPanel(ctx) {
   const { state, el, api, toast, render, numberLabel, runAsyncAction } = ctx;
   const h = state.settings.coverHealth;
@@ -531,6 +569,8 @@ function coverHealthPanel(ctx) {
   const sweepRunning = Boolean(sweep && sweep.running);
   if (sweepRunning) scheduleCoverSweepPoll(ctx);
   const sweepBusy = Boolean(h.sweepBusy) || sweepRunning;
+  const sweepStopping = Boolean(sweep && sweep.stop_requested);
+  const stopBusy = Boolean(h.sweepStopBusy) || sweepStopping;
   const missingCovers = Math.max(0, Number(data && data.drunkenslug && data.drunkenslug.missing) || 0);
   const sweepNote = coverSweepNote(ctx, sweep);
   const body = !data
@@ -562,6 +602,15 @@ function coverHealthPanel(ctx) {
       onclick: () => startCoverSweep(ctx),
     })
     : null;
+  const stopSweep = sweepRunning
+    ? el("button", {
+      class: "v6-btn v6-btn--sm", type: "button",
+      text: stopBusy ? "Stopping..." : "Stop sweep",
+      disabled: stopBusy || h.busy,
+      title: "Stop after the current cover request; already-fetched covers stay cached.",
+      onclick: () => stopCoverSweep(ctx),
+    })
+    : null;
   return settingsPanel(
     ctx,
     "Cover health",
@@ -572,7 +621,7 @@ function coverHealthPanel(ctx) {
         ? el("p", { class: "v6-panel__note v6-ds-cover-sweep", text: sweepNote })
         : null,
     ],
-    [retryAll, el("button", {
+    [retryAll, stopSweep, el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Checking..." : "Check",
       disabled: h.busy,
       onclick: async () => {

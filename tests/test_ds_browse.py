@@ -1074,6 +1074,7 @@ class CoverFallbackTests(unittest.TestCase):
         with ds_browse._COVER_SWEEP_LOCK:
             ds_browse._COVER_SWEEP.update({
                 "running": False,
+                "stop_requested": False,
                 "total": 0,
                 "done": 0,
                 "cached": 0,
@@ -1083,6 +1084,7 @@ class CoverFallbackTests(unittest.TestCase):
                 "finished_at": "",
                 "error": "",
             })
+        ds_browse._COVER_SWEEP_STOP.clear()
 
     def _cover_url(self, guid):
         return f"https://drunkenslug.com/covers/sample/{guid}_thumb.jpg"
@@ -1590,10 +1592,50 @@ class CoverFallbackTests(unittest.TestCase):
         self.assertEqual(
             set(snapshot["sweep"]),
             {
-                "running", "total", "done", "cached", "missing",
-                "failed", "started_at", "finished_at", "error",
+                "running", "stop_requested", "total", "done", "cached",
+                "missing", "failed", "started_at", "finished_at", "error",
             },
         )
+        self.assertFalse(snapshot["sweep"]["stop_requested"])
+
+    def test_cover_sweep_stops_after_the_current_request(self):
+        scope = "newest|50||"
+        guids = ["e" * 40, "f" * 40, "1" * 40]
+        ds_browse.store_items(
+            scope,
+            _cards([_row(guid, f"Scene {index}") for index, guid in enumerate(guids)]),
+            page=1,
+        )
+
+        def fake_cache(url):
+            ds_browse.mark_cover_missing(str(url).split("/")[-1].split("_")[0])
+            return ""
+
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "_cache_cover", side_effect=fake_cache), \
+                patch.object(ds_browse, "COVER_SWEEP_DELAY_SECONDS", 30):
+            started = ds_browse.start_cover_sweep()
+            self.assertEqual(started["total"], 3)
+            deadline = time.time() + 5
+            while (
+                int(ds_browse.cover_sweep_state()["done"]) < 1
+                and time.time() < deadline
+            ):
+                time.sleep(0.01)
+            stopped = ds_browse.stop_cover_sweep()
+            self.assertTrue(stopped["stopped"])
+            self.assertTrue(stopped["sweep"]["stop_requested"])
+            deadline = time.time() + 5
+            while ds_browse.cover_sweep_state()["running"] and time.time() < deadline:
+                time.sleep(0.01)
+        state = ds_browse.cover_sweep_state()
+        self.assertFalse(state["running"])
+        self.assertEqual(state["done"], 1)
+        self.assertEqual(state["missing"], 1)
+        self.assertEqual(state["error"], "The cover sweep was stopped.")
+        self.assertFalse(state["stop_requested"])
+        idle = ds_browse.stop_cover_sweep()
+        self.assertFalse(idle["stopped"])
 
     def test_cover_retry_all_route_starts_a_sweep_and_honours_the_rate_guard(self):
         import app as app_module
@@ -1633,6 +1675,27 @@ class CoverFallbackTests(unittest.TestCase):
                 ):
             res = client.post("/api/adult/drunkenslug/cover/retry-all", json={})
         self.assertEqual(res.status_code, 429)
+
+    def test_cover_retry_all_stop_route_returns_the_stopping_snapshot(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        payload = {
+            "ok": True,
+            "stopped": True,
+            "sweep": {"running": True, "stop_requested": True, "total": 2},
+        }
+        with patch.object(
+                    ds_browse, "stop_cover_sweep", return_value=payload
+                ) as stop, \
+                patch("routes_adult._ds_source_rate_allowed",
+                      side_effect=AssertionError("stop must not be rate limited")):
+            res = client.post(
+                "/api/adult/drunkenslug/cover/retry-all/stop", json={}
+            )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json(), payload)
+        stop.assert_called_once_with()
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
