@@ -41,7 +41,7 @@ import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./component
 import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass, subtitleKindMeta, subtitleProviderStateText } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
-import { dsBrowseAddedIds, dsBrowseJump, dsCoverErrorFallback, dsCoverPlan, dsSiblingCoverLabel, dsSiblingDetailItem, dsUploadCount } from "./core/ds-browse.js";
+import { dsBrowseAddedIds, dsBrowseJump, dsCardCoverNote, dsCoverErrorFallback, dsCoverPlan, dsSiblingCoverLabel, dsSiblingDetailItem, dsUploadCount } from "./core/ds-browse.js";
 import {
   normalizeRoxxyManifest,
   roxxyCatalogKey as sharedRoxxyCatalogKey,
@@ -383,7 +383,7 @@ import {
       indexerDrafts: { newznabUrl: "", prowlarrUrl: "" },
       tmdbDraft: "",
       indexerHealth: { busy: false, rows: [], error: "", checkedAt: 0 },
-      coverHealth: { busy: false, data: null, error: "", checkedAt: 0 },
+      coverHealth: { busy: false, sweepBusy: false, data: null, error: "", checkedAt: 0 },
       egress: { busy: false, data: null, error: "", checkedAt: 0 },
     },
     roxxy: {
@@ -6058,6 +6058,7 @@ import {
     if (opts.markNew) {
       badges.unshift(el("span", { class: "v6-badge v6-badge--new", text: "New" }));
     }
+    const coverNote = dsCardCoverNote(item);
     return releaseCard(item, {
       title,
       fallbackText: title,
@@ -6070,6 +6071,11 @@ import {
       onOpen: () => openDsFinderDetail(item),
       facts: finderNzbFacts(item),
       actions,
+      // The grid stays a monogram tile; the marker only names a borrowed
+      // cover so a later thumbnail grid cannot pass it off as this upload.
+      bodyNodes: coverNote
+        ? [el("p", { class: "v6-panel__note v6-ds-card-note", text: coverNote })]
+        : [],
     });
   }
 
@@ -6138,6 +6144,8 @@ import {
     };
     const paint = () => {
       if (!alive) return;
+      const modalHost = box.closest(".v6-modal");
+      const restoreFocus = Boolean(document.activeElement && box.contains(document.activeElement));
       const data = status.data;
       const cache = (data && data.cache) || {};
       const download = (data && data.download) || null;
@@ -6400,6 +6408,12 @@ import {
         }),
         el("p", { class: "v6-panel__note v6-ds-status", text: autoAddNote })
       );
+      if (restoreFocus && !box.contains(document.activeElement)) {
+        // Rebuilding the sheet removed the control that had focus. Keep the
+        // keyboard inside the dialog instead of dropping it to <body>, where
+        // Escape and the Tab trap no longer reach the sheet.
+        if (modalHost && typeof modalHost.focus === "function") modalHost.focus();
+      }
     };
     av.repaint = paint;
     paint();

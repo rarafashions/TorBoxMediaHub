@@ -716,6 +716,8 @@ class GuiV6ContractTests(unittest.TestCase):
             "export function dsSiblingDetailItem",
             "export function dsSiblingCoverLabel",
             "export function dsUploadCount",
+            "export function dsCardCoverNote",
+            '"Cover from another upload"',
         ):
             with self.subTest(pure=needle):
                 self.assertIn(needle, pure)
@@ -731,6 +733,8 @@ class GuiV6ContractTests(unittest.TestCase):
             "v6-ds-uploads__row--open",
             "v6-ds-uploads__cover",
             "v6-ds-cover-note",
+            "v6-ds-card-note",
+            "dsCardCoverNote(item)",
             "openDsFinderDetail(seed)",
             '"Try cover again"',
             "/api/adult/drunkenslug/cover/retry",
@@ -740,6 +744,7 @@ class GuiV6ContractTests(unittest.TestCase):
         for rule in (
             ".v6-ds-uploads",
             ".v6-ds-cover-note:empty",
+            ".v6-ds-card-note",
             ".v6-ds-uploads__row--open",
             ".v6-ds-uploads__cover",
         ):

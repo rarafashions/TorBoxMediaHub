@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import {
   dsBrowseAddedIds,
   dsBrowseJump,
+  dsCardCoverNote,
   dsCoverErrorFallback,
   dsCoverPlan,
   dsSiblingCoverLabel,
@@ -121,5 +122,27 @@ assert.equal(dsSiblingCoverLabel(""), "");
 assert.equal(dsUploadCount([{ nzb_item_id: "a" }], 1), 2);
 assert.equal(dsUploadCount([], 3), 4);
 assert.equal(dsUploadCount(null, 0), 1);
+
+// The grid marker names a borrowed cover without changing the monogram tile.
+assert.equal(
+  dsCardCoverNote({ fallback_cover_url: "https://drunkenslug.com/covers/sample/b_thumb.jpg" }),
+  "Cover from another upload"
+);
+assert.equal(
+  dsCardCoverNote({
+    poster: {
+      url: "https://drunkenslug.com/covers/sample/b_thumb.jpg",
+      source: "drunkenslug-sibling",
+      status: "found",
+    },
+  }),
+  "Cover from another upload"
+);
+assert.equal(
+  dsCardCoverNote({ cover_url: "https://drunkenslug.com/covers/sample/a_thumb.jpg" }),
+  ""
+);
+assert.equal(dsCardCoverNote({ fallback_cover_url: "http://insecure.example/x.jpg" }), "");
+assert.equal(dsCardCoverNote(null), "");
 
 console.log("ds-browse behaviour tests passed");

@@ -422,10 +422,93 @@ function coverHealthSummary(ctx, data) {
   ];
   if (ds) {
     parts.push(
-      `DrunkenSlug: ${numberLabel(ds.cached || 0)} cached, ${numberLabel(ds.missing || 0)} missing`
+      `DrunkenSlug: ${numberLabel(ds.cached || 0)} of ${numberLabel(ds.rows || 0)} cached, ${numberLabel(ds.missing || 0)} missing`
     );
   }
   return parts.join(" \u00b7 ");
+}
+
+function coverSweepStateOf(data) {
+  const ds = data && data.drunkenslug ? data.drunkenslug : null;
+  const sweep = ds && ds.sweep && typeof ds.sweep === "object" ? ds.sweep : null;
+  return sweep;
+}
+
+function coverSweepNote(ctx, sweep) {
+  const { numberLabel } = ctx;
+  if (!sweep || !Number(sweep.total)) return "";
+  const total = Math.max(0, Number(sweep.total) || 0);
+  const done = Math.max(0, Number(sweep.done) || 0);
+  if (sweep.running) {
+    return `Retrying covers: ${numberLabel(done)} of ${numberLabel(total)} checked.`;
+  }
+  const parts = [
+    `${numberLabel(done)} checked`,
+    `${numberLabel(sweep.cached || 0)} cached`,
+    `${numberLabel(sweep.missing || 0)} still missing`,
+  ];
+  const failed = Number(sweep.failed) || 0;
+  if (failed) parts.push(`${numberLabel(failed)} failed`);
+  const error = String(sweep.error || "").trim();
+  return `Last cover retry: ${parts.join(" \u00b7 ")}${error ? ` \u00b7 ${error}` : ""}.`;
+}
+
+// The sweep runs in a server thread, so the panel polls the same read-only
+// health payload that supplies the counts; no second endpoint and no URL.
+let coverSweepTimer = 0;
+
+function scheduleCoverSweepPoll(ctx) {
+  if (coverSweepTimer) return;
+  const { state, api, render } = ctx;
+  coverSweepTimer = setTimeout(async () => {
+    coverSweepTimer = 0;
+    const h = state.settings.coverHealth;
+    try {
+      h.data = await api("/api/discovery/cover/health");
+      h.checkedAt = Date.now();
+      h.error = "";
+    } catch (err) {
+      h.error = err.message;
+      if (state.view === "settings") render();
+      return;
+    }
+    if (state.view === "settings") render();
+    const sweep = coverSweepStateOf(h.data);
+    if (sweep && sweep.running) scheduleCoverSweepPoll(ctx);
+  }, 1200);
+}
+
+async function startCoverSweep(ctx) {
+  const { state, api, render, toast } = ctx;
+  const h = state.settings.coverHealth;
+  if (h.busy || h.sweepBusy) return;
+  h.sweepBusy = true;
+  h.error = "";
+  render();
+  try {
+    const data = await api("/api/adult/drunkenslug/cover/retry-all", { method: "POST" });
+    const total = Number(data && data.total) || 0;
+    if (data && data.sweep && h.data && h.data.drunkenslug) {
+      // Adopt the returned sweep snapshot so the button disables and the
+      // progress line appears before the first health poll.
+      h.data = {
+        ...h.data,
+        drunkenslug: { ...h.data.drunkenslug, sweep: data.sweep },
+      };
+    }
+    if (total > 0) {
+      toast(`Retrying ${total} missing cover${total === 1 ? "" : "s"} in the background.`);
+      scheduleCoverSweepPoll(ctx);
+    } else {
+      toast("Every saved DrunkenSlug cover is already cached.");
+    }
+  } catch (err) {
+    h.error = err.message;
+    toast(err.message);
+  } finally {
+    h.sweepBusy = false;
+    if (state.view === "settings") render();
+  }
 }
 
 async function retryCoverRow(ctx, mediaId) {
@@ -442,8 +525,14 @@ function coverHealthPanel(ctx) {
   const note = h.error
     ? h.error
     : data
-      ? `${coverHealthSummary(ctx, data)}. Retry uses the existing poster path.`
+      ? `${coverHealthSummary(ctx, data)}. Row retry and the sweep reuse the poster proxy cache.`
       : "Status not loaded yet.";
+  const sweep = coverSweepStateOf(data);
+  const sweepRunning = Boolean(sweep && sweep.running);
+  if (sweepRunning) scheduleCoverSweepPoll(ctx);
+  const sweepBusy = Boolean(h.sweepBusy) || sweepRunning;
+  const missingCovers = Math.max(0, Number(data && data.drunkenslug && data.drunkenslug.missing) || 0);
+  const sweepNote = coverSweepNote(ctx, sweep);
   const body = !data
     ? el("p", { class: "v6-panel__note", text: h.busy ? "Checking covers..." : "Click Check to read cover health." })
     : items.length
@@ -464,12 +553,26 @@ function coverHealthPanel(ctx) {
           })
         )))
       : el("p", { class: "v6-panel__note", text: "No missing-cover rows in this sample." });
+  const retryAll = data && missingCovers > 0
+    ? el("button", {
+      class: "v6-btn v6-btn--sm", type: "button",
+      text: sweepBusy ? "Retrying..." : "Try all missing covers",
+      disabled: sweepBusy || h.busy,
+      title: "Fetch every saved cover that is not cached yet, one request at a time.",
+      onclick: () => startCoverSweep(ctx),
+    })
+    : null;
   return settingsPanel(
     ctx,
     "Cover health",
     note,
-    [body],
-    [el("button", {
+    [
+      body,
+      sweepNote
+        ? el("p", { class: "v6-panel__note v6-ds-cover-sweep", text: sweepNote })
+        : null,
+    ],
+    [retryAll, el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Checking..." : "Check",
       disabled: h.busy,
       onclick: async () => {

@@ -532,6 +532,27 @@ def api_adult_drunkenslug_cover_retry():
     return jsonify(result)
 
 
+@bp.route("/api/adult/drunkenslug/cover/retry-all", methods=["POST"])
+def api_adult_drunkenslug_cover_retry_all():
+    """Start retrying every saved cover that is not in the proxy cache yet.
+
+    One paced sweep runs at a time server-side; the Settings panel polls
+    ``GET /api/discovery/cover/health`` for its count-only progress instead of
+    retrying each cover from the browser.
+    """
+    if not _ds_source_rate_allowed(request.remote_addr or "local"):
+        return (
+            jsonify({"ok": False, "error": "Too many cover retries. Try again shortly."}),
+            429,
+        )
+    import adult_ds_browse
+
+    result = adult_ds_browse.start_cover_sweep()
+    if not result.get("ok"):
+        return jsonify(result), 409
+    return jsonify(result)
+
+
 @bp.route("/api/adult/catalog/search", methods=["GET"])
 def api_adult_catalog_search():
     """Release metadata search; read-only and disabled without a TPDB key."""

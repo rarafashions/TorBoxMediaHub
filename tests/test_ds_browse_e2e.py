@@ -1,19 +1,51 @@
-"""Browser check for the DrunkenSlug anchor jump, skipped without Playwright.
+"""Browser checks for the DrunkenSlug Browse tab, skipped without Playwright.
 
 CI installs only ``requirements.txt`` and no browser, so this test skips there.
 When Playwright and Chromium are available it serves the repository over
 loopback, imports the real ES module in Chromium, and pins the update-jump
 decision that keeps the reader on their release after Fetch new releases.
+
+The second check boots the real GUI shell from ``templates/home_v6.html`` with
+the Bootstrap/Discovery API mocked at the browser route layer. It opens the
+DrunkenSlug detail sheet, verifies focus stays inside the dialog, opens a
+nested sheet from the uploads fold, and checks the repaint after a cover retry.
 """
 
+import base64
 import importlib.util
+import json
+import re
 import threading
 import unittest
+import urllib.parse
 from functools import lru_cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@lru_cache(maxsize=1)
+def _gui_shell_html() -> str:
+    """Render the real GUI shell without a Flask request context."""
+    text = (ROOT / "templates" / "home_v6.html").read_text(encoding="utf-8")
+    text = re.sub(
+        r"\{\{\s*url_for\('[^']+',\s*filename='([^']+)'\)\s*\}\}",
+        r"/static/\1",
+        text,
+    )
+    text = text.replace("{{ asset_version }}", "e2e")
+    text = text.replace("{{ app_version }}", "v1.11")
+    if "{{" in text or "{%" in text:
+        raise AssertionError("Unrendered Jinja expression left in the E2E shell")
+    return text
+
+
+# A valid 1x1 PNG so the proxied detail poster loads without a real network.
+_PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
+    "+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
 
 
 @lru_cache(maxsize=1)
@@ -35,14 +67,22 @@ class _QuietHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
 
+    def _write_html(self, body: bytes):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/e2e.html":
-            body = b"<!doctype html><html><body><main id='app'></main></body></html>"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+        path = self.path.split("?", 1)[0]
+        if path == "/e2e.html":
+            self._write_html(b"<!doctype html><html><body><main id='app'></main></body></html>")
+            return
+        # Every non-static path is a GUI view route: serve the same shell so
+        # the client router can resolve /discover/drunkenslug.
+        if not path.startswith("/static/"):
+            self._write_html(_gui_shell_html().encode("utf-8"))
             return
         super().do_GET()
 
@@ -88,6 +128,332 @@ class DsBrowseAnchorE2ETests(unittest.TestCase):
 
 FNS_404_GUID = "019647c471748767e64a634d0b8e6c0261eedd6b"
 FNS_200_GUID = "203ced8a7c9cfb2f29a915171536c1f827e2382d"
+
+
+def _ds_cover_url(guid: str) -> str:
+    return f"https://drunkenslug.com/covers/sample/{guid}_thumb.jpg"
+
+
+def _ds_sibling_row() -> dict:
+    own = _ds_cover_url(FNS_200_GUID)
+    return {
+        "id": f"drunkenslug:{FNS_200_GUID}",
+        "nzb_item_id": FNS_200_GUID,
+        "title": "FNS.288.1080p",
+        "published": "2026-12-22T19:19:02+00:00",
+        "date": "2026-12-22T19:19:02+00:00",
+        "size_bytes": 119151,
+        "category": "XXX",
+        "grabs": 4,
+        "release_url": f"https://drunkenslug.com/get/{FNS_200_GUID}",
+        "cover_url": own,
+        "poster_url": own,
+        "cover_status": "cached",
+        "poster": {"url": own, "source": "drunkenslug", "status": "found"},
+    }
+
+
+def _ds_missing_row() -> dict:
+    own = _ds_cover_url(FNS_404_GUID)
+    sibling = _ds_sibling_row()
+    return {
+        "id": f"drunkenslug:{FNS_404_GUID}",
+        "nzb_item_id": FNS_404_GUID,
+        "title": "FNS-288",
+        "published": "2026-12-22T19:19:02+00:00",
+        "date": "2026-12-22T19:19:02+00:00",
+        "size_bytes": 117000,
+        "category": "XXX",
+        "grabs": 2,
+        "release_url": f"https://drunkenslug.com/get/{FNS_404_GUID}",
+        "cover_url": own,
+        "poster_url": own,
+        "cover_status": "missing",
+        "poster_missing": True,
+        "poster": {"url": sibling["cover_url"], "source": "drunkenslug-sibling", "status": "found"},
+        "fallback_cover_url": sibling["cover_url"],
+        "upload_sibling_count": 1,
+        "upload_siblings": [sibling],
+    }
+
+
+def _ds_sources_payload(guid: str) -> dict:
+    if guid == FNS_200_GUID:
+        item = dict(_ds_sibling_row())
+        item["upload_sibling_count"] = 0
+        item["upload_siblings"] = []
+    else:
+        item = _ds_missing_row()
+    return {
+        "ok": True,
+        "configured": True,
+        "cache": {"checked": True, "cached": guid == FNS_200_GUID},
+        "download": None,
+        "play_url": "",
+        "auto_add": {"note": ""},
+        "item": item,
+    }
+
+
+def _ds_retry_payload() -> dict:
+    own = _ds_cover_url(FNS_404_GUID)
+    item = _ds_missing_row()
+    item.update({
+        "cover_status": "cached",
+        "poster_missing": False,
+        "fallback_cover_url": "",
+        "poster": {"url": own, "source": "drunkenslug", "status": "found"},
+        "upload_sibling_count": 0,
+        "upload_siblings": [],
+    })
+    return {"ok": True, "cached": True, "item": item}
+
+
+@unittest.skipUnless(_playwright_ready(), "Playwright with Chromium is not installed")
+class DsGuiSheetE2ETests(unittest.TestCase):
+    """Open the DrunkenSlug detail sheet in the real GUI shell."""
+
+    def test_focus_nested_uploads_and_cover_retry_in_the_real_gui(self):
+        from playwright.sync_api import sync_playwright
+
+        calls = []
+        unexpected = []
+
+        def handle(route):
+            request = route.request
+            path = urllib.parse.urlparse(request.url).path
+            calls.append((request.method, path))
+            if path == "/api/discover/poster-proxy":
+                route.fulfill(status=200, content_type="image/png", body=_PNG_1X1)
+                return
+            payload = None
+            if path == "/api/bootstrap":
+                payload = {
+                    "items": [], "total": 0, "has_more": False,
+                    "marks": [], "playlists": [], "stats": {}, "env": {},
+                }
+            elif path == "/api/trakt/status":
+                payload = {"configured": False, "connected": False, "username": ""}
+            elif path == "/api/discovery/drunkenslug/status":
+                payload = {
+                    "configured": True,
+                    "key_length": 32,
+                    "server": "api.drunkenslug.com",
+                    "version": "1.0",
+                    "xxx_categories": True,
+                    "limit": 100,
+                }
+            elif path == "/api/discovery/drunkenslug/browse":
+                # The saved grid row carries the cover plan but not the sibling
+                # list: the uploads fold appears only after the sources call, so
+                # the test can wait for the repaint deterministically.
+                missing = _ds_missing_row()
+                missing.pop("upload_siblings", None)
+                missing["upload_sibling_count"] = 0
+                payload = {
+                    "ok": True,
+                    "items": [missing, _ds_sibling_row()],
+                    "total": 2,
+                    "covered_pages": 1,
+                    "scope_has_more": False,
+                    "has_more": False,
+                    "next_page": 0,
+                    "from_cache": True,
+                    "configured": True,
+                    "added": 0,
+                    "added_ids": [],
+                    "last_fetched": "2026-12-22T19:20:00+00:00",
+                    "page_fetched_at": "2026-12-22T19:20:00+00:00",
+                }
+            elif path == "/api/adult/drunkenslug/sources":
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(request.url).query)
+                payload = _ds_sources_payload((query.get("guid") or [""])[0])
+            elif path == "/api/adult/drunkenslug/cover/retry":
+                payload = _ds_retry_payload()
+            if payload is None:
+                unexpected.append((request.method, path))
+                route.fulfill(
+                    status=404,
+                    content_type="application/json",
+                    body=b'{"ok": false, "error": "unexpected API call"}',
+                )
+                return
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(payload).encode("utf-8"),
+            )
+
+        handler = partial(_QuietHandler)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                try:
+                    page = browser.new_page()
+                    page.set_default_timeout(15000)
+                    page.add_init_script("localStorage.setItem('tbh_adult_v2_gate', '1');")
+                    page.route("**/api/**", handle)
+                    page.goto(
+                        f"http://127.0.0.1:{port}/discover/drunkenslug",
+                        wait_until="domcontentloaded",
+                    )
+                    page.wait_for_selector(".v6-release-list .v6-card")
+
+                    # The grid stays a monogram tile and only marks the card
+                    # whose cover is borrowed from the matching upload.
+                    notes = page.locator(".v6-release-list .v6-ds-card-note")
+                    self.assertEqual(notes.count(), 1)
+                    self.assertEqual(
+                        notes.first.inner_text().strip(), "Cover from another upload"
+                    )
+
+                    card = page.locator(
+                        ".v6-release-list .v6-card", has_text="FNS-288"
+                    ).first
+                    card.get_by_role("button", name="Detail", exact=True).click()
+                    page.wait_for_selector(".v6-modal")
+                    self.assertTrue(page.evaluate(
+                        """() => {
+                            const active = document.activeElement;
+                            return Boolean(
+                                active
+                                && active.closest(".v6-modal")
+                                && active.getAttribute("aria-label") === "Close dialog"
+                            );
+                        }"""
+                    ))
+
+                    modal = page.locator(".v6-modal")
+                    modal.locator(".v6-ds-uploads").wait_for(state="visible")
+                    cover_note = modal.locator(".v6-ds-cover-note")
+                    self.assertEqual(
+                        cover_note.inner_text().strip(), "Cover from a matching upload."
+                    )
+                    self.assertIsNone(cover_note.get_attribute("hidden"))
+                    self.assertIn(
+                        FNS_200_GUID,
+                        modal.locator(".v6-detail__poster img").first.get_attribute("src"),
+                    )
+                    modal.get_by_role("button", name="Try cover again", exact=True).wait_for()
+
+                    modal.locator(".v6-ds-uploads summary").click()
+                    sibling_row = modal.locator(".v6-ds-uploads__row--open").first
+                    self.assertIn("FNS.288.1080p", sibling_row.inner_text())
+                    with page.expect_response(
+                        lambda response: "/api/adult/drunkenslug/sources" in response.url
+                        and FNS_200_GUID in response.url
+                    ):
+                        sibling_row.click()
+                    page.wait_for_function(
+                        "document.querySelectorAll('.v6-modal-backdrop').length === 2"
+                    )
+                    top = page.locator(".v6-modal").last
+                    self.assertTrue(page.evaluate(
+                        """() => {
+                            const modals = document.querySelectorAll(".v6-modal");
+                            const top = modals[modals.length - 1];
+                            return Boolean(
+                                top
+                                && top.contains(document.activeElement)
+                                && top.getAttribute("aria-label") === "FNS.288.1080p"
+                            );
+                        }"""
+                    ))
+
+                    # Escape closes only the top sheet and returns focus to the
+                    # sibling row that opened it.
+                    page.keyboard.press("Escape")
+                    page.wait_for_function(
+                        "document.querySelectorAll('.v6-modal-backdrop').length === 1"
+                    )
+                    self.assertTrue(page.evaluate(
+                        """() => {
+                            const active = document.activeElement;
+                            return Boolean(
+                                active
+                                && active.classList.contains("v6-ds-uploads__row--open")
+                                && active.textContent.includes("FNS.288.1080p")
+                            );
+                        }"""
+                    ))
+
+                    # Escape again closes the release sheet and restores focus to
+                    # the grid Detail button.
+                    page.keyboard.press("Escape")
+                    page.wait_for_function(
+                        "document.querySelectorAll('.v6-modal-backdrop').length === 0"
+                    )
+                    self.assertTrue(page.evaluate(
+                        """() => {
+                            const active = document.activeElement;
+                            const card = active && active.closest(".v6-card");
+                            return Boolean(
+                                active
+                                && active.tagName === "BUTTON"
+                                && active.textContent.trim() === "Detail"
+                                && card
+                                && card.textContent.includes("FNS-288")
+                            );
+                        }"""
+                    ))
+
+                    # Retrying the own sample repaints the open sheet: the note
+                    # disappears, the own poster loads, and the retry button goes.
+                    card.get_by_role("button", name="Detail", exact=True).click()
+                    page.wait_for_selector(".v6-modal")
+                    modal = page.locator(".v6-modal")
+                    modal.locator(".v6-ds-uploads").wait_for(state="visible")
+                    modal.get_by_role("button", name="Try cover again", exact=True).click()
+                    page.wait_for_function(
+                        """(guid) => {
+                            const note = document.querySelector(".v6-modal .v6-ds-cover-note");
+                            const img = document.querySelector(".v6-modal .v6-detail__poster img");
+                            const retry = [...document.querySelectorAll(".v6-modal button")]
+                                .find((btn) => btn.textContent.trim() === "Try cover again");
+                            return Boolean(
+                                note && note.hidden
+                                && img && img.src.includes(guid)
+                                && !retry
+                            );
+                        }""",
+                        arg=FNS_404_GUID,
+                    )
+                    # The repaint must not drop focus to the page body; Escape
+                    # only reaches the sheet while focus stays inside it.
+                    self.assertTrue(page.evaluate(
+                        """() => {
+                            const active = document.activeElement;
+                            return Boolean(active && active.closest(".v6-modal"));
+                        }"""
+                    ))
+                    page.keyboard.press("Escape")
+                    page.wait_for_function(
+                        "document.querySelectorAll('.v6-modal-backdrop').length === 0"
+                    )
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(unexpected, [])
+        paths = {path for _method, path in calls}
+        for path in (
+            "/api/bootstrap",
+            "/api/trakt/status",
+            "/api/discovery/drunkenslug/status",
+            "/api/discovery/drunkenslug/browse",
+            "/api/adult/drunkenslug/sources",
+            "/api/adult/drunkenslug/cover/retry",
+            "/api/discover/poster-proxy",
+        ):
+            self.assertIn(path, paths)
+        self.assertIn(("POST", "/api/adult/drunkenslug/cover/retry"), calls)
 
 
 @unittest.skipUnless(_playwright_ready(), "Playwright with Chromium is not installed")

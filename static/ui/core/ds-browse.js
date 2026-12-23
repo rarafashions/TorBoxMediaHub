@@ -158,3 +158,20 @@ export function dsUploadCount(siblings, declared) {
   const total = Math.max(0, Math.floor(Number(declared) || 0));
   return Math.max(listed + 1, total + 1);
 }
+
+/* Marker for a grid card whose cover would come from another upload.
+ *
+ * The DrunkenSlug grid still uses a monogram tile, so this marker is plain
+ * text beside the facts. When the grid switches to thumbnails it already
+ * tells the reader the artwork belongs to a matching sibling upload, not to
+ * this release's own missing or uncached sample.
+ */
+export function dsCardCoverNote(item) {
+  const row = item && typeof item === "object" ? item : {};
+  const poster = row.poster && typeof row.poster === "object" ? row.poster : {};
+  if (String(poster.source || "") === "drunkenslug-sibling") {
+    return "Cover from another upload";
+  }
+  if (httpsUrl(row.fallback_cover_url)) return "Cover from another upload";
+  return "";
+}

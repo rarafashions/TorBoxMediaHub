@@ -68,6 +68,11 @@ COVER_STATUS_MAX_AGE_DAYS = 30
 # The active scope is swept once per cooldown for rows that never had a cover
 # check, so a repeated page view does not re-scan the same scope every time.
 COVER_BACKFILL_COOLDOWN_SECONDS = 10 * 60
+# "Try all missing covers" walks saved uncached covers one at a time with a
+# pause between requests, so a manual sweep never floods DrunkenSlug. Five
+# unreachable answers in a row pause the sweep instead of hammering the host.
+COVER_SWEEP_DELAY_SECONDS = 0.75
+COVER_SWEEP_MAX_FAILURES = 5
 
 _COVER_QUEUE: "queue.Queue[str]" = queue.Queue(maxsize=256)
 _COVER_PENDING: set[str] = set()
@@ -75,6 +80,19 @@ _COVER_LOCK = threading.Lock()
 _COVER_THREAD: Optional[threading.Thread] = None
 _COVER_LAST_PRUNE = 0.0
 _COVER_BACKFILL_SEEN: Dict[str, float] = {}
+_COVER_SWEEP_LOCK = threading.Lock()
+_COVER_SWEEP: Dict[str, Any] = {
+    "running": False,
+    "total": 0,
+    "done": 0,
+    "cached": 0,
+    "missing": 0,
+    "failed": 0,
+    "started_at": "",
+    "finished_at": "",
+    "error": "",
+}
+_COVER_SWEEP_THREAD: Optional[threading.Thread] = None
 _COVER_HTTP = requests.Session()
 _COVER_HTTP.headers.update({
     "User-Agent": (
@@ -1258,6 +1276,13 @@ def cover_status_counts(conn: Optional[Any] = None) -> Dict[str, int]:
     return counts
 
 
+def cover_health_snapshot() -> Dict[str, Any]:
+    """Settings cover health: saved-row counts plus the manual sweep state."""
+    counts: Dict[str, Any] = dict(cover_status_counts())
+    counts["sweep"] = cover_sweep_state()
+    return counts
+
+
 def _poster_for_cover(url: str) -> Dict[str, Any]:
     return {
         "url": url,
@@ -1540,6 +1565,131 @@ def retry_cover(guid: Any) -> Dict[str, Any]:
     if item:
         result["item"] = item
     return result
+
+
+def cover_sweep_state() -> Dict[str, Any]:
+    """Snapshot of the manual cover sweep; counts only, never URLs or paths."""
+    with _COVER_SWEEP_LOCK:
+        return dict(_COVER_SWEEP)
+
+
+def _saved_uncached_covers() -> List[Tuple[str, str]]:
+    """Saved rows whose public cover has no cache file yet, newest first."""
+    try:
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT guid, cover_url FROM ds_browse_items "
+                "WHERE cover_url <> '' "
+                "ORDER BY published DESC, id DESC"
+            ).fetchall()
+    except Exception:
+        return []
+    seen: set[str] = set()
+    result: List[Tuple[str, str]] = []
+    for row in rows:
+        guid = str(row["guid"] or "").strip()
+        url = str(row["cover_url"] or "").strip()
+        if not guid or not adult_ds_catalog.is_safe_guid(guid):
+            continue
+        if not url or url in seen or not _is_drunkenslug_cover(url):
+            continue
+        if _cached_cover_path(url):
+            continue
+        seen.add(url)
+        result.append((guid, url))
+    return result
+
+
+def _run_cover_sweep(rows: List[Tuple[str, str]]) -> None:
+    """Retry one list of saved covers sequentially, pacing every request."""
+    consecutive_failures = 0
+    error = ""
+    try:
+        for index, (guid, url) in enumerate(rows):
+            if not cover_warm_enabled():
+                error = "Cover warming is off in this run."
+                break
+            # A manual sweep overrides the weekly 404 cache, so forget the old
+            # answer just before the fresh request; a second 404 records a new one.
+            clear_cover_missing(guid)
+            path = _cache_cover(url)
+            cached = bool(path)
+            missing = bool(not cached and cover_missing(guid))
+            with _COVER_SWEEP_LOCK:
+                _COVER_SWEEP["done"] = int(_COVER_SWEEP["done"]) + 1
+                counter = "cached" if cached else ("missing" if missing else "failed")
+                _COVER_SWEEP[counter] = int(_COVER_SWEEP[counter]) + 1
+            if cached or missing:
+                consecutive_failures = 0
+            else:
+                consecutive_failures += 1
+                if consecutive_failures >= max(1, int(COVER_SWEEP_MAX_FAILURES)):
+                    error = "DrunkenSlug stopped answering; the cover sweep paused."
+                    break
+            if index + 1 < len(rows):
+                delay = max(0.0, float(COVER_SWEEP_DELAY_SECONDS))
+                if delay:
+                    time.sleep(delay)
+    except Exception:
+        error = "The cover sweep stopped before finishing."
+    finally:
+        with _COVER_SWEEP_LOCK:
+            _COVER_SWEEP["running"] = False
+            _COVER_SWEEP["finished_at"] = _now()
+            _COVER_SWEEP["error"] = error
+
+
+def start_cover_sweep() -> Dict[str, Any]:
+    """Start, or report, the paced retry of every uncached saved cover.
+
+    Only one sweep runs at a time; a second request joins the running one
+    instead of starting a parallel fetch loop. The caller gets counts only,
+    and the Settings panel polls the additive cover health payload for
+    progress, so no URL leaves the server.
+    """
+    global _COVER_SWEEP_THREAD
+    if not cover_warm_enabled():
+        return {"ok": False, "error": "Cover warming is off in this run."}
+    rows = _saved_uncached_covers()
+    thread: Optional[threading.Thread] = None
+    with _COVER_SWEEP_LOCK:
+        if _COVER_SWEEP["running"]:
+            return {
+                "ok": True,
+                "started": False,
+                "total": int(_COVER_SWEEP["total"]),
+                "sweep": dict(_COVER_SWEEP),
+            }
+        _COVER_SWEEP.update(
+            {
+                "running": bool(rows),
+                "total": len(rows),
+                "done": 0,
+                "cached": 0,
+                "missing": 0,
+                "failed": 0,
+                "started_at": _now() if rows else "",
+                "finished_at": "" if rows else _now(),
+                "error": "",
+            }
+        )
+        if rows:
+            thread = threading.Thread(
+                target=_run_cover_sweep,
+                args=(rows,),
+                name="tbh-ds-cover-sweep",
+                daemon=True,
+            )
+            _COVER_SWEEP_THREAD = thread
+        state = dict(_COVER_SWEEP)
+    if thread is not None:
+        thread.start()
+    return {
+        "ok": True,
+        "started": thread is not None,
+        "total": len(rows),
+        "sweep": state,
+    }
 
 
 def _cover_worker() -> None:

@@ -29,8 +29,17 @@ class CoverHealthEndpointTests(unittest.TestCase):
         self.assertEqual(set(data["proxy"]), {"hits", "fetches", "errors", "hosts"})
         self.assertEqual(data["retry_endpoint"], "/api/media/<id>/poster/retry")
         self.assertEqual(
-            set(data["drunkenslug"]), {"rows", "cached", "missing"}
+            set(data["drunkenslug"]),
+            {"rows", "cached", "missing", "sweep"},
         )
+        self.assertEqual(
+            set(data["drunkenslug"]["sweep"]),
+            {
+                "running", "total", "done", "cached", "missing",
+                "failed", "started_at", "finished_at", "error",
+            },
+        )
+        self.assertFalse(data["drunkenslug"]["sweep"]["running"])
         self.assertIsInstance(data["items"], list)
 
     def test_proxy_counter_moves_and_is_per_host(self):
@@ -52,13 +61,27 @@ class CoverHealthWiringTests(unittest.TestCase):
         cls.settings = (UI / "views" / "settings-entry.js").read_text(encoding="utf-8")
         cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
         cls.routes = (ROOT / "routes_discovery.py").read_text(encoding="utf-8")
+        cls.routes_adult = (ROOT / "routes_adult.py").read_text(encoding="utf-8")
 
     def test_settings_panel_reads_the_read_only_endpoint(self):
         self.assertIn('api("/api/discovery/cover/health")', self.settings)
         self.assertIn("coverHealthPanel(ctx),", self.settings)
         self.assertIn("/api/media/${encodeURIComponent(mediaId)}/poster/retry", self.settings)
-        self.assertIn("DrunkenSlug: ${numberLabel(ds.cached", self.settings)
-        self.assertIn("coverHealth: { busy: false", self.app)
+        self.assertIn(
+            "DrunkenSlug: ${numberLabel(ds.cached || 0)} of ${numberLabel(ds.rows || 0)} cached",
+            self.settings,
+        )
+        self.assertIn("coverHealth: { busy: false, sweepBusy: false", self.app)
+
+    def test_cover_sweep_button_and_progress_read_the_health_payload(self):
+        self.assertIn('"Try all missing covers"', self.settings)
+        self.assertIn('api("/api/adult/drunkenslug/cover/retry-all", { method: "POST" })', self.settings)
+        self.assertIn("coverSweepStateOf(h.data)", self.settings)
+        self.assertIn("Retrying covers:", self.settings)
+        self.assertIn("Last cover retry:", self.settings)
+        # One additive payload carries progress; there is no second status route.
+        self.assertNotIn("cover/sweep", self.settings)
+        self.assertNotIn('"/api/adult/drunkenslug/cover/sweep"', self.routes_adult)
 
     def test_proxy_counts_every_outcome(self):
         self.assertIn('_cover_proxy_metric("hits", host)', self.routes)

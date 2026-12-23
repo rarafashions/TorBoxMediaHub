@@ -15,6 +15,8 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -1065,6 +1067,22 @@ class CoverFallbackTests(unittest.TestCase):
         cache_patch.start()
         self.addCleanup(cache_patch.stop)
         _clear_tables()
+        self._reset_cover_sweep()
+        self.addCleanup(self._reset_cover_sweep)
+
+    def _reset_cover_sweep(self):
+        with ds_browse._COVER_SWEEP_LOCK:
+            ds_browse._COVER_SWEEP.update({
+                "running": False,
+                "total": 0,
+                "done": 0,
+                "cached": 0,
+                "missing": 0,
+                "failed": 0,
+                "started_at": "",
+                "finished_at": "",
+                "error": "",
+            })
 
     def _cover_url(self, guid):
         return f"https://drunkenslug.com/covers/sample/{guid}_thumb.jpg"
@@ -1472,6 +1490,149 @@ class CoverFallbackTests(unittest.TestCase):
         res = client.post("/api/adult/drunkenslug/cover/retry", json={})
         self.assertEqual(res.status_code, 400)
         self.assertFalse(res.get_json()["ok"])
+
+    def test_cover_sweep_retries_uncached_covers_with_counters(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "FNS-288"),
+                _row(FNS_200_GUID, "FNS.288.1080p"),
+            ]),
+            page=1,
+        )
+        self._cache_cover_file(FNS_200_GUID)
+        calls = []
+
+        def fake_cache(url):
+            calls.append(url)
+            if url == self._cover_url(FNS_404_GUID):
+                ds_browse.mark_cover_missing(FNS_404_GUID)
+                return ""
+            return "/unexpected"
+
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "_cache_cover", side_effect=fake_cache), \
+                patch.object(ds_browse, "COVER_SWEEP_DELAY_SECONDS", 0):
+            started = ds_browse.start_cover_sweep()
+            self.assertTrue(started["started"])
+            self.assertEqual(started["total"], 1)
+            deadline = time.time() + 5
+            while ds_browse.cover_sweep_state()["running"] and time.time() < deadline:
+                time.sleep(0.01)
+        state = ds_browse.cover_sweep_state()
+        self.assertFalse(state["running"])
+        self.assertEqual(state["done"], 1)
+        self.assertEqual(state["cached"], 0)
+        self.assertEqual(state["missing"], 1)
+        self.assertEqual(state["failed"], 0)
+        self.assertEqual(state["error"], "")
+        self.assertEqual(calls, [self._cover_url(FNS_404_GUID)])
+
+    def test_cover_sweep_runs_one_at_a_time_and_handles_zero_rows(self):
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}):
+            empty = ds_browse.start_cover_sweep()
+        self.assertTrue(empty["ok"])
+        self.assertFalse(empty["started"])
+        self.assertEqual(empty["total"], 0)
+        self.assertFalse(ds_browse.cover_sweep_state()["running"])
+
+        release = threading.Event()
+        rows = [(FNS_404_GUID, self._cover_url(FNS_404_GUID))]
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "_saved_uncached_covers", return_value=rows), \
+                patch.object(
+                    ds_browse, "_run_cover_sweep",
+                    side_effect=lambda _rows: release.wait(2),
+                ):
+            first = ds_browse.start_cover_sweep()
+            second = ds_browse.start_cover_sweep()
+            release.set()
+        self.assertTrue(first["started"])
+        self.assertFalse(second["started"])
+        self.assertEqual(second["total"], 1)
+
+    def test_cover_sweep_pauses_after_repeated_unreachable_answers(self):
+        scope = "newest|50||"
+        guids = ["e" * 40, "f" * 40, "1" * 40]
+        ds_browse.store_items(
+            scope,
+            _cards([_row(guid, f"Scene {index}") for index, guid in enumerate(guids)]),
+            page=1,
+        )
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "_cache_cover", return_value=""), \
+                patch.object(ds_browse, "COVER_SWEEP_DELAY_SECONDS", 0), \
+                patch.object(ds_browse, "COVER_SWEEP_MAX_FAILURES", 2):
+            started = ds_browse.start_cover_sweep()
+            self.assertEqual(started["total"], 3)
+            deadline = time.time() + 5
+            while ds_browse.cover_sweep_state()["running"] and time.time() < deadline:
+                time.sleep(0.01)
+        state = ds_browse.cover_sweep_state()
+        self.assertFalse(state["running"])
+        self.assertEqual(state["done"], 2)
+        self.assertEqual(state["failed"], 2)
+        self.assertEqual(
+            state["error"],
+            "DrunkenSlug stopped answering; the cover sweep paused.",
+        )
+
+    def test_cover_health_snapshot_includes_sweep_state(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope, _cards([_row(FNS_404_GUID, "FNS-288")]), page=1
+        )
+        snapshot = ds_browse.cover_health_snapshot()
+        self.assertEqual(snapshot["rows"], 1)
+        self.assertEqual(snapshot["cached"], 0)
+        self.assertEqual(snapshot["missing"], 1)
+        self.assertEqual(
+            set(snapshot["sweep"]),
+            {
+                "running", "total", "done", "cached", "missing",
+                "failed", "started_at", "finished_at", "error",
+            },
+        )
+
+    def test_cover_retry_all_route_starts_a_sweep_and_honours_the_rate_guard(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        payload = {
+            "ok": True,
+            "started": True,
+            "total": 2,
+            "sweep": {"running": True, "total": 2},
+        }
+        with patch("routes_adult._ds_source_rate_allowed", return_value=True), \
+                patch.object(
+                    ds_browse, "start_cover_sweep", return_value=payload
+                ) as start:
+            res = client.post("/api/adult/drunkenslug/cover/retry-all", json={})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.get_json(), payload)
+        start.assert_called_once_with()
+
+        with patch("routes_adult._ds_source_rate_allowed", return_value=True), \
+                patch.object(
+                    ds_browse, "start_cover_sweep",
+                    return_value={
+                        "ok": False,
+                        "error": "Cover warming is off in this run.",
+                    },
+                ):
+            res = client.post("/api/adult/drunkenslug/cover/retry-all", json={})
+        self.assertEqual(res.status_code, 409)
+        self.assertFalse(res.get_json()["ok"])
+
+        with patch("routes_adult._ds_source_rate_allowed", return_value=False), \
+                patch.object(
+                    ds_browse, "start_cover_sweep",
+                    side_effect=AssertionError("start"),
+                ):
+            res = client.post("/api/adult/drunkenslug/cover/retry-all", json={})
+        self.assertEqual(res.status_code, 429)
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")

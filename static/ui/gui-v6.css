@@ -3795,6 +3795,10 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .v6-ds-status .v6-key-field__top { margin-bottom: 6px; }
 .v6-ds-status .v6-panel__note:last-child { margin-bottom: 0; }
 .v6-ds-fold > summary { font-weight: 600; }
+.v6-ds-card-note {
+  margin: 0;
+  font-size: var(--v6-text-xs);
+}
 .v6-ds-cover-note:empty { display: none; }
 .v6-ds-uploads {
   border: 1px solid var(--v6-border);
