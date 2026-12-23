@@ -62,12 +62,19 @@ COVER_MISSING_TTL_SECONDS = 7 * 24 * 60 * 60
 # A re-uploaded title can appear several times in one scope; the detail sheet
 # lists a few alternatives, not every duplicate forever.
 UPLOAD_SIBLING_LIMIT = 3
+# A 404 entry only matters while its release is around; headers older than a
+# month are rotated out with the scope prune instead of lingering forever.
+COVER_STATUS_MAX_AGE_DAYS = 30
+# The active scope is swept once per cooldown for rows that never had a cover
+# check, so a repeated page view does not re-scan the same scope every time.
+COVER_BACKFILL_COOLDOWN_SECONDS = 10 * 60
 
 _COVER_QUEUE: "queue.Queue[str]" = queue.Queue(maxsize=256)
 _COVER_PENDING: set[str] = set()
 _COVER_LOCK = threading.Lock()
 _COVER_THREAD: Optional[threading.Thread] = None
 _COVER_LAST_PRUNE = 0.0
+_COVER_BACKFILL_SEEN: Dict[str, float] = {}
 _COVER_HTTP = requests.Session()
 _COVER_HTTP.headers.update({
     "User-Agent": (
@@ -307,6 +314,34 @@ def _stamp_age_days(stamp: Any, now: datetime) -> Optional[float]:
     return max(0.0, (now - parsed).total_seconds() / 86400.0)
 
 
+def prune_cover_status(
+    conn: Optional[Any] = None,
+    *,
+    max_age_days: int = COVER_STATUS_MAX_AGE_DAYS,
+) -> int:
+    """Drop negative cover entries older than the retention window."""
+    days = max(1, int(max_age_days))
+    cutoff = (
+        datetime.now(timezone.utc) - timedelta(days=days)
+    ).isoformat(timespec="seconds")
+    own_conn = conn is None
+    if own_conn:
+        conn = db.get_connection()
+    try:
+        cursor = conn.execute(
+            "DELETE FROM ds_cover_status WHERE checked_at < ?", (cutoff,)
+        )
+        removed = max(0, int(cursor.rowcount or 0))
+        if own_conn:
+            conn.commit()
+        return removed
+    except Exception:
+        return 0
+    finally:
+        if own_conn:
+            conn.close()
+
+
 def prune_scopes(
     conn: Optional[Any] = None,
     *,
@@ -320,12 +355,14 @@ def prune_scopes(
     the page cap, old scopes are rotated away: scopes older than
     ``max_age_days`` and any scope past the newest ``max_scopes`` lose both
     their rows and their coverage row. The scope being fetched is never pruned.
+    The same sweep drops negative cover entries past their 30-day retention.
     """
     keep_key = str(keep or "").strip()
     own_conn = conn is None
     if own_conn:
         conn = db.get_connection()
     dropped: List[str] = []
+    cover_removed = 0
     try:
         rows = conn.execute(
             "SELECT scope, last_sync_at, created_at FROM ds_browse_state "
@@ -348,12 +385,17 @@ def prune_scopes(
         for key in dropped:
             conn.execute("DELETE FROM ds_browse_items WHERE scope = ?", (key,))
             conn.execute("DELETE FROM ds_browse_state WHERE scope = ?", (key,))
+        cover_removed = prune_cover_status(conn)
         if own_conn:
             conn.commit()
     finally:
         if own_conn:
             conn.close()
-    return {"pruned": len(dropped), "scopes": dropped}
+    return {
+        "pruned": len(dropped),
+        "scopes": dropped,
+        "cover_removed": cover_removed,
+    }
 
 
 def _write_state(
@@ -790,6 +832,9 @@ def browse_feed(
         raise RuntimeError(last_error)
     if items:
         items = attach_cover_plans(key, items)
+        # Fill the negative cache for rows whose cover was never checked, off
+        # the request's critical path: the worker only queues URLs.
+        backfill_scope_covers(key)
     state = scope_state(key)
     total = int(state.get("item_count") or 0)
     covered = max(covered, int(state.get("pages_fetched") or 0))
@@ -1161,6 +1206,58 @@ def _missing_cover_guids(conn: Any, guids: List[str]) -> set[str]:
     return found
 
 
+def cover_status_counts(conn: Optional[Any] = None) -> Dict[str, int]:
+    """Saved-row cover counts for the Settings cover health panel.
+
+    ``cached`` counts distinct DrunkenSlug covers the proxy cache already holds;
+    ``missing`` counts saved covers that have no cache file yet, whether the
+    sample answered 404 or the worker has not checked it. ``rows`` is the total
+    distinct covers across saved Browse scopes.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = db.get_connection()
+    counts = {"rows": 0, "cached": 0, "missing": 0}
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT guid, cover_url FROM ds_browse_items "
+            "WHERE cover_url <> ''"
+        ).fetchall()
+        by_guid = {
+            str(row["guid"] or ""): str(row["cover_url"] or "") for row in rows
+        }
+        urls = {url for url in by_guid.values() if url}
+        counts["rows"] = len(urls)
+        cached_hashes: set[str] = set()
+        try:
+            with os.scandir(_cover_cache_dir()) as entries:
+                for entry in entries:
+                    name = str(entry.name or "")
+                    stem, dot, ext = name.rpartition(".")
+                    if not dot or ext.lower() not in {"jpg", "webp", "png"}:
+                        continue
+                    if len(stem) != 24:
+                        continue
+                    try:
+                        if entry.is_file() and entry.stat().st_size > 256:
+                            cached_hashes.add(stem)
+                    except OSError:
+                        continue
+        except OSError:
+            cached_hashes = set()
+        counts["cached"] = sum(
+            1 for url in urls
+            if _is_drunkenslug_cover(url) and _cover_hash(url) in cached_hashes
+        )
+        counts["missing"] = max(0, counts["rows"] - counts["cached"])
+    except Exception:
+        pass
+    finally:
+        if own_conn:
+            conn.close()
+    return counts
+
+
 def _poster_for_cover(url: str) -> Dict[str, Any]:
     return {
         "url": url,
@@ -1169,6 +1266,42 @@ def _poster_for_cover(url: str) -> Dict[str, Any]:
             else "site" if url else "none"
         ),
         "status": "found" if url else "missing",
+    }
+
+
+def _sibling_detail_row(
+    candidate: Dict[str, Any],
+    cover_cached: Callable[[str, Any], bool],
+    cover_absent: Callable[[str], bool],
+) -> Dict[str, Any]:
+    """One clickable alternate upload with a cover-state marker.
+
+    ``cover_status`` is ``cached`` when its public sample is already in the
+    proxy cache, ``missing`` when DrunkenSlug answered 404 recently, and
+    ``unknown`` when the worker has not checked it yet.
+    """
+    guid = str(candidate["guid"])
+    cover_url = str(candidate.get("cover_url") or "")
+    cached = bool(cover_url) and cover_cached(guid, cover_url)
+    state = "cached" if cached else ("missing" if cover_absent(guid) else "unknown")
+    poster = _poster_for_cover(cover_url)
+    if state == "missing":
+        poster["status"] = "missing"
+    return {
+        "id": f"drunkenslug:{guid}",
+        "nzb_item_id": guid,
+        "title": str(candidate["title"] or ""),
+        "size_bytes": int(candidate["size_bytes"] or 0),
+        "file_size": int(candidate["size_bytes"] or 0),
+        "published": str(candidate["published"] or ""),
+        "grabs": candidate["grabs"],
+        "category": str(candidate.get("category") or ""),
+        "release_url": adult_ds_catalog.release_url_for_guid(guid),
+        "cover_url": cover_url,
+        "poster_url": cover_url,
+        "cover_status": state,
+        "poster_missing": state == "missing",
+        "poster": poster,
     }
 
 
@@ -1186,7 +1319,8 @@ def attach_cover_plans(
     is offered only when the item's own cover is not cached (or is known 404),
     so a working cover is never replaced. In detail mode the effective
     ``poster`` switches to the sibling artwork and carries the
-    ``drunkenslug-sibling`` source; ``upload_siblings`` lists the alternatives.
+    ``drunkenslug-sibling`` source; ``upload_siblings`` lists the alternatives
+    with each sibling's cover state so the sheet can show which one has cover.
     """
     key = str(scope or "").strip()
     if not key or not items:
@@ -1196,7 +1330,7 @@ def attach_cover_plans(
             rows = [
                 dict(row)
                 for row in conn.execute(
-                    "SELECT guid, title, size_bytes, published, grabs, cover_url "
+                    "SELECT guid, title, size_bytes, published, grabs, cover_url, category "
                     "FROM ds_browse_items WHERE scope = ?",
                     (key,),
                 ).fetchall()
@@ -1209,6 +1343,7 @@ def attach_cover_plans(
     by_guid = {str(row["guid"]): row for row in rows}
     identities: Dict[str, Tuple[str, str]] = {}
     verified: Dict[str, bool] = {}
+    sibling_missing: Dict[str, bool] = {}
 
     def identity_for(guid: str, title: Any) -> Tuple[str, str]:
         if guid not in identities:
@@ -1222,6 +1357,13 @@ def attach_cover_plans(
             except Exception:
                 verified[guid] = False
         return verified[guid]
+
+    def sibling_cover_absent(guid: str) -> bool:
+        # ``missing`` only covers the items asked for, so a sibling outside the
+        # current page pays one indexed lookup the first time it is shown.
+        if guid not in sibling_missing:
+            sibling_missing[guid] = guid in missing or cover_missing(guid)
+        return sibling_missing[guid]
 
     for item in items:
         guid = str(item.get("nzb_item_id") or "").strip()
@@ -1271,18 +1413,7 @@ def attach_cover_plans(
             poster["status"] = "missing"
         if detail:
             item["upload_siblings"] = [
-                {
-                    "id": f"drunkenslug:{candidate['guid']}",
-                    "nzb_item_id": str(candidate["guid"]),
-                    "title": str(candidate["title"] or ""),
-                    "size_bytes": int(candidate["size_bytes"] or 0),
-                    "file_size": int(candidate["size_bytes"] or 0),
-                    "published": str(candidate["published"] or ""),
-                    "grabs": candidate["grabs"],
-                    "cover_url": str(candidate["cover_url"] or ""),
-                    "poster_url": str(candidate["cover_url"] or ""),
-                    "poster": _poster_for_cover(str(candidate["cover_url"] or "")),
-                }
+                _sibling_detail_row(candidate, cover_cached, sibling_cover_absent)
                 for candidate in matches[:UPLOAD_SIBLING_LIMIT]
             ]
             if main_missing and fallback:
@@ -1385,6 +1516,32 @@ def _cache_cover(url: Any) -> str:
                 pass
 
 
+def retry_cover(guid: Any) -> Dict[str, Any]:
+    """Forget one negative cover entry and fetch that release cover again.
+
+    The detail sheet calls this while its missing-thumbnail note is visible.
+    The URL is rebuilt from the saved GUID, so the browser never chooses what
+    the server fetches. A working sample clears the negative entry and lands
+    in the shared proxy cache; a second 404 records a fresh weekly entry.
+    """
+    key = str(guid or "").strip()
+    if not key or not adult_ds_catalog.is_safe_guid(key):
+        return {"ok": False, "error": "Unknown DrunkenSlug release."}
+    clear_cover_missing(key)
+    url = adult_ds_catalog.cover_url_for_guid(key)
+    cached = bool(url) and bool(_cache_cover(url))
+    result: Dict[str, Any] = {
+        "ok": True,
+        "guid": key,
+        "cached": cached,
+        "poster_missing": bool(not cached and cover_missing(key)),
+    }
+    item = item_by_guid(key)
+    if item:
+        result["item"] = item
+    return result
+
+
 def _cover_worker() -> None:
     while True:
         url = _COVER_QUEUE.get()
@@ -1410,18 +1567,25 @@ def _start_cover_worker() -> None:
         _COVER_THREAD = thread
 
 
-def _enqueue_covers(urls: Iterable[Any]) -> None:
-    """Queue public covers that the poster proxy has not cached yet."""
+def _enqueue_covers(urls: Iterable[Any], *, assume_checked: bool = False) -> None:
+    """Queue public covers that the poster proxy has not cached yet.
+
+    ``assume_checked`` is for a caller that already filtered cached and
+    negative entries (the scope backfill), so it only pays the URL guard.
+    """
     if not cover_warm_enabled():
         return
     queued = False
     for raw in urls or ():
         url = str(raw or "").strip()
-        if not _is_drunkenslug_cover(url) or _cached_cover_path(url):
+        if not _is_drunkenslug_cover(url):
             continue
-        guid = _cover_guid_from_url(url)
-        if guid and cover_missing(guid):
-            continue
+        if not assume_checked:
+            if _cached_cover_path(url):
+                continue
+            guid = _cover_guid_from_url(url)
+            if guid and cover_missing(guid):
+                continue
         with _COVER_LOCK:
             if url in _COVER_PENDING:
                 continue
@@ -1435,3 +1599,53 @@ def _enqueue_covers(urls: Iterable[Any]) -> None:
             break
     if queued:
         _start_cover_worker()
+
+
+def backfill_scope_covers(scope: Any) -> int:
+    """Queue uncached saved covers of one scope once per cooldown.
+
+    Fetching a page warms only the covers in that fetch, so rows saved by an
+    older build can sit unchecked in SQLite. This light sweep hands every row
+    that has neither a cached cover nor a fresh negative entry to the existing
+    cover worker, so the 404 cache fills in and ``poster_missing`` is accurate
+    on the first paint of later page views. The sweep makes no network call
+    on the request path and repeats at most once per cooldown per scope.
+    """
+    key = str(scope or "").strip()
+    if not key or not cover_warm_enabled():
+        return 0
+    now = time.time()
+    with _COVER_LOCK:
+        last = _COVER_BACKFILL_SEEN.get(key)
+        if last is not None and now - last < COVER_BACKFILL_COOLDOWN_SECONDS:
+            return 0
+        _COVER_BACKFILL_SEEN[key] = now
+        if len(_COVER_BACKFILL_SEEN) > 64:
+            for name, stamp in list(_COVER_BACKFILL_SEEN.items()):
+                if now - stamp >= COVER_BACKFILL_COOLDOWN_SECONDS:
+                    _COVER_BACKFILL_SEEN.pop(name, None)
+    try:
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT guid, cover_url FROM ds_browse_items "
+                "WHERE scope = ? AND cover_url <> '' "
+                "ORDER BY published DESC, id DESC",
+                (key,),
+            ).fetchall()
+            missing = _missing_cover_guids(
+                conn, [str(row["guid"] or "") for row in rows]
+            )
+    except Exception:
+        return 0
+    urls: List[str] = []
+    for row in rows:
+        guid = str(row["guid"] or "")
+        url = str(row["cover_url"] or "")
+        if guid in missing or not _is_drunkenslug_cover(url):
+            continue
+        if _cached_cover_path(url):
+            continue
+        urls.append(url)
+    if urls:
+        _enqueue_covers(urls, assume_checked=True)
+    return len(urls)

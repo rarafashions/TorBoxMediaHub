@@ -86,5 +86,93 @@ class DsBrowseAnchorE2ETests(unittest.TestCase):
         self.assertEqual(result, {"page": 3, "action": "update-jump"})
 
 
+FNS_404_GUID = "019647c471748767e64a634d0b8e6c0261eedd6b"
+FNS_200_GUID = "203ced8a7c9cfb2f29a915171536c1f827e2382d"
+
+
+@unittest.skipUnless(_playwright_ready(), "Playwright with Chromium is not installed")
+class DsDetailCoverE2ETests(unittest.TestCase):
+    def test_sibling_cover_note_and_upload_fold_helpers_run_in_chromium(self):
+        from playwright.sync_api import sync_playwright
+
+        sibling_url = f"https://drunkenslug.com/covers/sample/{FNS_200_GUID}_thumb.jpg"
+        own_url = f"https://drunkenslug.com/covers/sample/{FNS_404_GUID}_thumb.jpg"
+        script = """
+            async () => {
+                const mod = await import("/static/ui/core/ds-browse.js");
+                const sibling = {
+                    id: "drunkenslug:__GUID200__",
+                    nzb_item_id: "__GUID200__",
+                    title: "FNS.288.1080p",
+                    published: "2026-12-22T19:19:02+00:00",
+                    size_bytes: 119151,
+                    grabs: 4,
+                    cover_url: "__SIBLING_URL__",
+                    poster_url: "__SIBLING_URL__",
+                    cover_status: "cached",
+                };
+                return {
+                    seed: mod.dsSiblingDetailItem(sibling),
+                    coverLabel: mod.dsSiblingCoverLabel(sibling.cover_status),
+                    uploadCount: mod.dsUploadCount([sibling], 1),
+                    empty: mod.dsCoverPlan({
+                        nzb_item_id: "__GUID404__",
+                        cover_url: "__OWN_URL__",
+                        poster_missing: true,
+                        poster: {
+                            url: "__OWN_URL__",
+                            source: "drunkenslug",
+                            status: "missing",
+                        },
+                    }),
+                    borrowed: mod.dsCoverPlan({
+                        nzb_item_id: "__GUID404__",
+                        cover_url: "__OWN_URL__",
+                        fallback_cover_url: "__SIBLING_URL__",
+                        poster_missing: true,
+                        poster: {
+                            url: "__SIBLING_URL__",
+                            source: "drunkenslug-sibling",
+                            status: "found",
+                        },
+                    }),
+                };
+            }
+        """
+        script = (
+            script.replace("__GUID200__", FNS_200_GUID)
+            .replace("__GUID404__", FNS_404_GUID)
+            .replace("__SIBLING_URL__", sibling_url)
+            .replace("__OWN_URL__", own_url)
+        )
+        handler = partial(_QuietHandler)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                try:
+                    page = browser.new_page()
+                    page.goto(f"http://127.0.0.1:{port}/e2e.html", wait_until="load")
+                    result = page.evaluate(script)
+                finally:
+                    browser.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+        self.assertEqual(result["seed"]["nzb_item_id"], FNS_200_GUID)
+        self.assertEqual(result["seed"]["date"], "2026-12-22T19:19:02+00:00")
+        self.assertEqual(result["seed"]["source_kind"], "drunkenslug")
+        self.assertEqual(result["coverLabel"], "Cover cached")
+        self.assertEqual(result["uploadCount"], 2)
+        self.assertEqual(result["empty"]["url"], "")
+        self.assertEqual(result["empty"]["note"], "No thumbnail on DrunkenSlug.")
+        self.assertEqual(result["borrowed"]["url"], sibling_url)
+        self.assertEqual(result["borrowed"]["note"], "Cover from a matching upload.")
+
+
 if __name__ == "__main__":
     unittest.main()

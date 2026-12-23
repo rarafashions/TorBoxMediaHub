@@ -1314,6 +1314,165 @@ class CoverFallbackTests(unittest.TestCase):
         self.assertTrue(upstream.closed)
         self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
 
+    def test_sibling_rows_mark_which_upload_has_a_cached_cover(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "FNS-288"),
+                _row(FNS_200_GUID, "FNS.288.1080p"),
+            ]),
+            page=1,
+        )
+        self._cache_cover_file(FNS_200_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+
+        detail = ds_browse.item_by_guid(FNS_404_GUID)
+        sibling = detail["upload_siblings"][0]
+        self.assertEqual(sibling["nzb_item_id"], FNS_200_GUID)
+        self.assertEqual(sibling["cover_status"], "cached")
+        self.assertFalse(sibling["poster_missing"])
+        self.assertEqual(sibling["poster"]["status"], "found")
+        self.assertEqual(sibling["category"], "XXX")
+        self.assertEqual(
+            sibling["release_url"],
+            ds_browse.adult_ds_catalog.release_url_for_guid(FNS_200_GUID),
+        )
+
+        other = ds_browse.item_by_guid(FNS_200_GUID)
+        back = other["upload_siblings"][0]
+        self.assertEqual(back["nzb_item_id"], FNS_404_GUID)
+        self.assertEqual(back["cover_status"], "missing")
+        self.assertTrue(back["poster_missing"])
+        self.assertEqual(back["poster"]["status"], "missing")
+
+    def test_backfill_scope_queues_only_unchecked_covers_once(self):
+        scope = "newest|50||"
+        third = "c" * 40
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "FNS-288"),
+                _row(FNS_200_GUID, "FNS.288.1080p"),
+                _row(third, "Other.Scene.Name.Here.1080p"),
+            ]),
+            page=1,
+        )
+        self._cache_cover_file(FNS_200_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        ds_browse._COVER_BACKFILL_SEEN.clear()
+        self.addCleanup(ds_browse._COVER_BACKFILL_SEEN.clear)
+        queue_stub = queue.Queue()
+        started = []
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "_COVER_QUEUE", queue_stub), \
+                patch.object(ds_browse, "_COVER_PENDING", set()), \
+                patch.object(
+                    ds_browse, "_start_cover_worker",
+                    side_effect=lambda: started.append(True),
+                ):
+            queued = ds_browse.backfill_scope_covers(scope)
+            again = ds_browse.backfill_scope_covers(scope)
+        self.assertEqual(queued, 1)
+        self.assertEqual(again, 0)
+        self.assertEqual(queue_stub.qsize(), 1)
+        self.assertEqual(queue_stub.get_nowait(), self._cover_url(third))
+        self.assertEqual(started, [True])
+
+    def test_retry_cover_clears_the_negative_entry_and_caches_the_file(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope, _cards([_row(FNS_404_GUID, "FNS-288")]), page=1
+        )
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
+        with patch.object(ds_browse._COVER_HTTP, "get", return_value=_FakeCoverResponse()):
+            result = ds_browse.retry_cover(FNS_404_GUID)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["cached"])
+        self.assertFalse(result["poster_missing"])
+        self.assertFalse(ds_browse.cover_missing(FNS_404_GUID))
+        self.assertTrue(
+            ds_browse._cached_cover_path(self._cover_url(FNS_404_GUID))
+        )
+        self.assertEqual(result["item"]["poster"]["status"], "found")
+
+    def test_retry_cover_records_a_fresh_404(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope, _cards([_row(FNS_404_GUID, "FNS-288")]), page=1
+        )
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        response = _FakeCoverResponse(status=404, body=b"x" * 18307)
+        with patch.object(ds_browse._COVER_HTTP, "get", return_value=response):
+            result = ds_browse.retry_cover(FNS_404_GUID)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["cached"])
+        self.assertTrue(result["poster_missing"])
+        self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
+        self.assertTrue(result["item"]["poster_missing"])
+
+    def test_cover_status_counts_and_prune_keep_the_health_numbers_honest(self):
+        scope = "newest|50||"
+        third = "d" * 40
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "FNS-288"),
+                _row(FNS_200_GUID, "FNS.288.1080p"),
+                _row(third, "Other.Scene.Name.Here.1080p"),
+            ]),
+            page=1,
+        )
+        self._cache_cover_file(FNS_200_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        ds_browse.mark_cover_missing(third)
+        counts = ds_browse.cover_status_counts()
+        self.assertEqual(counts, {"rows": 3, "cached": 1, "missing": 2})
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE ds_cover_status SET checked_at = ? WHERE guid = ?",
+                ("2020-01-01T00:00:00+00:00", third),
+            )
+        self.assertEqual(ds_browse.cover_status_counts()["missing"], 2)
+        self.assertEqual(ds_browse.prune_cover_status(max_age_days=30), 1)
+        with db.get_connection() as conn:
+            left = conn.execute(
+                "SELECT COUNT(*) AS total FROM ds_cover_status"
+            ).fetchone()["total"]
+        self.assertEqual(left, 1)
+        self.assertEqual(ds_browse.cover_status_counts()["missing"], 2)
+
+    def test_cover_retry_route_returns_the_refreshed_plan(self):
+        import app as app_module
+
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope, _cards([_row(FNS_404_GUID, "FNS-288")]), page=1
+        )
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        client = app_module.app.test_client()
+        with patch("routes_adult._ds_source_rate_allowed", return_value=True), \
+                patch.object(ds_browse._COVER_HTTP, "get", return_value=_FakeCoverResponse()):
+            res = client.post(
+                "/api/adult/drunkenslug/cover/retry",
+                json={"guid": FNS_404_GUID},
+            )
+        body = res.get_json()
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["cached"])
+        self.assertFalse(body["poster_missing"])
+        self.assertEqual(body["item"]["poster"]["status"], "found")
+
+    def test_cover_retry_route_rejects_a_missing_guid(self):
+        import app as app_module
+
+        client = app_module.app.test_client()
+        res = client.post("/api/adult/drunkenslug/cover/retry", json={})
+        self.assertEqual(res.status_code, 400)
+        self.assertFalse(res.get_json()["ok"])
+
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
 class DsBrowseUiBehaviourTests(unittest.TestCase):

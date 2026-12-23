@@ -41,7 +41,7 @@ import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./component
 import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass, subtitleKindMeta, subtitleProviderStateText } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
-import { dsBrowseAddedIds, dsBrowseJump } from "./core/ds-browse.js";
+import { dsBrowseAddedIds, dsBrowseJump, dsCoverErrorFallback, dsCoverPlan, dsSiblingCoverLabel, dsSiblingDetailItem, dsUploadCount } from "./core/ds-browse.js";
 import {
   normalizeRoxxyManifest,
   roxxyCatalogKey as sharedRoxxyCatalogKey,
@@ -6077,7 +6077,7 @@ import {
     const title = item.title || "DrunkenSlug release";
     const guid = String(item.nzb_item_id || "").trim();
     const box = el("div", { class: "v6-detail" });
-    const av = { sending: "", sent: new Set(), repaint: null };
+    const av = { sending: "", sent: new Set(), repaint: null, retryingCover: false };
     const status = { loading: true, error: "", data: null };
     let alive = true;
     let timer = null;
@@ -6146,69 +6146,115 @@ import {
       // the same plan plus the sibling list and, when this release's own sample
       // is a known 404, the effective sibling poster.
       const coverItem = Object.assign({}, item, (data && data.item) || {});
-      const posterMeta = coverItem.poster && typeof coverItem.poster === "object"
-        ? coverItem.poster : {};
-      const fallbackCover = /^https:\/\//i.test(String(coverItem.fallback_cover_url || ""))
-        ? String(coverItem.fallback_cover_url)
-        : "";
-      const siblingCover = String(posterMeta.source || "") === "drunkenslug-sibling";
-      const coverMissing = posterMeta.status === "missing" || coverItem.poster_missing === true;
+      const cover = dsCoverPlan(coverItem);
       const coverNote = el("p", { class: "v6-panel__note v6-ds-cover-note" });
       const setCoverNote = (text) => {
         coverNote.textContent = text;
         coverNote.hidden = !text;
       };
-      let usedFallback = siblingCover;
-      if (siblingCover) setCoverNote("Cover from a matching upload.");
-      else if (coverMissing && !fallbackCover) setCoverNote("No thumbnail on DrunkenSlug.");
-      else setCoverNote("");
+      setCoverNote(cover.note);
+      let usedFallback = cover.usedFallback;
       let poster = null;
       poster = detailPoster({
-        url: coverUrlFrom(coverItem),
+        url: cover.url,
         title,
         initials,
         onError: () => {
-          if (fallbackCover && !usedFallback) {
-            usedFallback = true;
-            setDetailCover(poster, fallbackCover);
-            setCoverNote("Cover from a matching upload.");
-          } else {
-            setCoverNote("No thumbnail on DrunkenSlug.");
-          }
+          const next = dsCoverErrorFallback(cover, usedFallback);
+          usedFallback = next.usedFallback;
+          if (next.url) setDetailCover(poster, next.url);
+          setCoverNote(next.note);
         },
       });
       const siblings = Array.isArray(coverItem.upload_siblings)
         ? coverItem.upload_siblings
         : [];
-      const uploadCount = Math.max(
-        siblings.length + 1,
-        Number(coverItem.upload_sibling_count || 0) + 1
-      );
+      const uploadCount = dsUploadCount(siblings, coverItem.upload_sibling_count);
       const uploadsNode = siblings.length
         ? el("details", { class: "v6-ds-uploads" },
           el("summary", { text: `${numberLabel(uploadCount)} uploads` }),
           el("div", { class: "v6-ds-uploads__list" },
-            ...siblings.map((sibling) => el("div", { class: "v6-ds-uploads__row" },
-              el("strong", {
-                class: "v6-ds-uploads__title",
-                text: sibling.title || "Untitled",
-              }),
-              el("span", {
-                class: "v6-panel__note",
-                text: [
-                  sibling.size_bytes ? formatBytes(sibling.size_bytes) : "",
-                  sibling.published ? discoveryDateLabel(sibling.published) : "",
-                  sibling.grabs != null ? `${numberLabel(sibling.grabs)} grab` : "",
-                ].filter(Boolean).join(" \u00B7 "),
-              })
-            ))
+            ...siblings.map((sibling) => {
+              const seed = dsSiblingDetailItem(sibling);
+              const coverLabel = dsSiblingCoverLabel(sibling.cover_status);
+              const facts = [
+                sibling.size_bytes ? formatBytes(sibling.size_bytes) : "",
+                sibling.published ? discoveryDateLabel(sibling.published) : "",
+                sibling.grabs != null ? `${numberLabel(sibling.grabs)} grab` : "",
+              ].filter(Boolean).join(" \u00B7 ");
+              const body = [
+                el("strong", {
+                  class: "v6-ds-uploads__title",
+                  text: sibling.title || "Untitled",
+                }),
+                el("span", { class: "v6-ds-uploads__meta" },
+                  coverLabel
+                    ? el("span", {
+                      class: "v6-ds-uploads__cover",
+                      dataset: { cover: String(sibling.cover_status || "unknown") },
+                      text: coverLabel,
+                    })
+                    : null,
+                  facts ? el("span", { class: "v6-panel__note", text: facts }) : null
+                ),
+              ];
+              // Each sibling is its own release; the row opens that release's
+              // sheet instead of merging both uploads into one card.
+              return seed
+                ? el("button", {
+                  class: "v6-ds-uploads__row v6-ds-uploads__row--open",
+                  type: "button",
+                  "aria-label": `Open ${sibling.title || "this upload"}`,
+                  onclick: () => openDsFinderDetail(seed),
+                }, ...body)
+                : el("div", { class: "v6-ds-uploads__row" }, ...body);
+            })
           )
+        )
+        : null;
+      const retryCover = async () => {
+        if (!guid || av.retryingCover) return;
+        av.retryingCover = true;
+        paint();
+        try {
+          const result = await api(
+            "/api/adult/drunkenslug/cover/retry",
+            jsonBody({ guid })
+          );
+          if (!alive) return;
+          if (result && result.item && status.data) {
+            status.data = Object.assign({}, status.data, { item: result.item });
+            paint();
+          } else {
+            await load();
+          }
+          toast(
+            result && result.cached
+              ? "Cover loaded."
+              : "DrunkenSlug still has no thumbnail for this release."
+          );
+        } catch (err) {
+          if (alive) toast(err.message || "Cover retry failed.");
+        } finally {
+          av.retryingCover = false;
+          if (alive) paint();
+        }
+      };
+      const coverRetry = cover.missing
+        ? el("div", { class: "v6-inline" },
+          el("button", {
+            class: "v6-btn v6-btn--sm",
+            type: "button",
+            text: av.retryingCover ? "Trying..." : "Try cover again",
+            disabled: Boolean(av.retryingCover),
+            onclick: retryCover,
+          })
         )
         : null;
       const info = detailInfo([
         el("h2", { class: "v6-detail__title", style: "margin:0", text: title }),
         detailTagRow([
-          finderLibraryBadge(item),
+          finderLibraryBadge(coverItem, Boolean(coverItem.library_state)),
           el("span", { class: "v6-tag", text: "DrunkenSlug" }),
           item.date ? el("span", { class: "v6-tag", text: discoveryDateLabel(item.date) }) : null,
           item.size_bytes ? el("span", { class: "v6-tag", text: formatBytes(item.size_bytes) }) : null,
@@ -6222,6 +6268,7 @@ import {
           text: "Metadata comes from the DrunkenSlug release name. The cover uses the public DrunkenSlug thumbnail; no synopsis or page is fetched from tube domains.",
         }),
         coverNote,
+        coverRetry,
         uploadsNode,
       ]);
       if (/^https:\/\//i.test(String(item.release_url || ""))) {

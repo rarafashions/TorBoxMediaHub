@@ -413,12 +413,19 @@ function coverHealthSummary(ctx, data) {
   const { numberLabel } = ctx;
   const lib = data && data.library ? data.library : {};
   const proxy = data && data.proxy ? data.proxy : {};
-  return [
+  const ds = data && data.drunkenslug ? data.drunkenslug : null;
+  const parts = [
     `Library: ${numberLabel(lib.found || 0)} with covers`,
     `${numberLabel(lib.pending || 0)} pending`,
     `${numberLabel(lib.missing || 0)} missing covers`,
     `Proxy: ${numberLabel(proxy.hits || 0)} hit, ${numberLabel(proxy.fetches || 0)} fetch, ${numberLabel(proxy.errors || 0)} error`,
-  ].join(" \u00b7 ");
+  ];
+  if (ds) {
+    parts.push(
+      `DrunkenSlug: ${numberLabel(ds.cached || 0)} cached, ${numberLabel(ds.missing || 0)} missing`
+    );
+  }
+  return parts.join(" \u00b7 ");
 }
 
 async function retryCoverRow(ctx, mediaId) {

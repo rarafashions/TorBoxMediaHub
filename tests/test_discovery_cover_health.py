@@ -28,6 +28,9 @@ class CoverHealthEndpointTests(unittest.TestCase):
         self.assertEqual(set(data["library"]), {"found", "pending", "missing"})
         self.assertEqual(set(data["proxy"]), {"hits", "fetches", "errors", "hosts"})
         self.assertEqual(data["retry_endpoint"], "/api/media/<id>/poster/retry")
+        self.assertEqual(
+            set(data["drunkenslug"]), {"rows", "cached", "missing"}
+        )
         self.assertIsInstance(data["items"], list)
 
     def test_proxy_counter_moves_and_is_per_host(self):
@@ -54,6 +57,7 @@ class CoverHealthWiringTests(unittest.TestCase):
         self.assertIn('api("/api/discovery/cover/health")', self.settings)
         self.assertIn("coverHealthPanel(ctx),", self.settings)
         self.assertIn("/api/media/${encodeURIComponent(mediaId)}/poster/retry", self.settings)
+        self.assertIn("DrunkenSlug: ${numberLabel(ds.cached", self.settings)
         self.assertIn("coverHealth: { busy: false", self.app)
 
     def test_proxy_counts_every_outcome(self):

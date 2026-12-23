@@ -942,9 +942,19 @@ def api_discovery_cover_health():
 
     Fase 13 E4. The panel in Settings reads this; retrying a `missing` row uses
     the existing `POST /api/media/<id>/poster/retry`, so there is no second
-    write path. No URL, error text, or cache path leaves the server.
+    write path. The additive ``drunkenslug`` block reports how many saved
+    DrunkenSlug Browse covers the proxy already cached and how many saved
+    rows still lack a cover file. No URL, error text, or cache path leaves
+    the server.
     """
     library, items = _cover_library_snapshot()
+    drunkenslug = {"rows": 0, "cached": 0, "missing": 0}
+    try:
+        import adult_ds_browse
+
+        drunkenslug = adult_ds_browse.cover_status_counts()
+    except Exception:
+        logger.debug("drunkenslug cover counts unavailable", exc_info=True)
     with _COVER_PROXY_METRICS_LOCK:
         proxy = {
             "hits": int(_COVER_PROXY_METRICS.get("hits") or 0),
@@ -965,6 +975,7 @@ def api_discovery_cover_health():
             "library": library,
             "items": items,
             "proxy": proxy,
+            "drunkenslug": drunkenslug,
             "retry_endpoint": "/api/media/<id>/poster/retry",
         }
     )

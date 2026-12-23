@@ -500,6 +500,38 @@ def api_adult_drunkenslug_sources():
     )
 
 
+@bp.route("/api/adult/drunkenslug/cover/retry", methods=["POST"])
+def api_adult_drunkenslug_cover_retry():
+    """Try one DrunkenSlug release cover again after a cached 404.
+
+    The detail sheet shows this only while its missing-thumbnail note is up.
+    The browser sends the opaque release id, never a URL; the server rebuilds
+    the public sample path, clears the negative entry, fetches once, and
+    returns the refreshed detail plan when the release is saved.
+    """
+    payload = request.get_json(silent=True) or {}
+    guid = str(payload.get("guid") or request.args.get("guid") or "").strip()
+    if not guid:
+        return (
+            jsonify({"ok": False, "error": "A DrunkenSlug release id is required."}),
+            400,
+        )
+    if not _ds_source_rate_allowed(request.remote_addr or "local"):
+        return (
+            jsonify({"ok": False, "error": "Too many cover retries. Try again shortly."}),
+            429,
+        )
+    import adult_ds_browse
+
+    result = adult_ds_browse.retry_cover(guid)
+    if not result.get("ok"):
+        return jsonify(result), 404
+    item = result.get("item")
+    if isinstance(item, dict):
+        result["item"] = _ds_public_item(item)
+    return jsonify(result)
+
+
 @bp.route("/api/adult/catalog/search", methods=["GET"])
 def api_adult_catalog_search():
     """Release metadata search; read-only and disabled without a TPDB key."""
