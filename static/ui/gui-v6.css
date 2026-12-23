@@ -3795,6 +3795,34 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .v6-ds-status .v6-key-field__top { margin-bottom: 6px; }
 .v6-ds-status .v6-panel__note:last-child { margin-bottom: 0; }
 .v6-ds-fold > summary { font-weight: 600; }
+.v6-ds-cover-note:empty { display: none; }
+.v6-ds-uploads {
+  border: 1px solid var(--v6-border);
+  border-radius: 12px;
+  background: var(--v6-bg-elevated);
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+.v6-ds-uploads > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.v6-ds-uploads__list {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+.v6-ds-uploads__row {
+  display: grid;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--v6-border);
+}
+.v6-ds-uploads__row:first-child { padding-top: 0; border-top: 0; }
+.v6-ds-uploads__title {
+  font-size: var(--v6-text-sm);
+  overflow-wrap: anywhere;
+}
 .v6-ds-fold .v6-ds-status { margin-bottom: 0; }
 .v6-finder-browse .v6-panel__note:last-child { margin-bottom: 0; }
 .v6-finder-browse__controls {

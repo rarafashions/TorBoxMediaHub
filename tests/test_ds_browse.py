@@ -56,6 +56,7 @@ def _clear_tables():
     with db.get_connection() as conn:
         conn.execute("DELETE FROM ds_browse_items")
         conn.execute("DELETE FROM ds_browse_state")
+        conn.execute("DELETE FROM ds_cover_status")
 
 
 class BrowseMigrationTests(unittest.TestCase):
@@ -82,6 +83,11 @@ class BrowseMigrationTests(unittest.TestCase):
                     "AND tbl_name = 'ds_browse_items'"
                 ).fetchall()
             }
+            cover_table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                "AND name = 'ds_cover_status'"
+            ).fetchone()
+        self.assertTrue(cover_table)
         self.assertTrue(
             {"scope", "guid", "title", "release_url", "cover_url", "meta",
              "size_bytes", "published", "grabs", "created_at", "updated_at"}
@@ -1038,6 +1044,266 @@ class BrowseStampsAndRotationTests(unittest.TestCase):
             }
         self.assertEqual(remaining, {"keep|50||"})
         self.assertEqual(rows, {"keep|50||"})
+
+
+FNS_404_GUID = "019647c471748767e64a634d0b8e6c0261eedd6b"
+FNS_200_GUID = "203ced8a7c9cfb2f29a915171536c1f827e2382d"
+
+
+class CoverFallbackTests(unittest.TestCase):
+    """Cover matching and the 404 negative cache for DrunkenSlug Browse."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        cache_patch = patch.object(db, "CACHE_DIR", self.tmp.name)
+        cache_patch.start()
+        self.addCleanup(cache_patch.stop)
+        _clear_tables()
+
+    def _cover_url(self, guid):
+        return f"https://drunkenslug.com/covers/sample/{guid}_thumb.jpg"
+
+    def _cache_cover_file(self, guid):
+        cache_dir = os.path.join(self.tmp.name, "discover_posters")
+        os.makedirs(cache_dir, exist_ok=True)
+        url = self._cover_url(guid)
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
+        path = os.path.join(cache_dir, f"{digest}.jpg")
+        with open(path, "wb") as handle:
+            handle.write(b"\xff\xd8" + b"x" * 400)
+        return url
+
+    def test_upload_identity_uses_a_strict_code_and_the_full_title_key(self):
+        self.assertEqual(ds_browse.upload_code("FNS-288"), "FNS-288")
+        self.assertEqual(ds_browse.upload_code("FNS.288.1080p"), "FNS-288")
+        self.assertEqual(ds_browse.upload_code("WKED.008.1080p"), "WKED-008")
+        self.assertEqual(
+            ds_browse.upload_code("FC2.PPV.5026640.*65%.OFF.for.first.time"),
+            "FC2-PPV-5026640",
+        )
+        # A resolution or year is not a production code.
+        self.assertEqual(ds_browse.upload_code("The.1080p.Release"), "")
+        self.assertEqual(ds_browse.upload_code("Studio.2024.Scene"), "")
+        # A site date right after the name is not a code either.
+        self.assertEqual(
+            ds_browse.upload_code("ATKExotics.26.12.22.Kate.Legend.XXX.1080p"), ""
+        )
+        self.assertEqual(
+            ds_browse.upload_code("Milfty.26.12.21.Bunny.Madison.XXX.2160p"), ""
+        )
+        # Three-token titles are too short to pair unrelated uploads.
+        self.assertEqual(ds_browse.upload_title_key("ABMEA JHO A"), "")
+        self.assertFalse(
+            ds_browse.is_upload_sibling(
+                ds_browse.upload_identity("ABMEA JHO A"),
+                ds_browse.upload_identity("ABMEA JHO A"),
+            )
+        )
+        left = ds_browse.upload_identity("Studio Name Scene Alpha 1080p")
+        right = ds_browse.upload_identity("Studio Name Scene Alpha 2160p")
+        self.assertEqual(left[1], right[1])
+        self.assertTrue(ds_browse.is_upload_sibling(left, right))
+        # A shared uploader prefix is not a shared release.
+        self.assertFalse(
+            ds_browse.is_upload_sibling(
+                ds_browse.upload_identity(
+                    'ABMEA JHO A TTP All Natural MILF [00/11] - "All Natural MILF.nzb"'
+                ),
+                ds_browse.upload_identity(
+                    'ABMEA JHO A TTP Amateurs In Heat 6 [00/15] - "Amateurs In Heat 6.nzb"'
+                ),
+            )
+        )
+        # Two different production codes never pair even with similar text.
+        self.assertFalse(
+            ds_browse.is_upload_sibling(
+                ds_browse.upload_identity("AAA-111 Scene One 1080p"),
+                ds_browse.upload_identity("BBB-222 Scene One 1080p"),
+            )
+        )
+
+    def test_negative_cover_cache_expires_after_ttl_and_skips_warming(self):
+        url = self._cover_url(FNS_404_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
+        queue_stub = queue.Queue()
+        with patch.dict(os.environ, {"TBH_DS_COVER_WARM": "1"}), \
+                patch.object(ds_browse, "_COVER_QUEUE", queue_stub), \
+                patch.object(ds_browse, "_start_cover_worker", side_effect=AssertionError("start")):
+            ds_browse._enqueue_covers([url])
+        self.assertEqual(queue_stub.qsize(), 0)
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE ds_cover_status SET checked_at = ? WHERE guid = ?",
+                ("2020-01-01T00:00:00+00:00", FNS_404_GUID),
+            )
+        self.assertFalse(ds_browse.cover_missing(FNS_404_GUID))
+
+    def test_cache_cover_404_is_remembered_and_not_retried(self):
+        url = self._cover_url(FNS_404_GUID)
+        response = _FakeCoverResponse(status=404, body=b"x" * 18307)
+        with patch.object(ds_browse._COVER_HTTP, "get", return_value=response) as get:
+            self.assertEqual(ds_browse._cache_cover(url), "")
+        self.assertEqual(get.call_count, 1)
+        self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
+        with patch.object(ds_browse._COVER_HTTP, "get", side_effect=AssertionError("retry")):
+            self.assertEqual(ds_browse._cache_cover(url), "")
+
+    def test_cached_sibling_cover_is_offered_only_for_a_missing_main_cover(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "FNS-288", published="2026-12-22T19:55:32+00:00"),
+                _row(FNS_200_GUID, "FNS.288.1080p", published="2026-12-22T19:19:02+00:00"),
+            ]),
+            page=1,
+            has_more=False,
+        )
+        sibling_url = self._cache_cover_file(FNS_200_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+
+        feed = ds_browse.browse_feed(
+            scope, page=1, per_page=50, order="newest",
+            fetch=lambda _page: (_ for _ in ()).throw(AssertionError("cached")),
+        )
+        by_guid = {item["nzb_item_id"]: item for item in feed["items"]}
+        target = by_guid[FNS_404_GUID]
+        self.assertEqual(target["fallback_cover_url"], sibling_url)
+        self.assertTrue(target["poster_missing"])
+        self.assertEqual(target["upload_sibling_count"], 1)
+        self.assertEqual(target["cover_url"], self._cover_url(FNS_404_GUID))
+        self.assertNotIn("fallback_cover_url", by_guid[FNS_200_GUID])
+        # Both uploads stay separate rows in the saved table.
+        self.assertEqual(len(feed["items"]), 2)
+
+        detail = ds_browse.item_by_guid(FNS_404_GUID)
+        self.assertEqual(detail["poster"]["source"], "drunkenslug-sibling")
+        self.assertEqual(detail["poster"]["url"], sibling_url)
+        self.assertEqual(
+            [row["nzb_item_id"] for row in detail["upload_siblings"]],
+            [FNS_200_GUID],
+        )
+        sibling_detail = ds_browse.item_by_guid(FNS_200_GUID)
+        self.assertEqual(sibling_detail["poster"]["source"], "drunkenslug")
+        self.assertEqual(sibling_detail["upload_siblings"][0]["nzb_item_id"], FNS_404_GUID)
+
+    def test_missing_main_cover_without_sibling_has_no_fallback(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope,
+            _cards([_row(FNS_404_GUID, "FNS-288")]),
+            page=1,
+        )
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        item = ds_browse.item_by_guid(FNS_404_GUID)
+        self.assertNotIn("fallback_cover_url", item)
+        self.assertTrue(item["poster_missing"])
+        self.assertEqual(item["poster"]["status"], "missing")
+        self.assertEqual(item["poster"]["source"], "drunkenslug")
+        self.assertEqual(item["upload_siblings"], [])
+        feed = ds_browse.browse_feed(
+            scope, page=1, per_page=50, order="newest",
+            fetch=lambda _page: (_ for _ in ()).throw(AssertionError("cached")),
+        )
+        self.assertNotIn("fallback_cover_url", feed["items"][0])
+
+    def test_three_token_title_never_borrows_a_sibling_cover(self):
+        scope = "newest|50||"
+        other = "b" * 40
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "ABMEA JHO A"),
+                _row(other, "ABMEA JHO A"),
+            ]),
+            page=1,
+        )
+        self._cache_cover_file(other)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        item = ds_browse.item_by_guid(FNS_404_GUID)
+        self.assertNotIn("fallback_cover_url", item)
+        self.assertEqual(item["upload_sibling_count"], 0)
+
+    def test_cached_main_cover_is_never_replaced_by_a_sibling(self):
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "FNS-288"),
+                _row(FNS_200_GUID, "FNS.288.1080p"),
+            ]),
+            page=1,
+        )
+        self._cache_cover_file(FNS_404_GUID)
+        self._cache_cover_file(FNS_200_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        item = ds_browse.item_by_guid(FNS_404_GUID)
+        self.assertNotIn("fallback_cover_url", item)
+        self.assertEqual(item["poster"]["source"], "drunkenslug")
+        self.assertEqual(item["poster"]["status"], "found")
+
+    def test_sources_route_returns_the_sibling_cover_for_the_detail_sheet(self):
+        import app as app_module
+
+        scope = "newest|50||"
+        ds_browse.store_items(
+            scope,
+            _cards([
+                _row(FNS_404_GUID, "FNS-288"),
+                _row(FNS_200_GUID, "FNS.288.1080p"),
+            ]),
+            page=1,
+        )
+        sibling_url = self._cache_cover_file(FNS_200_GUID)
+        ds_browse.mark_cover_missing(FNS_404_GUID)
+        client = app_module.app.test_client()
+        with patch("database_manager.get_settings", return_value={}), \
+                patch("routes_adult._ds_source_rate_allowed", return_value=True):
+            res = client.get(
+                f"/api/adult/drunkenslug/sources?guid={FNS_404_GUID}"
+            )
+        body = res.get_json()
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(body["item"]["poster"]["source"], "drunkenslug-sibling")
+        self.assertEqual(body["item"]["poster"]["url"], sibling_url)
+        self.assertEqual(body["item"]["fallback_cover_url"], sibling_url)
+        self.assertTrue(body["item"]["poster_missing"])
+        self.assertEqual(
+            body["item"]["upload_siblings"][0]["nzb_item_id"], FNS_200_GUID
+        )
+
+    def test_poster_proxy_remembers_a_drunkenslug_404(self):
+        import app as app_module
+        import dns_pin
+
+        class _Upstream:
+            status_code = 404
+            headers = {}
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        upstream = _Upstream()
+        client = app_module.app.test_client()
+        url = self._cover_url(FNS_404_GUID)
+        with patch(
+            "routes_discovery.meta_eng._poster_url_is_public",
+            return_value=(True, ""),
+        ), patch.object(
+            dns_pin, "host_is_pinned", return_value=False
+        ), patch.object(
+            dns_pin, "fetch_response", return_value=upstream
+        ) as fetch:
+            res = client.get(
+                "/api/discover/poster-proxy", query_string={"url": url}
+            )
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertTrue(upstream.closed)
+        self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
 
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")

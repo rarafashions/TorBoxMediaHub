@@ -4206,6 +4206,9 @@ def migrate_ds_browse_schema(conn: Optional[sqlite3.Connection] = None) -> None:
       call for a page that is not in the table yet. ``new_sync_at`` remembers
       the last page-1 check and ``page_sync`` maps each scanned API page to its
       fetch timestamp, so Fetch older never makes the page-1 copy look fresh.
+    * ``ds_cover_status`` remembers releases whose public DrunkenSlug cover
+      answered 404, so the cover worker stops retrying a missing sample until
+      the weekly TTL expires and the detail sheet can explain the gap.
     """
     own_conn = conn is None
     if own_conn:
@@ -4250,6 +4253,18 @@ def migrate_ds_browse_schema(conn: Optional[sqlite3.Connection] = None) -> None:
                 created_at TEXT DEFAULT '',
                 new_sync_at TEXT DEFAULT '',
                 page_sync TEXT NOT NULL DEFAULT '{}'
+            )"""
+        )
+        # DrunkenSlug answers 404 for uploads it never matched to a thumbnail.
+        # The Browse tab remembers that answer per release for a week so the
+        # cover worker and the poster proxy stop asking, then tries again in
+        # case DrunkenSlug generates the sample later.
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_cover_status (
+                guid TEXT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'missing',
+                checked_at TEXT NOT NULL,
+                tries INTEGER NOT NULL DEFAULT 1
             )"""
         )
         # Older databases already have the state table without the per-page

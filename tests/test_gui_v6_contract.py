@@ -701,6 +701,26 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, manual_module)
 
+    def test_ds_detail_uses_sibling_cover_and_upload_list_when_thumbnail_is_missing(self):
+        # The grid keeps both uploads as separate cards; only the detail sheet
+        # borrows the cached cover of a re-upload, marks its source, shows the
+        # missing-thumbnail note, and offers the other uploads as a fold.
+        for needle in (
+            "fallback_cover_url",
+            'posterMeta.source || "") === "drunkenslug-sibling"',
+            '"Cover from a matching upload."',
+            '"No thumbnail on DrunkenSlug."',
+            "coverItem.upload_siblings",
+            "`${numberLabel(uploadCount)} uploads`",
+            "v6-ds-uploads",
+            "v6-ds-cover-note",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for rule in (".v6-ds-uploads", ".v6-ds-cover-note:empty"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+
     def test_finder_does_not_duplicate_browse_drunkenslug(self):
         # Browse DrunkenSlug is its own Discovery tab. The Finder keeps only
         # registry-site search (cached catalogue + live per-site query) and the

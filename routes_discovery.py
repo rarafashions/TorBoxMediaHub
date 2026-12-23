@@ -781,6 +781,25 @@ def api_discover_poster_proxy():
         raise
 
 
+def _note_drunkenslug_cover(url: str, *, missing: bool) -> None:
+    """Record a DrunkenSlug 404 or success for the Browse cover cache.
+
+    The Browse tab reads this negative cache so a missing sample is not
+    re-fetched for a week and the detail sheet can show a sibling cover or the
+    "No thumbnail on DrunkenSlug" note without another failed image request.
+    Other hosts and any failure inside the cache are ignored.
+    """
+    try:
+        import adult_ds_browse
+
+        if missing:
+            adult_ds_browse.mark_cover_missing_for_url(url)
+        else:
+            adult_ds_browse.clear_cover_missing_for_url(url)
+    except Exception:
+        pass
+
+
 def _poster_proxy_respond():
     """
     Proxies and caches external discovery cover images with valid Referer headers so
@@ -821,6 +840,7 @@ def _poster_proxy_respond():
         if os.path.isfile(cached_file) and os.path.getsize(cached_file) > 256:
             mime = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
             _cover_proxy_metric("hits", host)
+            _note_drunkenslug_cover(raw_url, missing=False)
             return send_file(cached_file, mimetype=mime, max_age=86400)
 
     referer = f"{parsed.scheme}://{parsed.netloc}/"
@@ -883,6 +903,8 @@ def _poster_proxy_respond():
             return abort(502)
 
         if resp.status_code != 200:
+            if resp.status_code == 404:
+                _note_drunkenslug_cover(raw_url, missing=True)
             return abort(404)
         content_type = (resp.headers.get("Content-Type") or "image/jpeg").lower()
         if "image" not in content_type and "octet-stream" not in content_type:
@@ -896,9 +918,11 @@ def _poster_proxy_respond():
         if data is None:
             return abort(413)
         if len(data) < 256:
+            _note_drunkenslug_cover(raw_url, missing=True)
             return abort(404)
 
         _cover_proxy_metric("fetches", host)
+        _note_drunkenslug_cover(raw_url, missing=False)
         return _serve_poster_bytes(data, content_type, cache_dir, url_hash)
     except HTTPException:
         raise

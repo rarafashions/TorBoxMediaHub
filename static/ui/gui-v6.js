@@ -6142,7 +6142,69 @@ import {
       const cache = (data && data.cache) || {};
       const download = (data && data.download) || null;
       const playUrl = String((data && data.play_url) || "");
-      const poster = detailPoster({ url: coverUrlFrom(item), title, initials });
+      // The grid card carries the fallback plan; the sources payload carries
+      // the same plan plus the sibling list and, when this release's own sample
+      // is a known 404, the effective sibling poster.
+      const coverItem = Object.assign({}, item, (data && data.item) || {});
+      const posterMeta = coverItem.poster && typeof coverItem.poster === "object"
+        ? coverItem.poster : {};
+      const fallbackCover = /^https:\/\//i.test(String(coverItem.fallback_cover_url || ""))
+        ? String(coverItem.fallback_cover_url)
+        : "";
+      const siblingCover = String(posterMeta.source || "") === "drunkenslug-sibling";
+      const coverMissing = posterMeta.status === "missing" || coverItem.poster_missing === true;
+      const coverNote = el("p", { class: "v6-panel__note v6-ds-cover-note" });
+      const setCoverNote = (text) => {
+        coverNote.textContent = text;
+        coverNote.hidden = !text;
+      };
+      let usedFallback = siblingCover;
+      if (siblingCover) setCoverNote("Cover from a matching upload.");
+      else if (coverMissing && !fallbackCover) setCoverNote("No thumbnail on DrunkenSlug.");
+      else setCoverNote("");
+      let poster = null;
+      poster = detailPoster({
+        url: coverUrlFrom(coverItem),
+        title,
+        initials,
+        onError: () => {
+          if (fallbackCover && !usedFallback) {
+            usedFallback = true;
+            setDetailCover(poster, fallbackCover);
+            setCoverNote("Cover from a matching upload.");
+          } else {
+            setCoverNote("No thumbnail on DrunkenSlug.");
+          }
+        },
+      });
+      const siblings = Array.isArray(coverItem.upload_siblings)
+        ? coverItem.upload_siblings
+        : [];
+      const uploadCount = Math.max(
+        siblings.length + 1,
+        Number(coverItem.upload_sibling_count || 0) + 1
+      );
+      const uploadsNode = siblings.length
+        ? el("details", { class: "v6-ds-uploads" },
+          el("summary", { text: `${numberLabel(uploadCount)} uploads` }),
+          el("div", { class: "v6-ds-uploads__list" },
+            ...siblings.map((sibling) => el("div", { class: "v6-ds-uploads__row" },
+              el("strong", {
+                class: "v6-ds-uploads__title",
+                text: sibling.title || "Untitled",
+              }),
+              el("span", {
+                class: "v6-panel__note",
+                text: [
+                  sibling.size_bytes ? formatBytes(sibling.size_bytes) : "",
+                  sibling.published ? discoveryDateLabel(sibling.published) : "",
+                  sibling.grabs != null ? `${numberLabel(sibling.grabs)} grab` : "",
+                ].filter(Boolean).join(" \u00B7 "),
+              })
+            ))
+          )
+        )
+        : null;
       const info = detailInfo([
         el("h2", { class: "v6-detail__title", style: "margin:0", text: title }),
         detailTagRow([
@@ -6159,6 +6221,8 @@ import {
           class: "v6-panel__note",
           text: "Metadata comes from the DrunkenSlug release name. The cover uses the public DrunkenSlug thumbnail; no synopsis or page is fetched from tube domains.",
         }),
+        coverNote,
+        uploadsNode,
       ]);
       if (/^https:\/\//i.test(String(item.release_url || ""))) {
         info.append(el("a", {

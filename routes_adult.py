@@ -362,6 +362,10 @@ _DS_PUBLIC_FIELDS = (
     "cover_url",
     "poster_url",
     "poster",
+    "fallback_cover_url",
+    "poster_missing",
+    "upload_sibling_count",
+    "upload_siblings",
     "site",
     "site_id",
     "provider",
@@ -401,6 +405,14 @@ def api_adult_drunkenslug_sources():
             ),
             404,
         )
+    # The Browse rows know their scope, so the detail sheet can borrow the
+    # cached thumbnail of a re-upload when this release's own sample is 404.
+    try:
+        import adult_ds_browse
+
+        item = adult_ds_browse.detail_cover_plan(item) or item
+    except Exception:
+        pass
     # Each check may fetch the NZB once and call TorBox, so it has its own
     # quota; the panel polls well under it.
     if not _ds_source_rate_allowed(request.remote_addr or "local"):

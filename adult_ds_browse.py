@@ -279,6 +279,20 @@ def _trim_scope(conn: Any, scope: str, max_rows: int) -> int:
     return excess
 
 
+def _stamp_age_seconds(stamp: Any) -> Optional[float]:
+    """Seconds since an ISO timestamp, or None when it cannot be read."""
+    text = str(stamp or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - parsed).total_seconds())
+
+
 def _stamp_age_days(stamp: Any, now: datetime) -> Optional[float]:
     """Return how old an ISO timestamp is in days, or None when unreadable."""
     text = str(stamp or "").strip()
@@ -774,6 +788,8 @@ def browse_feed(
     items = read_page(key, page=current, per_page=size, order=order)
     if not items and last_error:
         raise RuntimeError(last_error)
+    if items:
+        items = attach_cover_plans(key, items)
     state = scope_state(key)
     total = int(state.get("item_count") or 0)
     covered = max(covered, int(state.get("pages_fetched") or 0))
@@ -838,7 +854,11 @@ def item_by_guid(guid: Any) -> Optional[Dict[str, Any]]:
             ).fetchone()
     except Exception:
         return None
-    return _row_to_item(row) if row else None
+    if not row:
+        return None
+    item = _row_to_item(row)
+    attach_cover_plans(str(row["scope"] or ""), [item], detail=True)
+    return item
 
 
 def clear_cache() -> None:
@@ -926,10 +946,387 @@ def _prune_cover_cache(cache_dir: str) -> None:
             pass
 
 
+# ---------------------------------------------------------------------------
+# Cover status cache and re-upload matching
+#
+# DrunkenSlug only generates the public thumbnail for one upload of a title:
+# a scene-style dotted name (``FNS.288.1080p``) gets a sample while the plain
+# code name (``FNS-288``) answers 404 with a placeholder JPEG. Two rules keep
+# those uploads separate rows (never merged) while letting the detail sheet
+# borrow the working artwork of its sibling upload.
+
+_JAV_CODE_RE = re.compile(r"^([A-Za-z]{2,10})[-._ ]?(\d{2,5})(?![0-9])")
+_FC2_CODE_RE = re.compile(
+    r"^FC2[-._ ]?PPV[-._ ]?(\d{5,8})(?![0-9])", re.IGNORECASE
+)
+_COVER_GUID_RE = re.compile(r"/covers/sample/([A-Za-z0-9]+)_thumb\.jpg$", re.IGNORECASE)
+# ``Site.26.12.22.Scene`` puts a release date right after the site name; the
+# two-digit year must not be mistaken for a production code.
+_DATE_TAIL_RE = re.compile(r"^[.\-_ ]\d{1,2}[.\-_ ]\d{1,2}(?![0-9])")
+_RESOLUTION_TOKEN_RE = re.compile(r"^\d{3,4}p$")
+_RESOLUTION_NUMBERS = {
+    "144", "240", "360", "480", "540", "576", "720", "1080", "1440", "2160", "4320",
+}
+_NON_CODE_PREFIXES = {
+    "the", "this", "that", "my", "our", "your", "his", "her", "new", "full",
+    "hd", "uhd", "fhd", "vol", "part", "ep", "episode", "season", "sample",
+    "movie", "film", "video", "scene", "xxx", "uncensored", "censored",
+}
+_TITLE_NOISE = {
+    "1080p", "720p", "2160p", "480p", "540p", "576p", "1440p", "4k", "8k",
+    "x264", "x265", "h264", "h265", "hevc", "avc", "aac", "web", "webrip",
+    "webdl", "hdtv", "bluray", "bdrip", "mp4", "mkv", "avi", "xxx",
+    "uncensored", "censored", "leak", "leaked",
+}
+
+
+def _is_year_token(token: str) -> bool:
+    return len(token) == 4 and token.isdigit() and token[:2] in {"19", "20"}
+
+
+def upload_code(title: Any) -> str:
+    """Return the canonical production code at the start of a release name.
+
+    FC2 uploads keep their ``FC2-PPV-<id>`` identity; every other scene code is
+    reduced to ``PREFIX-NUMBER``. Resolution numbers (``1080``) and years
+    (``2024``) are rejected so ordinary titles cannot pose as a code.
+    """
+    text = " ".join(str(title or "").split())
+    if not text:
+        return ""
+    fc2 = _FC2_CODE_RE.match(text)
+    if fc2:
+        return f"FC2-PPV-{fc2.group(1)}"
+    match = _JAV_CODE_RE.match(text)
+    if not match:
+        return ""
+    prefix, number = match.group(1), match.group(2)
+    if prefix.lower() in _NON_CODE_PREFIXES:
+        return ""
+    if number in _RESOLUTION_NUMBERS or _is_year_token(number):
+        return ""
+    if _DATE_TAIL_RE.match(text[match.end():]):
+        return ""
+    return f"{prefix.upper()}-{number}"
+
+
+def upload_title_key(title: Any) -> str:
+    """Every meaningful title token, or "" when the title is too short.
+
+    The full token sequence is the strict form: resolution, container, studio
+    date and part markers drop out, so two encodes of one scene pair up while
+    unrelated uploads from the same poster (``ABMEA JHO A TTP All Natural
+    MILF`` versus ``... Real Amateur Homemade 8``) never share a key. Four
+    tokens remain the floor because shorter titles collide too easily.
+    """
+    text = re.sub(r"[^a-z0-9]+", " ", str(title or "").lower())
+    tokens = [
+        token
+        for token in text.split()
+        if token
+        and token not in _TITLE_NOISE
+        and not token.isdigit()
+        and not _RESOLUTION_TOKEN_RE.match(token)
+    ]
+    return " ".join(tokens) if len(tokens) >= 4 else ""
+
+
+def upload_identity(title: Any) -> Tuple[str, str]:
+    """Return ``(code, title_key)`` used to pair re-uploads of one release."""
+    return upload_code(title), upload_title_key(title)
+
+
+def is_upload_sibling(left: Tuple[str, str], right: Tuple[str, str]) -> bool:
+    """True when two rows are re-uploads of the same release.
+
+    A production code is authoritative: two different codes never pair even if
+    their scene text overlaps. Title pairing only applies when a code is
+    missing and both titles reach the four-token floor.
+    """
+    code_left, title_left = left
+    code_right, title_right = right
+    if code_left and code_right:
+        return code_left == code_right
+    if title_left and title_right:
+        return title_left == title_right
+    return False
+
+
+def _cover_guid_from_url(url: Any) -> str:
+    """Release GUID embedded in a public DrunkenSlug cover URL, or ""."""
+    text = str(url or "").strip()
+    if not _is_drunkenslug_cover(text):
+        return ""
+    try:
+        path = urlparse(text).path or ""
+    except ValueError:
+        return ""
+    match = _COVER_GUID_RE.search(path)
+    if not match:
+        return ""
+    return match.group(1) if adult_ds_catalog.is_safe_guid(match.group(1)) else ""
+
+
+def cover_missing(guid: Any) -> bool:
+    """True when DrunkenSlug recently answered 404 for this release cover."""
+    key = str(guid or "").strip()
+    if not key or not adult_ds_catalog.is_safe_guid(key):
+        return False
+    try:
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT checked_at FROM ds_cover_status "
+                "WHERE guid = ? AND status = 'missing'",
+                (key,),
+            ).fetchone()
+            if not row:
+                return False
+            age = _stamp_age_seconds(row["checked_at"])
+            if age is None or age > COVER_MISSING_TTL_SECONDS:
+                conn.execute("DELETE FROM ds_cover_status WHERE guid = ?", (key,))
+                return False
+            return True
+    except Exception:
+        return False
+
+
+def mark_cover_missing(guid: Any) -> None:
+    """Remember a 404 for one release cover until the weekly TTL expires."""
+    key = str(guid or "").strip()
+    if not key or not adult_ds_catalog.is_safe_guid(key):
+        return
+    try:
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO ds_cover_status (guid, status, checked_at, tries) "
+                "VALUES (?, 'missing', ?, 1) "
+                "ON CONFLICT(guid) DO UPDATE SET "
+                "status = 'missing', checked_at = excluded.checked_at, "
+                "tries = ds_cover_status.tries + 1",
+                (key, _now()),
+            )
+    except Exception:
+        pass
+
+
+def clear_cover_missing(guid: Any) -> None:
+    """Forget a negative cover entry after a successful fetch."""
+    key = str(guid or "").strip()
+    if not key or not adult_ds_catalog.is_safe_guid(key):
+        return
+    try:
+        with db.get_connection() as conn:
+            conn.execute("DELETE FROM ds_cover_status WHERE guid = ?", (key,))
+    except Exception:
+        pass
+
+
+def mark_cover_missing_for_url(url: Any) -> None:
+    guid = _cover_guid_from_url(url)
+    if guid:
+        mark_cover_missing(guid)
+
+
+def clear_cover_missing_for_url(url: Any) -> None:
+    guid = _cover_guid_from_url(url)
+    if guid:
+        clear_cover_missing(guid)
+
+
+def _missing_cover_guids(conn: Any, guids: List[str]) -> set[str]:
+    keys = [
+        key for key in {str(value or "").strip() for value in guids}
+        if key and adult_ds_catalog.is_safe_guid(key)
+    ]
+    if not keys:
+        return set()
+    found: set[str] = set()
+    expired: List[str] = []
+    for start in range(0, len(keys), 400):
+        chunk = keys[start:start + 400]
+        placeholders = ", ".join("?" for _ in chunk)
+        rows = conn.execute(
+            "SELECT guid, checked_at FROM ds_cover_status "
+            f"WHERE status = 'missing' AND guid IN ({placeholders})",
+            tuple(chunk),
+        ).fetchall()
+        for row in rows:
+            age = _stamp_age_seconds(row["checked_at"])
+            if age is not None and age <= COVER_MISSING_TTL_SECONDS:
+                found.add(str(row["guid"]))
+            else:
+                expired.append(str(row["guid"]))
+    for guid in expired:
+        conn.execute("DELETE FROM ds_cover_status WHERE guid = ?", (guid,))
+    return found
+
+
+def _poster_for_cover(url: str) -> Dict[str, Any]:
+    return {
+        "url": url,
+        "source": (
+            "drunkenslug" if "drunkenslug.com" in url
+            else "site" if url else "none"
+        ),
+        "status": "found" if url else "missing",
+    }
+
+
+def attach_cover_plans(
+    scope: Any,
+    items: List[Dict[str, Any]],
+    *,
+    detail: bool = False,
+) -> List[Dict[str, Any]]:
+    """Attach sibling-upload data and the cached fallback cover to items.
+
+    The saved rows keep both uploads separate. For each item this looks up
+    other rows in the same scope that are re-uploads of the same release and
+    whose DrunkenSlug cover is already in the proxy cache. ``fallback_cover_url``
+    is offered only when the item's own cover is not cached (or is known 404),
+    so a working cover is never replaced. In detail mode the effective
+    ``poster`` switches to the sibling artwork and carries the
+    ``drunkenslug-sibling`` source; ``upload_siblings`` lists the alternatives.
+    """
+    key = str(scope or "").strip()
+    if not key or not items:
+        return items
+    try:
+        with db.get_connection() as conn:
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT guid, title, size_bytes, published, grabs, cover_url "
+                    "FROM ds_browse_items WHERE scope = ?",
+                    (key,),
+                ).fetchall()
+            ]
+            missing = _missing_cover_guids(
+                conn, [str(item.get("nzb_item_id") or "") for item in items]
+            )
+    except Exception:
+        return items
+    by_guid = {str(row["guid"]): row for row in rows}
+    identities: Dict[str, Tuple[str, str]] = {}
+    verified: Dict[str, bool] = {}
+
+    def identity_for(guid: str, title: Any) -> Tuple[str, str]:
+        if guid not in identities:
+            identities[guid] = upload_identity(title)
+        return identities[guid]
+
+    def cover_cached(guid: str, url: Any) -> bool:
+        if guid not in verified:
+            try:
+                verified[guid] = bool(_cached_cover_path(str(url or "")))
+            except Exception:
+                verified[guid] = False
+        return verified[guid]
+
+    for item in items:
+        guid = str(item.get("nzb_item_id") or "").strip()
+        row = by_guid.get(guid) or {}
+        title = item.get("title") or row.get("title") or ""
+        target = identity_for(guid, title)
+        matches = [
+            candidate
+            for candidate in rows
+            if str(candidate["guid"]) != guid
+            and is_upload_sibling(
+                target, identity_for(str(candidate["guid"]), candidate["title"])
+            )
+        ]
+        matches.sort(
+            key=lambda candidate: (
+                candidate["grabs"] if candidate["grabs"] is not None else -1,
+                str(candidate["published"] or ""),
+                str(candidate["guid"]),
+            ),
+            reverse=True,
+        )
+        main_url = str(item.get("cover_url") or row.get("cover_url") or "")
+        main_cached = cover_cached(guid, main_url) if main_url else False
+        main_missing = (not main_cached) and (guid in missing)
+        fallback = ""
+        if not main_cached:
+            for candidate in matches:
+                candidate_url = str(candidate.get("cover_url") or "")
+                if candidate_url and cover_cached(
+                    str(candidate["guid"]), candidate_url
+                ):
+                    fallback = candidate_url
+                    break
+        item["poster_missing"] = bool(main_missing)
+        item["upload_sibling_count"] = len(matches)
+        if fallback:
+            item["fallback_cover_url"] = fallback
+        else:
+            item.pop("fallback_cover_url", None)
+        poster = item.get("poster")
+        if not isinstance(poster, dict):
+            poster = _poster_for_cover(main_url)
+        else:
+            poster = dict(poster)
+        if main_missing:
+            poster["status"] = "missing"
+        if detail:
+            item["upload_siblings"] = [
+                {
+                    "id": f"drunkenslug:{candidate['guid']}",
+                    "nzb_item_id": str(candidate["guid"]),
+                    "title": str(candidate["title"] or ""),
+                    "size_bytes": int(candidate["size_bytes"] or 0),
+                    "file_size": int(candidate["size_bytes"] or 0),
+                    "published": str(candidate["published"] or ""),
+                    "grabs": candidate["grabs"],
+                    "cover_url": str(candidate["cover_url"] or ""),
+                    "poster_url": str(candidate["cover_url"] or ""),
+                    "poster": _poster_for_cover(str(candidate["cover_url"] or "")),
+                }
+                for candidate in matches[:UPLOAD_SIBLING_LIMIT]
+            ]
+            if main_missing and fallback:
+                poster = {
+                    "url": fallback,
+                    "source": "drunkenslug-sibling",
+                    "status": "found",
+                }
+        item["poster"] = poster
+    return items
+
+
+def detail_cover_plan(item: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Return a detail copy of ``item`` with cover fallback and siblings."""
+    if not isinstance(item, dict):
+        return item
+    guid = str(item.get("nzb_item_id") or "").strip()
+    if not guid or not adult_ds_catalog.is_safe_guid(guid):
+        return item
+    try:
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT scope FROM ds_browse_items WHERE guid = ? "
+                "ORDER BY updated_at DESC, id DESC LIMIT 1",
+                (guid,),
+            ).fetchone()
+    except Exception:
+        row = None
+    if not row:
+        return item
+    copy = dict(item)
+    attach_cover_plans(str(row["scope"] or ""), [copy], detail=True)
+    return copy
+
+
 def _cache_cover(url: Any) -> str:
     """Fetch one public DrunkenSlug cover without an API key; return its path."""
     text = str(url or "").strip()
     if not _is_drunkenslug_cover(text):
+        return ""
+    guid = _cover_guid_from_url(text)
+    if guid and cover_missing(guid):
+        # A recent 404 is final until the weekly TTL expires; retrying it on
+        # every page would waste a request for a placeholder that cannot render.
         return ""
     cached = _cached_cover_path(text)
     if cached:
@@ -948,6 +1345,8 @@ def _cache_cover(url: Any) -> str:
             allow_redirects=False,
         )
         if response.status_code != 200:
+            if response.status_code == 404 and guid:
+                mark_cover_missing(guid)
             return ""
         content_type = (response.headers.get("Content-Type") or "image/jpeg").lower()
         if "image" not in content_type and "octet-stream" not in content_type:
@@ -972,6 +1371,8 @@ def _cache_cover(url: Any) -> str:
         with open(temp_path, "wb") as handle:
             handle.write(data)
         os.replace(temp_path, path)
+        if guid:
+            clear_cover_missing(guid)
         _prune_cover_cache(cache_dir)
         return path
     except (requests.RequestException, OSError, ValueError):
@@ -1017,6 +1418,9 @@ def _enqueue_covers(urls: Iterable[Any]) -> None:
     for raw in urls or ():
         url = str(raw or "").strip()
         if not _is_drunkenslug_cover(url) or _cached_cover_path(url):
+            continue
+        guid = _cover_guid_from_url(url)
+        if guid and cover_missing(guid):
             continue
         with _COVER_LOCK:
             if url in _COVER_PENDING:
