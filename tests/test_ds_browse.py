@@ -21,6 +21,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# CI discovers tests as top-level modules, so ``tests/__init__.py`` and its
+# offline default are skipped there. Keep the cover worker off here so the
+# suite never touches DrunkenSlug or a temp database from a background thread.
+os.environ.setdefault("TBH_DS_COVER_WARM", "0")
+
 import adult_ds_browse as ds_browse
 import adult_nzb_discovery as adult_nzb
 import database_manager as db
@@ -1145,7 +1150,11 @@ class CoverFallbackTests(unittest.TestCase):
         response = _FakeCoverResponse(status=404, body=b"x" * 18307)
         with patch.object(ds_browse._COVER_HTTP, "get", return_value=response) as get:
             self.assertEqual(ds_browse._cache_cover(url), "")
-        self.assertEqual(get.call_count, 1)
+        url_calls = [
+            call for call in get.call_args_list
+            if call.args and call.args[0] == url
+        ]
+        self.assertEqual(len(url_calls), 1)
         self.assertTrue(ds_browse.cover_missing(FNS_404_GUID))
         with patch.object(ds_browse._COVER_HTTP, "get", side_effect=AssertionError("retry")):
             self.assertEqual(ds_browse._cache_cover(url), "")
