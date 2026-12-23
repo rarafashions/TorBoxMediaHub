@@ -719,13 +719,17 @@ class GuiV6ContractTests(unittest.TestCase):
             'loadFinderBrowse(true, 1, false, "older")',
             '"Fetching page 1..."',
             "Fetching page ${numberLabel(b.nextPage || 1)}...",
-            'action: "update-jump"',
+            "dsBrowseJump(",
+            "dsBrowseAddedIds(",
+            'from "./core/ds-browse.js"',
             "b.nextPage = Number(data.next_page) || 0;",
             'params.set("anchor", anchorGuid)',
             "goFinderBrowsePage",
             "goFinderBrowseFirstPage",
             "ds_page",
             "ds_order",
+            "v6-badge v6-badge--new",
+            'text: "New"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -750,12 +754,25 @@ class GuiV6ContractTests(unittest.TestCase):
             "const olderEnabled = Number(b.nextPage) > 0;",
             "Updated ${discoveryDateLabel(b.lastFetched)}",
             "Older pages fetched ${discoveryDateLabel(b.lastScanAt)}",
+            "Page fetched ${discoveryDateLabel(b.pageFetchedAt)}",
+            "archive window full, narrow the search",
             "stale saved copy",
             "update failed, showing saved copy",
             "more available via Fetch older",
+            "markNew: freshIds.has",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, browse)
+        pure = (ROOT / "static" / "ui" / "core" / "ds-browse.js").read_text(encoding="utf-8")
+        for needle in (
+            'action: "update-jump"',
+            'action: "older-jump"',
+            "export function dsBrowseJump",
+            "export function dsBrowseAddedIds",
+        ):
+            with self.subTest(pure=needle):
+                self.assertIn(needle, pure)
+        self.assertIn(".v6-badge--new", self.css)
         finder = self.js.split("function renderFinder(host)", 1)[1]
         finder = finder.split("function renderFinderManualTab(", 1)[0]
         self.assertNotIn("Browse DrunkenSlug", finder)

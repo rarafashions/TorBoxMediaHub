@@ -1676,6 +1676,12 @@ h1, h2, h3, h4 {
   border-color: transparent;
 }
 
+.v6-badge--new {
+  background: rgba(56, 189, 248, 0.94);
+  color: #04202e;
+  border-color: transparent;
+}
+
 .v6-badge--rank {
   background: linear-gradient(135deg, #fbbf24, #f59e0b);
   color: #451a03;

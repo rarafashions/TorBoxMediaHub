@@ -11,10 +11,15 @@ import hashlib
 import json
 import os
 import queue
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
 
 import adult_ds_browse as ds_browse
 import adult_nzb_discovery as adult_nzb
@@ -929,3 +934,125 @@ class BrowseRouteCacheTests(unittest.TestCase):
         self.assertFalse(feed.call_args.kwargs["refresh"])
         self.assertTrue(feed.call_args.kwargs["older"])
         self.assertEqual(feed.call_args.kwargs["anchor"], GUID)
+
+
+class BrowseStampsAndRotationTests(unittest.TestCase):
+    def setUp(self):
+        _clear_tables()
+        adult_nzb.reset_drunkenslug_item_cache(disk=False)
+
+    def test_page_fetch_stamp_tracks_the_shown_page_not_page_one(self):
+        ds_browse.store_items(
+            "newest|50||",
+            _cards([_row("1" * 40, "Older release", published="2026-01-01T00:00:00+00:00")]),
+            page=2,
+            has_more=True,
+            synced=True,
+        )
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE ds_browse_items SET updated_at = ? WHERE guid = ?",
+                ("2026-01-01T00:00:00+00:00", "1" * 40),
+            )
+        ds_browse.store_items(
+            "newest|50||",
+            _cards([_row("2" * 40, "Newer release", published="2026-02-01T00:00:00+00:00")]),
+            page=1,
+            has_more=False,
+            synced=True,
+        )
+        page_one = ds_browse.browse_feed(
+            "newest|50||", page=1, per_page=1, order="newest",
+            fetch=lambda _page: (_ for _ in ()).throw(AssertionError("cached")),
+        )
+        page_two = ds_browse.browse_feed(
+            "newest|50||", page=2, per_page=1, order="newest",
+            fetch=lambda _page: (_ for _ in ()).throw(AssertionError("cached")),
+        )
+        self.assertNotEqual(page_one["page_fetched_at"], "2026-01-01T00:00:00+00:00")
+        self.assertEqual(page_two["page_fetched_at"], "2026-01-01T00:00:00+00:00")
+
+    def test_added_ids_lists_only_rows_new_to_the_scope(self):
+        first = _cards([_row(f"{index:040x}", f"Release {index}") for index in range(2)])
+        stored = ds_browse.store_items("newest|50||", first, page=1, has_more=True)
+        self.assertEqual(stored["added_ids"], [f"{0:040x}", f"{1:040x}"])
+        second = _cards([
+            _row(f"{1:040x}", "Release 1"),
+            _row(f"{2:040x}", "Release 2"),
+        ])
+        again = ds_browse.store_items("newest|50||", second, page=1, has_more=True)
+        self.assertEqual(again["added"], 1)
+        self.assertEqual(again["added_ids"], [f"{2:040x}"])
+
+    def test_trim_scope_keeps_the_newest_rows_when_over_window(self):
+        cards = _cards([
+            _row("1" * 40, "Oldest", published="2026-01-01T00:00:00+00:00"),
+            _row("2" * 40, "Middle", published="2026-02-01T00:00:00+00:00"),
+            _row("3" * 40, "Newest", published="2026-03-01T00:00:00+00:00"),
+        ])
+        ds_browse.store_items("newest|50||", cards)
+        with db.get_connection() as conn:
+            removed = ds_browse._trim_scope(conn, "newest|50||", 2)
+            left = {
+                row["guid"]
+                for row in conn.execute(
+                    "SELECT guid FROM ds_browse_items WHERE scope = ?", ("newest|50||",)
+                ).fetchall()
+            }
+        self.assertEqual(removed, 1)
+        self.assertEqual(left, {"2" * 40, "3" * 40})
+
+    def test_prune_scopes_rotates_old_and_excess_scopes_but_keeps_the_active_one(self):
+        for scope in ("old|50||", "older|50||", "keep|50||"):
+            ds_browse.store_items(
+                scope,
+                _cards([_row(GUID, f"Title {scope}")]),
+                page=1,
+                has_more=False,
+            )
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE ds_browse_state SET last_sync_at = ? WHERE scope = ?",
+                ("2026-08-01T00:00:00+00:00", "old|50||"),
+            )
+            conn.execute(
+                "UPDATE ds_browse_state SET last_sync_at = ? WHERE scope = ?",
+                ("2020-01-01T00:00:00+00:00", "older|50||"),
+            )
+            conn.execute(
+                "UPDATE ds_browse_state SET last_sync_at = ? WHERE scope = ?",
+                ("2026-12-20T00:00:00+00:00", "keep|50||"),
+            )
+        result = ds_browse.prune_scopes(max_scopes=1, max_age_days=90, keep="keep|50||")
+        self.assertIn("old|50||", result["scopes"])
+        self.assertIn("older|50||", result["scopes"])
+        self.assertNotIn("keep|50||", result["scopes"])
+        with db.get_connection() as conn:
+            remaining = {
+                row["scope"]
+                for row in conn.execute("SELECT scope FROM ds_browse_state").fetchall()
+            }
+            rows = {
+                row["scope"]
+                for row in conn.execute("SELECT DISTINCT scope FROM ds_browse_items").fetchall()
+            }
+        self.assertEqual(remaining, {"keep|50||"})
+        self.assertEqual(rows, {"keep|50||"})
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+class DsBrowseUiBehaviourTests(unittest.TestCase):
+    def test_pure_helpers_in_node(self):
+        result = subprocess.run(
+            ["node", str(ROOT / "tests" / "ui" / "ds-browse.test.mjs")],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            result.returncode,
+            0,
+            msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+        )
+        self.assertIn("ds-browse behaviour tests passed", result.stdout)

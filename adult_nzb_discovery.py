@@ -934,6 +934,11 @@ def browse_drunkenslug(
                 "next_page": int(result.get("next_page") or 0),
                 "last_fetched": str(result.get("last_fetched") or ""),
                 "last_scan_at": str(result.get("last_scan_at") or ""),
+                "page_fetched_at": str(result.get("page_fetched_at") or ""),
+                "added_ids": [
+                    str(value)
+                    for value in (result.get("added_ids") or [])[:100]
+                ],
                 "anchor_page": int(result.get("anchor_page") or 0),
                 "expired": bool(result.get("expired")),
             }

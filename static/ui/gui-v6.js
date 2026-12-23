@@ -41,6 +41,7 @@ import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./component
 import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass, subtitleKindMeta, subtitleProviderStateText } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
+import { dsBrowseAddedIds, dsBrowseJump } from "./core/ds-browse.js";
 import {
   normalizeRoxxyManifest,
   roxxyCatalogKey as sharedRoxxyCatalogKey,
@@ -264,7 +265,7 @@ import {
         statusOpen: null,
         total: 0, coveredPages: 0, fromCache: false, stale: false,
         expired: false, scopeHasMore: true, lastFetched: "",
-        lastScanAt: "", nextPage: 0,
+        lastScanAt: "", nextPage: 0, pageFetchedAt: "", newIds: new Set(),
       },
       finder: {
         approved: false,
@@ -1191,6 +1192,8 @@ import {
     b.lastFetched = "";
     b.lastScanAt = "";
     b.nextPage = 0;
+    b.pageFetchedAt = "";
+    b.newIds = new Set();
   }
 
   // Filter tweaks replace the current entry instead of pushing one per
@@ -5391,6 +5394,8 @@ import {
     b.lastFetched = "";
     b.lastScanAt = "";
     b.nextPage = 0;
+    b.pageFetchedAt = "";
+    b.newIds = new Set();
   }
 
   function setFinderBrowseOrder(value) {
@@ -5466,6 +5471,7 @@ import {
       if (data.scope_has_more != null) b.scopeHasMore = data.scope_has_more === true;
       b.lastFetched = String(data.last_fetched || b.lastFetched || "");
       b.lastScanAt = String(data.last_scan_at || "");
+      b.pageFetchedAt = String(data.page_fetched_at || "");
       b.nextPage = Number(data.next_page) || 0;
       b.fromCache = data.from_cache === true;
       b.stale = data.stale === true;
@@ -5476,6 +5482,8 @@ import {
       const added = Number(data.added) || 0;
       const fetchedPage = Number(data.fetched_page) || 0;
       const anchorPage = Number(data.anchor_page) || 0;
+      if (!(b.newIds instanceof Set)) b.newIds = new Set();
+      dsBrowseAddedIds(data.added_ids).forEach((id) => b.newIds.add(id));
       if (!rows.length && target > 1) {
         // A link past the saved rows falls back to the last page; paging never
         // fetches, so the grid is not reloaded in a loop.
@@ -5532,22 +5540,28 @@ import {
         }
         // Fetch new releases grows page 1 but the release that was at the top
         // of the grid is still saved; follow its new page so the view stays
-        // on the same rows while DrunkenSlug keeps publishing.
-        if (act === "update" && prevPage > 1 && anchorPage > 0 && anchorPage !== target) {
-          b.pending = { force: true, page: anchorPage, refresh: false, action: "update-jump" };
+        // on the same rows while DrunkenSlug keeps publishing. Fetch older
+        // appends at the end of the saved table; show that tail page instead
+        // of treating the API scan page as a saved page.
+        const jump = dsBrowseJump({
+          action: act,
+          prevPage,
+          target,
+          anchorPage,
+          added,
+          stale: b.stale,
+          total: b.total,
+          perPage: FINDER_BROWSE_PER_PAGE,
+          maxPage: DS_BROWSE_MAX_PAGE,
+        });
+        if (jump) {
+          b.pending = {
+            force: true,
+            page: jump.page,
+            refresh: false,
+            action: jump.action,
+          };
           return;
-        }
-        // Fetch older appends at the end of the saved table; show that tail
-        // page instead of treating the API scan page as a saved page.
-        if (act === "older" && added > 0 && !b.stale) {
-          const lastPage = Math.min(
-            DS_BROWSE_MAX_PAGE,
-            Math.max(1, Math.ceil((Number(b.total) || 0) / FINDER_BROWSE_PER_PAGE))
-          );
-          if (lastPage > target) {
-            b.pending = { force: true, page: lastPage, refresh: false, action: "older-jump" };
-            return;
-          }
         }
       }
       syncDiscoverDsHash();
@@ -5705,6 +5719,12 @@ import {
     }
     if (b.lastFetched) metaParts.push(`Updated ${discoveryDateLabel(b.lastFetched)}`);
     if (b.lastScanAt) metaParts.push(`Older pages fetched ${discoveryDateLabel(b.lastScanAt)}`);
+    if (b.pageFetchedAt && b.page > 1) {
+      metaParts.push(`Page fetched ${discoveryDateLabel(b.pageFetchedAt)}`);
+    }
+    if (b.scopeHasMore && Number(b.coveredPages) >= DS_BROWSE_MAX_PAGE) {
+      metaParts.push("archive window full, narrow the search");
+    }
     wrap.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
     if (b.message) wrap.append(el("p", { class: "v6-panel__note", text: b.message }));
     if (b.configured === false) {
@@ -5743,7 +5763,12 @@ import {
       return wrap;
     }
     const grid = el("div", { class: "v6-release-list" });
-    b.items.forEach((item) => grid.append(finderNzbCard(item)));
+    const freshIds = b.newIds instanceof Set ? b.newIds : new Set();
+    b.items.forEach((item) => grid.append(
+      finderNzbCard(item, {
+        markNew: freshIds.has(String(item.nzb_item_id || "")),
+      })
+    ));
     wrap.append(grid);
     if (totalPages > 1 || b.page > 1 || b.scopeHasMore) {
       wrap.append(el("div", { class: "v6-pagination" },
@@ -6008,7 +6033,8 @@ import {
     return parts.filter(Boolean);
   }
 
-  function finderNzbCard(item) {
+  function finderNzbCard(item, options) {
+    const opts = options || {};
     const title = item.title || "Untitled";
     const actions = [
       el("button", {
@@ -6025,14 +6051,18 @@ import {
         text: "Release page",
       }));
     }
+    const badges = [
+      el("span", { class: "v6-badge", text: "DS" }),
+      ...discoveryCardBadges(item),
+    ];
+    if (opts.markNew) {
+      badges.unshift(el("span", { class: "v6-badge v6-badge--new", text: "New" }));
+    }
     return releaseCard(item, {
       title,
       fallbackText: title,
       initials,
-      badges: [
-        el("span", { class: "v6-badge", text: "DS" }),
-        ...discoveryCardBadges(item),
-      ],
+      badges,
       badgesClass: "v6-card__badges v6-card__badges--release",
       cardClass: "v6-card v6-card--adult",
       ariaLabel: `Open DrunkenSlug release ${title}`,

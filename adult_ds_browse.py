@@ -27,7 +27,7 @@ import queue
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -40,13 +40,28 @@ import database_manager as db
 # only Fetch new releases or Fetch older spends an API call.
 BROWSE_TTL_SECONDS = 15 * 60
 # Mirror of the server route's page cap: Fetch older never extends past page 40.
+# Forty pages of 50 releases is a 2,000-release archive window; evidence from the
+# live scope (6 pages after weeks of use) says the depth is plenty, so storage
+# growth is bounded by rotating whole scopes (BROWSE_MAX_SCOPES) and by trimming
+# any scope that somehow exceeds its window instead of raising this depth.
 BROWSE_MAX_PAGES = 40
+# Keyword searches and three sort orders create one scope each. Keep the most
+# recently synced scopes so the table cannot grow without bound.
+BROWSE_MAX_SCOPES = 24
+BROWSE_SCOPE_MAX_AGE_DAYS = 90
 
 COVER_CACHE_MAX_FILES = 1500
 COVER_CACHE_TARGET_FILES = 1200
 COVER_CACHE_PRUNE_INTERVAL = 1800
 COVER_MAX_BYTES = 8 * 1024 * 1024
 COVER_TIMEOUT = (4, 8)
+# DrunkenSlug answers 404 for uploads it never matched to a thumbnail. Remember
+# that answer for a week so the poster proxy and the warming queue stop asking,
+# then try again in case the site generates the sample later.
+COVER_MISSING_TTL_SECONDS = 7 * 24 * 60 * 60
+# A re-uploaded title can appear several times in one scope; the detail sheet
+# lists a few alternatives, not every duplicate forever.
+UPLOAD_SIBLING_LIMIT = 3
 
 _COVER_QUEUE: "queue.Queue[str]" = queue.Queue(maxsize=256)
 _COVER_PENDING: set[str] = set()
@@ -243,6 +258,90 @@ def _existing_guids(conn: Any, scope: str, guids: List[str]) -> set[str]:
     return found
 
 
+def _trim_scope(conn: Any, scope: str, max_rows: int) -> int:
+    """Drop the oldest rows when a scope somehow exceeds its archive window.
+
+    The 40-page cap already keeps a scope at or below its window, so this is a
+    safety net for rows written by an older build or a different page size. The
+    newest releases by published date survive so the visible pages stay intact.
+    """
+    limit = max(1, int(max_rows))
+    total = _scope_count(conn, scope)
+    excess = total - limit
+    if excess <= 0:
+        return 0
+    conn.execute(
+        "DELETE FROM ds_browse_items WHERE id IN ("
+        "SELECT id FROM ds_browse_items WHERE scope = ? "
+        "ORDER BY published ASC, id ASC LIMIT ?)",
+        (scope, excess),
+    )
+    return excess
+
+
+def _stamp_age_days(stamp: Any, now: datetime) -> Optional[float]:
+    """Return how old an ISO timestamp is in days, or None when unreadable."""
+    text = str(stamp or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return max(0.0, (now - parsed).total_seconds() / 86400.0)
+
+
+def prune_scopes(
+    conn: Optional[Any] = None,
+    *,
+    keep: Any = "",
+    max_scopes: int = BROWSE_MAX_SCOPES,
+    max_age_days: int = BROWSE_SCOPE_MAX_AGE_DAYS,
+) -> Dict[str, int]:
+    """Rotate out the least recently synced browse scopes.
+
+    Each keyword, sort order, or page size is its own scope. Instead of raising
+    the page cap, old scopes are rotated away: scopes older than
+    ``max_age_days`` and any scope past the newest ``max_scopes`` lose both
+    their rows and their coverage row. The scope being fetched is never pruned.
+    """
+    keep_key = str(keep or "").strip()
+    own_conn = conn is None
+    if own_conn:
+        conn = db.get_connection()
+    dropped: List[str] = []
+    try:
+        rows = conn.execute(
+            "SELECT scope, last_sync_at, created_at FROM ds_browse_state "
+            "ORDER BY COALESCE(NULLIF(last_sync_at, ''), created_at) DESC, "
+            "scope ASC"
+        ).fetchall()
+        now = datetime.now(timezone.utc)
+        kept = 0
+        for row in rows:
+            key = str(row["scope"] or "")
+            if not key or key == keep_key:
+                continue
+            stamp = row["last_sync_at"] or row["created_at"]
+            age = _stamp_age_days(stamp, now)
+            too_old = age is not None and age > max(1, int(max_age_days))
+            if too_old or kept >= max(1, int(max_scopes)):
+                dropped.append(key)
+                continue
+            kept += 1
+        for key in dropped:
+            conn.execute("DELETE FROM ds_browse_items WHERE scope = ?", (key,))
+            conn.execute("DELETE FROM ds_browse_state WHERE scope = ?", (key,))
+        if own_conn:
+            conn.commit()
+    finally:
+        if own_conn:
+            conn.close()
+    return {"pruned": len(dropped), "scopes": dropped}
+
+
 def _write_state(
     conn: Any,
     scope: str,
@@ -325,11 +424,12 @@ def store_items(
     has_more: Optional[bool] = None,
     synced: bool = True,
     error: str = "",
+    per_page: int = 50,
 ) -> Dict[str, Any]:
-    """Append/refresh the scope rows and return ``{stored, added, scope}``."""
+    """Append/refresh the scope rows and return ``{stored, added, added_ids, scope}``."""
     key = str(scope or "").strip()
     if not key:
-        return {"stored": 0, "added": 0, "scope": ""}
+        return {"stored": 0, "added": 0, "added_ids": [], "scope": ""}
     now = _now()
     clean: List[Dict[str, Any]] = []
     seen: set[str] = set()
@@ -341,7 +441,8 @@ def store_items(
         clean.append(row)
     with db.get_connection() as conn:
         existing = _existing_guids(conn, key, [row["guid"] for row in clean])
-        added = sum(1 for row in clean if row["guid"] not in existing)
+        added_ids = [row["guid"] for row in clean if row["guid"] not in existing]
+        added = len(added_ids)
         if clean:
             conn.executemany(
                 _UPSERT_ITEM_SQL,
@@ -364,6 +465,9 @@ def store_items(
                 ],
             )
         count = _scope_count(conn, key)
+        window = BROWSE_MAX_PAGES * max(1, int(per_page or 50))
+        if _trim_scope(conn, key, window):
+            count = _scope_count(conn, key)
         _write_state(
             conn,
             key,
@@ -373,9 +477,15 @@ def store_items(
             synced=synced,
             error=error,
         )
+        prune_scopes(conn, keep=key)
     if clean:
         _enqueue_covers(row["cover_url"] for row in clean)
-    return {"stored": count, "added": added, "scope": key}
+    return {
+        "stored": count,
+        "added": added,
+        "added_ids": added_ids,
+        "scope": key,
+    }
 
 
 def _set_error(scope: str, message: str) -> None:
@@ -510,6 +620,33 @@ def read_page(scope: Any, *, page: int, per_page: int, order: Any) -> List[Dict[
     return [_row_to_item(row) for row in rows]
 
 
+def page_fetched_at(scope: Any, *, page: int, per_page: int, order: Any) -> str:
+    """Return the latest fetch time among the rows shown on one saved page.
+
+    ``page_sync`` tracks API scan pages, but saved pages and API pages drift
+    apart when the live feed grows. The rows themselves carry ``updated_at``
+    from every upsert, so the newest stamp on the page is the honest answer to
+    "when was this page last fetched" for whichever page the tab is viewing.
+    """
+    key = str(scope or "").strip()
+    if not key:
+        return ""
+    size = max(1, int(per_page or 50))
+    current = max(1, int(page or 1))
+    offset = (current - 1) * size
+    try:
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT MAX(updated_at) AS stamp FROM ("
+                "SELECT updated_at FROM ds_browse_items WHERE scope = ? "
+                f"ORDER BY {_order_sql(order)} LIMIT ? OFFSET ?)",
+                (key, size, offset),
+            ).fetchone()
+    except Exception:
+        return ""
+    return str(row["stamp"] or "") if row else ""
+
+
 def page_of_guid(scope: Any, guid: Any, *, per_page: int, order: Any) -> int:
     """Return the 1-based saved page that holds a release GUID (0 if unknown).
 
@@ -600,6 +737,9 @@ def browse_feed(
         if covered < 1:
             target_page = 1
         elif scope_has_more and covered < BROWSE_MAX_PAGES:
+            # The depth stop is deliberate: 40 saved pages is the archive
+            # window. Rotation happens at scope level (prune_scopes) instead of
+            # scanning deeper and dropping rows the user is about to read.
             target_page = covered + 1
     elif refresh:
         target_page = 1
@@ -607,6 +747,7 @@ def browse_feed(
     fetched_pages: List[int] = []
     fetched_page = 0
     added = 0
+    added_ids: List[str] = []
     last_error = ""
     if target_page:
         try:
@@ -623,8 +764,10 @@ def browse_feed(
                 has_more=full,
                 synced=True,
                 error="",
+                per_page=size,
             )
             added = int(stored.get("added") or 0)
+            added_ids = list(stored.get("added_ids") or [])
             fetched_pages.append(target_page)
             fetched_page = target_page
 
@@ -665,6 +808,12 @@ def browse_feed(
         "next_page": next_page,
         "last_fetched": new_stamp,
         "last_scan_at": last_scan_at,
+        "page_fetched_at": (
+            page_fetched_at(key, page=current, per_page=size, order=order)
+            if items
+            else ""
+        ),
+        "added_ids": added_ids,
         "anchor_page": (
             page_of_guid(key, anchor, per_page=size, order=order) if anchor else 0
         ),
