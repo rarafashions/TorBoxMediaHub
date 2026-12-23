@@ -113,11 +113,7 @@ def scan_local_sidecars(video_path: str) -> List[Dict[str, Any]]:
                             "track_kind": track_kind_from_names(name)})
     except OSError:
         return []
-    # Stable deterministic choice, one candidate per language.
-    chosen: Dict[str, Dict[str, Any]] = {}
-    for row in sorted(results, key=lambda x: (len(x["subtitle_path"]), x["subtitle_path"].lower())):
-        chosen.setdefault(row["language"], row)
-    return list(chosen.values())
+    return sorted(results, key=lambda x: (len(x["subtitle_path"]), x["subtitle_path"].lower()))
 
 
 def scan_embedded_tracks(target: str, timeout: int = 20) -> List[Dict[str, Any]]:
@@ -140,32 +136,31 @@ def scan_embedded_tracks(target: str, timeout: int = 20) -> List[Dict[str, Any]]
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         LOGGER.warning("ffprobe embedded subtitle scan failed (%s)", type(exc).__name__)
         return []
-    found: Dict[str, Dict[str, Any]] = {}
+    found: List[Dict[str, Any]] = []
     for stream in data.get("streams") or []:
         tags = stream.get("tags") or {}
         lang = normalize_language(tags.get("language") or tags.get("LANGUAGE") or "")
-        if lang and lang not in found:
+        if lang:
             disposition = stream.get("disposition") or {}
             kind = "forced" if disposition.get("forced") else track_kind_from_names(
                 tags.get("title") or tags.get("TITLE") or ""
             )
-            found[lang] = {"language": lang, "subtitle_path": f"embedded://stream/{stream.get('index')}",
+            found.append({"language": lang, "subtitle_path": f"embedded://stream/{stream.get('index')}",
                            "subtitle_source": "embedded", "is_embedded": True,
                            "stream_index": stream.get("index"), "verified": True,
-                           "track_kind": kind}
-    return [found[k] for k in TARGET_LANGUAGES if k in found]
+                           "track_kind": kind})
+    return found
 
 
 def scan_item_subtitles(item: Dict[str, Any], torbox_api_key: str = "") -> List[Dict[str, Any]]:
     """Scan local sidecars or embedded tracks in local and TorBox cloud media."""
-    found: Dict[str, Dict[str, Any]] = {}
+    found: List[Dict[str, Any]] = []
     if item.get("source_type") == "local":
         path = item.get("file_path") or ""
         for row in scan_local_sidecars(path):
-            found[row["language"]] = row
+            found.append(row)
         for row in scan_embedded_tracks(path):
-            # Prefer an explicit sidecar over embedded track for deterministic external playback.
-            found.setdefault(row["language"], row)
+            found.append(row)
     elif item.get("source_type") == "cloud" and torbox_api_key:
         try:
             # Import lazily to avoid a module cycle: subtitle_engine also uses
@@ -175,7 +170,7 @@ def scan_item_subtitles(item: Dict[str, Any], torbox_api_key: str = "") -> List[
             stream_url = _get_torbox_temp_stream_url(item, torbox_api_key)
             if stream_url:
                 for row in scan_embedded_tracks(stream_url):
-                    found[row["language"]] = row
+                    found.append(row)
             else:
                 LOGGER.warning(
                     "Could not obtain a temporary stream URL for cloud subtitle scan (media_id=%s)",
@@ -186,7 +181,7 @@ def scan_item_subtitles(item: Dict[str, Any], torbox_api_key: str = "") -> List[
                 "Cloud embedded subtitle scan failed (media_id=%s, error=%s)",
                 item.get("id"), type(exc).__name__,
             )
-    return [found[k] for k in TARGET_LANGUAGES if k in found]
+    return found
 
 
 def filter_usable_subtitle_tracks(tracks: List[Dict[str, Any]], cache_dir: str) -> List[Dict[str, Any]]:

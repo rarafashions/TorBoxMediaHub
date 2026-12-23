@@ -28,7 +28,24 @@ def api_media_detail(media_id: int):
     if not item:
         return jsonify({"ok": False, "error": "Media not found."}), 404
     _attach_subtitle_track_summaries([item])
+    import builtin_inspection
+    inventory = builtin_inspection.read_inventory(media_id) or {}
+    item["built_in_metadata"] = [
+        row.get("metadata") for row in inventory.get("metadata_sidecars", [])
+        if row.get("status") == "complete" and row.get("metadata")
+    ]
     return jsonify({"ok": True, "item": _public_item(item)})
+
+
+@bp.route("/api/media/<int:media_id>/built-in-inspection", methods=["GET"])
+def api_media_built_in_inspection(media_id):
+    import json
+    if not db.get_media_item(media_id):
+        return jsonify({"ok": False, "error": "Media not found."}), 404
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT inspected_at, result_json FROM media_builtin_inspection WHERE media_id=?", (media_id,)).fetchone()
+    return jsonify({"ok": True, "inspection": json.loads(row["result_json"]) if row else None,
+                    "inspected_at": row["inspected_at"] if row else None})
 
 
 @bp.route("/api/media/<int:media_id>/process-history", methods=["GET"])
@@ -418,8 +435,15 @@ def api_media_http_subtitle_language(media_id: int, language: str):
     item = db.get_media_item(media_id)
     if not item:
         return ("Media not found", 404)
-    track = next((row for row in db.get_media_subtitles(media_id)
-                  if row.get("language") == language and row.get("verified")), None)
+    requested_kind = (request.args.get("kind") or "").strip().lower()
+    if requested_kind and requested_kind not in ("full", "sdh", "forced"):
+        return ("Unsupported subtitle kind", 400)
+    variant_id = request.args.get("variant", type=int)
+    if "variant" in request.args and (variant_id is None or variant_id < 1):
+        return ("Invalid subtitle variant", 400)
+    candidates = [db.get_media_subtitle_variant(media_id, variant_id)] if variant_id else db.get_media_subtitles(media_id)
+    track = next((row for row in candidates if row and row.get("language") == language and row.get("verified")
+                  and (not requested_kind or dual_subs.track_kind(row) == requested_kind)), None)
     if not track:
         return ("Subtitle language not available", 404)
     sp = track.get("subtitle_path") or ""
@@ -438,9 +462,16 @@ def api_media_http_subtitle_vtt(media_id: int, language: str):
     item = db.get_media_item(media_id)
     if not item:
         return ("Media not found", 404)
+    requested_kind = (request.args.get("kind") or "").strip().lower()
+    if requested_kind and requested_kind not in ("full", "sdh", "forced"):
+        return ("Unsupported subtitle kind", 400)
+    variant_id = request.args.get("variant", type=int)
+    if "variant" in request.args and (variant_id is None or variant_id < 1):
+        return ("Invalid subtitle variant", 400)
+    candidates = [db.get_media_subtitle_variant(media_id, variant_id)] if variant_id else db.get_media_subtitles(media_id)
     track = next(
-        (row for row in db.get_media_subtitles(media_id) if row.get("language") == language and row.get("verified")),
-        None,
+        (row for row in candidates if row and row.get("language") == language and row.get("verified")
+         and (not requested_kind or dual_subs.track_kind(row) == requested_kind)), None,
     )
     if not track:
         return ("Subtitle language not available", 404)
@@ -456,6 +487,38 @@ def api_media_http_subtitle_vtt(media_id: int, language: str):
             content = ""
     return Response(_srt_text_to_webvtt(content), mimetype="text/vtt; charset=utf-8",
                     headers={"Cache-Control": "no-cache"})
+
+
+@bp.route("/api/media/<int:media_id>/built-in-subtitle/<int:slot>.vtt", methods=["GET"])
+def api_media_built_in_subtitle(media_id, slot):
+    import builtin_inspection
+    item = db.get_media_item(media_id)
+    inventory = builtin_inspection.read_inventory(media_id) if item else None
+    tracks = inventory.get("subtitles", []) if inventory else []
+    if slot < 0 or slot >= len(tracks):
+        return ("Subtitle not available", 404)
+    key = (db.get_settings().get("torbox_api_key") or "") if item.get("source_type") == "cloud" else ""
+    content = builtin_inspection.convert_supplied_subtitle(item, tracks[slot], key)
+    if content is None:
+        return ("This subtitle cannot be converted for browser playback. Try an external player.", 422)
+    return Response(content, mimetype="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+@bp.route("/api/media/<int:media_id>/subtitle-variant/<int:variant_id>.vtt", methods=["GET"])
+def api_media_embedded_subtitle_variant(media_id, variant_id):
+    """Convert a stored embedded variant without relying on inventory ordering."""
+    import builtin_inspection
+    item = db.get_media_item(media_id)
+    track = db.get_media_subtitle_variant(media_id, variant_id) if item else None
+    if not track or not track.get("is_embedded") or track.get("stream_index") is None:
+        return ("Embedded subtitle not available", 404)
+    key = (db.get_settings().get("torbox_api_key") or "") if item.get("source_type") == "cloud" else ""
+    source = {"source": "embedded", "stream_index": track["stream_index"], "language": track["language"],
+              "forced": dual_subs.track_kind(track) == "forced"}
+    content = builtin_inspection.convert_supplied_subtitle(item, source, key)
+    if content is None:
+        return ("This subtitle cannot be converted for browser playback. Try an external player.", 422)
+    return Response(content, mimetype="text/vtt; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 
 @bp.route("/api/media/<int:media_id>/web-stream-url", methods=["GET"])
@@ -490,15 +553,50 @@ def api_media_web_stream_url(media_id: int):
         sp = dual_subs.resolve_external_path(row.get("subtitle_path") or "", db.CACHE_DIR)
         if lang in ("en", "id") and row.get("verified") and sp and not sp.startswith("embedded://") and os.path.isfile(sp):
             version = int(os.path.getmtime(sp))
+            kind = dual_subs.track_kind(row)
+            label = "Indonesia" if lang == "id" else "English"
             subtitles.append({
                 "language": lang,
-                "label": "Indonesia" if lang == "id" else "English",
-                "kind": dual_subs.track_kind(row),
-                "vtt_url": f"/api/media/{media_id}/subtitle-vtt/{lang}?v={version}",
+                "label": label + (" · Forced" if kind == "forced" else " · SDH" if kind == "sdh" else ""),
+                "kind": kind,
+                "vtt_url": f"/api/media/{media_id}/subtitle-vtt/{lang}?kind={kind}" + (f"&variant={row['variant_id']}" if row.get("variant_id") else "") + f"&v={version}",
             })
+    for sub in subtitles:
+        similar = [other for other in subtitles if other["language"] == sub["language"] and other["kind"] == sub["kind"]]
+        if len(similar) > 1:
+            sub["label"] += f" · Track {similar.index(sub) + 1}"
+    import builtin_inspection
+    inventory = builtin_inspection.read_inventory(media_id) or {}
+    unsupported_codecs = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
+    available_tracks = []
+    for slot, track in enumerate(inventory.get("subtitles") or []):
+        language = str(track.get("language") or "und")[:16]
+        fallback = language.upper() + " · " + str(track.get("source") or "subtitle")
+        if track.get("source") == "embedded":
+            fallback += " · Track " + str(track.get("stream_index"))
+            if track.get("forced"):
+                fallback += " · Forced"
+        label = str(track.get("title") or track.get("name") or fallback)[:200]
+        codec = str(track.get("codec") or "")
+        name = str(track.get("name") or "").lower()
+        supported = codec not in unsupported_codecs and not name.endswith((".sub", ".sup"))
+        row = {"language": language, "label": label, "supported": supported,
+               "vtt_url": f"/api/media/{media_id}/built-in-subtitle/{slot}.vtt"}
+        available_tracks.append(row)
+    inventory_streams = {track.get("stream_index") for track in (inventory.get("subtitles") or []) if track.get("source") == "embedded"}
+    for track in db.get_media_subtitles(media_id):
+        variant_id = track.get("variant_id")
+        stream_index = track.get("stream_index")
+        if not variant_id or not track.get("is_embedded") or stream_index is None or stream_index in inventory_streams:
+            continue
+        kind = dual_subs.track_kind(track)
+        available_tracks.append({"language": track["language"],
+            "label": f"{track['language'].upper()} · Track {stream_index}" + (" · Forced" if kind == "forced" else ""),
+            "supported": True, "vtt_url": f"/api/media/{media_id}/subtitle-variant/{variant_id}.vtt"})
     return jsonify({
         "ok": True,
         "url": stream_url,
+        "built_in_subtitles": available_tracks,
         "subtitles": subtitles,
         "watch_position_sec": int(item.get("watch_position_sec") or 0),
         "watch_duration_sec": int(item.get("watch_duration_sec") or 0),

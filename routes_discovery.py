@@ -1227,12 +1227,26 @@ def api_series_episodes_status():
         if (it.get("series_title") or "").strip().lower() == series_title.lower()
     ]
 
+    adult_series = category in {"english_adult", "jav", "indo"}
+    anchor_id = request.args.get("anchor_id", type=int)
+    if adult_series and anchor_id:
+        anchor = next((it for it in all_series_items if int(it.get("id") or 0) == anchor_id), None)
+        if not anchor:
+            return jsonify({"ok": False, "error": "Series source was not found."}), 404
+        source_key = db.adult_series_source_key(anchor)
+        if source_key:
+            all_series_items = [it for it in all_series_items if db.adult_series_source_key(it) == source_key]
+
     tmdb_id = next((it.get("tmdb_id") for it in all_series_items if it.get("tmdb_id")), None)
     anilist_id = next((it.get("anilist_id") for it in all_series_items if it.get("anilist_id")), None)
 
     cache_key = f"{category}:{series_title.lower()}"
-    cached = None if force_refresh else db.get_cached_series_seasons(cache_key)
-    if cached and cached.get("seasons"):
+    cached = None if force_refresh or adult_series else db.get_cached_series_seasons(cache_key)
+    if adult_series:
+        # Adult packs do not have an authoritative TMDb season catalogue.
+        # Never use unrelated cached TV data to calculate missing episodes.
+        ext_id, official_seasons = None, []
+    elif cached and cached.get("seasons"):
         official_seasons = cached["seasons"]
         ext_id = cached.get("external_id")
     else:

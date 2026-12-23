@@ -25,7 +25,33 @@ def api_task_sync_torbox():
             "error": f"Sync not started: background task '{active.get('task_type')}' is still running.",
             "active_task": active,
         }), 409
-    job_registry.spawn("sync_torbox", _sync_torbox_cloud_worker, (auto_enrich,), label="TorBox Cloud sync")
+    # Inventory always inspects supplied tracks. Provider enrichment is separate.
+    check_subtitles = True
+    try:
+        job_registry.spawn(
+            "sync_torbox", _sync_torbox_cloud_worker,
+            (auto_enrich, None, check_subtitles),
+            kwargs={"preserve_missing": payload.get("preserve_missing") is True}, label="TorBox Cloud sync",
+        )
+    except Exception:
+        TASK_MGR.finish("Failed to start TorBox Cloud sync.")
+        raise
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@bp.route("/api/tasks/retry-cloud-inspection", methods=["POST"])
+def api_task_retry_cloud_inspection():
+    from builtin_retry import retry_failed_cloud_inspections
+    payload = request.get_json(silent=True) or {}
+    if not TASK_MGR.start("sync_torbox", "Starting cloud inspection retry..."):
+        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
+    try:
+        job_registry.spawn("retry_builtin_cloud", retry_failed_cloud_inspections,
+                           kwargs={"metadata_only": payload.get("metadata_only") is True},
+                           label="Cloud inspection retry")
+    except Exception:
+        TASK_MGR.finish("Failed to start cloud inspection retry.")
+        raise
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -35,7 +61,9 @@ def api_task_scan_local():
     auto_enrich = bool(payload.get("auto_enrich", False))
     if not TASK_MGR.start("scan_local", "Starting local folder scan..."):
         return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    job_registry.spawn("scan_local", _scan_local_folders_worker, (auto_enrich,), label="Local folder scan")
+    job_registry.spawn("scan_local", _scan_local_folders_worker, (auto_enrich,),
+                       kwargs={"preserve_missing": payload.get("preserve_missing") is True},
+                       label="Local folder scan")
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -44,6 +72,13 @@ def api_task_classify_pending():
     if not TASK_MGR.start("classify_pending", "Starting classification of new uncategorized media..."):
         return jsonify({"ok": False, "error": "Another background task is already running."}), 409
     job_registry.spawn("classify_pending", _classify_pending_worker, label="Classification")
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@bp.route("/api/tasks/cancel", methods=["POST"])
+def api_task_cancel():
+    if not TASK_MGR.request_cancel():
+        return jsonify({"ok": False, "error": "The current background task cannot be cancelled."}), 409
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 

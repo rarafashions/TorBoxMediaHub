@@ -557,7 +557,7 @@ class PackGroupingTests(unittest.TestCase):
         self.assertEqual(audit["torrent:9002"]["decision"], "skipped")
         self.assertEqual(audit["torrent:9002"]["reason"], "split_scenes")
 
-    def test_pack_shares_one_poster(self):
+    def test_pack_does_not_copy_unverified_sibling_poster(self):
         self._insert([
             {"id": 1, "file_name": "001.mp4"},
             {"id": 2, "file_name": "002.mp4", "poster_url": "https://example.test/a.jpg"},
@@ -568,8 +568,8 @@ class PackGroupingTests(unittest.TestCase):
         )
         db.consolidate_series_groups(self.conn)
         rows = self._rows()
-        self.assertEqual(rows[1]["poster_url"], "https://example.test/a.jpg")
-        self.assertEqual(rows[3]["poster_url"], "https://example.test/a.jpg")
+        self.assertIsNone(rows[1]["poster_url"])
+        self.assertIsNone(rows[3]["poster_url"])
 
     def test_jav_code_pack_is_not_grouped(self):
         self._insert([

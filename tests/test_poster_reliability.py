@@ -118,6 +118,36 @@ class PosterDatabaseFixture(unittest.TestCase):
         self.assertIsNone(row["poster_url"])
         self.assertEqual(row["poster_status"], "missing")
 
+    def test_built_in_cover_only_saves_when_existing_choice_is_empty(self):
+        db.update_media_poster_state(1, poster_url="https://example.test/chosen.jpg", status="found", source="provider")
+        self.assertFalse(db.update_media_poster_state(1, local_poster_path=self.valid_poster_path,
+                                                    status="found", source="built_in", only_if_missing=True))
+        with db.get_connection() as conn:
+            row = conn.execute("SELECT poster_url,local_poster_path FROM media_items WHERE id=1").fetchone()
+            self.assertEqual(row["poster_url"], "https://example.test/chosen.jpg")
+            self.assertIsNone(row["local_poster_path"])
+            conn.execute("UPDATE media_items SET poster_url=NULL WHERE id=1")
+        self.assertTrue(db.update_media_poster_state(1, local_poster_path=self.valid_poster_path,
+                                                   status="found", source="built_in", only_if_missing=True))
+        self.assertFalse(db.update_media_poster_state(1, local_poster_path="different.jpg",
+                                                    status="found", source="built_in", only_if_missing=True))
+        self.assertEqual(db.get_media_item(1)["local_poster_path"], self.valid_poster_path)
+
+    def test_shared_valid_cover_is_reported_found_without_replacing_choice(self):
+        with db.get_connection() as conn:
+            conn.execute("UPDATE media_items SET local_poster_path=?, poster_url=?, poster_status='not_checked' WHERE id=1", (self.valid_poster_path, "https://example.test/old.jpg"))
+        self.assertFalse(db.update_media_poster_state(1, local_poster_path="new.jpg", status="found", source="provider", only_if_missing=True))
+        with db.get_connection() as conn:
+            row=conn.execute("SELECT local_poster_path,poster_url,poster_status FROM media_items WHERE id=1").fetchone()
+        self.assertEqual(tuple(row),(self.valid_poster_path,"https://example.test/old.jpg","found"))
+
+    def test_missing_local_cover_is_not_reported_found(self):
+        with db.get_connection() as conn:
+            conn.execute("UPDATE media_items SET local_poster_path=?,poster_status='not_checked' WHERE id=1", ("missing-file.jpg",))
+        self.assertFalse(db.update_media_poster_state(1, local_poster_path="new.jpg", status="found", only_if_missing=True))
+        with db.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT poster_status FROM media_items WHERE id=1").fetchone()[0],"not_checked")
+
     def test_invalid_poster_status_is_rejected(self):
         with self.assertRaises(ValueError):
             db.update_media_poster_state(1, status="made_up")
