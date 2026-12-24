@@ -299,6 +299,33 @@ def _resolve_import_posters(discovered: List[Dict[str, Any]]) -> None:
             entry["poster_url"] = result.get("url") or ""
 
 
+def _cache_import_hint_posters(discovered: List[Dict[str, Any]]) -> None:
+    """Download supplied HTTPS cover URLs into the local poster cache for new imports."""
+    targets = [
+        entry for entry in discovered
+        if entry.get("is_new_import")
+        and not entry.get("poster_state")
+        and str(entry.get("poster_url") or "").startswith(("http://", "https://"))
+    ]
+    if not targets:
+        return
+    for done, entry in enumerate(targets, start=1):
+        TASK_MGR.update(stage="Covers", current=done - 1, total=len(targets), message="Caching supplied covers...")
+        ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
+        source_name = str(entry.get("metadata_source") or "discovery")[:40]
+        try:
+            result = meta_eng.download_poster_image_result(entry["poster_url"], ukey)
+        except Exception as exc:
+            result = {"poster_status": "missing", "poster_error": type(exc).__name__}
+        found = str(result.get("poster_status") or "") == "found" and bool(result.get("local_poster_path"))
+        entry["poster_state"] = {
+            "status": "found" if found else "missing",
+            "source": source_name,
+            "error": None if found else str(result.get("poster_error") or "Cover download failed.")[:240],
+            "local_poster_path": result.get("local_poster_path") if found else None,
+        }
+
+
 def _sync_torbox_cloud_worker(
     auto_enrich: bool = False,
     incremental_entries: Optional[List[Dict[str, Any]]] = None,
@@ -568,6 +595,7 @@ def _run_cloud_sync(
                     (ukey,),
                 ).fetchone()
                 entry["is_new_import"] = existing is None
+        _cache_import_hint_posters(discovered)
         # External provider cover lookups are reserved for explicit enrichment.
     TASK_MGR.update(stage="Import", current=0, total=len(discovered), message="Saving videos to the library...")
     with db.get_connection() as conn:
@@ -678,6 +706,30 @@ def _run_cloud_sync(
             entry["content_category"] = saved_item.get("content_category") or declared_category
             continue
         if not hint_metadata:
+            continue
+        source_cat = str(entry.get("content_category") or "").strip().lower()
+        if source_cat in ("general_movie", "tv_show", "anime", "donghua", "indo_movie", "jav"):
+            # Source category from Discovery/addon is authoritative; preserve it
+            # instead of letting filename heuristics re-file Donghua/Anime/Movies.
+            try:
+                norm = str(hint_metadata.get("name") or "").strip()[:300]
+                verdict = {
+                    "classification_status": "classified",
+                    "detected_category": source_cat,
+                    "normalized_title": norm or (entry.get("file_name") or ""),
+                    "classification_method": f"discovery_source_{source_cat}",
+                    "category_confidence": 100,
+                    "signals": [f"discovery_source:{source_cat}"],
+                    "classifier_version": class_eng.CLASSIFIER_VERSION,
+                }
+                db.save_classification_result(
+                    mid,
+                    verdict,
+                    changed_by="discovery_source",
+                    note=f"Discovery source category ({source_cat}) is authoritative.",
+                )
+            except Exception:
+                pass
             continue
         verdict = _classify_import_hint(
             hint_metadata,
