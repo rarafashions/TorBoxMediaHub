@@ -298,6 +298,12 @@ def api_discovery_drunkenslug_browse():
     merged server-side. The response never includes the API key or the
     key-bearing download URL, and no site domain is ever contacted.
     """
+    _refresh = (request.args.get("refresh") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    _older = (request.args.get("older") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
     payload = adult_nzb.browse_drunkenslug(
         site_id=request.args.get("site") or "",
         sites=request.args.get("sites") or None,
@@ -305,6 +311,9 @@ def api_discovery_drunkenslug_browse():
         page=request.args.get("page") or 1,
         per_page=request.args.get("per_page") or adult_nzb._DS_PER_PAGE,
         order=request.args.get("order") or "newest",
+        refresh=_refresh,
+        older=_older,
+        anchor=request.args.get("anchor") or "",
     )
     if payload.get("items"):
         payload["items"] = annotate_adult_library(payload["items"])
@@ -353,6 +362,10 @@ _DS_PUBLIC_FIELDS = (
     "cover_url",
     "poster_url",
     "poster",
+    "fallback_cover_url",
+    "poster_missing",
+    "upload_sibling_count",
+    "upload_siblings",
     "site",
     "site_id",
     "provider",
@@ -392,6 +405,14 @@ def api_adult_drunkenslug_sources():
             ),
             404,
         )
+    # The Browse rows know their scope, so the detail sheet can borrow the
+    # cached thumbnail of a re-upload when this release's own sample is 404.
+    try:
+        import adult_ds_browse
+
+        item = adult_ds_browse.detail_cover_plan(item) or item
+    except Exception:
+        pass
     # Each check may fetch the NZB once and call TorBox, so it has its own
     # quota; the panel polls well under it.
     if not _ds_source_rate_allowed(request.remote_addr or "local"):
@@ -477,6 +498,95 @@ def api_adult_drunkenslug_sources():
             ),
         }
     )
+
+
+@bp.route("/api/adult/drunkenslug/cover/retry", methods=["POST"])
+def api_adult_drunkenslug_cover_retry():
+    """Try one DrunkenSlug release cover again after a cached 404.
+
+    The detail sheet shows this only while its missing-thumbnail note is up.
+    The browser sends the opaque release id, never a URL; the server rebuilds
+    the public sample path, clears the negative entry, fetches once, and
+    returns the refreshed detail plan when the release is saved.
+    """
+    payload = request.get_json(silent=True) or {}
+    guid = str(payload.get("guid") or request.args.get("guid") or "").strip()
+    if not guid:
+        return (
+            jsonify({"ok": False, "error": "A DrunkenSlug release id is required."}),
+            400,
+        )
+    if not _ds_source_rate_allowed(request.remote_addr or "local"):
+        return (
+            jsonify({"ok": False, "error": "Too many cover retries. Try again shortly."}),
+            429,
+        )
+    import adult_ds_browse
+
+    result = adult_ds_browse.retry_cover(guid)
+    if not result.get("ok"):
+        return jsonify(result), 404
+    item = result.get("item")
+    if isinstance(item, dict):
+        result["item"] = _ds_public_item(item)
+    return jsonify(result)
+
+
+@bp.route("/api/adult/drunkenslug/cover/retry-all", methods=["POST"])
+def api_adult_drunkenslug_cover_retry_all():
+    """Start retrying saved covers that are not in the proxy cache yet.
+
+    Without a ``limit`` every saved cover is queued. With ``limit`` (JSON body
+    or query string, additive) only that many covers are queued, highest
+    priority first. One paced sweep runs at a time server-side; the Settings
+    panel polls ``GET /api/discovery/cover/health`` for its count-only
+    progress instead of retrying each cover from the browser.
+    """
+    if not _ds_source_rate_allowed(request.remote_addr or "local"):
+        return (
+            jsonify({"ok": False, "error": "Too many cover retries. Try again shortly."}),
+            429,
+        )
+    import adult_ds_browse
+
+    payload = request.get_json(silent=True) or {}
+    raw_limit = payload.get("limit", request.args.get("limit"))
+    limit = None
+    if raw_limit not in (None, ""):
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            limit = 0
+        if limit < 1:
+            return (
+                jsonify(
+                    {
+                        "ok": False,
+                        "error": "Batch limit must be a positive whole number.",
+                    }
+                ),
+                400,
+            )
+    result = (
+        adult_ds_browse.start_cover_sweep()
+        if limit is None
+        else adult_ds_browse.start_cover_sweep(limit=limit)
+    )
+    if not result.get("ok"):
+        return jsonify(result), 409
+    return jsonify(result)
+
+
+@bp.route("/api/adult/drunkenslug/cover/retry-all/stop", methods=["POST"])
+def api_adult_drunkenslug_cover_retry_all_stop():
+    """Ask the running manual cover sweep to stop cooperatively.
+
+    Not rate limited: a user must always be able to stop a long sweep. The
+    worker finishes the in-flight request, then ends before the next cover.
+    """
+    import adult_ds_browse
+
+    return jsonify(adult_ds_browse.stop_cover_sweep())
 
 
 @bp.route("/api/adult/catalog/search", methods=["GET"])
