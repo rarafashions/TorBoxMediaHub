@@ -1273,6 +1273,7 @@ def api_series_episodes_status():
     series_title = (request.args.get("series_title") or "").strip()
     category = (request.args.get("category") or "tv_show").strip()
     season_arg = (request.args.get("season") or "").strip()
+    anchor_id = (request.args.get("anchor_id") or "").strip()
     force_refresh = request.args.get("refresh") == "1"
 
     if not series_title:
@@ -1283,25 +1284,44 @@ def api_series_episodes_status():
         if (it.get("series_title") or "").strip().lower() == series_title.lower()
     ]
 
+    anchor_adult_folder = False
+    if anchor_id:
+        anchor_row = next((it for it in all_series_items if str(it.get("id") or "") == anchor_id), None)
+        if anchor_row and category in {"english_adult", "jav", "indo_movie"}:
+            anchor_adult_folder = True
+            if anchor_row.get("source_type") == "cloud" and anchor_row.get("torbox_item_id") is not None:
+                tb_id = str(anchor_row.get("torbox_item_id"))
+                all_series_items = [
+                    it for it in all_series_items
+                    if it.get("source_type") == "cloud" and str(it.get("torbox_item_id") or "") == tb_id
+                ]
+            elif anchor_row.get("parent_name"):
+                parent = str(anchor_row.get("parent_name"))
+                all_series_items = [it for it in all_series_items if str(it.get("parent_name") or "") == parent]
+
     tmdb_id = next((it.get("tmdb_id") for it in all_series_items if it.get("tmdb_id")), None)
     anilist_id = next((it.get("anilist_id") for it in all_series_items if it.get("anilist_id")), None)
 
-    cache_key = f"{category}:{series_title.lower()}"
-    cached = None if force_refresh else db.get_cached_series_seasons(cache_key)
-    if cached and cached.get("seasons"):
-        official_seasons = cached["seasons"]
-        ext_id = cached.get("external_id")
+    if anchor_adult_folder:
+        ext_id = None
+        official_seasons = []
     else:
-        settings = db.get_settings()
-        ext_id, official_seasons = meta_eng.fetch_official_series_seasons(
-            series_title,
-            category=category,
-            tmdb_api_key=settings.get("tmdb_api_key", ""),
-            tmdb_id=tmdb_id,
-            anilist_id=anilist_id,
-        )
-        if official_seasons:
-            db.save_cached_series_seasons(cache_key, category, official_seasons, external_id=ext_id)
+        cache_key = f"{category}:{series_title.lower()}"
+        cached = None if force_refresh else db.get_cached_series_seasons(cache_key)
+        if cached and cached.get("seasons"):
+            official_seasons = cached["seasons"]
+            ext_id = cached.get("external_id")
+        else:
+            settings = db.get_settings()
+            ext_id, official_seasons = meta_eng.fetch_official_series_seasons(
+                series_title,
+                category=category,
+                tmdb_api_key=settings.get("tmdb_api_key", ""),
+                tmdb_id=tmdb_id,
+                anilist_id=anilist_id,
+            )
+            if official_seasons:
+                db.save_cached_series_seasons(cache_key, category, official_seasons, external_id=ext_id)
 
     season_map: Dict[int, Dict[str, Any]] = {}
     for s in official_seasons:
