@@ -512,17 +512,31 @@ import {
     onActivity: updateActivityTitle,
   });
   const rawApi = apiClient.api;
+  const DOWNLOAD_SUBMIT_RE = /^\/api\/(?:download\/submit|torbox\/add|local-download\/start|webdl\/submit|adult\/link|adult\/local-download)/i;
   async function api(path, options) {
-    const data = await rawApi(path, options);
     const method = String((options && options.method) || "GET").toUpperCase();
-    if (
-      method === "POST"
-      && /^\/api\/(?:download\/submit|torbox\/add|local-download\/start|webdl\/submit)/i.test(String(path || ""))
-      && data && data.ok !== false
-    ) {
-      triggerDownloadMonitor();
+    const isDownloadSubmit = method === "POST" && DOWNLOAD_SUBMIT_RE.test(String(path || ""));
+    if (isDownloadSubmit) {
+      state.downloads.liveSending = true;
+      state.downloads.liveDismissed = false;
+      renderLiveDownloadMonitor();
     }
-    return data;
+    try {
+      const data = await rawApi(path, options);
+      if (isDownloadSubmit && data && data.ok !== false) {
+        state.downloads.liveRecent = {
+          title: (data.title || data.name || "Download queued"),
+          at: Date.now(),
+        };
+        triggerDownloadMonitor();
+      }
+      return data;
+    } finally {
+      if (isDownloadSubmit) {
+        state.downloads.liveSending = false;
+        renderLiveDownloadMonitor();
+      }
+    }
   }
 
   function jsonBody(obj) {
@@ -10400,15 +10414,99 @@ function selectCuratedSub(subId) {
 
   /* ------------------------------- Downloads ------------------------------ */
 
+  function renderLiveDownloadMonitor() {
+    let host = document.getElementById("tmh-live-dl-bar");
+    const queue = Array.isArray(state.downloads && state.downloads.queue) ? state.downloads.queue : [];
+    const activeJobs = queue.filter((j) => {
+      const st = String(j && (j.status || j.download_state || j.state) || "").toLowerCase();
+      return st && !["completed", "done", "imported", "failed", "error", "skipped"].includes(st);
+    });
+    const recent = state.downloads && state.downloads.liveRecent;
+    const recentFresh = recent && (Date.now() - Number(recent.at || 0) < 25000);
+    const activeTask = state.task && state.task.running ? state.task : null;
+    const visible = state.view !== "downloads"
+      && !state.downloads.liveDismissed
+      && (state.downloads.liveSending || activeJobs.length > 0 || Boolean(activeTask) || recentFresh);
+    if (!visible) {
+      if (host) host.remove();
+      return;
+    }
+    if (!host) {
+      host = el("aside", { id: "tmh-live-dl-bar", class: "tmh-live-dl-bar", "aria-live": "polite" });
+      document.body.append(host);
+    }
+    const rows = [];
+    if (state.downloads.liveSending) {
+      rows.push(el("div", { class: "tmh-live-dl-bar__row" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("div", { class: "tmh-live-dl-bar__copy" },
+          el("strong", { text: "Sending to TorBox / Downloader..." }),
+          el("span", { class: "v6-panel__note", text: "Registering download job" })
+        )
+      ));
+    }
+    activeJobs.slice(0, 2).forEach((job) => {
+      const rawPct = Number(job.progress ?? job.percent ?? job.percentage ?? 0);
+      const pctVal = Number.isFinite(rawPct) ? Math.round(normalizeProgress(rawPct)) : 0;
+      const stLabel = operationStatusLabel(job.status || job.download_state || "downloading");
+      rows.push(el("div", { class: "tmh-live-dl-bar__row" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("div", { class: "tmh-live-dl-bar__copy" },
+          el("strong", { text: job.title || job.name || "Active download" }),
+          el("span", { class: "v6-panel__note tmh-tabular", text: `${stLabel} · ${pctVal}%` }),
+          progressBar(pctVal)
+        )
+      ));
+    });
+    if (!activeJobs.length && activeTask) {
+      rows.push(el("div", { class: "tmh-live-dl-bar__row" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("div", { class: "tmh-live-dl-bar__copy" },
+          el("strong", { text: activeTask.label || activeTask.name || "Background import" }),
+          el("span", { class: "v6-panel__note", text: activeTask.message || "Processing..." })
+        )
+      ));
+    }
+    if (!state.downloads.liveSending && !activeJobs.length && !activeTask && recentFresh) {
+      rows.push(el("div", { class: "tmh-live-dl-bar__row" },
+        el("span", { class: "v6-badge v6-badge--ok", text: "✓" }),
+        el("div", { class: "tmh-live-dl-bar__copy" },
+          el("strong", { text: recent.title || "Download queued" }),
+          el("span", { class: "v6-panel__note", text: "Active in Downloads monitor" })
+        )
+      ));
+    }
+    host.replaceChildren(
+      el("div", { class: "tmh-live-dl-bar__head" },
+        el("span", { class: "tmh-live-dl-bar__title", text: "Download monitor" }),
+        el("div", { class: "v6-inline" },
+          el("button", {
+            class: "v6-btn v6-btn--sm", type: "button", text: "Downloads ↗",
+            onclick: () => { state.downloads.liveDismissed = true; renderLiveDownloadMonitor(); showView("downloads"); },
+          }),
+          el("button", {
+            class: "v6-btn v6-btn--sm", type: "button", text: "×", "aria-label": "Hide monitor",
+            onclick: () => { state.downloads.liveDismissed = true; renderLiveDownloadMonitor(); },
+          })
+        )
+      ),
+      ...rows
+    );
+  }
+
   async function loadDownloads() {
-    return loadDownloadsView({
+    const res = await loadDownloadsView({
       state, api, syncTaskChip, startTaskWatch, render,
       startDownloadsPoll, stopDownloadsPoll,
     });
+    renderLiveDownloadMonitor();
+    return res;
   }
 
   function triggerDownloadMonitor() {
+    renderLiveDownloadMonitor();
     loadDownloads().then(() => {
+      renderLiveDownloadMonitor();
       if (hasActiveDownloadsWork(state.downloads, state.task)) {
         startDownloadsPoll();
       }
@@ -10420,6 +10518,7 @@ function selectCuratedSub(subId) {
     state.downloads.timer = setInterval(async () => {
       if (!hasActiveDownloadsWork(state.downloads, state.task)) {
         stopDownloadsPoll();
+        renderLiveDownloadMonitor();
         await refreshBootstrap(false);
         render();
         return;

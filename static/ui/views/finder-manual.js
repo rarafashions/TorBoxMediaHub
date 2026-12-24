@@ -30,12 +30,15 @@ export function finderAvailabilityRow(ctx, row, mode, av) {
   const sent = av.sent.has(key);
   const sending = av.sending === key;
   const label = sent
-    ? "Sent"
+    ? "✓ Sent · Monitoring"
     : sending
       ? "Sending..."
       : row.kind === "usenet"
         ? "Send NZB"
         : mode === "cached" ? "Send cached" : "Send uncached";
+  const btnChildren = sending
+    ? [el("span", { class: "v6-spinner", "aria-hidden": "true" }), el("span", { text: label })]
+    : [label];
   const rawTitle = String(row.title || "Source");
   const displayTitle = rawTitle.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim() || rawTitle;
   const meta = typeof parseReleaseMeta === "function"
@@ -74,12 +77,11 @@ export function finderAvailabilityRow(ctx, row, mode, av) {
     ),
     el("div", { class: "tmh-release-actions" },
       el("button", {
-        class: "v6-btn v6-btn--sm" + (mode === "cached" && !sent ? " v6-btn--primary" : ""),
+        class: "v6-btn v6-btn--sm" + (mode === "cached" && !sent ? " v6-btn--primary" : "") + (sending ? " is-busy" : ""),
         type: "button",
-        text: label,
         disabled: sent || Boolean(av.sending),
         onclick: () => av.onSend(row, mode),
-      })
+      }, ...btnChildren)
     )
   );
 }
@@ -367,11 +369,15 @@ function finderStage2Note(ctx, av) {
   return null;
 }
 
+const SMART_QUERY_RE = /\b(pick\s+for\s+me|list\s+up|list\s+out|show\s+me|display\s+(?:their|thier|the)?|give\s+me|who\s+are|top\s+\d+|porn\s+cast|most\s+beautiful|best\s+videos|most\s+popular|softcore|best\s+ever|recommend|suggest|greatest)\b/i;
+
 export function finderAvailabilityPanel(ctx, av) {
   const { el, numberLabel, progressBar } = ctx;
   // The Adults Media Finder is a two-source surface: DrunkenSlug NZB and
   // cached TorBox. The manual Finder keeps the wider indexer list.
   const finderOnly = Boolean(ctx.finderOnly);
+  const queryText = String((av.data && av.data.query) || (ctx.state && ctx.state.discover && ctx.state.discover.finder && ctx.state.discover.finder.manual && ctx.state.discover.finder.manual.q) || "").trim();
+  const isSmart = SMART_QUERY_RE.test(queryText) || Boolean(av.data && av.data.smart_intent);
   const box = el("section", { class: "v6-availability" },
     el("div", { class: "v6-section-head" },
       el("h3", { class: "v6-section-title", text: av.label || "TorBox availability" }),
@@ -389,12 +395,26 @@ export function finderAvailabilityPanel(ctx, av) {
     )
   );
   if (av.loading) {
+    const steps = isSmart
+      ? [
+        ["active", `Step 1: Looking up DuckDuckGo for «${queryText}»`],
+        ["pending", "Step 2: Matching cast & best videos from online providers"],
+        ["pending", "Step 3: Searching DrunkenSlug (Site Rip → fallback) & TorBox cache"],
+        ["pending", "Step 4: Checking Prowlarr / Jackett"],
+      ]
+      : [
+        ["active", `Step 1: Searching DrunkenSlug («${queryText} Site Rip» → «${queryText}») & TorBox cache`],
+        ["pending", "Step 2: Checking Prowlarr / Jackett"],
+      ];
     box.append(el("div", { class: "tmh-manual-progress", role: "status", "aria-live": "polite" },
       el("div", { class: "tmh-manual-progress__head" },
         el("span", { class: "v6-spinner", "aria-hidden": "true" }),
-        el("strong", { text: "Step 1/2 · Searching DrunkenSlug (Site Rip → fallback) & checking TorBox cache..." })
+        el("strong", { text: isSmart ? "Smart Finder is resolving your query..." : "Searching indexers & TorBox cache..." })
       ),
-      typeof progressBar === "function" ? progressBar(45) : null
+      el("ul", { class: "tmh-progress-steps" },
+        ...steps.map(([st, txt]) => el("li", { class: `is-${st}`, text: txt }))
+      ),
+      typeof progressBar === "function" ? progressBar(isSmart ? 35 : 45) : null
     ));
     return box;
   }
@@ -470,6 +490,9 @@ export function finderAvailabilityPanel(ctx, av) {
     infoNotes.push(`Stage 2 (${stage2Label}) failed: ${av.stage2.error || "connection error"}`);
   }
   if (data.message) infoNotes.push(data.message);
+  if (data.smart_intent && Array.isArray(data.smart_intent.steps)) {
+    data.smart_intent.steps.forEach((step) => infoNotes.push(step));
+  }
   const attempts = Array.isArray(data.query_attempts) ? data.query_attempts : [];
   if (attempts.length > 0) {
     infoNotes.push(
@@ -547,13 +570,72 @@ export function finderAvailabilityPanel(ctx, av) {
     infoNotes.length ? foldableInfo("Search info", infoNotes) : null
   ));
 
+  if (data.smart_intent && Array.isArray(data.smart_picks) && data.smart_picks.length) {
+    const intent = data.smart_intent;
+    const pickCards = data.smart_picks.map((pick) => {
+      const pickMeta = [
+        pick.provider || "",
+        pick.year ? String(pick.year) : "",
+        Number(pick.rating) > 0 ? `★ ${Number(pick.rating).toFixed(1)}` : "",
+      ].filter(Boolean).join(" · ");
+      const posterSrc = /^https?:\/\//i.test(String(pick.poster_url || ""))
+        ? `/api/discover/poster-proxy?url=${encodeURIComponent(pick.poster_url)}`
+        : "";
+      const thumbNode = posterSrc
+        ? el("img", {
+          class: "tmh-smart-pick__thumb",
+          src: posterSrc,
+          alt: "",
+          loading: "lazy",
+          decoding: "async",
+          onerror: (e) => e.currentTarget.remove(),
+        })
+        : null;
+      return el("article", { class: "tmh-smart-pick" },
+        el("div", { class: "tmh-smart-pick__row" },
+          thumbNode,
+          el("div", { class: "tmh-smart-pick__head" },
+            pick.cast ? el("span", { class: "v6-tag v6-tag--ok", text: `Cast: ${pick.cast}` }) : null,
+            el("strong", { class: "tmh-smart-pick__title", text: pick.title || "Untitled" }),
+            pickMeta ? el("span", { class: "v6-panel__note tmh-tabular", text: pickMeta }) : null,
+            pick.reason ? el("span", { class: "tmh-smart-pick__reason", text: pick.reason }) : null
+          )
+        ),
+        el("button", {
+          class: "v6-btn v6-btn--sm v6-btn--primary",
+          type: "button",
+          text: "Find sources",
+          onclick: () => {
+            const m = ctx.state.discover.finder.manual;
+            m.q = pick.title || "";
+            if (pick.category === "jav") m.content = "jav";
+            runManualAvailability(ctx, false);
+          },
+        })
+      );
+    });
+    box.append(el("section", { class: "tmh-smart-picks" },
+      el("div", { class: "tmh-smart-picks__head" },
+        el("strong", { text: `Smart Picks · ${intent.summary || "Curated matches"}` }),
+        el("span", {
+          class: "v6-panel__note",
+          text: `Sources for «${intent.resolved_keyword || data.query}» are shown below, or pick any title:`,
+        })
+      ),
+      el("div", { class: "tmh-smart-picks__grid" }, ...pickCards)
+    ));
+  }
+
   if (stage2Running) {
+    const stepLabel = isSmart
+      ? `Step 4: Checking ${stage2Label} for «${(data.smart_intent && data.smart_intent.resolved_keyword) || data.query}»...`
+      : `Step 2: Checking ${stage2Label} for more NZB & torrent sources...`;
     box.append(el("div", { class: "tmh-manual-progress is-compact", role: "status", "aria-live": "polite" },
       el("div", { class: "tmh-manual-progress__head" },
         el("span", { class: "v6-spinner", "aria-hidden": "true" }),
-        el("span", { text: `Step 2/2 · Checking ${stage2Label} for more NZB & torrent sources...` })
+        el("span", { text: stepLabel })
       ),
-      typeof progressBar === "function" ? progressBar(75) : null
+      typeof progressBar === "function" ? progressBar(80) : null
     ));
   }
 
@@ -762,13 +844,14 @@ function finderManualGuide(ctx) {
   const { el, state } = ctx;
   const m = state.discover.finder.manual;
   const tips = [
+    "Smart Finder keywords: combine phrases like \"list up\", \"show me\", \"display their best videos\", \"who are\", \"top N\", \"porn cast\", \"most beautiful\", \"best videos\", \"most popular\", \"softcore\", or \"pick for me\".",
     "Priority search: DrunkenSlug tries \"<keyword> Site Rip\" first (e.g. Wife Swap Site Rip), then falls back to broader variations and Prowlarr.",
     "Download source priority: 1. Cached TorBox, 2. Validated full-video NZB (no samples/trailers/errors), 3. Uncached torrents.",
     "JAV: type the release code like MIDV-123, MIDV_123, or MIDV123. When nothing matches, the search is automatically retried without hyphens.",
     "English adult: use the scene title as-is; quality tags like 1080p or XXX are not needed.",
     "Paste just the title or code, never a URL. Spaces and simple punctuation are enough as separators.",
     "The match percentage on each result shows how close the indexer title is to your keyword.",
-    "Search runs in two stages: public indexers + DrunkenSlug appear first, then Prowlarr/Jackett is added automatically in stage 2 when configured.",
+    "Search runs in stages: DuckDuckGo + online providers (for smart prompts), DrunkenSlug + TorBox cache, then Prowlarr/Jackett.",
   ];
   return foldableInfo("Keyword & indexer guide", tips);
 }
@@ -835,7 +918,7 @@ export function finderManualNode(ctx) {
   const body = el("section", { class: "v6-manual tmh-manual-surface" });
   const input = el("input", {
     class: "v6-input", type: "search", value: m.q,
-    placeholder: "Release title or JAV code, e.g. Wife Swap or MIDV-123",
+    placeholder: "Smart Finder: try \"list up the most beautiful porn cast\", \"Wife Swap\", or \"MIDV-123\"",
     "aria-label": "TorBox availability keyword",
     style: "flex:1 1 260px",
   });
@@ -878,6 +961,13 @@ export function finderManualNode(ctx) {
     })
   );
   body.append(
+    el("div", { class: "tmh-smart-banner" },
+      el("span", { class: "v6-tag v6-tag--ok", text: "Smart Finder" }),
+      el("span", {
+        class: "v6-panel__note",
+        text: "Supports smart prompts (list up, show me, display their best videos, who are, top N, porn cast, most beautiful, best videos, most popular) as well as exact titles & JAV codes.",
+      })
+    ),
     el("div", { class: "v6-discover-toolbar" },
       contentBar,
       el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
