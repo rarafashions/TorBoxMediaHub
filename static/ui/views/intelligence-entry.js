@@ -125,21 +125,23 @@ function maintenancePanel(ctx) {
         el("span", { class: "v6-spinner", "aria-hidden": "true" }),
         el("span", { text: "Loading maintenance details..." }))
       : el("p", { class: "v6-panel__note", text: data ? `${numberLabel(preview.eligible || 0)} eligible · ${numberLabel(preview.preserved || 0)} already clear, protected or source-specific` : intel.maintenanceError }),
-    el("div", { class: "v6-chips" },
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Create backup", disabled: busy || !data, onclick: () => runMaintenance(ctx, "backup") }),
-      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reset enrichment metadata", disabled: busy || !data || !preview.eligible, onclick: () => runMaintenance(ctx, "reset") }),
+    el("div", { class: "v6-chips tmh-maint-actions" },
+      el("button", { class: "v6-btn v6-btn--sm tmh-action-primary", type: "button", text: "Create backup", disabled: busy || !data, onclick: () => runMaintenance(ctx, "backup") }),
+      el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "Reset enrichment metadata", disabled: busy || !data || !preview.eligible, onclick: () => runMaintenance(ctx, "reset") }),
       intel.maintenanceError ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Retry", disabled: busy, onclick: () => loadMaintenance(ctx) }) : null
     ),
     Array.isArray(data && data.series_repair) && data.series_repair.length
-      ? el("section", { "aria-label": "Series metadata review" },
+      ? el("section", { class: "tmh-series-review", "aria-label": "Series metadata review" },
         el("h3", { text: "Series metadata review" }),
         el("p", { class: "v6-panel__note", text: "Review each confirmed source before correction. A verified backup is created first." }),
-        ...data.series_repair.map((group) => row(group.source,
-          numberLabel(group.ids.length) + " videos · " + numberLabel(group.category_changes) + " category changes · " + numberLabel(group.metadata_resets) + " metadata resets · " + numberLabel(group.protected) + " protected",
-          el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Review correction",
-            disabled: busy || !group.ids.length || (!group.category_changes && !group.metadata_resets), onclick: () => repairSeries(ctx, group) }))))
+        el("div", { class: "v6-rowlist" },
+          ...data.series_repair.map((group) => row(group.source,
+            numberLabel(group.ids.length) + " videos · " + numberLabel(group.category_changes) + " category changes · " + numberLabel(group.metadata_resets) + " metadata resets · " + numberLabel(group.protected) + " protected",
+            el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "Review correction",
+              disabled: busy || !group.ids.length || (!group.category_changes && !group.metadata_resets), onclick: () => repairSeries(ctx, group) })))
+        ))
       : null,
-    el("p", { class: "v6-panel__note", text: "Backups contain the database, cache and playlist files, including saved settings and API keys. Keep them private." }),
+    el("p", { class: "v6-panel__note tmh-maint-privacy", text: "Backups contain the database, cache and playlist files, including saved settings and API keys. Keep them private." }),
     backupRows.length ? el("div", { class: "v6-rowlist" }, ...backupRows) : el("p", { class: "v6-panel__empty", text: "No library maintenance backups yet." })
   ));
 }
@@ -369,7 +371,7 @@ export function renderIntelligenceView(host, ctx) {
       "Intelligence",
       "Useful signals and safe tools for your library.",
       [
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Refresh", disabled: intel.loading, onclick: async (e) => {
+        el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "Refresh", disabled: intel.loading, onclick: async (e) => {
           await runAsyncAction(e.currentTarget, () => loadIntelligenceView(ctx, true), { busyText: "Loading..." });
         } }),
         el("button", {
