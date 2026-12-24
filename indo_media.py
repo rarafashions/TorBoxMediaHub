@@ -25,18 +25,26 @@ from __future__ import annotations
 
 import base64
 import binascii
+import ctypes
+import ctypes.wintypes as wt
 import html as html_lib
 import json
+import random
 import re
+import string
 import threading
 import time
 from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
 from bs4 import BeautifulSoup
+import requests
 
 import adult_site_search as base
+import dns_pin
 import indo_sites
 
 MAX_STREAMS = 6
@@ -88,6 +96,14 @@ SITE_MEDIA: Dict[str, Dict[str, Any]] = {
         "media_domains": ("drstream.cc",),
         "embed_domains": ("pemersatu.link",),
         "config": True,
+    },
+    "websitebokep": {
+        "media_domains": ("bassah.com", "websitebokep.com"),
+        "rc4_embed": True,
+    },
+    "indoav": {
+        "media_domains": ("pasrahh.com", "indoav.com"),
+        "rc4_embed": True,
     },
 }
 
@@ -331,6 +347,9 @@ def _extract(site_id: str, page_url: str, markup: str) -> Dict[str, Any]:
     if not rows and policy.get("api"):
         rows.extend(_extract_next_watch(site_id, page_url, media_domains))
 
+    if not rows and policy.get("rc4_embed"):
+        rows.extend(_extract_rc4_embed(site_id, page_url, markup, media_domains))
+
     deduped: List[str] = []
     for url in rows:
         if url not in deduped:
@@ -494,6 +513,261 @@ def _extract_pasarbokep(
     site_id: str, page_url: str, markup: str, media_domains: Tuple[str, ...]
 ) -> List[str]:
     return _extract_next_watch(site_id, page_url, media_domains)
+
+
+def _rc4_js(data_str: str, key: str) -> str:
+    """Mirror the JS RC4 helper (including empty-key NaN index behavior)."""
+    o: Dict[Any, Any] = {i: i for i in range(256)}
+    o["NaN"] = None
+    r: Any = 0
+    klen = len(key)
+    for l in range(256):
+        if klen == 0 or o[l] is None or r == "NaN":
+            r = "NaN"
+        else:
+            r = (r + o[l] + ord(key[l % klen])) % 256
+        n = o[l]
+        o[l] = o[r]
+        o[r] = n
+    l = 0
+    r = 0
+    out: List[str] = []
+    for ch in data_str:
+        l = (l + 1) % 256
+        if o[l] is None or r == "NaN":
+            r = "NaN"
+        else:
+            r = (r + o[l]) % 256
+        n = o[l]
+        o[l] = o[r]
+        o[r] = n
+        a_val = o[l]
+        b_val = o[r]
+        idx: Any = "NaN" if (a_val is None or b_val is None) else (a_val + b_val) % 256
+        k_val = o[idx] or 0
+        out.append(chr(ord(ch) ^ k_val))
+    return "".join(out)
+
+
+def _decode_rc4_embed_key(raw_key: str) -> str:
+    k1 = base64.b64decode(raw_key).decode("latin1")
+    k2 = _rc4_js(k1, "")
+    return base64.b64decode(k2).decode("latin1")
+
+
+_DEFAULT_RC4_EMBED_KEY = bytes.fromhex("1d615cac2afabb96c3cd54a5daefca92")
+_DEFAULT_RC4_EMBED_IV = bytes.fromhex("91c8c841c07bbe510b9b385d09aa13a1")
+_AES_CACHE: Dict[str, Tuple[bytes, bytes]] = {}
+
+
+def _cache_rc4_embed_aes(site_id: str, js_text: str) -> None:
+    idx = js_text.find('"HTTPS"')
+    if idx < 0:
+        return
+    matches = re.findall(r'"([A-Za-z0-9+/=]{30,120})"', js_text[max(0, idx - 320) : idx])
+    if len(matches) < 2:
+        return
+    try:
+        key_bytes = bytes.fromhex(
+            _rc4_js(base64.b64decode(matches[-2]).decode("latin1"), "HTTPS")
+        )[:16]
+        iv_bytes = bytes.fromhex(
+            _rc4_js(base64.b64decode(matches[-1]).decode("latin1"), "HTTPS")
+        )[:16]
+    except Exception:
+        return
+    if len(key_bytes) == 16 and len(iv_bytes) == 16:
+        with _LOCK:
+            _AES_CACHE[site_id] = (key_bytes, iv_bytes)
+
+
+def _aes128_cbc_decrypt(key: bytes, iv: bytes, ciphertext: bytes) -> bytes:
+    """Decrypt AES-128-CBC ciphertext and strip PKCS7 padding."""
+    if not ciphertext or len(ciphertext) % 16 != 0:
+        return ciphertext
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+        dec = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+        padded = dec.update(ciphertext) + dec.finalize()
+    except ImportError:
+        if not hasattr(ctypes, "windll"):
+            return ciphertext
+        bcrypt = ctypes.windll.bcrypt
+        alg = ctypes.c_void_p()
+        key_h = ctypes.c_void_p()
+        if bcrypt.BCryptOpenAlgorithmProvider(
+            ctypes.byref(alg), ctypes.c_wchar_p("AES"), None, 0
+        ) != 0:
+            return ciphertext
+        try:
+            mode = "ChainingModeCBC\0".encode("utf-16-le")
+            if bcrypt.BCryptSetProperty(
+                alg, ctypes.c_wchar_p("ChainingMode"), mode, len(mode), 0
+            ) != 0:
+                return ciphertext
+            key_buf = (ctypes.c_ubyte * len(key))(*key)
+            if bcrypt.BCryptGenerateSymmetricKey(
+                alg, ctypes.byref(key_h), None, 0, key_buf, len(key), 0
+            ) != 0:
+                return ciphertext
+            try:
+                enc_buf = (ctypes.c_ubyte * len(ciphertext)).from_buffer_copy(ciphertext)
+                iv_buf = (ctypes.c_ubyte * len(iv))(*iv)
+                out_buf = (ctypes.c_ubyte * len(ciphertext))()
+                out_len = wt.ULONG(0)
+                if bcrypt.BCryptDecrypt(
+                    key_h,
+                    enc_buf,
+                    len(ciphertext),
+                    None,
+                    iv_buf,
+                    len(iv),
+                    out_buf,
+                    len(out_buf),
+                    ctypes.byref(out_len),
+                    0,
+                ) != 0:
+                    return ciphertext
+                padded = bytes(out_buf[: out_len.value])
+            finally:
+                bcrypt.BCryptDestroyKey(key_h)
+        finally:
+            bcrypt.BCryptCloseAlgorithmProvider(alg, 0)
+    pad = padded[-1] if padded else 0
+    if 1 <= pad <= 16 and padded.endswith(bytes([pad]) * pad):
+        return padded[:-pad]
+    return padded
+
+
+def rc4_embed_decrypt_segment(site_id: str, raw: bytes) -> bytes:
+    """Strip fake JPEG wrapper and decrypt AES-128-CBC HLS segment into MPEG-TS."""
+    if not raw:
+        return raw
+    soi = raw[:1000].find(b"\xff\xd8")
+    if soi < 0:
+        return raw
+    eoi = raw.find(b"\xff\xd9", soi)
+    if eoi < 0:
+        return raw
+    enc = raw[eoi + 2 :]
+    if not enc or len(enc) % 16 != 0:
+        return raw
+    with _LOCK:
+        key, iv = _AES_CACHE.get(site_id, (_DEFAULT_RC4_EMBED_KEY, _DEFAULT_RC4_EMBED_IV))
+    return _aes128_cbc_decrypt(key, iv, enc)
+
+
+def _extract_rc4_embed(
+    site_id: str, page_url: str, markup: str, media_domains: Tuple[str, ...]
+) -> List[str]:
+    """Extract HLS stream URLs from WebsiteBokep / IndoAV embed player."""
+    site = indo_sites.SITE_BY_ID.get(site_id) or {}
+    site_domains = tuple(site.get("domains") or ())
+    if not site_domains:
+        return []
+    try:
+        soup = BeautifulSoup(markup or "", "html.parser")
+    except Exception:
+        return []
+    embed_meta = soup.select_one('meta[itemprop="embedURL"]')
+    embed_url = _public_https(
+        embed_meta.get("content") if embed_meta else "", site_domains
+    )
+    if not embed_url:
+        return []
+
+    sess = requests.Session()
+    headers = {
+        "User-Agent": base.USER_AGENT,
+        "Referer": page_url,
+    }
+    try:
+        embed_resp = dns_pin.fetch_response(
+            embed_url, session=sess, headers=headers, timeout=(8, 15)
+        )
+    except Exception:
+        return []
+    if getattr(embed_resp, "status_code", 0) != 200:
+        return []
+    embed_html = getattr(embed_resp, "text", "") or ""
+    js_match = re.search(
+        r"https?://[^\s\"']+/dist/js/file\.[^\s\"']+\.js", embed_html
+    )
+    if not js_match:
+        return []
+    js_url = _public_https(js_match.group(0), site_domains)
+    if not js_url:
+        return []
+    try:
+        js_resp = dns_pin.fetch_response(
+            js_url, session=sess, headers=headers, timeout=(8, 15)
+        )
+    except Exception:
+        return []
+    if getattr(js_resp, "status_code", 0) != 200:
+        return []
+    js_text = getattr(js_resp, "text", "") or ""
+    _cache_rc4_embed_aes(site_id, js_text)
+    idx = js_text.find('"/video/load/"')
+    if idx < 0:
+        return []
+    keys = re.findall(r'"([A-Za-z0-9+/=]{60,120})"', js_text[max(0, idx - 500) : idx])
+    if not keys:
+        return []
+    try:
+        enc_key = _decode_rc4_embed_key(keys[-1])
+    except Exception:
+        return []
+
+    parts = urlparse(embed_url).path.split("/")
+    r3 = parts[3] if len(parts) > 3 else ""
+    r4 = parts[4] if len(parts) > 4 else "undefined"
+    wib = timezone(timedelta(hours=7))
+    srv_dt = datetime.now(wib)
+    date_hdr = (getattr(embed_resp, "headers", None) or {}).get("Date")
+    if date_hdr:
+        try:
+            srv_dt = parsedate_to_datetime(date_hdr).astimezone(wib)
+        except Exception:
+            pass
+    ts = f":.e:{srv_dt.day}/{srv_dt.month}/{srv_dt.year}@{srv_dt.hour}:{srv_dt.minute}:{srv_dt.second}"
+    nonce = "".join(
+        random.choice(string.ascii_letters + string.digits) for _ in range(10)
+    )
+    raw_d = f"{nonce}:.a:{r3[::-1]}{ts}:.s:{r4}"
+    d1 = base64.b64encode(raw_d.encode("latin1")).decode("ascii")[::-1]
+    d2 = _rc4_js(d1, enc_key)
+    d_tok = base64.b64encode(d2.encode("latin1")).decode("ascii")[::-1]
+
+    parsed_embed = urlparse(embed_url)
+    origin = f"{parsed_embed.scheme}://{parsed_embed.netloc}"
+    load_url = f"{origin}/video/load/{d_tok}/"
+    post_headers = {
+        "User-Agent": base.USER_AGENT,
+        "Referer": embed_url,
+        "Origin": origin,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-REQUESTED-WITH": "official-app",
+    }
+    try:
+        load_resp = sess.post(
+            load_url,
+            headers=post_headers,
+            data=f"video={quote(quote(d_tok, safe=''), safe='')}",
+            timeout=(8, 15),
+        )
+    except Exception:
+        return []
+    if getattr(load_resp, "status_code", 0) != 200 or not getattr(load_resp, "text", ""):
+        return []
+    try:
+        dec_bytes = base64.b64decode(load_resp.text.strip()[::-1]).decode("latin1")
+        decoded_url = _rc4_js(dec_bytes, enc_key).strip()
+    except Exception:
+        return []
+    safe_url = _public_https(decoded_url, media_domains)
+    return [safe_url] if safe_url else []
 
 
 def _stream_card(site_id: str, title: str, url: str) -> Dict[str, Any]:

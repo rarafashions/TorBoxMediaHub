@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import platform
+import posixpath
 import sys
 
 import platform_support
@@ -192,7 +193,7 @@ _PACK_EPISODE_PREFIX_RE = re.compile(r"^\s*(\d{1,4})(?:\D|$)")
 _PACK_SCENE_RE = re.compile(
     r"(?i)(?:^|[\s._\-\[\(])scene[\s._-]*(\d{1,4})(?=$|[\s._\-\]\)])"
 )
-_PACK_SITE_RIP_RE = re.compile(r"(?i)\bsite\s*[-_. ]?rip\b")
+_PACK_SITE_RIP_RE = re.compile(r"(?i)\b(?:sites?\s*[-_. ]?rip|videos?\s*[-_. ]?pack)\b")
 _PACK_SPLIT_SCENES_RE = re.compile(r"(?i)\bsplit\s*[-_. ]*scenes?\b")
 _PACK_QUALITY_SPLIT_RE = re.compile(
     r"(?i)(?:^|\s)(?:"
@@ -235,7 +236,7 @@ def _pack_series_title(raw_parent: str) -> str:
     title = _PACK_QUALITY_SPLIT_RE.split(title)[0]
     if had_quality:
         title = re.sub(r"(?i)\s+(?:19|20)\d{2}\s*$", "", title)
-    title = re.sub(r"(?i)\b(?:full[\s._-]*)?site[\s._-]*rip\b", " ", title)
+    title = re.sub(r"(?i)\b(?:full[\s._-]*)?(?:sites?[\s._-]*rip|videos?[\s._-]*pack)\b", " ", title)
     title = re.sub(r"(?i)\b\d+\s+(?:movies?|films?)\b", " ", title)
     title = re.sub(r"@\S+", " ", title)
     title = re.sub(r"\s+", " ", title).strip(" -_@")
@@ -366,6 +367,71 @@ def _pack_replace_audit(
         )
 
 
+def cloud_series_folder(path: Any) -> str:
+    """Normalize a cloud video path; retain a marked parent above episode folders."""
+    parts = str(path or "").replace(chr(92), "/").strip("/").split("/")
+    if len(parts) < 2 or any(part in ("", ".", "..") for part in parts):
+        return ""
+    folder = parts[:-1]
+    if len(folder) > 1 and re.fullmatch(r"(?i)(?:episodes?|scenes?|season[ ._-]*\d+)", folder[-1]):
+        folder.pop()
+    return "/".join(folder).lower()
+
+
+def adult_series_source_key(item: Dict[str, Any]) -> str:
+    """Return a stable marked mother-folder identity, or empty if unknown."""
+    if item.get("source_type") == "cloud":
+        kind = str(item.get("torbox_kind") or "").strip().lower()
+        ident = str(item.get("torbox_item_id") or "").strip()
+        folder = cloud_series_folder(item.get("cloud_relative_path"))
+        marked = _pack_is_site_rip(item.get("parent_name") or "") or _pack_is_site_rip(posixpath.basename(folder))
+        if kind and ident and marked:
+            return f"cloud:{kind}:{ident}:{folder}" if folder else f"cloud:{kind}:{ident}"
+    if item.get("source_type") == "local" and item.get("file_path"):
+        folder = os.path.normcase(os.path.abspath(os.path.dirname(item["file_path"])))
+        if not _pack_is_site_rip(os.path.basename(folder)):
+            folder = os.path.dirname(folder)
+        if folder and _pack_is_site_rip(os.path.basename(folder)):
+            return "local:" + folder
+    return ""
+
+
+def _apply_local_folder_series_grouping(conn: sqlite3.Connection, items: List[Dict[str, Any]]) -> Tuple[int, set]:
+    """Group marked local adult folders by their full path, not basename."""
+    folders: Dict[str, List[Dict[str, Any]]] = {}
+    for item in items:
+        if item.get("source_type") != "local" or item.get("content_category") != "english_adult":
+            continue
+        path = str(item.get("file_path") or "")
+        if not path or os.path.splitext(path)[1].lower() not in _PACK_VIDEO_EXTENSIONS:
+            continue
+        folder = os.path.normcase(os.path.abspath(os.path.dirname(path)))
+        if not _pack_is_site_rip(os.path.basename(folder)):
+            folder = os.path.dirname(folder)
+        if not folder or not _pack_is_site_rip(os.path.basename(folder)):
+            continue
+        folders.setdefault(folder, []).append(item)
+    updated = 0
+    touched: set = set()
+    for folder, videos in folders.items():
+        if len(videos) < _PACK_MIN_FILES or any(int(v.get("title_is_manual") or 0) or int(v.get("classification_locked") or 0) for v in videos):
+            continue
+        title = _pack_series_title(os.path.basename(folder))
+        if not title:
+            continue
+        numbers = _pack_episode_numbers(videos)
+        for item in videos:
+            episode = numbers[item["id"]]
+            touched.add(item["id"])
+            if item.get("series_title") == title and item.get("season_num") == 1 and item.get("episode_num") == episode:
+                continue
+            conn.execute("UPDATE media_items SET series_title = ?, season_num = 1, episode_num = ? WHERE id = ?",
+                         (title, episode, item["id"]))
+            item.update(series_title=title, season_num=1, episode_num=episode)
+            updated += 1
+    return updated, touched
+
+
 def _apply_pack_series_grouping(
     conn: sqlite3.Connection, items: List[Dict[str, Any]]
 ) -> Tuple[int, set]:
@@ -416,7 +482,21 @@ def _apply_pack_series_grouping(
             row["pack_key"]: row["decision"]
             for row in conn.execute("SELECT pack_key, decision FROM pack_audit")
         }
+    expanded_parents = {}
     for (kind, parent_id), group in parents.items():
+        known = {cloud_series_folder(item.get("cloud_relative_path")) for item in group}
+        known.discard("")
+        # Do not silently combine known and unknown folders within a parent.
+        if len(known) > 1 or (known and any(not cloud_series_folder(item.get("cloud_relative_path")) for item in group)):
+            for folder in sorted(known):
+                expanded_parents[(kind, parent_id, folder)] = [
+                    item for item in group if cloud_series_folder(item.get("cloud_relative_path")) == folder]
+            unknown = [item for item in group if not cloud_series_folder(item.get("cloud_relative_path"))]
+            if unknown:
+                expanded_parents[(kind, parent_id, "")] = unknown
+        else:
+            expanded_parents[(kind, parent_id, "")] = group
+    for (kind, parent_id, folder), group in expanded_parents.items():
         videos = [
             item for item in group
             if os.path.splitext(str(item.get("file_name") or ""))[1].lower()
@@ -424,8 +504,14 @@ def _apply_pack_series_grouping(
         ]
         if len(videos) < _PACK_MIN_FILES:
             continue
-        key = pack_key(kind, parent_id)
-        parent_raw = str(videos[0].get("parent_name") or "")
+        parent_key = pack_key(kind, parent_id)
+        key = parent_key + (":folder:" + hashlib.sha256(folder.encode("utf8")).hexdigest()[:16] if folder else "")
+        source_parent_raw = str(videos[0].get("parent_name") or "")
+        if folder:
+            raw_parts = str(videos[0].get("cloud_relative_path") or "").replace(chr(92), "/").strip("/").split("/")
+            parent_raw = raw_parts[len(folder.split("/")) - 1]
+        else:
+            parent_raw = source_parent_raw
         decision = {
             "pack_key": key,
             "torbox_kind": kind,
@@ -435,7 +521,7 @@ def _apply_pack_series_grouping(
             "decision": "skipped",
             "reason": "",
         }
-        settings_row = settings.get(key) or {}
+        settings_row = settings.get(key) or (settings.get(parent_key) if not folder else {}) or {}
         mode = str(settings_row.get("numbering_mode") or "auto").strip().lower()
         if mode not in _PACK_MODES:
             mode = "auto"
@@ -520,7 +606,7 @@ def _apply_pack_series_grouping(
         # stay as individual rows. An explicit manual title or mode counts as
         # user intent and bypasses the evidence gate.
         leading = _pack_leading_numbers(videos)
-        if mode == "auto" and not leading and not _pack_is_site_rip(parent_raw):
+        if mode == "auto" and not leading and not (_pack_is_site_rip(parent_raw) or _pack_is_site_rip(source_parent_raw)):
             decision["reason"] = "no_evidence"
             audit_rows.append(decision)
             continue
@@ -539,15 +625,8 @@ def _apply_pack_series_grouping(
         numbers = _pack_numbers_for_mode(
             videos, mode, int(settings_row.get("episode_start") or 1)
         )
-        # A pack shares one cover so Library cards are not blank when only one
-        # file got a poster promise.
-        cover_source = next(
-            (
-                item for item in videos
-                if item.get("local_poster_path") or item.get("poster_url")
-            ),
-            None,
-        )
+        # Supplied folder art is selected during inspection by source path.
+        # Never copy an arbitrary episode or external-provider poster to siblings.
         for item in videos:
             episode = numbers.get(item["id"])
             if episode is None:
@@ -569,19 +648,6 @@ def _apply_pack_series_grouping(
                 item["season_num"] = 1
                 item["episode_num"] = episode
                 updated += 1
-            if cover_source is not None and cover_source is not item:
-                if not item.get("local_poster_path") and cover_source.get("local_poster_path"):
-                    conn.execute(
-                        "UPDATE media_items SET local_poster_path = ? WHERE id = ?",
-                        (cover_source["local_poster_path"], item["id"]),
-                    )
-                    item["local_poster_path"] = cover_source["local_poster_path"]
-                if not item.get("poster_url") and cover_source.get("poster_url"):
-                    conn.execute(
-                        "UPDATE media_items SET poster_url = ? WHERE id = ?",
-                        (cover_source["poster_url"], item["id"]),
-                    )
-                    item["poster_url"] = cover_source["poster_url"]
 
         decision["series_title"] = title
         decision["decision"] = "grouped"
@@ -986,6 +1052,9 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
         # Langkah 0: paket site rip / season pack dari satu TorBox parent yang
         # tidak punya pola SxxExx tetap harus punya judul seri dan nomor episode.
         updated_rows, pack_ids = _apply_pack_series_grouping(conn, items)
+        local_updated, local_ids = _apply_local_folder_series_grouping(conn, items)
+        updated_rows += local_updated
+        pack_ids.update(local_ids)
 
         # Langkah A: Perbaiki item episodik yang salah kategori atau belum punya season/episode/series_title bersih
         for it in items:
@@ -1363,6 +1432,19 @@ def _selected_catalog_migration_already_applied() -> bool:
         probe.close()
 
 
+def _cloud_relative_path_migration_already_applied() -> bool:
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH)
+    try:
+        table = probe.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_items'").fetchone()
+        if not table:
+            return True
+        return any(row[1] == "cloud_relative_path" for row in probe.execute("PRAGMA table_info(media_items)"))
+    finally:
+        probe.close()
+
+
 def init_db() -> None:
     os.makedirs(DB_DIR, exist_ok=True)
     os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -1382,8 +1464,9 @@ def init_db() -> None:
         and _rich_detail_migration_already_applied()
         and _curated_films_migration_already_applied()
         and _ds_catalog_migration_already_applied()
-        and _selected_catalog_migration_already_applied()
         and _ds_browse_migration_already_applied()
+        and _selected_catalog_migration_already_applied()
+        and _cloud_relative_path_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -1402,6 +1485,7 @@ def init_db() -> None:
                 torbox_item_id TEXT,
                 torbox_file_id TEXT,
                 parent_name TEXT,
+                cloud_relative_path TEXT,
                 file_name TEXT NOT NULL,
                 file_path TEXT,
                 stream_url TEXT,
@@ -1642,6 +1726,8 @@ def init_db() -> None:
         cols = [r["name"] for r in conn.execute("PRAGMA table_info(media_items)").fetchall()]
         if "parent_name" not in cols:
             conn.execute("ALTER TABLE media_items ADD COLUMN parent_name TEXT;")
+        if "cloud_relative_path" not in cols:
+            conn.execute("ALTER TABLE media_items ADD COLUMN cloud_relative_path TEXT;")
         if "series_title" not in cols:
             conn.execute("ALTER TABLE media_items ADD COLUMN series_title TEXT;")
         if "tmdb_id" not in cols:
@@ -1676,10 +1762,15 @@ def init_db() -> None:
         migrate_poster_schema(conn)
         migrate_manual_title_override_schema(conn)
         migrate_dual_subtitle_schema(conn)
+        conn.execute("""CREATE TABLE IF NOT EXISTS media_builtin_inspection (
+            media_id INTEGER PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+            inspected_at TEXT NOT NULL, result_json TEXT NOT NULL
+        )""")
         migrate_torbox_import_hint_schema(conn)
         migrate_rich_detail_schema(conn)
         migrate_curated_films_schema(conn)
         migrate_ds_catalog_schema(conn)
+        migrate_ds_browse_schema(conn)
         migrate_selected_catalog_schema(conn)
         migrate_ds_browse_schema(conn)
 
@@ -1931,6 +2022,7 @@ def update_media_poster_state(
     is_manual: Optional[bool] = None,
     allow_manual_overwrite: bool = False,
     replace_url: bool = False,
+    only_if_missing: bool = False,
 ) -> bool:
     """Persist poster-only state. Manual selections are protected from automated updates."""
     status = str(status or "not_checked").strip().lower()
@@ -1938,12 +2030,23 @@ def update_media_poster_state(
         raise ValueError(f"Invalid poster status: {status}")
     now = datetime.now().isoformat(timespec="seconds")
     with get_connection() as conn:
+        if only_if_missing:
+            conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT poster_is_manual FROM media_items WHERE id = ?", (media_id,)
+            "SELECT poster_is_manual, local_poster_path, poster_url, poster_status FROM media_items WHERE id = ?", (media_id,)
         ).fetchone()
         if not row:
             return False
         currently_manual = bool(row["poster_is_manual"])
+        if only_if_missing and (currently_manual or row["local_poster_path"] or row["poster_url"]):
+            # Consolidation may have just shared a cached cover before this
+            # guarded write. Reflect only a valid local image, without changing
+            # the chosen path, URL, manual choice, or a prior load error.
+            if (not currently_manual and row["poster_status"] in ("not_checked", "missing")
+                    and _is_valid_poster_file(row["local_poster_path"])):
+                conn.execute("UPDATE media_items SET poster_status='found', poster_error=NULL, "
+                             "poster_source=COALESCE(poster_source,'existing_cache') WHERE id=?", (media_id,))
+            return False
         if currently_manual and not allow_manual_overwrite and is_manual is not True:
             # A client-side load error may be recorded without changing the chosen image/source.
             if status == "load_error":
@@ -3154,11 +3257,17 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
             )
             consolidate_series_groups(conn)
             if bool(data.get("_force_meta")) or (not int(ex.get("has_metadata") or 0) and int(data.get("has_metadata") or 0)):
+                lookup = data.get("_lookup") or {}
+                lookup_status = lookup.get("status")
+                has_metadata = bool(int(data.get("has_metadata") or 0))
+                unavailable = lookup_status in ("provider_unavailable", "rate_limited")
+                event_status = "completed" if has_metadata else ("failed" if unavailable else "missing")
+                event_message = ("Metadata updated successfully." if has_metadata else
+                                 ("Metadata provider was unavailable; retry later." if unavailable else
+                                  "Provider found no metadata."))
                 record_media_process_event(
-                    int(ex["id"]), "metadata",
-                    "completed" if int(data.get("has_metadata") or 0) else "missing",
-                    "Metadata updated successfully." if int(data.get("has_metadata") or 0) else "Provider found no metadata.",
-                    source=data.get("metadata_source") or "", conn=conn,
+                    int(ex["id"]), "metadata", event_status, event_message,
+                    source=(lookup.get("provider") if unavailable else data.get("metadata_source")) or "", conn=conn,
                 )
             if own_conn:
                 conn.commit()
@@ -4850,6 +4959,23 @@ def migrate_dual_subtitle_schema(conn: Optional[sqlite3.Connection] = None) -> N
             # Fase 11.11: existing rows were all treated as full; keep that default.
             conn.execute("ALTER TABLE media_subtitles ADD COLUMN track_kind TEXT NOT NULL DEFAULT 'full'")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_subtitles_media ON media_subtitles(media_id)")
+        # Expand-only: retain additional track kinds without rewriting the
+        # legacy per-language table or touching existing choices.
+        conn.execute("""CREATE TABLE IF NOT EXISTS media_subtitle_variants (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            media_id INTEGER NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+            language TEXT NOT NULL CHECK(language IN ('en','id')),
+            subtitle_path TEXT NOT NULL,
+            subtitle_source TEXT NOT NULL DEFAULT 'unknown',
+            is_embedded INTEGER NOT NULL DEFAULT 0,
+            stream_index INTEGER,
+            verified INTEGER NOT NULL DEFAULT 1,
+            track_kind TEXT NOT NULL DEFAULT 'forced',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(media_id,language,track_kind,subtitle_path)
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_subtitle_variants_media ON media_subtitle_variants(media_id)")
         conn.execute("""CREATE TABLE IF NOT EXISTS subtitle_preferences (
             key TEXT PRIMARY KEY, value TEXT NOT NULL
         )""")
@@ -4884,7 +5010,8 @@ def migrate_dual_subtitle_schema(conn: Optional[sqlite3.Connection] = None) -> N
 
 def upsert_media_subtitle(media_id: int, language: str, subtitle_path: str, source: str,
                           is_embedded: bool = False, stream_index: Optional[int] = None,
-                          verified: bool = True, track_kind: str = "full") -> None:
+                          verified: bool = True, track_kind: str = "full",
+                          preserve_existing: bool = False) -> None:
     lang = (language or '').lower()
     if lang not in ('en','id'):
         raise ValueError("Only English ('en') and Indonesian ('id') subtitles are supported.")
@@ -4893,6 +5020,38 @@ def upsert_media_subtitle(media_id: int, language: str, subtitle_path: str, sour
         kind = "full"
     now = datetime.now().isoformat(timespec="seconds")
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM media_subtitles WHERE media_id=? AND language=?", (media_id, lang)
+        ).fetchone()
+        if existing and existing["subtitle_path"] == subtitle_path and (existing["track_kind"] or "full") == kind:
+            return
+        if existing and ((existing["track_kind"] or "full") == kind or
+                         ((existing["track_kind"] or "full") != "forced" and kind != "forced")):
+            conn.execute("""INSERT OR IGNORE INTO media_subtitle_variants
+                (media_id,language,subtitle_path,subtitle_source,is_embedded,stream_index,verified,track_kind,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (media_id,lang,subtitle_path,source,int(is_embedded),stream_index,int(verified),kind,now,now))
+            conn.commit()
+            return
+        if existing and (existing["track_kind"] or "full") != kind:
+            old_kind = (existing["track_kind"] or "full")
+            if kind == "forced" and old_kind in ("full", "sdh"):
+                variant = (media_id, lang, subtitle_path, source, int(is_embedded), stream_index, int(verified), kind, now, now)
+                keep_primary = True
+            elif old_kind == "forced" and kind in ("full", "sdh"):
+                variant = tuple(existing[k] for k in ("media_id", "language", "subtitle_path", "subtitle_source", "is_embedded", "stream_index", "verified", "track_kind", "created_at", "updated_at"))
+                keep_primary = False
+            else:
+                variant = None
+                keep_primary = False
+            if variant:
+                conn.execute("""INSERT OR IGNORE INTO media_subtitle_variants
+                    (media_id,language,subtitle_path,subtitle_source,is_embedded,stream_index,verified,track_kind,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""", variant)
+            if keep_primary:
+                conn.commit()
+                return
         conn.execute(
             """INSERT INTO media_subtitles(media_id,language,subtitle_path,subtitle_source,is_embedded,stream_index,verified,track_kind,created_at,updated_at)
                VALUES(?,?,?,?,?,?,?,?,?,?)
@@ -4922,7 +5081,12 @@ def upsert_media_subtitle(media_id: int, language: str, subtitle_path: str, sour
             else None
         )
         conn.execute(
-            "UPDATE media_items SET has_subtitle=?,subtitle_path=?,subtitle_lang=?,subtitle_source=?,updated_at=? WHERE id=?",
+            """UPDATE media_items SET
+                has_subtitle=CASE WHEN has_subtitle=1 AND COALESCE(subtitle_path,'')<>'' THEN has_subtitle ELSE ? END,
+                subtitle_path=CASE WHEN has_subtitle=1 AND COALESCE(subtitle_path,'')<>'' THEN subtitle_path ELSE ? END,
+                subtitle_lang=CASE WHEN has_subtitle=1 AND COALESCE(subtitle_path,'')<>'' THEN subtitle_lang ELSE ? END,
+                subtitle_source=CASE WHEN has_subtitle=1 AND COALESCE(subtitle_path,'')<>'' THEN subtitle_source ELSE ? END,
+                updated_at=? WHERE id=?""",
             (int(bool(langs)), legacy['subtitle_path'] if legacy else None, legacy['language'] if legacy else None, legacy['subtitle_source'] if legacy else 'none', now, media_id),
         )
         kind_note = " (forced)" if kind == "forced" else (" (SDH)" if kind == "sdh" else "")
@@ -4937,8 +5101,15 @@ def upsert_media_subtitle(media_id: int, language: str, subtitle_path: str, sour
 def get_media_subtitles(media_id: int) -> List[Dict[str, Any]]:
     with get_connection() as conn:
         rows = conn.execute("SELECT * FROM media_subtitles WHERE media_id=? AND verified=1 ORDER BY CASE language WHEN 'en' THEN 0 ELSE 1 END", (media_id,)).fetchall()
-        return [dict(r) for r in rows]
+        variants = conn.execute("SELECT * FROM media_subtitle_variants WHERE media_id=? AND verified=1 ORDER BY CASE language WHEN 'en' THEN 0 ELSE 1 END, id", (media_id,)).fetchall()
+        return [dict(r) for r in rows] + [{**dict(r), "variant_id": r["id"]} for r in variants]
 
+
+
+def get_media_subtitle_variant(media_id: int, variant_id: int) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM media_subtitle_variants WHERE media_id=? AND id=? AND verified=1", (media_id, variant_id)).fetchone()
+        return dict(row) if row else None
 
 
 def get_subtitle_preferences() -> Dict[str, bool]:
@@ -4964,8 +5135,8 @@ def get_subtitle_language_stats(indonesian_enabled: Optional[bool] = None) -> Di
         indonesian_enabled = prefs["indonesian_enabled"]
     with get_connection() as conn:
         rows = conn.execute("""SELECT m.id,
-            MAX(CASE WHEN s.language='en' AND s.verified=1 THEN 1 ELSE 0 END) AS has_en,
-            MAX(CASE WHEN s.language='id' AND s.verified=1 THEN 1 ELSE 0 END) AS has_id
+            MAX(CASE WHEN s.language='en' AND s.verified=1 AND COALESCE(s.track_kind,'full')<>'forced' THEN 1 ELSE 0 END) AS has_en,
+            MAX(CASE WHEN s.language='id' AND s.verified=1 AND COALESCE(s.track_kind,'full')<>'forced' THEN 1 ELSE 0 END) AS has_id
             FROM media_items m LEFT JOIN media_subtitles s ON s.media_id=m.id GROUP BY m.id""").fetchall()
     stats = {"complete":0,"ready":0,"partial":0,"not_ready":0}
     for row in rows:

@@ -511,14 +511,17 @@ def download_torbox_cloud_subtitle_from_index(
         return None
 
     headers = {"Authorization": f"Bearer {torbox_api_key.strip()}"}
-    req_url = f"{TORBOX_API_BASE}/{'torrents' if kind == 'torrent' else 'usenet'}/requestdl"
+    endpoint, id_parameter = {"torrent": ("torrents", "torrent_id"),
+                              "usenet": ("usenet", "usenet_id"),
+                              "webdl": ("webdl", "web_id")}.get(kind, ("torrents", "torrent_id"))
+    req_url = f"{TORBOX_API_BASE}/{endpoint}/requestdl"
     try:
         r = HTTP_SESSION.get(
             req_url,
             headers=headers,
             params={
                 "token": torbox_api_key.strip(),
-                "torrent_id" if kind == "torrent" else "usenet_id": pid,
+                id_parameter: pid,
                 "file_id": chosen["file_id"],
                 "zip_link": "false",
             },
@@ -639,6 +642,30 @@ def _subtitle_title_aliases(item: Dict[str, Any], primary_title: str = "") -> Li
     if primary_title:
         values.insert(0, str(primary_title).strip())
     return list(dict.fromkeys(value[:300] for value in values if value))
+
+
+def _english_adult_query(item: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    """Use the scene release, never a potentially unrelated movie ID or pack title."""
+    name = str(item.get("file_name") or "").strip()
+    name = re.sub(r"\.(?:mkv|mp4|avi|mov|wmv|flv|webm|m4v|ts|m2ts)$", "", name, flags=re.I)
+    title = name.replace(".", " ").replace("_", " ").strip() or str(item.get("title") or "").strip()
+    media = dict(item)
+    for key in ("tmdb_id", "series_title", "original_title", "original_name", "alternative_titles", "aliases", "aka_titles", "aka", "year"):
+        media.pop(key, None)
+    media["title"] = title
+    return title[:300], media
+
+
+def _english_adult_release_matches(item: Dict[str, Any], candidate: Dict[str, Any]) -> bool:
+    """Fail closed unless a provider release identifies the specific video."""
+    from subtitle_match_validator import normalized_name_tokens
+    expected = normalized_name_tokens(item.get("file_name") or item.get("title") or "")
+    release = candidate.get("MovieReleaseName") or (candidate.get("_file") or {}).get("file_name") or ""
+    actual = normalized_name_tokens(release)
+    if len(expected) < 2 or len(actual) < 2:
+        return False
+    overlap = len(expected & actual)
+    return overlap / len(expected) >= 0.8 and overlap / len(actual) >= 0.65
 
 
 def _search_opensubtitles_api(
@@ -778,6 +805,11 @@ def _search_opensubtitles_api(
         ranked = [(candidate, {}) for candidate in candidates]
     if not ranked:
         return None
+
+    if str(media.get("content_category") or "").lower() == "english_adult":
+        ranked = [entry for entry in ranked if _english_adult_release_matches(media, entry[0])]
+        if not ranked:
+            return None
 
     for chosen, _verdict in ranked[:3]:
         chosen_file = chosen["_file"]
@@ -962,6 +994,13 @@ def _search_subtitledb(
     if not ranked:
         return None
 
+    if str(media.get("content_category") or "").lower() == "english_adult":
+        ranked = [entry for entry in ranked if _english_adult_release_matches(media, entry[0])]
+        if not ranked:
+            if diagnostics is not None:
+                diagnostics.append("adult_release_match_not_verified")
+            return None
+
     for candidate_entry, _verdict in ranked[:3]:
         chosen = candidate_entry["_row"]
         download_url = str(chosen.get("download_url") or "").strip()
@@ -993,6 +1032,7 @@ def _search_external_subtitle(
     diagnostics: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str, str]]:
     """Try SubtitleDB first, then OpenSubtitles only when a key is configured."""
+    before_diagnostics = len(diagnostics) if diagnostics is not None else 0
     try:
         result = _search_subtitledb(
             query_title, dest_base_name, season=season, episode=episode,
@@ -1005,6 +1045,8 @@ def _search_external_subtitle(
         result = None
     if result:
         return result[0], result[1], "subtitledb"
+    if diagnostics is not None and len(diagnostics) == before_diagnostics:
+        diagnostics.append("subtitledb_no_match")
 
     if not str(opensubtitles_api_key or "").strip():
         return None
@@ -1087,16 +1129,12 @@ def fetch_subtitle_for_language(
         if diagnostics is not None:
             diagnostics.append("torbox_cloud_subtitle_not_found")
 
-    # English Adult does not search public subtitle providers, but its local,
-    # embedded and TorBox Cloud subtitle files are still eligible.
-    if category == "english_adult":
-        if diagnostics is not None:
-            diagnostics.append("policy_english_adult_public_search_disabled")
-        return _forced_fallback_result(forced_fallback, language)
-
     season = item.get("season_num")
     episode = item.get("episode_num")
-    if category == "jav":
+    if category == "english_adult":
+        title_q, item = _english_adult_query(item)
+        season = episode = None
+    elif category == "jav":
         code_id = (item.get("code_id") or "").strip()
         if code_id:
             sc_result = _search_subtitlecat_jav(code_id, dest_base, target_language=language)
@@ -1325,17 +1363,15 @@ def fetch_subtitle_for_item(
         return {"subtitle_path": emb[0], "subtitle_lang": emb[1], "subtitle_source": "embedded",
                 "track_kind": track_kind_from_names(emb[0])}
 
-    # 4. Stop public search for English Adult
-    if category == "english_adult":
-        if diagnostics is not None:
-            diagnostics.append("policy_english_adult_public_search_disabled")
-        return None
-
     season = item.get("season_num")
     episode = item.get("episode_num")
 
+    # Public providers use the individual release for English adult, not a pack or TMDb ID.
+    if category == "english_adult":
+        title_q, item = _english_adult_query(item)
+        season = episode = None
     # 5. JAV -> SubtitleCat, then keyless SubtitleDB, then optional OpenSubtitles
-    if category == "jav":
+    elif category == "jav":
         code_id = item.get("code_id") or ""
         if code_id:
             sc_res = _search_subtitlecat_jav(code_id, dest_base, target_language="en")

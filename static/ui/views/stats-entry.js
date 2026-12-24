@@ -13,6 +13,7 @@ export function renderStatsView(host, ctx) {
     catalogTotals, catalogCategoryCounts,
   } = ctx;
 
+  const running = Boolean(state.task && state.task.running);
   const stats = state.stats || {};
   const totals = catalogTotals();
   const total = totals.total;
@@ -66,74 +67,104 @@ export function renderStatsView(host, ctx) {
   );
 
   const classification = [
-    ["Auto-classified", stats.classification_classified_count || 0],
-    ["Classified manually", stats.classification_manual_count || 0],
-    ["Needs review", stats.classification_needs_review_count || 0],
-    ["Pending", stats.classification_pending_count || 0],
+    ["Auto-classified", stats.classification_classified_count || 0, "ok"],
+    ["Classified manually", stats.classification_manual_count || 0, "accent"],
+    ["Needs review", stats.classification_needs_review_count || 0, "warn"],
+    ["Pending", stats.classification_pending_count || 0, "muted"],
   ];
 
   host.append(
-    el("div", { class: "v6-section-head v6-page-header" },
-      el("h2", { class: "v6-section-title", text: "Statistics" }),
-      // #25: `space-between` spread the three actions across the full header,
-      // leaving ~300px of empty gaps. They belong in one group on the right.
-      el("div", { class: "v6-page-header__actions" },
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Refresh", onclick: async (e) => {
-          await runAsyncAction(e.currentTarget, async () => {
-            await refreshBootstrap(true);
-            render();
-          }, { busyText: "Loading..." });
-        } }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Backup database",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-             try {
-               await runAsyncAction(btn, async () => {
-                 const data = await api("/api/db/backup", jsonBody({}));
-                 toast(`Backup created: ${data.backup_file || "ok"}`);
-               }, { busyText: "Creating..." });
-             } catch (err) { toast(err.message); }
-          },
-        }),
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reclassify pending", onclick: () => runTask("classify") })
-      )
-    ),
-    // F22: four primary metrics with a visual share bar, not six equal tiles.
-    el("div", { class: "v6-stat-grid v6-stat-grid--primary" },
-      primaryStat(numberLabel(total), "Total items", `${numberLabel(seriesRows)} series rows`, mixBar),
-      primaryStat(numberLabel(cloud), "TorBox Cloud", `${cloudShare}% of catalog`, progressBar(cloudShare)),
-      primaryStat(numberLabel(local), "Local Disk", `${localShare}% of catalog`, progressBar(localShare)),
-      primaryStat(numberLabel(watched), "Watched", `${watchedShare}% of catalog`, progressBar(watchedShare))
-    ),
-    el("div", { class: "v6-stat-facts" },
-      el("span", { class: "v6-stat-fact" },
-        el("strong", { text: numberLabel(stats.available_for_playlist_count || 0) }),
-        el("span", { text: "items ready for playlists" })
+    el("div", { class: "tmh-stats-shell" },
+      el("div", { class: "v6-section-head v6-page-header" },
+        el("div", { class: "tmh-stats-head__copy" },
+          el("h2", { class: "v6-section-title", text: "Statistics" }),
+          el("p", { class: "v6-dash__sub", text: "Inventory totals, metadata readiness, and classification breakdown." })
+        ),
+        // #25: `space-between` spread the three actions across the full header,
+        // leaving ~300px of empty gaps. They belong in one group on the right.
+        el("div", { class: "v6-page-header__actions" },
+          el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "Refresh", onclick: async (e) => {
+            await runAsyncAction(e.currentTarget, async () => {
+              await refreshBootstrap(true);
+              render();
+            }, { busyText: "Loading..." });
+          } }),
+          el("button", {
+            class: "v6-btn v6-btn--sm tmh-action-primary", type: "button", text: "Backup database",
+            disabled: running, title: running ? "Wait for the current task to finish" : null,
+            onclick: async (e) => {
+              const btn = e.currentTarget;
+               try {
+                 await runAsyncAction(btn, async () => {
+                   const data = await api("/api/db/backup", jsonBody({}));
+                   toast(`Backup created: ${data.backup_file || "ok"}`);
+                 }, { busyText: "Creating..." });
+               } catch (err) { toast(err.message); }
+            },
+          }),
+          el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reclassify pending", disabled: running, title: running ? "Wait for the current task to finish" : null, onclick: () => runTask("classify") })
+        )
       ),
-      el("span", { class: "v6-stat-fact" },
-        el("strong", { text: numberLabel(state.playlists.length) }),
-        el("span", { text: `playlists · ${numberLabel(stats.assigned_to_playlist_count || 0)} items assigned` })
+      // F22: four primary metrics with a visual share bar, not six equal tiles.
+      el("div", { class: "v6-stat-grid v6-stat-grid--primary" },
+        primaryStat(numberLabel(total), "Total items", `${numberLabel(seriesRows)} series rows`, mixBar),
+        primaryStat(numberLabel(cloud), "TorBox Cloud", `${cloudShare}% of catalog`, progressBar(cloudShare)),
+        primaryStat(numberLabel(local), "Local Disk", `${localShare}% of catalog`, progressBar(localShare)),
+        primaryStat(numberLabel(watched), "Watched", `${watchedShare}% of catalog`, progressBar(watchedShare))
       ),
-      // #26: `11832 KB` left the size unformatted although `formatBytes` is the
-      // shared formatter everywhere else.
-      el("span", { class: "v6-stat-fact" },
-        el("strong", { text: formatBytes(Number(stats.db_size_kb || 0) * 1024) || "0 B" }),
-        el("span", { text: "database · SQLite + WAL" })
+      el("div", { class: "v6-stat-facts" },
+        el("span", { class: "v6-stat-fact" },
+          el("strong", { text: numberLabel(stats.available_for_playlist_count || 0) }),
+          el("span", { text: "items ready for playlists" })
+        ),
+        el("span", { class: "v6-stat-fact" },
+          el("strong", { text: numberLabel(state.playlists.length) }),
+          el("span", { text: `playlists · ${numberLabel(stats.assigned_to_playlist_count || 0)} items assigned` })
+        ),
+        // #26: `11832 KB` left the size unformatted although `formatBytes` is the
+        // shared formatter everywhere else.
+        el("span", { class: "v6-stat-fact" },
+          el("strong", { text: formatBytes(Number(stats.db_size_kb || 0) * 1024) || "0 B" }),
+          el("span", { text: "database · SQLite + WAL" })
+        )
+      ),
+      el("div", { class: "v6-stats-wrap" },
+        // Coverage used to mix a cover percentage with playlist readiness in
+        // one row; each bar now measures one readiness signal.
+        panel("Library coverage", [], el("div", { class: "v6-bar-list tmh-coverage-list" },
+          el("p", { class: "v6-panel__note", text: "Details available across your videos" }),
+          coverageRow("Metadata", stats.missing_metadata_count ?? (total - metadata), metadataShare),
+          coverageRow("Cover artwork", total - poster, coverShare),
+          coverageRow("Subtitles", stats.missing_subtitle_count ?? (total - subtitles), subtitleShare),
+          el("p", { class: "tmh-coverage-note", text: "A failed check is different from a missing detail. Review unavailable items before trying again." })
+        )),
+        panel("Library composition", [], el("div", { class: "tmh-composition-body" },
+          el("p", { class: "v6-panel__note", text: "Videos by source and type" }),
+          bars.childElementCount ? bars : el("p", { class: "v6-panel__empty", text: "No category data yet." }),
+          el("div", { class: "tmh-sources-block" },
+            el("h3", { text: "Sources" }),
+            el("div", { class: "tmh-source-summary" },
+              el("div", { class: "tmh-source-tile tmh-source-tile--cloud" },
+                el("span", { class: "tmh-source-tile__label", text: "TorBox cloud" }),
+                el("strong", { text: numberLabel(cloud) }),
+                el("small", { text: `${cloudShare}% of library` })
+              ),
+              el("div", { class: "tmh-source-tile tmh-source-tile--local" },
+                el("span", { class: "tmh-source-tile__label", text: "Local folders" }),
+                el("strong", { text: numberLabel(local) }),
+                el("small", { text: `${localShare}% of library` })
+              )
+            )
+          )
+        )),
+        panel("Classification status", [], el("div", { class: "v6-rowlist tmh-classification-grid" },
+          ...classification.map(([label, value, tone]) => {
+            const node = row(label, "", el("span", { class: `v6-pill v6-pill--idle tmh-class-pill--${tone}`, text: numberLabel(value) }));
+            node.classList.add("tmh-classification-item", `tmh-classification-item--${tone}`);
+            return node;
+          })
+        ))
       )
-    ),
-    el("div", { class: "v6-stats-wrap" },
-      panel("Category distribution", [], bars.childElementCount ? bars : el("p", { class: "v6-panel__empty", text: "No category data yet." })),
-      // Coverage used to mix a cover percentage with playlist readiness in
-      // one row; each bar now measures one readiness signal.
-      panel("Data coverage", [], el("div", { class: "v6-bar-list" },
-        coverageRow("Covers", total - poster, coverShare),
-        coverageRow("Metadata", stats.missing_metadata_count ?? (total - metadata), metadataShare),
-        coverageRow("Subtitles", stats.missing_subtitle_count ?? (total - subtitles), subtitleShare)
-      )),
-      panel("Classification status", [], el("div", { class: "v6-rowlist" },
-        ...classification.map(([label, value]) => row(label, "", pill(value)))
-      ))
     )
   );
 }

@@ -156,3 +156,33 @@ function episode(overrides) {
 }
 
 console.log("series-groups behaviour tests passed");
+
+// A title shared by adult and mainstream content must never merge their rows
+// or allow the first row to determine the category of the other group.
+{
+  const items = [
+    episode({ id: 101, series_title: "Shared title" }),
+    ...[1, 2, 3].map((num) => episode({
+      id: 110 + num, content_category: "english_adult",
+      series_title: "Shared title", episode_num: num,
+    })),
+  ];
+  for (const order of [items, [...items].reverse()]) {
+    const groups = groupSeriesItems(order, poster);
+    assert.equal(groups.length, 2);
+    assert.deepEqual(groups.find((g) => g.category === "tv_show").items.map((i) => i.id), [101]);
+    assert.equal(groups.find((g) => g.category === "english_adult").total, 3);
+  }
+}
+
+// Server-provided opaque source IDs keep same-title folder groups distinct.
+{
+  const rows = [];
+  for (const source of ["one", "two"]) {
+    for (let n = 1; n <= 3; n++) rows.push(episode({
+      id: rows.length + 3000, content_category: "english_adult",
+      series_title: "Same title", episode_num: n, series_source_key: source,
+    }));
+  }
+  assert.deepEqual(groupSeriesItems(rows, poster).map((g) => g.total), [3, 3]);
+}

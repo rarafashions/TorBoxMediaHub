@@ -2,11 +2,12 @@
 
 from environment import get_environment_info as _get_environment_info
 from discovery_support import normalize_indexer_base_url, sanitize_api_key
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, g
 from genre_labels import normalize_genre_label
 from player_detection import detect_installed_players
 from typing import Any, Dict, List
 import re
+from threading import RLock
 import database_manager as db
 
 bp = Blueprint("admin", __name__)
@@ -233,6 +234,113 @@ def api_settings():
         "warnings": warnings,
         "repair_hint": repair_hint,
     })
+
+
+# Reserve maintenance against both background jobs and HTTP writes that may
+# already be in flight. The app runs this guard for every blueprint.
+_MAINTENANCE_LOCK = RLock()
+_MAINTENANCE_ACTIVE = False
+_ACTIVE_MUTATIONS = 0
+
+
+@bp.before_app_request
+def _guard_library_maintenance():
+    global _ACTIVE_MUTATIONS
+    if request.method in ("GET", "HEAD", "OPTIONS") or str(request.endpoint or "").startswith("admin.api_library_maintenance_"):
+        return None
+    from task_state import TASK_MGR
+    with _MAINTENANCE_LOCK:
+        task = TASK_MGR.status()
+        if _MAINTENANCE_ACTIVE or (task.get("running") and task.get("task_type") == "library_maintenance"):
+            return jsonify({"ok": False, "error": "Library maintenance is running. Please wait."}), 409
+        _ACTIVE_MUTATIONS += 1
+        g.maintenance_mutation_counted = True
+    return None
+
+
+@bp.teardown_app_request
+def _release_library_mutation(_error):
+    global _ACTIVE_MUTATIONS
+    with _MAINTENANCE_LOCK:
+        if getattr(g, "maintenance_mutation_counted", False):
+            _ACTIVE_MUTATIONS -= 1
+            g.maintenance_mutation_counted = False
+
+
+def _maintenance_queues_idle():
+    from torbox_monitor import TORBOX_MONITOR
+    import roxxy_download_engine as roxxy
+    import job_registry
+    watch = TORBOX_MONITOR.status(consume_imported=False)
+    if watch.get("active_count") or watch.get("active") or watch.get("syncing"):
+        return False
+    with roxxy._lock:
+        if any(str(item.get("status") or "").lower() in {"queued", "downloading", "starting", "running", "retrying"} for item in roxxy._jobs.values()):
+            return False
+    active_states = {"queued", "validating", "identified", "registering", "metadata", "classification", "cover", "subtitle", "running"}
+    if any(str(item.get("status") or "").lower() in active_states for item in db.list_roxxy_library_tasks(10000)):
+        return False
+    daemons = {"roxxy-library-queue", "roxxy-library-registration"}
+    return not any(job.get("running") and job.get("name") not in daemons for job in job_registry.active_jobs())
+
+
+def _run_library_maintenance(operation, label):
+    global _MAINTENANCE_ACTIVE
+    from task_state import TASK_MGR
+    with _MAINTENANCE_LOCK:
+        if _MAINTENANCE_ACTIVE or _ACTIVE_MUTATIONS:
+            return jsonify({"ok": False, "error": "Another operation is running. Please wait."}), 409
+        if not TASK_MGR.start("library_maintenance", label):
+            return jsonify({"ok": False, "error": "Another background task is running. Please wait."}), 409
+        _MAINTENANCE_ACTIVE = True
+    try:
+        if not _maintenance_queues_idle():
+            TASK_MGR.finish("Library maintenance was not started: other work is active.")
+            return jsonify({"ok": False, "error": "Downloads or library tasks are active. Please wait."}), 409
+        result = operation()
+        TASK_MGR.finish("Library maintenance completed.")
+        return jsonify({"ok": True, **result})
+    except Exception as exc:
+        TASK_MGR.finish("Library maintenance failed; see the error message.")
+        return jsonify({"ok": False, "error": str(exc) or "Library maintenance failed."}), 400
+    finally:
+        with _MAINTENANCE_LOCK:
+            _MAINTENANCE_ACTIVE = False
+
+
+@bp.route("/api/library-maintenance", methods=["GET"])
+def api_library_maintenance_status():
+    import library_maintenance as maintenance
+    return jsonify({"ok": True, "preview": maintenance.reset_preview(), "backups": maintenance.list_backups(),
+                    "series_repair": maintenance.repair_series_preview()})
+
+
+@bp.route("/api/library-maintenance/backup", methods=["POST"])
+def api_library_maintenance_backup():
+    import library_maintenance as maintenance
+    return _run_library_maintenance(lambda: {"backup": maintenance.create_backup()}, "Creating verified library backup...")
+
+
+@bp.route("/api/library-maintenance/reset", methods=["POST"])
+def api_library_maintenance_reset():
+    import library_maintenance as maintenance
+    return _run_library_maintenance(maintenance.reset_metadata, "Backing up and resetting metadata...")
+
+
+@bp.route("/api/library-maintenance/repair-series", methods=["POST"])
+def api_library_maintenance_repair_series():
+    import library_maintenance as maintenance
+    payload = request.get_json(silent=True) or {}
+    return _run_library_maintenance(
+        lambda: maintenance.repair_series_selected(payload.get("source"), payload.get("fingerprint")),
+        "Backing up and correcting Series metadata...")
+
+
+@bp.route("/api/library-maintenance/restore", methods=["POST"])
+def api_library_maintenance_restore():
+    import library_maintenance as maintenance
+    name = (request.get_json(silent=True) or {}).get("file_name") or ""
+    return _run_library_maintenance(lambda: maintenance.restore_backup(name), "Verifying and restoring library backup...")
 
 
 @bp.route("/api/db/backup", methods=["POST"])

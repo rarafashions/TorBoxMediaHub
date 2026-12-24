@@ -65,8 +65,8 @@ SITES: Tuple[Dict[str, Any], ...] = (
              "page": "https://www.websitebokep.com/halaman/{page}?filter=durasi-panjang"},
         ),
         "webdl": "conditional",
-        "direct_media": False,
-        "note": "The player uses a signed token; media URLs are not published on the page.",
+        "direct_media": True,
+        "note": "Publishes HLS streams via the site's embed player.",
     },
     {
         "id": "indoav",
@@ -90,8 +90,8 @@ SITES: Tuple[Dict[str, Any], ...] = (
              "page": "https://www.indoav.com/halaman/{page}?filter=durasi-panjang"},
         ),
         "webdl": "conditional",
-        "direct_media": False,
-        "note": "The player uses a signed token; media URLs are not published on the page.",
+        "direct_media": True,
+        "note": "Publishes HLS streams via the site's embed player.",
     },
     {
         "id": "drbokep18",
@@ -119,7 +119,8 @@ SITES: Tuple[Dict[str, Any], ...] = (
         "browse": "https://bokepmontok.com/",
         "webdl": "conditional",
         "direct_media": True,
-        "note": "The WordPress player includes a direct MP4 file; suitable for aria2c.",
+        "enabled": False,
+        "note": "Disabled: domain currently redirects outside the Indo site allowlist.",
     },
     {
         "id": "bokepking",
@@ -719,7 +720,11 @@ def _normalise_page(raw: Any) -> int:
 
 
 def enabled_sites() -> Tuple[Dict[str, Any], ...]:
-    return tuple(site for site in SITES if site["parser"] in _PARSERS)
+    return tuple(
+        site
+        for site in SITES
+        if site.get("enabled", True) and site["parser"] in _PARSERS
+    )
 
 
 def resolve_sites(site_filter: Any = "") -> Tuple[Tuple[Dict[str, Any], ...], List[Dict[str, str]]]:
@@ -735,7 +740,7 @@ def resolve_sites(site_filter: Any = "") -> Tuple[Tuple[Dict[str, Any], ...], Li
         if not key or any(site["id"] == key for site in selected):
             continue
         site = SITE_BY_ID.get(key)
-        if site is None or site["parser"] not in _PARSERS:
+        if site is None or not site.get("enabled", True) or site["parser"] not in _PARSERS:
             warnings.append(
                 {
                     "provider": key,

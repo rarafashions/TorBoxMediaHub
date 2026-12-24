@@ -127,6 +127,7 @@ def _import_hint_media_payload(metadata: Dict[str, Any]) -> Dict[str, Any]:
     name = str(metadata.get("name") or metadata.get("title") or "").strip()
     if name:
         payload["title"] = name[:300]
+        payload["normalized_title"] = name[:300]
     if str(metadata.get("_roxxySource") or "").strip().lower() == "jav":
         code = str(metadata.get("jav_code") or "").strip().upper()
         if code:
@@ -140,6 +141,12 @@ def _import_hint_media_payload(metadata: Dict[str, Any]) -> Dict[str, Any]:
     studio = str(metadata.get("studio") or "").strip()
     if studio:
         payload["studio"] = studio[:200]
+    director = str(metadata.get("director") or "").strip()
+    if director:
+        payload["director"] = director[:200]
+    cast = metadata.get("cast")
+    if isinstance(cast, list) and cast:
+        payload["cast"] = [str(v).strip()[:120] for v in cast if str(v).strip()][:20]
     try:
         year = int(metadata.get("year") or 0)
         if 1800 <= year <= 2200:

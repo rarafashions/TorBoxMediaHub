@@ -173,6 +173,22 @@ def proxy(site_id: Any, raw_url: Any, range_header: str = "") -> Response:
             headers={"Cache-Control": "no-store"},
         )
 
+    if (indo_media.SITE_MEDIA.get(key) or {}).get("rc4_embed"):
+        try:
+            raw = resp.content
+        finally:
+            resp.close()
+        ts = indo_media.rc4_embed_decrypt_segment(key, raw)
+        return Response(
+            ts,
+            status=200,
+            mimetype="video/mp2t",
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "Content-Length": str(len(ts)),
+            },
+        )
+
     # Progressive MP4 / .ts segment: forward bytes and the Range handshake so
     # the <video> element can seek without buffering the whole file.
     out_headers: Dict[str, str] = {

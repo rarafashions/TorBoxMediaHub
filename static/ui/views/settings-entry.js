@@ -214,14 +214,18 @@ function secretStatusText(ctx, cfg, setting, flag) {
 
 function keyFieldNode(ctx, opts) {
   const { el } = ctx;
-  const { label, input, config, hint, testButton, docsUrl, docsLabel } = opts;
+  const { input, config, hint, testButton, docsUrl, docsLabel } = opts;
+  const label = opts.label.replace("API Key", "API key");
+  input.setAttribute("aria-label", label);
+  if (config && config.setting) input.addEventListener("input", () => clearKeyProbeResults(config.setting));
+  if (opts.required) input.setAttribute("aria-required", "true");
   const saved = config && config.flag ? Boolean(config.cfg[config.flag]) : false;
   const stateText = config && config.cfg
     ? secretStatusText(ctx, config.cfg, config.setting, config.flag)
     : "";
   return el("div", { class: "v6-key-field" },
     el("div", { class: "v6-key-field__top" },
-      el("span", { class: "v6-key-field__label", text: label }),
+      el("span", { class: "v6-key-field__label", text: label + (opts.required ? " (required)" : "") }),
       el("span", { class: "v6-key-state" + (saved ? " v6-key-state--ok" : ""), text: stateText || "Not saved yet" }),
       el("span", { style: "flex:1 1 auto" }),
       docsUrl
@@ -241,11 +245,17 @@ function settingsPanel(ctx, title, note, children, actions) {
   const { el } = ctx;
   // Fase 11.7: a real fieldset + pill legend groups each Settings block.
   // No id/name/value of any input changes here.
+  const actionList = (actions || []).filter(Boolean);
+  const introRow = (note || actionList.length)
+    ? el("div", { class: "tmh-settings-panel__intro" },
+        note ? el("p", { class: "v6-panel__note", text: note }) : el("span", { style: "flex:1 1 auto" }),
+        actionList.length ? el("div", { class: "tmh-settings-panel__actions" }, ...actionList) : null
+      )
+    : null;
   return el("fieldset", { class: "v6-panel v6-panel--fieldset" },
     el("legend", { class: "v6-legend", text: title }),
     el("div", { class: "v6-settings" },
-      note ? el("p", { class: "v6-panel__note", text: note }) : null,
-      ...(actions || []).filter(Boolean),
+      introRow,
       ...children.filter(Boolean)
     )
   );
@@ -269,59 +279,65 @@ function probeSummary(ctx, data) {
   return parts.join(" ");
 }
 
-function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
-  const { el, api, jsonBody, toast, runAsyncAction } = ctx;
-  return el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Test",
-    title: "Validate this key with the provider",
-    onclick: async (e) => {
-      const btn = e.currentTarget;
-      const value = String(valueOf() || "").trim();
-      if (!value && !hasSaved) {
-        toast("Enter a new key first to test it.");
-        return;
-      }
-      try {
-        await runAsyncAction(btn, async () => {
-          const probePayload = { setting, value };
-          if (urlOf) probePayload.url = String(urlOf() || "").trim();
-          const data = await api("/api/settings/test-key", jsonBody(probePayload));
-          toast(probeSummary(ctx, data));
-        }, { busyText: "Testing..." });
-      } catch (err) {
-        toast(err.message);
-      }
-    },
+function clearKeyProbeResults(setting) {
+  document.querySelectorAll(".v6-probe-control").forEach((control) => {
+    if (control.dataset.setting !== setting) return;
+    const status = control.querySelector(".v6-probe-result");
+    if (status) { status.textContent = ""; status.removeAttribute("data-state"); status.removeAttribute("title"); }
   });
 }
 
-function indexerConnectionButton(ctx, setting, urlOf, keyOf, hasSaved) {
+function keyProbeControl(ctx, options) {
   const { el, api, jsonBody, toast, runAsyncAction } = ctx;
-  return el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Test connection",
-    title: "Test the indexer URL and API key together",
-    onclick: async (e) => {
-      const btn = e.currentTarget;
-      const url = String(urlOf() || "").trim();
-      if (!url) {
-        toast("Enter the indexer URL first to test it.");
-        return;
-      }
-      const value = String(keyOf() || "").trim();
-      if (!value && !hasSaved) {
-        toast("Enter the indexer API key first to test it.");
-        return;
-      }
+  const { setting, valueOf, hasSaved, urlOf, label, requireUrl } = options;
+  const status = el("span", { class: "v6-probe-result", role: "status", "aria-live": "polite" });
+  const button = el("button", {
+    class: "v6-btn v6-btn--sm", type: "button", text: label,
+    title: urlOf ? "Test the indexer URL and API key together" : "Validate this key with the provider",
+    onclick: async (event) => {
+      const node = event.currentTarget;
+      clearKeyProbeResults(setting);
+      const value = String(valueOf() || "").trim();
+      const url = urlOf ? String(urlOf() || "").trim() : "";
+      if (requireUrl && !url) { status.textContent = "Enter the indexer URL first."; status.dataset.state = "unknown"; return; }
+      if (!value && !hasSaved) { status.textContent = "Enter an API key first."; status.dataset.state = "unknown"; return; }
       try {
-        await runAsyncAction(btn, async () => {
-          const data = await api("/api/settings/test-key", jsonBody({ setting, value, url }));
-          toast(probeSummary(ctx, data));
-        }, { busyText: "Testing connection..." });
+        await runAsyncAction(node, async () => {
+          const payload = { setting, value };
+          if (urlOf) payload.url = url;
+          const data = await api("/api/settings/test-key", jsonBody(payload));
+          if (String(valueOf() || "").trim() !== value || (urlOf && String(urlOf() || "").trim() !== url)) {
+            status.textContent = "Details changed. Test again.";
+            status.dataset.state = "unknown";
+            return;
+          }
+          const summary = probeSummary(ctx, data);
+          status.textContent = data.valid === true ? "✓ Verified" : data.valid === false ? "✕ Key rejected" : "Could not verify";
+          status.dataset.state = data.valid === true ? "valid" : data.valid === false ? "invalid" : "unknown";
+          status.title = summary;
+          toast(summary);
+        }, { busyText: urlOf ? "Testing connection..." : "Testing..." });
       } catch (err) {
-        toast(err.message);
+        if (String(valueOf() || "").trim() !== value || (urlOf && String(urlOf() || "").trim() !== url)) {
+          status.textContent = "Details changed. Test again.";
+        } else {
+          status.textContent = "Could not verify";
+          status.title = err.message || "Connection error";
+          toast(err.message);
+        }
+        status.dataset.state = "unknown";
       }
     },
   });
+  return el("span", { class: "v6-probe-control", "data-setting": setting }, button, status);
+}
+
+function keyTestButton(ctx, setting, valueOf, hasSaved, urlOf) {
+  return keyProbeControl(ctx, { setting, valueOf, hasSaved, urlOf, label: "Test" });
+}
+
+function indexerConnectionButton(ctx, setting, urlOf, keyOf, hasSaved) {
+  return keyProbeControl(ctx, { setting, valueOf: keyOf, hasSaved, urlOf, requireUrl: true, label: "Test connection" });
 }
 
 function indexerGuideNode(ctx) {
@@ -1049,37 +1065,119 @@ function settingsDbPanel(ctx) {
   );
 }
 
+function runtimeEnvPanel(ctx, env) {
+  const { el } = ctx;
+  const statusPill = (ok, yesText, noText) => el("span", {
+    class: "tmh-env-badge " + (ok ? "tmh-env-badge--ok" : "tmh-env-badge--muted"),
+    text: ok ? yesText : noText,
+  });
+  return settingsPanel(
+    ctx,
+    "Runtime environment",
+    "Set TBH_HOST=0.0.0.0 for LAN access or TBH_DATA_DIR for a Docker volume.",
+    [
+      el("div", { class: "v6-kv tmh-env-grid" },
+        el("span", { text: "Platform" }), el("strong", { text: `${env.os_platform || "-"} (${env.arch || "-"})` }),
+        el("span", { text: "Python" }), el("strong", { text: env.python_version || "-" }),
+        el("span", { text: "Mode" }), el("strong", { text: `${env.is_headless ? "Headless" : "Desktop"}${env.is_docker ? " · Docker" : ""}` }),
+        el("span", { text: "FFprobe" }), el("strong", null, statusPill(env.ffprobe_available, "Installed", "Not found")),
+        el("span", { text: "FFmpeg" }), el("strong", null, statusPill(env.ffmpeg_available, "Installed", "Not found")),
+        el("span", { text: "MPV" }), el("strong", null, statusPill(env.mpv_available, "Installed", "Not found")),
+        el("span", { text: "Bind host" }), el("strong", { text: `${env.host || "127.0.0.1"}:${env.port || 5050}` }),
+        el("span", { text: "LAN access" }),
+        env.lan_url
+          ? el("a", { href: env.lan_url, target: "_blank", rel: "noopener noreferrer", text: env.lan_url })
+          : el("strong", { text: "-" }),
+        el("span", { text: "Data dir" }), el("strong", { text: env.data_dir || "-" })
+      ),
+    ]
+  );
+}
+
+function hasUnsavedSettings(s) {
+  if (!s || !s.data) return false;
+  const cfg = s.data.settings || {};
+  const defaults = s.data.default_paths || {};
+  let savedPaths = [];
+  try { savedPaths = JSON.parse(cfg.local_scan_paths || "[]"); } catch (_) { savedPaths = []; }
+  const norm = (str) => String(str || "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean).join("\n");
+  if (norm(s.localPaths) !== (Array.isArray(savedPaths) ? savedPaths.map((x) => String(x).trim()).filter(Boolean).join("\n") : "")) return true;
+  if (String(s.downloadPath || "").trim() !== String(cfg.local_download_path || cfg.roxxy_download_path || "").trim()) return true;
+  const savedPlayer = ["vlc", "mpv", "custom"].includes(cfg.media_player) ? cfg.media_player : "vlc";
+  if (s.player !== savedPlayer) return true;
+  if (String((s.playerPaths || {}).vlc || "") !== String(cfg.vlc_path || defaults.vlc || "")) return true;
+  if (String((s.playerPaths || {}).mpv || "") !== String(cfg.mpv_path || defaults.mpv || "")) return true;
+  if (String((s.playerPaths || {}).custom || "") !== String(cfg.custom_player_path || "")) return true;
+  if (String(s.customArgs || "").trim() !== String(cfg.custom_player_args || "").trim()) return true;
+  if (Boolean(s.indonesian) !== Boolean((s.data.subtitle_preferences || {}).indonesian_enabled)) return true;
+  if (String((s.indexerDrafts || {}).newznabUrl || "").trim() !== String(cfg.newznab_url || "").trim()) return true;
+  if (String((s.indexerDrafts || {}).prowlarrUrl || "").trim() !== String(cfg.prowlarr_url || "").trim()) return true;
+  if (String(s.tmdbDraft || "").trim()) return true;
+  for (const val of Object.values(s.keyDrafts || {})) {
+    if (String(val || "").trim()) return true;
+  }
+  return false;
+}
+
+let activeSettingsSection = "folders";
+
 export function renderSettingsView(host, ctx) {
   const {
-    state, el, api, toast, numberLabel, render,
-    dashWrap, dashHead, dashGrid, dashCol, settingsField,
+    state, el, api, toast, numberLabel, render, runAsyncAction,
+    dashWrap, dashHead, dashGrid, settingsField,
     SECRET_FIELDS, PLAYER_LABELS, TMDB_DOCS_URL,
   } = ctx;
   const s = state.settings;
   if (!s.data && !s.loading) { loadSettingsView(ctx, false); return; }
   if (!s.data) {
-    host.append(el("p", { class: "v6-panel__empty", text: s.error || "Loading settings..." }));
+    host.append(el("p", { class: "v6-panel__empty v6-inline", role: "status", "aria-live": "polite" },
+      s.error ? null : el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: s.error || "Loading settings..." })));
     return;
   }
 
   const cfg = s.data.settings || {};
   const detected = Array.isArray(s.data.detected_players) ? s.data.detected_players : [];
   const env = s.data.env || {};
+  const subStats = s.data.subtitle_language_stats || {};
 
-  const makeSaveBtn = () => el("button", {
-    class: "v6-btn v6-btn--primary", type: "button", text: s.saving ? "Saving..." : "Save settings",
+  let dirtyBadge = null;
+  let stickySaveBar = null;
+  const syncDirtyUi = () => {
+    const dirty = hasUnsavedSettings(s);
+    if (dirtyBadge) {
+      dirtyBadge.hidden = !dirty || s.saving;
+    }
+    if (stickySaveBar) {
+      stickySaveBar.classList.toggle("is-visible", dirty && !s.saving);
+      stickySaveBar.setAttribute("aria-hidden", String(!dirty || s.saving));
+    }
+  };
+
+  const makeSaveBtn = (extraClass = "") => el("button", {
+    class: `v6-btn v6-btn--primary${extraClass ? " " + extraClass : ""}`, type: "button",
+    text: s.saving ? "Saving..." : "Save settings",
     disabled: s.saving, onclick: () => saveSettingsView(ctx),
   });
 
-  const keyFields = [];
+  dirtyBadge = el("span", {
+    class: "tmh-unsaved-pill",
+    role: "status",
+    "aria-live": "polite",
+    hidden: true,
+    text: "Unsaved changes",
+  });
+
+  const requiredKeys = [];
+  const optionalKeys = [];
   const tmdbInput = el("input", {
     class: "v6-input", type: "password", autocomplete: "off",
     placeholder: cfg.has_tmdb_api_key ? "Saved — enter a value to replace" : "Not configured",
     value: s.tmdbDraft || "",
-    oninput: (e) => { s.tmdbDraft = e.target.value; },
+    oninput: (e) => { s.tmdbDraft = e.target.value; syncDirtyUi(); },
   });
-  keyFields.push(keyFieldNode(ctx, {
-    label: "TMDb API Key",
+  requiredKeys.push(keyFieldNode(ctx, {
+    label: "TMDb API Key", required: true,
     input: tmdbInput,
     testButton: keyTestButton(ctx, "tmdb_api_key", () => s.tmdbDraft, Boolean(cfg.has_tmdb_api_key)),
     config: { cfg, setting: "tmdb_api_key", flag: "has_tmdb_api_key" },
@@ -1092,10 +1190,11 @@ export function renderSettingsView(host, ctx) {
       class: "v6-input", type: "password", autocomplete: "off",
       placeholder: cfg[field.flag] ? "Saved — enter a value to replace" : "Not configured",
       value: s.keyDrafts[field.draft] || "",
-      oninput: (e) => { s.keyDrafts[field.draft] = e.target.value; },
+      oninput: (e) => { s.keyDrafts[field.draft] = e.target.value; syncDirtyUi(); },
     });
-    keyFields.push(keyFieldNode(ctx, {
+    const keyNode = keyFieldNode(ctx, {
       label: field.label,
+      required: ["torbox_api_key", "tpdb_api_key"].includes(field.setting),
       input,
       testButton: keyTestButton(
         ctx,
@@ -1105,21 +1204,24 @@ export function renderSettingsView(host, ctx) {
         field.urlDraft ? () => s.indexerDrafts[field.urlDraft] : null
       ),
       config: { cfg, setting: field.setting, flag: field.flag },
-      hint: field.hint,
+      hint: field.setting === "tpdb_api_key" ? "Required for adult and JAV metadata." : field.hint,
       docsUrl: field.docs,
       docsLabel: field.docsLabel,
-    }));
+    });
+    if (field.setting === "torbox_api_key") requiredKeys.unshift(keyNode);
+    else if (field.setting === "tpdb_api_key") requiredKeys.push(keyNode);
+    else optionalKeys.push(keyNode);
   });
 
   const newznabUrlInput = el("input", {
     class: "v6-input", type: "text", value: s.indexerDrafts.newznabUrl || "",
     placeholder: "http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab",
-    oninput: (e) => { s.indexerDrafts.newznabUrl = e.target.value; },
+    oninput: (e) => { s.indexerDrafts.newznabUrl = e.target.value; clearKeyProbeResults("newznab_api_key"); syncDirtyUi(); },
   });
   const prowlarrUrlInput = el("input", {
     class: "v6-input", type: "text", value: s.indexerDrafts.prowlarrUrl || "",
     placeholder: "http://127.0.0.1:9696",
-    oninput: (e) => { s.indexerDrafts.prowlarrUrl = e.target.value; },
+    oninput: (e) => { s.indexerDrafts.prowlarrUrl = e.target.value; clearKeyProbeResults("prowlarr_api_key"); syncDirtyUi(); },
   });
 
   const playerSelect = el("select", { class: "v6-input" },
@@ -1127,15 +1229,44 @@ export function renderSettingsView(host, ctx) {
   );
   playerSelect.addEventListener("change", () => { s.player = playerSelect.value; render(); });
 
+  const playerCards = el("div", { class: "tmh-player-cards", role: "radiogroup", "aria-label": "Choose media player" },
+    ...Object.entries(PLAYER_LABELS).map(([value, label]) => {
+      const match = detected.find((d) => d.type === value);
+      const isSelected = s.player === value;
+      const meta = match && match.path
+        ? "Detected on this system"
+        : value === "custom"
+          ? "Custom executable & flags"
+          : "Manual path or default";
+      return el("button", {
+        type: "button",
+        role: "radio",
+        "aria-checked": String(isSelected),
+        class: "tmh-player-card" + (isSelected ? " is-selected" : ""),
+        onclick: () => {
+          s.player = value;
+          if (match && match.path && !s.playerPaths[value]) s.playerPaths[value] = match.path;
+          render();
+        },
+      },
+        el("span", { class: "tmh-player-card__head" },
+          el("strong", { text: label }),
+          match && match.path ? el("span", { class: "tmh-player-card__badge", text: "Detected" }) : null
+        ),
+        el("span", { class: "tmh-player-card__meta", text: meta })
+      );
+    })
+  );
+
   const pathInput = el("input", {
     class: "v6-input", type: "text", value: s.playerPaths[s.player] || "",
     placeholder: "Executable path or click Browse",
-    oninput: (e) => { s.playerPaths[s.player] = e.target.value; },
+    oninput: (e) => { s.playerPaths[s.player] = e.target.value; syncDirtyUi(); },
   });
   const customArgs = el("input", {
     class: "v6-input", type: "text", value: s.customArgs || "",
     placeholder: "--fullscreen (optional)",
-    oninput: (e) => { s.customArgs = e.target.value; },
+    oninput: (e) => { s.customArgs = e.target.value; syncDirtyUi(); },
   });
   const detectedChips = detected.length
     ? el("div", { class: "v6-chips" }, ...detected.map((p) => el("button", {
@@ -1169,131 +1300,300 @@ export function renderSettingsView(host, ctx) {
   const scanArea = el("textarea", {
     class: "v6-input v6-textarea", rows: 4, spellcheck: "false",
     placeholder: "E:\\Media\\Movies\nD:\\Series",
-    oninput: (e) => { s.localPaths = e.target.value; },
+    oninput: (e) => { s.localPaths = e.target.value; syncDirtyUi(); },
   });
   scanArea.value = s.localPaths;
+
+  const parsedFolders = s.localPaths.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 
   const downloadInput = el("input", {
     class: "v6-input", type: "text", value: s.downloadPath || "",
     placeholder: s.downloadDefault ? `Default: ${s.downloadDefault}` : "Absolute destination folder path",
-    oninput: (e) => { s.downloadPath = e.target.value; },
+    oninput: (e) => { s.downloadPath = e.target.value; syncDirtyUi(); },
   });
   const downloadHint = s.downloadDefault
     ? `Leave blank to use the default: ${s.downloadDefault}. The folder is created automatically when its parent exists.`
     : "Use an absolute path. The folder is created automatically when its parent exists.";
 
-  host.append(dashWrap(
+  const folderPanel = settingsPanel(
+    ctx,
+    "Local library folders",
+    "Add your media folders first. Scan local reads supported videos and their included artwork, metadata and subtitles.",
+    [
+      settingsField("Local scan folders", scanArea, "One path per line. Used by the Scan local button."),
+      el("div", { class: "v6-inline" },
+        el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "+ Browse folder", onclick: () => browseLocalFolder(ctx) }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Server browser", onclick: () => openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path)) })
+      ),
+    ]
+  );
+
+  const downloadPanel = settingsPanel(
+    ctx,
+    "Local download folder (yt-dlp/aria2c)",
+    "One destination folder for Discovery Hub and Roxxy downloads. The path is validated on the server before saving.",
+    [
+      settingsField("Destination folder", el("div", { class: "v6-inline" }, downloadInput,
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Server browser",
+          onclick: () => openFsBrowser(ctx, "dir", (path) => {
+            s.downloadPath = path;
+            render();
+            toast(`Download folder selected: ${path}`);
+          }),
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Use default",
+          onclick: () => {
+            s.downloadPath = "";
+            render();
+          },
+        })
+      ), downloadHint),
+    ]
+  );
+
+  const apiPanel = settingsPanel(
+    ctx,
+    "Required connections",
+    "Add TorBox, TMDb and ThePornDB keys for the complete experience. Saved keys remain hidden; leave a field empty to keep its current value.",
+    requiredKeys
+  );
+
+  const optionalPanel = settingsPanel(
+    ctx,
+    "Optional providers",
+    "Connect optional metadata, subtitle, Trakt, or indexer providers when you are ready to expand discovery.",
+    optionalKeys
+  );
+
+  const indexersPanel = el("details", { class: "v6-setup-optional" },
+    el("summary", { text: "Optional indexer endpoints (Newznab / Jackett / Prowlarr)" }),
+    settingsPanel(ctx, "Configured indexers", "URL and API key are read by the server, so the key is never sent to the browser. Fill in both the URL and the API key, then use Test connection to confirm XXX categories are found.", [
+      settingsField(
+        "Newznab / Jackett URL",
+        el("div", { class: "v6-inline" }, newznabUrlInput,
+          indexerConnectionButton(
+            ctx, "newznab_api_key",
+            () => s.indexerDrafts.newznabUrl,
+            () => s.keyDrafts.newznab,
+            Boolean(cfg.has_newznab_api_key)
+          )),
+        "Newznab example: https://indexer.example/api · Jackett example: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
+      ),
+      settingsField(
+        "Prowlarr URL",
+        el("div", { class: "v6-inline" }, prowlarrUrlInput,
+          indexerConnectionButton(
+            ctx, "prowlarr_api_key",
+            () => s.indexerDrafts.prowlarrUrl,
+            () => s.keyDrafts.prowlarr,
+            Boolean(cfg.has_prowlarr_api_key)
+          )),
+        "Prowlarr base URL without /api, for example http://127.0.0.1:9696. The API key is entered in the API keys panel."
+      ),
+      indexerGuideNode(ctx),
+    ])
+  );
+
+  const playerPanel = settingsPanel(
+    ctx,
+    "Media player",
+    "Choose the external desktop player and executable path used when launching videos outside the browser.",
+    [
+      playerCards,
+      settingsField("Selected player", playerSelect),
+      settingsField("Executable path", el("div", { class: "v6-inline" }, pathInput,
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Browse", onclick: () => browsePlayerPath(ctx) }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Server browser",
+          onclick: () => openFsBrowser(ctx, "file", (path) => {
+            s.playerPaths[s.player] = path;
+            render();
+            toast(`Player path selected: ${path}`);
+          }),
+        }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reset", onclick: () => { const defaults = s.data.default_paths || {}; s.playerPaths[s.player] = defaults[s.player] || ""; render(); } })
+      )),
+      s.player === "custom" ? settingsField("Extra arguments", customArgs) : null,
+      el("div", { class: "v6-inline" },
+        el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "Detect players", onclick: detectPlayers }),
+        detectedChips
+      ),
+    ]
+  );
+
+  const subtitlePanel = settingsPanel(
+    ctx,
+    "Subtitles",
+    "English subtitles are always prioritized. Enable Indonesian to search and keep bilingual subtitle tracks.",
+    [
+      el("label", { class: "v6-toggle-row tmh-toggle-card" },
+        el("input", {
+          type: "checkbox",
+          checked: s.indonesian,
+          onchange: (e) => { s.indonesian = e.target.checked; syncDirtyUi(); },
+        }),
+        el("span", { class: "tmh-toggle-card__copy" },
+          el("strong", { text: "Enable Indonesian subtitle search" }),
+          el("small", { text: "Searches Indonesian tracks alongside English when running Find subtitles." })
+        )
+      ),
+      el("div", { class: "tmh-sub-metrics" },
+        el("div", { class: "tmh-sub-metric" },
+          el("span", { class: "tmh-sub-metric__label", text: "Complete" }),
+          el("strong", { class: "tmh-sub-metric__val", text: numberLabel(subStats.complete || 0) })
+        ),
+        el("div", { class: "tmh-sub-metric" },
+          el("span", { class: "tmh-sub-metric__label", text: "Ready" }),
+          el("strong", { class: "tmh-sub-metric__val", text: numberLabel(subStats.ready || 0) })
+        ),
+        el("div", { class: "tmh-sub-metric" },
+          el("span", { class: "tmh-sub-metric__label", text: "Partial" }),
+          el("strong", { class: "tmh-sub-metric__val", text: numberLabel(subStats.partial || 0) })
+        )
+      ),
+      el("p", { class: "v6-panel__note", text: `Subtitle — Complete ${numberLabel(subStats.complete || 0)} · Ready ${numberLabel(subStats.ready || 0)} · Partial ${numberLabel(subStats.partial || 0)}` }),
+    ]
+  );
+
+  const diagnosticsPanels = [
+    indexerHealthPanel(ctx),
+    coverHealthPanel(ctx),
+    syncReportPanel(ctx),
+    egressPanel(ctx),
+  ];
+
+  const maintenancePanels = [
+    settingsDbPanel(ctx),
+    packPanel(ctx),
+    runtimeEnvPanel(ctx, env),
+  ];
+
+  const sections = [
+    ["folders", "Library folders", "M3 6h7l2 2h9v10H3z", [folderPanel, downloadPanel]],
+    ["connections", "API connections", "M8 12h8M8 8h2m4 8h2M5 4h14v16H5z", [apiPanel, optionalPanel, indexersPanel]],
+    ["playback", "Playback", "M8 5l11 7-11 7z", [playerPanel]],
+    ["subtitles", "Subtitles", "M4 6h16v12H4zM7 12h3m3 0h4m-10 3h7m2 0h1", [subtitlePanel]],
+    ["diagnostics", "Diagnostics", "M3 12h4l3-7 4 14 3-7h4", diagnosticsPanels],
+    ["maintenance", "Maintenance", "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z", maintenancePanels],
+  ];
+
+  if (!sections.some(([key]) => key === activeSettingsSection)) {
+    activeSettingsSection = "folders";
+  }
+
+  const nav = el("nav", { class: "tmh-settings-nav", "aria-label": "Settings sections" });
+  const content = el("div", { class: "tmh-settings-sections" });
+
+  const selectSection = (key) => {
+    activeSettingsSection = key;
+    nav.querySelectorAll("button").forEach((button) => {
+      const selected = button.dataset.section === key;
+      button.classList.toggle("is-active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    });
+    content.querySelectorAll("[data-settings-section]").forEach((section) => {
+      section.hidden = section.dataset.settingsSection !== key;
+    });
+  };
+
+  sections.forEach(([key, label, iconPath, panels]) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", iconPath);
+    svg.append(path);
+    const button = el("button", {
+      type: "button",
+      class: "tmh-settings-nav__item",
+      onclick: () => selectSection(key),
+    }, svg, el("span", { text: label }));
+    button.dataset.section = key;
+    nav.append(button);
+
+    const section = el("section", { class: "tmh-settings-section", "aria-label": label }, ...panels);
+    section.dataset.settingsSection = key;
+    content.append(section);
+  });
+
+  const requiredCount = [cfg.has_torbox_api_key, cfg.has_tmdb_api_key, cfg.has_tpdb_api_key].filter(Boolean).length;
+  const overviewCards = [
+    {
+      section: "connections",
+      label: "Required API keys",
+      value: `${requiredCount} / 3 saved`,
+      tone: requiredCount === 3 ? "ok" : requiredCount > 0 ? "warn" : "muted",
+      note: requiredCount === 3 ? "TorBox, TMDb and ThePornDB ready" : "Add missing keys to unlock full sync",
+    },
+    {
+      section: "folders",
+      label: "Local folders",
+      value: parsedFolders.length ? `${numberLabel(parsedFolders.length)} ${parsedFolders.length === 1 ? "folder" : "folders"}` : "None set",
+      tone: parsedFolders.length ? "ok" : "muted",
+      note: s.downloadPath ? "Custom download path set" : "Using default download folder",
+    },
+    {
+      section: "playback",
+      label: "External player",
+      value: PLAYER_LABELS[s.player] || s.player,
+      tone: s.playerPaths[s.player] ? "ok" : "muted",
+      note: s.playerPaths[s.player] ? "Executable path configured" : "Default system path",
+    },
+    {
+      section: "subtitles",
+      label: "Subtitles",
+      value: s.indonesian ? "EN + ID" : "English only",
+      tone: "ok",
+      note: `${numberLabel(subStats.complete || 0)} complete · ${numberLabel(subStats.ready || 0)} ready`,
+    },
+  ];
+
+  const overviewRibbon = el("div", { class: "tmh-settings-overview", "aria-label": "Configuration summary" },
+    ...overviewCards.map((card) => el("button", {
+      type: "button",
+      class: "tmh-overview-card",
+      onclick: () => selectSection(card.section),
+    },
+      el("span", { class: "tmh-overview-card__top" },
+        el("span", { class: "tmh-overview-card__label", text: card.label }),
+        el("span", { class: `tmh-overview-dot tmh-overview-dot--${card.tone}`, "aria-hidden": "true" })
+      ),
+      el("strong", { class: "tmh-overview-card__value", text: card.value }),
+      el("span", { class: "tmh-overview-card__note", text: card.note })
+    ))
+  );
+
+  stickySaveBar = el("div", { class: "tmh-settings-savebar", "aria-hidden": "true" },
+    el("span", { class: "tmh-settings-savebar__text", text: "You have unsaved changes in Settings." }),
+    el("div", { class: "tmh-settings-savebar__actions" },
+      el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Discard",
+        disabled: s.saving,
+        onclick: () => { applySettingsData(ctx, s.data); render(); toast("Unsaved changes discarded"); },
+      }),
+      makeSaveBtn("v6-btn--sm")
+    )
+  );
+
+  const layout = dashWrap(
     dashHead(
       "Settings",
-      "API keys, indexers, players, and storage on one screen.",
-      [makeSaveBtn()]
+      "Configure library storage, API connections, playback, subtitles, and system maintenance.",
+      [el("div", { class: "tmh-settings-head-actions" }, dirtyBadge, makeSaveBtn())]
     ),
-    dashGrid(
-      dashCol(
-        settingsPanel(ctx, "API keys", "Saved values are only shown masked. An empty field keeps the existing key. The \u2197 link opens the official page where the key is created.", keyFields)
-      ),
-      dashCol(
-        settingsPanel(ctx, "Configured indexers", "URL and API key are read by the server, so the key is never sent to the browser. Fill in both the URL and the API key, then use Test connection to confirm XXX categories are found.", [
-          settingsField(
-            "Newznab / Jackett URL",
-            el("div", { class: "v6-inline" }, newznabUrlInput,
-              indexerConnectionButton(
-                ctx, "newznab_api_key",
-                () => s.indexerDrafts.newznabUrl,
-                () => s.keyDrafts.newznab,
-                Boolean(cfg.has_newznab_api_key)
-              )),
-            "Newznab example: https://indexer.example/api · Jackett example: http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab"
-          ),
-          settingsField(
-            "Prowlarr URL",
-            el("div", { class: "v6-inline" }, prowlarrUrlInput,
-              indexerConnectionButton(
-                ctx, "prowlarr_api_key",
-                () => s.indexerDrafts.prowlarrUrl,
-                () => s.keyDrafts.prowlarr,
-                Boolean(cfg.has_prowlarr_api_key)
-              )),
-            "Prowlarr base URL without /api, for example http://127.0.0.1:9696. The API key is entered in the API keys panel."
-          ),
-          indexerGuideNode(ctx),
-        ]),
-        indexerHealthPanel(ctx),
-        packPanel(ctx),
-        syncReportPanel(ctx),
-        coverHealthPanel(ctx),
-        settingsPanel(ctx, "Runtime environment", "Set TBH_HOST=0.0.0.0 for LAN access or TBH_DATA_DIR for a Docker volume.", [
-          el("div", { class: "v6-kv" },
-            el("span", { text: "Platform" }), el("strong", { text: `${env.os_platform || "-"} (${env.arch || "-"})` }),
-            el("span", { text: "Python" }), el("strong", { text: env.python_version || "-" }),
-            el("span", { text: "Mode" }), el("strong", { text: `${env.is_headless ? "Headless" : "Desktop"}${env.is_docker ? " · Docker" : ""}` }),
-            el("span", { text: "FFprobe" }), el("strong", { text: env.ffprobe_available ? "Installed" : "Not found" }),
-            el("span", { text: "FFmpeg" }), el("strong", { text: env.ffmpeg_available ? "Installed" : "Not found" }),
-            el("span", { text: "MPV" }), el("strong", { text: env.mpv_available ? "Installed" : "Not found" }),
-            el("span", { text: "Bind host" }), el("strong", { text: `${env.host || "127.0.0.1"}:${env.port || 5050}` }),
-            el("span", { text: "LAN access" }),
-            env.lan_url
-              ? el("a", { href: env.lan_url, target: "_blank", rel: "noopener noreferrer", text: env.lan_url })
-              : el("strong", { text: "-" }),
-            el("span", { text: "Data dir" }), el("strong", { text: env.data_dir || "-" })
-          )
-        ]),
-        egressPanel(ctx)
-      ),
-      dashCol(
-        settingsPanel(ctx, "Media player", "Player and executable path used when playing media.", [
-          settingsField("Selected player", playerSelect),
-          settingsField("Executable path", el("div", { class: "v6-inline" }, pathInput,
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Browse", onclick: () => browsePlayerPath(ctx) }),
-            el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Server browser",
-              onclick: () => openFsBrowser(ctx, "file", (path) => {
-                s.playerPaths[s.player] = path;
-                render();
-                toast(`Player path selected: ${path}`);
-              }),
-            }),
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Reset", onclick: () => { const defaults = s.data.default_paths || {}; s.playerPaths[s.player] = defaults[s.player] || ""; render(); } })
-          )),
-          s.player === "custom" ? settingsField("Extra arguments", customArgs) : null,
-          el("div", { class: "v6-inline" },
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Detect players", onclick: detectPlayers }),
-            detectedChips
-          ),
-        ]),
-        settingsPanel(ctx, "Local download folder (yt-dlp/aria2c)", "One destination folder for Discovery Hub and Roxxy downloads. The path is validated on the server before saving.", [
-          settingsField("Destination folder", el("div", { class: "v6-inline" }, downloadInput,
-            el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Server browser",
-              onclick: () => openFsBrowser(ctx, "dir", (path) => {
-                s.downloadPath = path;
-                render();
-                toast(`Download folder selected: ${path}`);
-              }),
-            }),
-            el("button", {
-              class: "v6-btn v6-btn--sm", type: "button", text: "Use default",
-              onclick: () => {
-                s.downloadPath = "";
-                render();
-              },
-            })
-          ), downloadHint),
-        ]),
-        settingsPanel(ctx, "Local scan & subtitles", "Scanned folder paths and bilingual subtitle preferences.", [
-          settingsField("Local scan folders", scanArea, "One path per line. Used by the Scan local button."),
-          el("div", { class: "v6-inline" },
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "+ Browse folder", onclick: () => browseLocalFolder(ctx) }),
-            el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Server browser", onclick: () => openFsBrowser(ctx, "dir", (path) => addLocalScanPath(ctx, path)) })
-          ),
-          el("label", { class: "v6-toggle-row" },
-            el("input", { type: "checkbox", checked: s.indonesian, onchange: (e) => { s.indonesian = e.target.checked; } }),
-            el("span", { text: "Enable Indonesian subtitle search" })
-          ),
-          el("p", { class: "v6-panel__note", text: `Subtitle — Complete ${numberLabel((s.data.subtitle_language_stats || {}).complete || 0)} · Ready ${numberLabel((s.data.subtitle_language_stats || {}).ready || 0)} · Partial ${numberLabel((s.data.subtitle_language_stats || {}).partial || 0)}` }),
-        ]),
-        settingsDbPanel(ctx)
-      )
-    )
-  ));
+    overviewRibbon,
+    dashGrid(el("div", { class: "tmh-settings-layout" }, nav, content)),
+    stickySaveBar
+  );
+
+  selectSection(activeSettingsSection);
+  syncDirtyUi();
+
+  layout.classList.add("v6-setup-flow");
+  const breadcrumb = el("div", { class: "tmh-settings-breadcrumb", "aria-label": "Current location" },
+    el("span", { text: "System" }), el("span", { "aria-hidden": "true", text: "/" }), el("span", { text: "Settings" }));
+  layout.insertBefore(breadcrumb, layout.firstElementChild);
+  host.append(layout);
 }

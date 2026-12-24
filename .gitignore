@@ -21,3 +21,6 @@ GEMINI.md
 
 # local capture/scratch output
 tmp/
+
+# Local Cinematic data and settings
+/data-cinematic/

@@ -138,7 +138,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(
             ids,
             {
-                "websitebokep", "indoav", "drbokep18", "bokepmontok",
+                "websitebokep", "indoav", "drbokep18",
                 "bokepking", "kingbokep", "pornone", "pasarbokep",
                 "kayatan", "lootedpinay", "sebokep",
             },

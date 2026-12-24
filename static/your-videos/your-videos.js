@@ -72,7 +72,7 @@
     watchStatus: "all",
     search: "",
     sort: "recent",
-    layout: "grid",
+
     ...ADV_DEFAULTS,
     visibleCount: GRID_PAGE_SIZE,
     total: 0,
@@ -450,7 +450,7 @@
     const hint = fileHint(item);
     const meta = [
       cardMeta(item, rating),
-      progress > 0 ? `${progress}% watched` : "Ready to play",
+      isWatched(item) ? "Watched" : progress > 0 && progress<100 ? Math.ceil((item.watch_duration_sec-item.watch_position_sec)/60)+" min left" : "",
     ].filter(Boolean).join(" • ");
     return `
       <article class="yv-hero-card" role="listitem">
@@ -458,7 +458,7 @@
         <div class="yv-hero-card__scrim"></div>
         <div class="yv-hero-card__content">
           <div class="yv-hero-card__pills">
-            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Local"}</span>
+            <span class="yv-badge">${item.source_type === "cloud" ? "TorBox" : "Local"}</span>
             ${extractQuality(item) ? `<span class="yv-badge">${escapeHtml(extractQuality(item))}</span>` : ""}
             ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
           </div>
@@ -466,7 +466,7 @@
           <p class="yv-hero-card__meta">${escapeHtml(meta)}</p>
           ${hint ? `<p class="yv-hero-card__file">${escapeHtml(hint)}</p>` : ""}
           <div class="yv-hero-card__actions">
-            <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Play</button>
+            <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ ${!isWatched(item) && progress>0 && progress<100 ? "Resume" : "Play"}</button>
             <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Play with VLC">VLC</button>
             <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Play with MPV">MPV</button>
             <button type="button" class="yv-btn yv-btn--glass" data-action="detail" data-id="${item.id}" title="Details" aria-label="Details">ⓘ</button>
@@ -479,7 +479,8 @@
 
   function renderSpotlight(items) {
     if (!dom.spotlightSection) return;
-    const inProgress = items.filter((item) => !isWatched(item) && getProgressPercent(item) > 0);
+    items=items.filter(x=>!HOVER_BLUR_CATEGORIES.has(String(x.content_category || "").toLowerCase()) && !Number(x.is_adult));
+    const inProgress = items.filter((item) => !isWatched(item) && getProgressPercent(item) > 0 && getProgressPercent(item)<100);
     const featured = inProgress.length ? inProgress.slice(0, 3) : items.slice(0, 3);
     if (!featured.length) {
       dom.spotlightSection.hidden = true;
@@ -487,33 +488,138 @@
     }
     dom.spotlightSection.hidden = false;
     const heading = root.querySelector("#yv-spotlight-heading");
-    if (heading) heading.textContent = inProgress.length ? "Continue watching" : "Recently added";
+    if (heading) heading.textContent = inProgress.length ? "Continue watching" : "From your results";
     dom.spotlightTrack.innerHTML = featured.map(heroCardHtml).join("");
+    dom.spotlightTrack.classList.toggle("yv-single",featured.length===1);
+  }
+
+  const YV_SERIES_CATS = new Set(["tv_show", "anime", "donghua", "english_adult", "jav", "indo"]);
+  const YV_ADULT_CATS = new Set(["english_adult", "jav", "indo"]);
+  const yvSeriesGroupsById = new Map();
+
+  function yvSeriesKey(item) {
+    const cat = String((item && item.content_category) || "").toLowerCase();
+    if (!YV_SERIES_CATS.has(cat)) return "";
+    if (!String(item.series_title || "").trim() && item.episode_num == null) return "";
+    const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
+    if (!key) return "";
+    const isAdult = YV_ADULT_CATS.has(cat);
+    return (isAdult ? "adult:" : "mainstream:") + key + (isAdult && item.series_source_key ? ":" + item.series_source_key : "");
+  }
+
+  function collapseSeriesForGrid(items) {
+    yvSeriesGroupsById.clear();
+    const groups = new Map();
+    for (const item of Array.isArray(items) ? items : []) {
+      const gk = yvSeriesKey(item);
+      if (!gk) continue;
+      let g = groups.get(gk);
+      if (!g) {
+        g = {
+          key: String(item.series_title || item.title || item.file_name || "").trim().toLowerCase(),
+          title: String(item.series_title || item.title || item.file_name || "Untitled").trim(),
+          category: item.content_category,
+          items: [],
+          seasons: new Map(),
+          watched: 0,
+          total: 0,
+          missing: 0,
+          seasonCount: 0,
+          episodeCount: 0,
+          posterItem: null,
+          year: item.year || null,
+          aliases: new Set(),
+        };
+        groups.set(gk, g);
+      }
+      g.items.push(item);
+      g.total += 1;
+      if (isWatched(item)) g.watched += 1;
+      if (!g.posterItem && posterFor(item)) g.posterItem = item;
+      const sn = Number(item.season_num || 1);
+      let s = g.seasons.get(sn);
+      if (!s) {
+        s = { season: sn, episodes: new Set(), items: [], watched: 0, missing: [], total: 0 };
+        g.seasons.set(sn, s);
+      }
+      s.items.push(item);
+      const ep = Number(item.episode_num);
+      if (item.episode_num != null && Number.isFinite(ep)) s.episodes.add(ep);
+      if (isWatched(item)) s.watched += 1;
+    }
+    const valid = new Map();
+    for (const [gk, g] of groups.entries()) {
+      const isAdult = YV_ADULT_CATS.has(String(g.category || "").toLowerCase());
+      const numbered = g.items.filter((x) => x.episode_num != null).length;
+      if (isAdult && (g.items.length < 3 || numbered < 3)) continue;
+      if (!isAdult && g.items.length < 2) continue;
+      let missing = 0;
+      for (const s of g.seasons.values()) {
+        const nums = Array.from(s.episodes).sort((a, b) => a - b);
+        const max = nums.length ? nums[nums.length - 1] : 0;
+        const present = new Set(nums);
+        for (let e = 1; e <= max; e++) if (!present.has(e)) s.missing.push(e);
+        s.total = max;
+        missing += s.missing.length;
+      }
+      g.missing = missing;
+      g.seasonCount = g.seasons.size;
+      g.episodeCount = Array.from(g.seasons.values()).reduce((sum, s) => sum + s.total, 0);
+      valid.set(gk, g);
+    }
+    const seen = new Set();
+    const out = [];
+    for (const item of Array.isArray(items) ? items : []) {
+      const gk = yvSeriesKey(item);
+      const g = gk ? valid.get(gk) : null;
+      if (!g) {
+        out.push(item);
+        continue;
+      }
+      if (seen.has(g)) continue;
+      seen.add(g);
+      const rep = g.posterItem || item;
+      const merged = { ...rep, _seriesGroup: g };
+      yvSeriesGroupsById.set(Number(merged.id), g);
+      out.push(merged);
+    }
+    return out;
   }
 
   function cardHtml(item) {
-    const quality = extractQuality(item);
+    const group = item._seriesGroup || null;
+    const quality = group
+      ? (group.seasonCount > 1 ? `${group.seasonCount}S · ${group.total} EP` : `${group.total} EP`)
+      : extractQuality(item);
     const rating = Number(item.rating) || Number(item.rating_star) || 0;
     const sub = subtitleBadge(item);
-    const watched = isWatched(item);
+    const watched = group ? (group.total > 0 && group.watched >= group.total) : isWatched(item);
     const needsReview = String(item.classification_status || "") === "needs_review";
     const selected = state.selectedIds.has(Number(item.id));
     const blur = HOVER_BLUR_CATEGORIES.has(String(item.content_category || "").toLowerCase());
     const poster = posterFor(item);
     const title = displayTitle(item);
-    const hint = fileHint(item);
-    const meta = cardMeta(item, rating) || categoryLabel(item.content_category);
+    const shownTitle = group ? group.title : title;
+    const hint = group ? "" : fileHint(item);
+    const meta = group
+      ? [
+        group.seasonCount > 1 ? `${group.seasonCount} seasons` : "",
+        `${group.episodeCount || group.total} episodes`,
+        item.year,
+        rating > 0 ? `★ ${rating.toFixed(1)}` : "",
+      ].filter(Boolean).join(" • ")
+      : (cardMeta(item, rating) || categoryLabel(item.content_category));
 
     return `
       <article class="yv-card${blur ? " yv-card--adult-blur" : ""}" role="listitem" tabindex="0"
-               data-action="detail" data-id="${item.id}" aria-label="${escapeHtml(title)}">
+               data-action="detail" data-id="${item.id}" aria-label="${escapeHtml(shownTitle)}">
         <div class="yv-card__media">
-          ${state.bulkMode ? `<input type="checkbox" class="yv-card__select-box" data-select-id="${item.id}"${selected ? " checked" : ""} aria-label="Select ${escapeHtml(title)}">` : ""}
+          ${state.bulkMode ? `<input type="checkbox" class="yv-card__select-box" data-select-id="${item.id}"${selected ? " checked" : ""} aria-label="Select ${escapeHtml(shownTitle)}">` : ""}
           ${poster
-            ? `<img class="yv-card__poster" src="${escapeHtml(poster)}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" data-title="${escapeHtml(title)}">`
-            : `<div class="yv-card__monogram">${escapeHtml(title)}</div>`}
+            ? `<img class="yv-card__poster" src="${escapeHtml(poster)}" alt="${escapeHtml(shownTitle)}" loading="lazy" decoding="async" data-title="${escapeHtml(shownTitle)}">`
+            : `<div class="yv-card__monogram">${escapeHtml(shownTitle)}</div>`}
           <div class="yv-card__tl">
-            <span class="yv-badge">${item.source_type === "cloud" ? "☁️ Cloud" : "💾 Local"}</span>
+            <span class="yv-badge">${item.source_type === "cloud" ? "TorBox" : "Local"}</span>
             ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           </div>
           <div class="yv-card__tr">
@@ -533,7 +639,7 @@
           </div>
         </div>
         <div class="yv-card__footer">
-          <h3 class="yv-card__title" title="${escapeHtml(title)}">${escapeHtml(title)}</h3>
+          <h3 class="yv-card__title" title="${escapeHtml(shownTitle)}">${escapeHtml(shownTitle)}</h3>
           <p class="yv-card__meta">${escapeHtml(meta)}</p>
           ${hint ? `<p class="yv-card__file" title="${escapeHtml(hint)}">${escapeHtml(hint)}</p>` : ""}
         </div>
@@ -564,17 +670,24 @@
       `;
       return;
     }
-    const filtered = getFilteredItems();
+    const rawFiltered = getFilteredItems();
+    const filtered = state.bulkMode ? rawFiltered : collapseSeriesForGrid(rawFiltered);
     renderActiveChips();
     renderSpotlight(filtered);
 
     const serverTotal = Number(state.total) || state.items.length;
     const shown = Math.min(filtered.length, state.visibleCount);
-    dom.gridStatus.textContent = filtered.length === state.items.length
+    dom.gridStatus.textContent = rawFiltered.length === state.items.length
       ? `Showing ${shown} of ${serverTotal} videos`
       : `Showing ${shown} of ${filtered.length} results (${serverTotal} videos total)`;
-    dom.posterGrid.classList.toggle("is-list-view", state.layout === "list");
 
+
+    if(filtered.length){
+      const summary=document.createElement("span");
+      summary.className="yv-result-guide";
+      summary.textContent=state.bulkMode ? "Check videos to mark them watched or add them to a playlist." : "Open a video for player options, subtitles and file details.";
+      dom.gridStatus.append(summary);
+    }
     if (!filtered.length) {
       const libraryEmpty = !(state.facets && state.facets.total > 0);
       dom.posterGrid.innerHTML = `
@@ -643,20 +756,21 @@
             ? `<img class="yv-drawer__thumb" src="${escapeHtml(poster)}" alt="${escapeHtml(title)}">`
             : `<div class="yv-drawer__thumb yv-card__monogram">${escapeHtml(title)}</div>`}
           <div>
-            <h2 id="yv-drawer-title" class="yv-drawer__title">${escapeHtml(title)}</h2>
+            <h2 id="yv-drawer-title" class="yv-drawer__title">${escapeHtml(Array.from(title).length>90 ? Array.from(title).slice(0,82).join("")+"…" : title)}</h2>
+            ${Array.from(title).length>90 ? `<details class="yv-long-title"><summary>Show full title</summary>${escapeHtml(title)}</details>` : ""}
             <p class="yv-card__meta">${escapeHtml([item.year, runtime, item.studio].filter(Boolean).join(" • "))}</p>
           </div>
         </div>
         <div class="yv-drawer__pills">
-          <span class="yv-badge">${item.source_type === "cloud" ? "☁️ TorBox Cloud" : "💾 Local disk"}</span>
+          <span class="yv-badge">${item.source_type === "cloud" ? "☁️ TorBox Cloud" : "Local disk"}</span>
           ${quality ? `<span class="yv-badge">${quality}</span>` : ""}
           ${formatBytes(item.file_size) ? `<span class="yv-badge">${formatBytes(item.file_size)}</span>` : ""}
           ${subtitleBadge(item) ? `<span class="yv-badge">${escapeHtml(subtitleBadge(item))}</span>` : ""}
            ${item.classification_status === "needs_review" ? '<span class="yv-badge yv-badge--amber">Needs review</span>' : ""}
           ${progress > 0 ? `<span class="yv-badge">${progress}% watched</span>` : ""}
         </div>
-        <p class="yv-drawer__synopsis">${escapeHtml(item.plot || "No synopsis for this item yet.")}</p>
         <div class="yv-drawer__actions">
+          <button type="button" class="yv-btn yv-btn--glass" data-action="film-sheet" data-id="${item.id}">Film details &amp; notes</button>
           <button type="button" class="yv-btn yv-btn--primary" data-action="play" data-id="${item.id}">▶ Play in browser</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="vlc" data-id="${item.id}" title="Play with VLC">VLC</button>
           <button type="button" class="yv-btn yv-btn--glass" data-action="mpv" data-id="${item.id}" title="Play with MPV">MPV</button>
@@ -664,6 +778,7 @@
           <button type="button" class="yv-btn yv-btn--glass" data-action="playlist" data-id="${item.id}">+ Playlist</button>
           <a class="yv-btn yv-btn--glass" href="${escapeHtml(ctx && ctx.remoteM3u ? ctx.remoteM3u(item) : "")}" download>Remote M3U</a>
         </div>
+        <p class="yv-drawer__synopsis">${escapeHtml(item.plot || "No synopsis for this item yet.")}</p>
         <div class="yv-drawer__meta-grid">
           <div class="yv-drawer__meta-item"><span>Category</span>${escapeHtml(category)}</div>
           <div class="yv-drawer__meta-item"><span>Cast</span>${escapeHtml(cast)}</div>
@@ -837,7 +952,17 @@
   async function handleAction(action, id, trigger) {
     const item = id ? findItem(id) : null;
 
+    if(action==="film-sheet" && item){
+      closeDetailDrawer();
+      ctx.openMediaDetail(item);
+      return;
+    }
     if (action === "detail") {
+      const group = id ? yvSeriesGroupsById.get(Number(id)) : null;
+      if (group && !state.bulkMode && ctx && typeof ctx.openSeriesDetail === "function") {
+        ctx.openSeriesDetail(group);
+        return;
+      }
       openDetailDrawer(id, trigger);
       return;
     }
@@ -936,11 +1061,6 @@
         pill.classList.toggle("is-active", pill.getAttribute("data-value") === state[key]);
       });
     });
-    dom.app.querySelectorAll("[data-layout]").forEach((btn) => {
-      const active = btn.getAttribute("data-layout") === state.layout;
-      btn.classList.toggle("is-active", active);
-      btn.setAttribute("aria-pressed", String(active));
-    });
     if (dom.sortSelect) dom.sortSelect.value = SORT_KEYS.has(state.sort) ? state.sort : "recent";
     dom.app.querySelectorAll("[data-adv]").forEach((input) => {
       const key = input.getAttribute("data-adv");
@@ -1018,14 +1138,6 @@
           state.visibleCount = GRID_PAGE_SIZE;
           renderGrid();
         } else loadItems();
-        return;
-      }
-
-      const layout = event.target.closest("[data-layout]");
-      if (layout) {
-        state.layout = layout.getAttribute("data-layout");
-        syncFilterUI();
-        renderGrid();
         return;
       }
 

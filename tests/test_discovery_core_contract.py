@@ -91,7 +91,7 @@ class VideoCardContractTests(unittest.TestCase):
         helper = self.app.split("function discoveryCardBadges(", 1)[1].split("\n  function ", 1)[0]
         self.assertIn("discoveryRatingBadge(item)", helper)
         self.assertIn('iconOnly: true', helper)
-        self.assertIn('hideNot: true', helper)
+        self.assertIn('hideNot: false', helper)
         self.assertIn('baseClass: "v6-badge"', helper)
         for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
             block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
@@ -104,9 +104,10 @@ class VideoCardContractTests(unittest.TestCase):
                 self.assertNotIn("finderLibraryBadge(", block)
                 # The release page belongs to the detail sheet, not the card.
                 self.assertNotIn('text: "Release page"', block)
-                # Same card and badge classes, so the four cards are one look.
-                self.assertIn('badgesClass: "v6-card__badges v6-card__badges--adult"', block)
-                self.assertIn('cardClass: "v6-card v6-card--adult v6-card--hover-cover"', block)
+                # Same card and badge classes, so adult/feed/finder/indo cards share one look;
+                # feedCard applies hover-reveal only to adult items, keeping general movies visible at rest.
+                self.assertIn('"v6-card__badges v6-card__badges--adult"', block)
+                self.assertIn('"v6-card v6-card--adult v6-card--hover-cover"', block)
 
     def test_library_card_keeps_selection_and_poster_report(self):
         library = (UI / "views" / "library-grid.js").read_text(encoding="utf-8")
@@ -323,22 +324,23 @@ class DiscoveryCardDisplayContractTests(unittest.TestCase):
         cls.css = (UI / "gui-v6.css").read_text(encoding="utf-8")
 
     def test_negative_library_state_is_not_painted_on_cards(self):
-        # "Not in library" is the default. Painting it put 40 grey chips on a
-        # poster grid and clipped the WAS label at a 160px card width.
+        # All three Library states (In / Was / Not in Library) render as compact
+        # icons on Discovery cover grids so users can tell status without opening details.
         for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
             block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
             with self.subTest(card=name):
                 self.assertIn("discoveryCardBadges(item)", block)
         helper = self.app.split("function discoveryCardBadges(", 1)[1].split("\n  function ", 1)[0]
         self.assertIn("iconOnly: true", helper)
-        self.assertIn("hideNot: true", helper)
+        self.assertIn("hideNot: false", helper)
         mainstream = self.app.split("function renderMainstreamDiscover(host) {", 1)[1].split(
             "\n  function ", 1
         )[0]
-        self.assertIn("discoveryBadgeNode(it, { iconOnly: true, hideNot: true })", mainstream)
+        self.assertIn("discoveryBadgeNode(it, { iconOnly: true, hideNot: false })", mainstream)
 
     def test_library_status_icon_keeps_the_label_accessible(self):
         self.assertIn("ICON.bookmarkCheck", self.status)
+        self.assertIn("ICON.bookmark", self.status)
         self.assertIn("ICON.history", self.status)
         self.assertIn("family}--icon", self.status)
         self.assertIn('role: "img"', self.status)
@@ -357,6 +359,52 @@ class DiscoveryCardDisplayContractTests(unittest.TestCase):
         self.assertIn("playExternal(libraryMedia)", sheet)
         # Search is the primary action only when there is nothing to play.
         self.assertIn('class: libraryMedia ? "v6-btn" : "v6-btn v6-btn--primary"', sheet)
+        # Download controls live inside the Send to TorBox Cloud query bar.
+        self.assertIn('class: "tmh-source-querybar"', sheet)
+
+    def test_discovery_release_sources_use_tabs_and_structured_cards(self):
+        bucket_block = self.app.split("function buildReleaseBucket(", 1)[1].split(
+            "\n  function releaseRowNode(", 1
+        )[0]
+        self.assertIn('class: "tmh-release-scroll"', bucket_block)
+        self.assertIn('class: "tmh-release-filters"', bucket_block)
+        search_block = self.app.split("async function runReleaseSearch(", 1)[1].split(
+            "\n  function openDiscoverDetail(", 1
+        )[0]
+        self.assertIn("sourceTabs(sourceTabList, {", search_block)
+        self.assertIn('ariaLabel: "Download sources"', search_block)
+        self.assertIn("onSelect: (id) => { activeSourceTab = id; }", search_block)
+        self.assertIn("buildReleaseBucket(", search_block)
+        self.assertNotIn("groupedSourceNodes(", search_block)
+        row_block = self.app.split("function releaseRowNode(", 1)[1].split(
+            "\n  async function runReleaseSearch(", 1
+        )[0]
+        self.assertIn("parseReleaseMeta(rawTitle, release)", row_block)
+        self.assertIn('class: "tmh-release-card"', row_block)
+        feed_block = self.app.split("function paintFeedItem(", 1)[1].split(
+            "\n  function feedSourceRow(", 1
+        )[0]
+        self.assertIn("buildReleaseBucket(", feed_block)
+        self.assertIn('label: "Cached TorBox"', feed_block)
+        self.assertIn('label: "Uncached torrents"', feed_block)
+        self.assertIn('label: "Usenet / NZB"', feed_block)
+
+    def test_every_discovery_source_list_uses_the_shared_scrolling_tabs(self):
+        detail = (UI / "core" / "discovery" / "detail.js").read_text(encoding="utf-8")
+        self.assertIn("export function sourceTabs(", detail)
+        self.assertIn('class: "tmh-source-scroll"', detail)
+        for needle in (
+            'sourceTabs(tabs, { ariaLabel: "Download sources" })',
+            'sourceTabs(feedTabs, { ariaLabel: "Download sources", scroll: false })',
+            'ariaLabel: "DrunkenSlug download sources"',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.app)
+        self.assertIn("sourceTabs([", self.app)
+        css = (UI / "discovery-blue.css").read_text(encoding="utf-8")
+        self.assertIn(".v6-modal:has(.tmh-source-tabs)", css)
+        modal_rule = css.split(".v6-modal:has(.tmh-discover-detail){", 1)[1].split("}", 1)[0]
+        self.assertNotIn("overflow:hidden", modal_rule.replace("overflow-x:hidden", ""))
 
     def test_index_keeps_the_media_id_for_playback(self):
         for source in (self.app, (UI / "core" / "discovery-index.js").read_text(encoding="utf-8")):

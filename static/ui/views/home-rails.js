@@ -6,27 +6,43 @@
 
 import { coverAttrs, coverUrlFrom } from "../core/cover.js";
 import { subRow, videoCard } from "../core/video-card.js";
+import { collapseSeriesRows } from "../core/series-groups.js";
 import {
   tasteActionButton, tasteChipsNode, tasteFactsNode, tasteLibraryLink,
 } from "./taste-panel.js";
 
 export function renderHomeRail(ctx, title, items, onMore) {
   const { el, mediaCard } = ctx;
-  if (!Array.isArray(items) || !items.length) return null;
-  return el("section", { class: "v6-rail-section" },
+  const grouped = collapseSeriesRows(items, ctx.state && ctx.state.items, ctx.posterUrl);
+  if (!Array.isArray(grouped) || !grouped.length) return null;
+  const resume = title === "Continue watching";
+  function renderCard(item) {
+    const card = mediaCard(item);
+    if (resume) {
+      const remaining = Number(item.watch_duration_sec) - Number(item.watch_position_sec);
+      if (Number.isFinite(remaining) && remaining > 0) {
+        card.querySelector(".v6-card__media")?.append(el("span", {
+          class: "tmh-remaining", text: Math.ceil(remaining / 60) + " min left",
+        }));
+      }
+    }
+    return card;
+  }
+  return el("section", { class: "v6-rail-section" + (resume ? " tmh-resume" : "") },
     el("div", { class: "v6-section-head" },
       el("h2", { class: "v6-section-title", text: title }),
       onMore
         ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "See all", onclick: onMore })
         : null
     ),
-    el("div", { class: "v6-rail" }, ...items.map((item) => mediaCard(item)))
+    el("div", { class: "v6-rail" }, ...grouped.map(renderCard))
   );
 }
 
 function renderSmartRail(ctx, rail) {
   const { el, mediaCard } = ctx;
-  const items = Array.isArray(rail && rail.items) ? rail.items : [];
+  const rawItems = Array.isArray(rail && rail.items) ? rail.items : [];
+  const items = collapseSeriesRows(rawItems, ctx.state && ctx.state.items, ctx.posterUrl);
   if (!items.length) return null;
   return el("section", { class: "v6-rail-section v6-rail-section--smart" },
     el("div", { class: "v6-section-head" },
@@ -176,7 +192,13 @@ function renderTop10Card(ctx, item, rank) {
   const { el, initials, discoveryBadgeNode, openDiscoverDetail } = ctx;
   const category = item.category || "general_movie";
   const decorated = { ...item, category };
-  const open = () => openDiscoverDetail(item);
+  const open = () => {
+    const match=ctx.discoveryGlobalLibraryMatch(decorated);
+    const owned=ctx.state.items.find(x=>Number(x.id)===Number(match.media_id));
+    if(owned && item.media_type!=="tv" && !ctx.HOVER_REVEAL_CATEGORIES.has(owned.content_category) && !ctx.truthyFlag(owned.is_adult)){
+      ctx.openMediaDetail(owned);
+    } else openDiscoverDetail(item);
+  };
   return videoCard(decorated, {
     title: item.title || "Untitled",
     variant: "poster",
@@ -221,39 +243,7 @@ function renderTop10Rail(ctx, section) {
 export function renderHomeTop10(ctx) {
   const { state, el, showView, loadHomeTop10, runAsyncAction } = ctx;
   const top = state.homeTop;
-  if (top.error) {
-    return el("section", { class: "v6-rail-section v6-rail-section--top10" },
-      el("div", { class: "v6-section-head" },
-        el("h2", { class: "v6-section-title", text: "Top 10 TMDb" }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Settings",
-          onclick: () => showView("settings"),
-        }),
-        el("button", {
-          class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
-          onclick: async (e) => {
-            const btn = e.currentTarget;
-            const retry = async () => {
-              top.loaded = false;
-              top.error = "";
-              await loadHomeTop10();
-            };
-            if (typeof runAsyncAction === "function") {
-              await runAsyncAction(btn, retry, { busyText: "Loading..." });
-            } else {
-              await retry();
-            }
-          },
-        })
-      ),
-      el("p", { class: "v6-panel__note", text: `Top 10 could not load: ${top.error}` })
-    );
-  }
-  if (!top.sections.length) {
-    return top.loading
-      ? el("p", { class: "v6-panel__empty", text: "Loading Top 10 TMDb..." })
-      : null;
-  }
+  if (top.error || !top.sections.length) return null;
   const rails = top.sections.map((section) => renderTop10Rail(ctx, section)).filter(Boolean);
   return rails.length ? el("div", { class: "v6-home-top10" }, ...rails) : null;
 }

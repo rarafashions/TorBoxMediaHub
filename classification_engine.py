@@ -318,8 +318,13 @@ def classify_media(
     # after Indo and JAV have not matched.
     adult_evidence = f"{working_name} {tags_text} {_as_text(metadata.get('studio'))} {_as_text(metadata.get('network'))}".strip()
     western_studio = meta._has_explicit_english_adult_studio(adult_evidence)
-    adult = meta._detect_english_adult_details(adult_evidence, working_name)
-    if category is None and (western_studio or adult):
+    parent_site_rip = meta._known_adult_site_rip_parent(parent_name)
+    adult = meta._detect_english_adult_details(adult_evidence, working_name, parent_name if parent_site_rip else "")
+    if category is None and parent_site_rip:
+        category, confidence, method = "english_adult", 97, "known_adult_site_rip_parent"
+        signals.append("known_adult_site_rip_parent")
+        record("english_adult", "passed")
+    elif category is None and (western_studio or adult):
         category, confidence, method = "english_adult", (97 if western_studio else 88), ("explicit_adult_studio" if western_studio else "explicit_adult_keyword")
         normalized = (adult or {}).get("title") or normalized
         signals.append("explicit_adult_studio" if western_studio else "explicit_adult_keyword")

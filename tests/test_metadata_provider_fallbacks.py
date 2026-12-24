@@ -160,10 +160,10 @@ class MovieTitleNormalizationTests(unittest.TestCase):
         self.assertEqual(mock_tmdb.call_args.args[0], "Spider-Man 9 Zbrusu nový den")
         self.assertEqual(result["has_metadata"], 0)
         self.assertEqual(result["_lookup"]["status"], "not_found")
-        # No provider matched this movie, so General Movie cannot hold it any more.
-        self.assertEqual(result["content_category"], "english_adult")
-        self.assertEqual(result["is_adult"], 1)
-        self.assertEqual(result["metadata_source"], "unmatched_adult_fallback")
+        # A missing match is not evidence for reclassifying the movie as adult.
+        self.assertEqual(result["content_category"], "general_movie")
+        self.assertEqual(result["is_adult"], 0)
+        self.assertEqual(result["metadata_source"], "filename_parser")
 
     @patch.object(meta, "download_poster_image_result", return_value={"local_poster_path": None, "poster_status": "missing", "poster_error": "No URL"})
     @patch.object(meta, "_fetch_tmdb_metadata", return_value=None)
