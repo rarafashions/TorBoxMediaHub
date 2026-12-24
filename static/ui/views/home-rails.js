@@ -6,13 +6,15 @@
 
 import { coverAttrs, coverUrlFrom } from "../core/cover.js";
 import { subRow, videoCard } from "../core/video-card.js";
+import { collapseSeriesRows } from "../core/series-groups.js";
 import {
   tasteActionButton, tasteChipsNode, tasteFactsNode, tasteLibraryLink,
 } from "./taste-panel.js";
 
 export function renderHomeRail(ctx, title, items, onMore) {
   const { el, mediaCard } = ctx;
-  if (!Array.isArray(items) || !items.length) return null;
+  const grouped = collapseSeriesRows(items, ctx.state && ctx.state.items, ctx.posterUrl);
+  if (!Array.isArray(grouped) || !grouped.length) return null;
   const resume = title === "Continue watching";
   function renderCard(item) {
     const card = mediaCard(item);
@@ -33,13 +35,14 @@ export function renderHomeRail(ctx, title, items, onMore) {
         ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "See all", onclick: onMore })
         : null
     ),
-    el("div", { class: "v6-rail" }, ...items.map(renderCard))
+    el("div", { class: "v6-rail" }, ...grouped.map(renderCard))
   );
 }
 
 function renderSmartRail(ctx, rail) {
   const { el, mediaCard } = ctx;
-  const items = Array.isArray(rail && rail.items) ? rail.items : [];
+  const rawItems = Array.isArray(rail && rail.items) ? rail.items : [];
+  const items = collapseSeriesRows(rawItems, ctx.state && ctx.state.items, ctx.posterUrl);
   if (!items.length) return null;
   return el("section", { class: "v6-rail-section v6-rail-section--smart" },
     el("div", { class: "v6-section-head" },

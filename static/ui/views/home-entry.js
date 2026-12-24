@@ -3,6 +3,7 @@ import { durationText } from "./library-grid.js";
 import { renderHomeHero } from "./home-hero.js";
 import { renderHomeExplore } from "./home-library-components.js";
 import { renderHomeRail, renderSmartHome, renderHomeTop10, renderTasteProfile, cancelHomeRequests } from "./home-rails.js";
+import { collapseSeriesRows } from "../core/series-groups.js";
 
 export const HOME_VIEW = Object.freeze({ name: "home", fallback: "gui-v6.js", status: "native" });
 export { renderHomeExplore, renderHomeHero, renderHomeRail, renderSmartHome, renderHomeTop10, renderTasteProfile, cancelHomeRequests };
@@ -64,8 +65,9 @@ export function journal(el,item,toast) {
 }
 
 function viewingCard(ctx,item,mode) {
-  const {el,posterUrl,initials,openMediaDetail,openBrowserPlayer,truthyFlag,HOVER_REVEAL_CATEGORIES}=ctx;
-  const title=item.title||item.file_name||"Untitled";
+  const {el,posterUrl,initials,openMediaDetail,openSeriesDetail,openBrowserPlayer,truthyFlag,HOVER_REVEAL_CATEGORIES}=ctx;
+  const group=item._seriesGroup||null;
+  const title=group ? group.title : (item.title||item.file_name||"Untitled");
   const resume=mode==="resume";
   const privateArt=HOVER_REVEAL_CATEGORIES.has(String(item.content_category||"").toLowerCase())||truthyFlag(item.is_adult);
   const url=posterUrl(item);
@@ -79,12 +81,24 @@ function viewingCard(ctx,item,mode) {
     picture.append(image);
   }
   const episode=item.episode_num!=null?"S"+(item.season_num||1)+" E"+item.episode_num:"";
+  const seriesMeta=group
+    ? [
+      group.seasonCount > 1 ? group.seasonCount+" seasons" : "",
+      (group.episodeCount || group.total) + " episodes",
+    ].filter(Boolean).join(" · ")
+    : "";
   const rating=mode==="rated" ? "Your rating "+item.rating_star+"/5" : Number(item.rating)>0 ? "★ "+Number(item.rating).toFixed(1)+"/10":"";
-  const meta=[episode,item.year,durationText(item.runtime),!resume&&rating].filter(Boolean);
+  const meta=group
+    ? [resume ? episode : "", seriesMeta, item.year, !resume && rating].filter(Boolean)
+    : [episode,item.year,durationText(item.runtime),!resume&&rating].filter(Boolean);
   if(resume) picture.append(el("span",{class:"watch-left",text:left}));
+  else if(group) picture.append(el("span",{class:"watch-left",text:(group.episodeCount||group.total)+" EP"}));
   if(resume && duration>0) picture.append(el("progress",{max:duration,value:pos,"aria-label":"Playback progress"}));
   const card=el("article",{class:"watch-card"+(privateArt?" watch-private":"")});
-  const detail=el("button",{class:"watch-details",type:"button",title,"aria-label":"Details · "+title,onclick:()=>openMediaDetail(item)},
+  const detail=el("button",{
+    class:"watch-details",type:"button",title,"aria-label":"Details · "+title,
+    onclick:()=> (group && typeof openSeriesDetail==="function" ? openSeriesDetail(group) : openMediaDetail(item)),
+  },
     picture,el("span",{class:"watch-title",text:title}),el("span",{class:"watch-meta",text:meta.join("  ·  ")}));
   if(mode==="related"&&item.smart_reason) detail.append(el("span",{class:"watch-reason",text:item.smart_reason}));
   if(mode==="tonight"){
@@ -120,7 +134,8 @@ function shelf(ctx,id,title,rows,control=null) {
   ctx.observer?.observe(rail);
   rail._sync=sync;
   function fill(list){
-    rail.replaceChildren(...list.map(x=>viewingCard(ctx,x,id)));
+    const grouped=collapseSeriesRows(list,ctx.state&&ctx.state.items,ctx.posterUrl);
+    rail.replaceChildren(...grouped.map(x=>viewingCard(ctx,x,id)));
     rail.scrollLeft=0;
     requestAnimationFrame(sync);
   }

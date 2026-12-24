@@ -5,7 +5,7 @@ import { badgeRow, coverImage, fallbackNode, releaseCard, subLine, videoCard } f
 import { foldableInfo, providerNote, renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, detailTabs, sourceTabs, setDetailCover } from "./core/discovery/detail.js";
 import { downloadRequest } from "./core/discovery/download.js";
-import { renderSeriesView } from "./views/series-entry.js";
+import { renderSeriesView, openSeriesDetailView } from "./views/series-entry.js";
 import { taskDisplay, renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
 import { renderIntelligenceView } from "./views/intelligence-entry.js";
@@ -3058,6 +3058,7 @@ import {
       posterUrl,
       remoteM3u: (item) => `/api/media/${item.id}/remote-m3u`,
       openMediaDetail,
+      openSeriesDetail: (group) => openSeriesDetailView(seriesContext(), group),
       playBrowser: (item) => openBrowserPlayer(item),
       playExternal: (item, player) => playExternal(item, player),
       setWatched: async (item, next) => {
@@ -6284,59 +6285,55 @@ import {
   }
 
   function finderRegistryCard(site, active) {
-    const tags = Array.isArray(site.tags) ? site.tags.slice(0, 3) : [];
     const cover = /^https:\/\//i.test(String(site.cover_url || "")) ? site.cover_url : "";
-    const media = el("span", { class: "v6-registry-card__media" },
-      el("span", { class: "v6-registry-card__initial", text: initials(site.label || "?") })
-    );
+    const isFavicon = /google\.com\/s2\/favicons|\/favicon\//i.test(cover);
+    const initialSpan = el("span", { class: "v6-registry-card__initial", text: initials(site.label || "?") });
+    const media = el("span", {
+      class: "v6-registry-card__media is-logo" + (isFavicon ? " is-favicon" : ""),
+    }, initialSpan);
     if (cover) {
       const img = el("img", {
         ...coverAttrs(cover), alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
-      img.addEventListener("error", () => img.remove());
+      img.addEventListener("load", () => { initialSpan.hidden = true; });
+      img.addEventListener("error", () => {
+        img.remove();
+        initialSpan.hidden = false;
+        media.classList.remove("is-logo", "is-favicon");
+      });
       media.append(img);
     }
+    const labelNorm = String(site.label || "").trim().toLowerCase();
+    const metaParts = [];
+    if (site.network && String(site.network).trim().toLowerCase() !== labelNorm) {
+      metaParts.push(site.network);
+    }
+    if (site.content_label) metaParts.push(site.content_label);
+    const footerPill = site.catalog_count
+      ? el("span", {
+        class: "v6-tag v6-tag--ok tmh-tabular",
+        text: `${numberLabel(site.catalog_count)} release${Number(site.catalog_count) === 1 ? "" : "s"}`,
+      })
+      : site.nzb_ready
+        ? el("span", { class: "v6-tag v6-tag--ok", text: "DrunkenSlug search" })
+        : site.search_ready
+          ? el("span", { class: "v6-tag v6-tag--ok", text: "Public search" })
+          : el("span", { class: "v6-tag", text: "Open manually" });
     return el("button", {
       class: "v6-registry-card" + (active ? " is-active" : ""),
       type: "button",
       "aria-pressed": active ? "true" : "false",
-      title: site.source_note || site.note || `Open ${site.label}`,
+      dataset: site.source_capability ? { capability: site.source_capability } : null,
+      title: [site.label, (site.domains || [])[0], site.source_label, site.source_note || site.note].filter(Boolean).join(" · "),
       onclick: () => selectFinderSite(site),
     },
       media,
       el("span", { class: "v6-registry-card__label", text: site.label }),
-      el("span", {
-        class: "v6-registry-card__meta",
-        text: [site.network, site.content_label, site.kind_label].filter(Boolean).join(" · "),
-      }),
-      el("span", {
-        class: "v6-registry-card__domain",
-        text: Array.isArray(site.domains) && site.domains.length ? site.domains[0] : "",
-      }),
-      site.nzb_ready
-        ? el("span", { class: "v6-tag v6-tag--ok", text: "DrunkenSlug search" })
-        : site.search_ready
-          ? el("span", { class: "v6-tag v6-tag--ok", text: "Public search" })
-          : el("span", { class: "v6-tag", text: "Open manually" }),
-      site.source_label
-        ? el("span", {
-          class: "v6-registry-card__source"
-            + (site.source_capability === "direct_full" ? " is-direct" : ""),
-          text: site.source_label,
-        })
+      metaParts.length
+        ? el("span", { class: "v6-registry-card__meta", text: metaParts.join(" · ") })
         : null,
-      site.catalog_count
-        ? el("span", {
-          class: "v6-tag v6-tag--ok",
-          text: `${numberLabel(site.catalog_count)} cataloged release${Number(site.catalog_count) === 1 ? "" : "s"}`,
-        })
-        : null,
-      tags.length
-        ? el("span", { class: "v6-tagrow" },
-          ...tags.map((tag) => el("span", { class: "v6-tag", text: tag })))
-        : null,
-      site.note ? el("span", { class: "v6-registry-card__note", text: site.note }) : null
+      el("span", { class: "v6-tagrow" }, footerPill)
     );
   }
 
@@ -6386,6 +6383,7 @@ import {
     return {
       state, render, el, numberLabel, finderContentLabel, api, toast,
       jsonBody, confirmDialog, formatBytes, sourceFactsNode, sourceLinkNode,
+      parseReleaseMeta, progressBar,
     };
   }
 
@@ -7069,49 +7067,39 @@ import {
         }));
       });
 
-    const sitePicker = el("details", { class: "v6-finder-site-picker" },
-      el("summary", {
-        class: "v6-finder-site-picker__summary",
-        text: f.siteIds.length === 1
-          ? ((visibleSites.find((site) => site.id === f.siteIds[0]) || {}).label || "1 site selected")
-          : f.siteIds.length
-            ? `${f.siteIds.length} site${f.siteIds.length === 1 ? "" : "s"} selected`
-            : "Pick sites (optional)",
-      }),
-      el("div", { class: "v6-finder-site-picker__body" },
-        ...visibleSites.map((site) => {
-          const checked = f.siteIds.includes(site.id);
-          const checkbox = el("input", {
-            type: "checkbox", value: site.id, checked,
-            "aria-label": site.label,
-          });
-          checkbox.addEventListener("change", () => {
-            const next = new Set(f.siteIds);
-            if (checkbox.checked) next.add(site.id);
-            else next.delete(site.id);
-            f.siteIds = Array.from(next);
-            f.siteId = f.siteIds.length === 1 ? f.siteIds[0] : "";
-            f.items = [];
-            f.loadedKey = "";
-            f.loaded = false;
-            f.error = "";
-            f.dsMode = false;
-            f.dsQuery = "";
-            f.hint = "";
-            f.catalogMode = false;
-            f.catalogState = null;
-            // One site browses DrunkenSlug with its registry keyword; more
-            // than one still needs a query so a multi-site search stays one
-            // page of DrunkenSlug calls.
-            if (f.q.trim() || f.siteIds.length === 1) loadFinderSearch(true);
-            else render();
-          });
-          return el("label", { class: "v6-finder-site-picker__option" },
-            checkbox,
-            el("span", {}, el("strong", { text: site.label }), el("small", { text: site.network || site.kind_label || "" }))
-          );
-        })
-      )
+    const siteOptions = [
+      ["", `All sites (${numberLabel(visibleSites.length)})`],
+      ...visibleSites.map((site) => [
+        site.id,
+        site.catalog_count ? `${site.label} (${numberLabel(site.catalog_count)})` : site.label,
+      ]),
+    ];
+    const siteSelect = selectInput(
+      siteOptions,
+      f.siteId || "",
+      (val) => {
+        const nextId = String(val || "");
+        f.siteIds = nextId ? [nextId] : [];
+        f.siteId = nextId;
+        f.items = [];
+        f.loadedKey = "";
+        f.loaded = false;
+        f.error = "";
+        f.dsMode = false;
+        f.dsQuery = "";
+        f.hint = "";
+        f.catalogMode = false;
+        f.catalogState = null;
+        if (f.q.trim() || f.siteIds.length === 1) loadFinderSearch(true);
+        else render();
+      },
+      "Select website",
+    );
+    siteSelect.className = "v6-sort__select";
+    const sitePicker = el("label", { class: "v6-sort v6-finder-site-picker" },
+      el("span", { class: "v6-sort__label", text: "Site" }),
+      siteSelect,
+      el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
     );
 
     const search = discoverySearchCapsule({
@@ -7243,48 +7231,62 @@ import {
       const siteCover = /^https:\/\//i.test(String(activeSite.cover_url || ""))
         ? String(activeSite.cover_url)
         : "";
+      const siteIsFavicon = /google\.com\/s2\/favicons|\/favicon\//i.test(siteCover);
+      const siteInitial = el("span", {
+        class: "v6-registry-card__initial",
+        text: initials(activeSite.label || "?"),
+      });
       const siteCoverNode = el("div", {
-        class: "v6-finder-cover",
+        class: "v6-finder-cover" + (siteIsFavicon ? " is-favicon" : ""),
         "aria-hidden": "true",
-      },
-        el("span", {
-          class: "v6-registry-card__initial",
-          text: initials(activeSite.label || "?"),
-        })
-      );
+      }, siteInitial);
       if (siteCover) {
         const img = el("img", {
           ...coverAttrs(siteCover), alt: "", loading: "lazy", decoding: "async",
           referrerpolicy: "no-referrer",
         });
-        img.addEventListener("error", () => img.remove());
+        img.addEventListener("load", () => { siteInitial.hidden = true; });
+        img.addEventListener("error", () => {
+          img.remove();
+          siteInitial.hidden = false;
+        });
         siteCoverNode.append(img);
       }
-      host.append(siteCoverNode);
-      host.append(el("p", {
-        class: "v6-panel__note",
-        text: [activeSite.network, activeSite.content_label, (activeSite.domains || [])[0]]
-          .filter(Boolean).join(" · "),
-      }));
+      const heroMeta = [activeSite.network, activeSite.content_label, (activeSite.domains || [])[0]]
+        .filter(Boolean).join(" · ");
+      const heroNotes = [];
+      let heroSummary = heroMeta;
       if (f.catalogMode) {
         const state = f.catalogState || {};
         const count = Number(state.item_count) || f.items.length;
         const created = String(state.created_at || "").slice(0, 10);
         const synced = String(state.last_sync_at || "").slice(0, 10);
-        host.append(el("p", {
-          class: "v6-panel__note",
-          text: `Saved catalog: ${numberLabel(count)} release${Number(count) === 1 ? "" : "s"}`
+        heroSummary = [
+          heroMeta,
+          `${numberLabel(count)} saved release${Number(count) === 1 ? "" : "s"}`,
+          synced ? `updated ${discoveryDateLabel(synced)}` : "",
+        ].filter(Boolean).join(" · ");
+        heroNotes.push(
+          `Saved catalog: ${numberLabel(count)} release${Number(count) === 1 ? "" : "s"}`
             + `${created ? ` · created ${discoveryDateLabel(created)}` : ""}`
             + `${synced ? ` · updated ${discoveryDateLabel(synced)}` : ""}`
-            + ". Release covers come from DrunkenSlug public thumbnails; site pages are not contacted. New releases are appended without removing older ones.",
-        }));
-        if (f.message) host.append(el("p", { class: "v6-panel__note", text: f.message }));
+            + ". Release covers come from DrunkenSlug public thumbnails; site pages are not contacted. New releases are appended without removing older ones."
+        );
       } else if (f.dsMode) {
-        host.append(el("p", {
-          class: "v6-panel__note",
-          text: `Releases are searched via DrunkenSlug NZB (category XXX 6000)${f.dsQuery ? `, keyword "${f.dsQuery}"` : ""}. No requests are made to site domains.`,
-        }));
-      } else {
+        heroNotes.push(
+          `Releases are searched via DrunkenSlug NZB (category XXX 6000)${f.dsQuery ? `, keyword "${f.dsQuery}"` : ""}. No requests are made to site domains.`
+        );
+      }
+      host.append(el("div", { class: "tmh-finder-site-hero" },
+        siteCoverNode,
+        el("div", { class: "tmh-finder-site-hero__body" },
+          el("div", { class: "tmh-finder-site-hero__title", text: activeSite.label }),
+          heroSummary ? el("p", { class: "v6-panel__note", text: heroSummary }) : null,
+          f.message ? el("p", { class: "v6-panel__note", text: f.message }) : null,
+          heroNotes.length ? foldableInfo("Catalog info", heroNotes) : null
+        )
+      ));
+      if (!f.catalogMode && !f.dsMode) {
         if (activeSite.source_label) {
           host.append(el("p", {
             class: "v6-panel__note v6-finder-advice"
@@ -7794,21 +7796,28 @@ import {
     );
     catSelect.disabled = !cats.length;
 
-    return el("details", {
-      class: "v6-warning-fold v6-indo-catalog-bar",
-      // A selection re-renders the tab, so the open state is stored on the
-      // catalog slice instead of being reset with the DOM node.
-      open: Boolean(c.open),
-      ontoggle: (event) => { c.open = event.currentTarget.open; },
+    siteSelect.className = "v6-sort__select";
+    catSelect.className = "v6-sort__select";
+    const siteBar = el("label", { class: "v6-sort" },
+      el("span", { class: "v6-sort__label", text: "Catalog site" }),
+      siteSelect,
+      el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
+    );
+    const catBar = el("label", { class: "v6-sort" },
+      el("span", { class: "v6-sort__label", text: "Category" }),
+      catSelect,
+      el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
+    );
+
+    return el("div", {
+      class: "v6-discover-toolbar v6-indo-catalog-bar",
     },
-      el("summary", { text: `Indo site catalog · ${numberLabel(sites.length)} site${sites.length === 1 ? "" : "s"}` }),
-      el("div", {
-        class: "v6-warning-fold__body v6-inline",
-        style: "gap:12px;flex-wrap:wrap;align-items:flex-end",
-      },
-        filterField("Catalog site", siteSelect),
-        filterField("Category", catSelect)
-      )
+      toolbarLead(siteBar, catBar),
+      el("span", { style: "flex:1 1 auto" }),
+      el("span", {
+        class: "v6-panel__note",
+        text: `${numberLabel(sites.length)} Indo site${sites.length === 1 ? "" : "s"}`,
+      })
     );
   }
 
@@ -8100,13 +8109,17 @@ import {
   }
 
   function openIndoSiteDetail(item) {
-    const box = el("div", { class: "v6-detail" });
+    const box = el("div", { class: "v6-detail tmh-discover-detail tmh-discover-detail--ds" });
     const ctx = { alive: true };
     const modal = openModal(item.title || "Indo site", box, () => { ctx.alive = false; });
     box.append(el("p", {
-      class: "v6-panel__note",
-      text: "Reading details and direct media URLs from the site page...",
-    }));
+      class: "v6-panel__note v6-inline",
+      role: "status",
+      "aria-live": "polite",
+    },
+      el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: "Reading details and direct media URLs from the site page..." })
+    ));
     const site = String(item.provider || "");
     (async () => {
       let detail = null;
@@ -8170,30 +8183,28 @@ import {
       url: coverUrlFrom(item),
       title: item.title,
       initials,
+      style: "aspect-ratio:2/3",
     });
 
     // A "Situs Indo" page is never a TorBox source: no download tag, no send
     // button. Only the release page, the player, and local downloads remain.
-    const pageLink = item.page_url ? el("a", {
+    const makePageLink = () => (item.page_url ? el("a", {
       class: "v6-btn v6-btn--sm",
       href: item.page_url,
       target: "_blank",
       rel: "noopener noreferrer",
       text: "Release page",
-    }) : null;
+    }) : null);
 
     const info = detailInfo([
       detailTagRow([
+        el("span", { class: "v6-tag tmh-tag--cat", text: "Indo" }),
         el("span", { class: "v6-tag", text: item.site_label || item.provider || "Indo site" }),
-        el("span", { class: "v6-tag v6-tag--ok", text: "Indo" }),
         finderLibraryBadge(item),
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
         item.quality ? el("span", { class: "v6-tag", text: String(item.quality) }) : null,
         adultFileSize(item) ? el("span", { class: "v6-tag", text: adultFileSize(item) }) : null,
         Number(item.views) > 0 ? el("span", { class: "v6-tag", text: `${numberLabel(item.views)} view${Number(item.views) === 1 ? "" : "s"}` }) : null,
-        // The hybrid ranker score lives here, not on the poster: a viewer
-        // reading a card does not need "Score 0.43", but the detail sheet is
-        // where the number and its reasons are worth showing.
         Number(item.finder_score) > 0
           ? el("span", {
             class: "v6-tag",
@@ -8205,37 +8216,34 @@ import {
           : null,
       ]),
       description
-        ? el("p", { class: "v6-hero__plot", text: description })
+        ? el("p", { class: "tmh-discover-detail__synopsis", text: description })
         : el("p", { class: "v6-panel__note", text: "No synopsis is published on this page." }),
       shownReasons.length
         ? el("p", { class: "v6-panel__note", text: `Matches because: ${shownReasons.join(" · ")}` })
         : null,
-      coverSearchFor(item, { adult: true, category: "indo" }),
+      el("div", { class: "v6-inline tmh-discover-detail__actions" },
+        makePageLink(),
+        coverSearchFor(item, { adult: true, category: "indo" }),
+        foldableInfo("Page & local downloads", [
+          "An Indo site is a web page; hosted TorBox does not download it. The local download below saves the file to the Library under the Indo category, or open the release page.",
+        ], { align: "start" })
+      ),
     ]);
 
-    const note = el("p", {
-      class: "v6-panel__note",
-      text: "An Indo site is a web page; hosted TorBox does not download it. The local download below saves the file to the Library under the Indo category, or open the release page.",
-    });
-
+    const streamSection = adultStreamSection(
+      streamData && Array.isArray(streamData.streams) ? streamData.streams : [],
+      streamData && Array.isArray(streamData.warnings) ? streamData.warnings : [],
+      streamError,
+      downloadMeta,
+      ctx,
+      // No external subtitles for Indo pages, but an explicit (empty) list
+      // turns on the per-source player bar (Web/VLC/MPV) for direct media.
+      [],
+      []
+    );
     host.replaceChildren(
       detailHead(poster, info),
-      el("section", { class: "v6-tool" },
-        el("h3", { class: "v6-tool__title", text: "Page and local downloads" }),
-        el("div", { class: "v6-inline" }, pageLink),
-        note
-      ),
-      adultStreamSection(
-        streamData && Array.isArray(streamData.streams) ? streamData.streams : [],
-        streamData && Array.isArray(streamData.warnings) ? streamData.warnings : [],
-        streamError,
-        downloadMeta,
-        ctx,
-        // No external subtitles for Indo pages, but an explicit (empty) list
-        // turns on the per-source player bar (Web/VLC/MPV) for direct media.
-        [],
-        []
-      )
+      streamSection
     );
   }
 
@@ -8648,21 +8656,22 @@ import {
     const status = el("p", { class: "v6-stream__status", text: "Waiting for analysis..." });
     const analysisHost = el("div", { class: "v6-stream__analysis" });
 
-    const card = el("div", { class: "v6-stream" },
-      el("div", { class: "v6-stream__head" },
-        el("p", { class: "v6-stream__name", text: stream.name || `Source ${index + 1}` }),
-        el("div", { class: "v6-tagrow" },
-          stream.quality ? el("span", { class: "v6-tag", text: String(stream.quality) }) : null,
+    const card = el("div", { class: "v6-stream tmh-release-card" },
+      el("div", { class: "v6-stream__head tmh-release-card__main" },
+        el("div", { class: "tmh-release-card__badges" },
+          stream.quality ? el("span", { class: "tmh-rel-pill tmh-rel-pill--res", text: String(stream.quality) }) : null,
           stream.content_label && stream.source !== "trailer"
             ? el("span", {
-              class: "v6-tag" + (stream.is_full ? " v6-tag--ok" : ""),
+              class: "tmh-rel-pill " + (stream.is_full ? "tmh-rel-pill--ok" : "tmh-rel-pill--info"),
               text: stream.content_label,
             })
             : null,
+          el("span", { class: "tmh-rel-pill tmh-rel-pill--info", text: routeTag.textContent }),
           routeTag
-        )
+        ),
+        el("p", { class: "v6-stream__name tmh-release-card__title", text: stream.name || `Source ${index + 1}` }),
+        el("p", { class: "v6-stream__file tmh-release-card__facts", text: filename })
       ),
-      el("p", { class: "v6-stream__file", text: filename }),
       status,
       analysisHost
     );
@@ -12513,7 +12522,9 @@ function selectCuratedSub(subId) {
       catalogTotals, catalogCategoryCounts, CAT_LABELS, numberLabel, pct, posterUrl,
       entryUpdated, entryStar, truthyFlag, goLibrary, showView, runTask,
       mediaCard, initials, discoveryBadgeNode, openDiscoverDetail,
-      HOVER_REVEAL_CATEGORIES, openBrowserPlayer, openMediaDetail, toast, discoveryGlobalLibraryMatch,
+      HOVER_REVEAL_CATEGORIES, openBrowserPlayer, openMediaDetail,
+      openSeriesDetail: (group) => openSeriesDetailView(seriesContext(), group),
+      toast, discoveryGlobalLibraryMatch,
       getSlideIndex: () => heroSlideIndex,
       setSlideIndex: (index) => { heroSlideIndex = index; },
     };
@@ -12525,7 +12536,9 @@ function selectCuratedSub(subId) {
       bulkBar, subtitleAuditPanel, startSubtitleAudit, filterField, selectInput,
       filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
       statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters,
-      posterUrl, initials, api, openMediaDetail, refreshBootstrap, loadMoreCatalog, qualityLabel, truthyFlag,
+      posterUrl, initials, api, openMediaDetail,
+      openSeriesDetail: (group) => openSeriesDetailView(seriesContext(), group),
+      refreshBootstrap, loadMoreCatalog, qualityLabel, truthyFlag,
       ensureFullCatalog, runTask,
       AUDIT_BADGE_TEXT, AUDIT_STATUS_LABEL, HOVER_REVEAL_CATEGORIES,
     };

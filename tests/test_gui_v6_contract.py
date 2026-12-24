@@ -495,7 +495,9 @@ class GuiV6ContractTests(unittest.TestCase):
             "data.release_page_url",
             "Open release page",
             "· DrunkenSlug",
-            "· Other NZB indexers",
+            "Cached TorBox (",
+            "NZB (",
+            "Uncached torrents (",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.manual_module)
@@ -2617,16 +2619,15 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn('text: "Manual finder"', finder_block)
         self.assertNotIn("Gunakan tab ini untuk judul atau kode", finder_block)
         self.assertNotIn("Cek langsung ketersediaan judul atau kode", finder_block)
-        self.assertEqual(1, manual_module.count("Enter a release title or code"))
+        self.assertIn("foldableInfo(\"Keyword & indexer guide\"", manual_module)
         for needle in (
             'const MANUAL_RECENT_KEY = "tbh_manual_recent_v1";',
-            'MANUAL_EXAMPLES = ["MIDV-123", "SIVR-544", "Brazzers coffee morning"]',
+            'MANUAL_EXAMPLES = ["Wife Swap", "MIDV-123", "Brazzers coffee morning"]',
             "function manualRecentRow(ctx, onPick)",
             "rememberQuery(q);",
             'text: examples ? "Keyword examples" : "Recent searches"',
-            "for example MIDV-123",
-            "const open = m.guideOpen != null",
-            "details.addEventListener(\"toggle\", () => { m.guideOpen = details.open; });",
+            "v6-discover-toolbar",
+            "tmh-discover-metabar",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, manual_module)
@@ -3009,9 +3010,8 @@ class GuiV6ContractTests(unittest.TestCase):
         catalog = self.js.split("function indoCatalogBar(f)", 1)[1].split(
             "async function loadIndoCategory(", 1
         )[0]
-        self.assertIn('class: "v6-warning-fold v6-indo-catalog-bar"', catalog)
-        self.assertIn("open: Boolean(c.open)", catalog)
-        self.assertIn("ontoggle:", catalog)
+        self.assertIn('class: "v6-discover-toolbar v6-indo-catalog-bar"', catalog)
+        self.assertIn("toolbarLead(siteBar, catBar)", catalog)
 
         for css_rule in (".v6-indo-catalog-bar", ".v6-indo-info"):
             with self.subTest(css_rule=css_rule):
@@ -3032,7 +3032,7 @@ class GuiV6ContractTests(unittest.TestCase):
         )[0]
         self.assertNotIn("WebDL", detail)
         self.assertNotIn("webdlButton", detail)
-        self.assertIn("Page and local downloads", detail)
+        self.assertIn('foldableInfo("Page & local downloads"', detail)
         paste = self.js.split("function indoPasteNode(", 1)[1].split("\n  function indoCatalogBar", 1)[0]
         self.assertIn("sendBtn.hidden = !supported;", paste)
         self.assertIn("sendBtn.disabled = !supported || !item.page_url;", paste)
@@ -3042,7 +3042,7 @@ class GuiV6ContractTests(unittest.TestCase):
         # in an Indo detail must expose the player bar and route Web playback
         # through the same-origin /api/adult/indo-site/stream proxy.
         for needle in (
-            "adultStreamSection(\n        streamData && Array.isArray(streamData.streams)",
+            "adultStreamSection(\n      streamData && Array.isArray(streamData.streams)",
             "stream.proxy_url",
             "Indo-site CDNs send no CORS headers",
         ):

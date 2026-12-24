@@ -6,6 +6,7 @@
  */
 import { renderLibraryFilters } from "./home-library-components.js";
 import { subRow, videoCard } from "../core/video-card.js";
+import { collapseSeriesRows } from "../core/series-groups.js";
 
 export function durationText(value) {
   const minutes = Math.floor(Number(value));
@@ -20,8 +21,9 @@ export function renderLibraryCard(ctx, item, selectable, catalog = false) {
     openMediaDetail, HOVER_REVEAL_CATEGORIES,
   } = ctx;
 
+  const group = !selectable ? (item._seriesGroup || null) : null;
   const pUrl = posterUrl(item);
-  const title = item.title || item.file_name;
+  const title = group ? group.title : (item.title || item.file_name);
   const badges = [
     el("span", { class: "v6-badge", text: CAT_LABELS[item.content_category] || "Media" }),
   ];
@@ -40,7 +42,9 @@ export function renderLibraryCard(ctx, item, selectable, catalog = false) {
   const mediaNodes = [];
   const pos = Number(item.watch_position_sec || 0);
   const dur = Number(item.watch_duration_sec || 0);
-  if (pos > 0 && dur > 0) {
+  if (group && group.total > 0) {
+    mediaNodes.push(el("div", { class: "v6-card__progress" }, el("span", { style: `width:${pct(group.watched, group.total)}%` })));
+  } else if (pos > 0 && dur > 0) {
     mediaNodes.push(el("div", { class: "v6-card__progress" }, el("span", { style: `width:${pct(pos, dur)}%` })));
   }
 
@@ -70,28 +74,35 @@ export function renderLibraryCard(ctx, item, selectable, catalog = false) {
 
   const activateCard = () => {
     if (state.library.selectMode && selectable && toggleSelection) toggleSelection();
+    else if (group && typeof ctx.openSeriesDetail === "function") ctx.openSeriesDetail(group);
     else openMediaDetail(item);
   };
   const revealCover = HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase());
   let caption = null;
   if (catalog) {
     const score = Number(item.rating);
-    const quality = item.quality || ctx.qualityLabel(item);
+    const quality = group
+      ? (group.seasonCount > 1 ? `${group.seasonCount}S · ${group.total} EP` : `${group.total} EP`)
+      : (item.quality || ctx.qualityLabel(item));
     const source = item.source_type === "cloud" ? "TorBox" : item.source_type === "local" ? "Local" : "";
-    const watched = ctx.truthyFlag(item.is_watched);
+    const watched = group ? (group.total > 0 && group.watched >= group.total) : ctx.truthyFlag(item.is_watched);
     const inProgress = !watched && pos > 5 && dur > pos;
     const category = CAT_LABELS[item.content_category] || "Media";
     badges.shift(); // Category sits beneath the title so the cover stays visible.
-    if (quality) badges.unshift(el("span", {class:"v6-badge", text:quality, title:item.quality ? "Quality" : "Quality from release name"}));
+    if (quality) badges.unshift(el("span", {class:"v6-badge", text:quality, title:group ? "Series episodes" : (item.quality ? "Quality" : "Quality from release name")}));
     if (!selectable && Number.isFinite(score) && score > 0) {
       mediaNodes.push(el("span", {class:"film-score", title:"Metadata rating"}, el("b",{text:"★"}), score.toFixed(1)));
     }
-    const status = watched ? "Watched" : inProgress ? Math.ceil((dur-pos)/60) + " min left" : "";
+    const status = group
+      ? `${group.watched}/${group.total} watched`
+      : (watched ? "Watched" : inProgress ? Math.ceil((dur-pos)/60) + " min left" : "");
     mediaNodes.push(el("div", {class:"film-strip"},
       source ? el("span", {class:"film-source", text:source}) : null,
       status ? el("span", {class:watched ? "film-watched" : "",text:status}) : null
     ));
-    const facts = [item.year, durationText(item.runtime), category].filter(Boolean);
+    const facts = group
+      ? [item.year, group.seasonCount > 1 ? `${group.seasonCount} seasons` : "", `${group.episodeCount || group.total} episodes`, category].filter(Boolean)
+      : [item.year, durationText(item.runtime), category].filter(Boolean);
     caption = el("div", {class:"film-caption"},
       el("div", {class:"film-facts"}, ...facts.map(t=>el("span",{text:t})))
     );
@@ -321,7 +332,8 @@ export function renderLibraryContent(host, ctx) {
     statTile(numberLabel(uncategorizedCount), "Uncategorized", "Needs reclassification")
   );
 
-  const list = filteredItems();
+  const rawList = filteredItems();
+  const list = state.library.selectMode ? rawList : collapseSeriesRows(rawList, state.items, ctx.posterUrl);
 
   // Client-side filters only see the rows already fetched (the first page is
   // 250 rows). A category with hundreds of server rows can therefore match a
