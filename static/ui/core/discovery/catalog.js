@@ -18,16 +18,31 @@ function note(text, options = {}) {
   return el("p", { class: "v6-panel__note", style: options.style, text });
 }
 
-/** "N source(s) failed" line shared by every catalog. */
+/** Compact foldable info disclosure so explanatory copy never consumes vertical space by default. */
+export function foldableInfo(label, content, options = {}) {
+  const nodes = (Array.isArray(content) ? content : [content])
+    .filter(Boolean)
+    .map((entry) => (typeof entry === "string" ? el("p", { text: entry }) : entry));
+  if (!nodes.length) return null;
+  const alignClass = options.align === "start" ? " tmh-info-fold--start" : "";
+  return el("details", { class: `tmh-info-fold${alignClass}`, open: Boolean(options.open) },
+    el("summary", { class: "tmh-info-fold__trigger" },
+      el("span", { class: "tmh-info-fold__icon", "aria-hidden": "true", text: "i" }),
+      el("span", { text: label || "Info" }),
+      el("span", { class: "tmh-info-fold__chev", "aria-hidden": "true", text: "\u25BE" })
+    ),
+    el("div", { class: "tmh-info-fold__body" }, ...nodes)
+  );
+}
+
+/** "N source(s) failed" foldable note shared by every catalog. */
 export function providerNote(providers) {
   const failed = (providers || []).filter((row) => row && row.status && row.status !== "ok");
   if (!failed.length) return null;
-  return el("p", {
-    class: "v6-panel__note",
-    text: `Some sources failed to load: ${failed
-      .map((row) => `${row.label || row.id || "source"} (${row.status})`)
-      .join(", ")}.`,
-  });
+  const text = `Some sources failed to load: ${failed
+    .map((row) => `${row.label || row.id || "source"} (${row.status})`)
+    .join(", ")}.`;
+  return foldableInfo(`Source notes (${failed.length})`, [text], { align: "start" });
 }
 
 function moreBlock(spec) {
@@ -77,7 +92,18 @@ export function renderCatalog(host, spec) {
     return false;
   }
   if (s.loading && !items.length) {
-    host.append(el("p", { class: "v6-panel__empty", text: s.loadingText || "Loading..." }));
+    const skeletons = Array.from({ length: 6 }, () => el("div", { class: "tmh-discover-skeleton__card", "aria-hidden": "true" },
+      el("div", { class: "tmh-discover-skeleton__poster" }),
+      el("div", { class: "tmh-discover-skeleton__line" }),
+      el("div", { class: "tmh-discover-skeleton__line tmh-discover-skeleton__line--short" })
+    ));
+    host.append(el("div", { class: "tmh-discover-loading", role: "status", "aria-live": "polite" },
+      el("p", { class: "tmh-discover-loading__status" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("span", { text: s.loadingText || "Loading..." })
+      ),
+      el("div", { class: "tmh-discover-skeleton", "aria-hidden": "true" }, ...skeletons)
+    ));
     return false;
   }
   if (s.filters) host.append(s.filters);

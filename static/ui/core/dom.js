@@ -41,6 +41,7 @@ const ICON = {
     // D-21a: the two positive Library states are carried by an icon, so the
     // verdict is readable at a glance without printing a sentence on a poster.
     bookmarkCheck: svg('<path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4.4L5 21V5a1 1 0 0 1 1-1z"/><path d="m9.2 10.4 2.1 2.1 3.8-3.8"/>'),
+    bookmark: svg('<path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4.4L5 21V5a1 1 0 0 1 1-1z"/>'),
     history: svg('<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4.3l3 1.9"/>'),
     plus: svg('<path d="M12 5v14M5 12h14"/>'),
     back: svg('<path d="m15 18-6-6 6-6"/>'),

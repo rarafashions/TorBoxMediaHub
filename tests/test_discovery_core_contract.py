@@ -91,7 +91,7 @@ class VideoCardContractTests(unittest.TestCase):
         helper = self.app.split("function discoveryCardBadges(", 1)[1].split("\n  function ", 1)[0]
         self.assertIn("discoveryRatingBadge(item)", helper)
         self.assertIn('iconOnly: true', helper)
-        self.assertIn('hideNot: true', helper)
+        self.assertIn('hideNot: false', helper)
         self.assertIn('baseClass: "v6-badge"', helper)
         for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
             block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
@@ -323,22 +323,23 @@ class DiscoveryCardDisplayContractTests(unittest.TestCase):
         cls.css = (UI / "gui-v6.css").read_text(encoding="utf-8")
 
     def test_negative_library_state_is_not_painted_on_cards(self):
-        # "Not in library" is the default. Painting it put 40 grey chips on a
-        # poster grid and clipped the WAS label at a 160px card width.
+        # All three Library states (In / Was / Not in Library) render as compact
+        # icons on Discovery cover grids so users can tell status without opening details.
         for name in ("function adultCard(", "function feedCard(", "function finderCard(", "function indoCard("):
             block = self.app.split(name, 1)[1].split("\n  function ", 1)[0]
             with self.subTest(card=name):
                 self.assertIn("discoveryCardBadges(item)", block)
         helper = self.app.split("function discoveryCardBadges(", 1)[1].split("\n  function ", 1)[0]
         self.assertIn("iconOnly: true", helper)
-        self.assertIn("hideNot: true", helper)
+        self.assertIn("hideNot: false", helper)
         mainstream = self.app.split("function renderMainstreamDiscover(host) {", 1)[1].split(
             "\n  function ", 1
         )[0]
-        self.assertIn("discoveryBadgeNode(it, { iconOnly: true, hideNot: true })", mainstream)
+        self.assertIn("discoveryBadgeNode(it, { iconOnly: true, hideNot: false })", mainstream)
 
     def test_library_status_icon_keeps_the_label_accessible(self):
         self.assertIn("ICON.bookmarkCheck", self.status)
+        self.assertIn("ICON.bookmark", self.status)
         self.assertIn("ICON.history", self.status)
         self.assertIn("family}--icon", self.status)
         self.assertIn('role: "img"', self.status)

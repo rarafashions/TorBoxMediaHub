@@ -1,0 +1,550 @@
+/* Cinematic Blue: Discovery Hub standard display (channels, glass toolbar,
+ * foldable info, unified poster & release cards, loading skeletons, detail sheet). */
+
+.v6-main:has(.v6-channel-tabs-wrap){
+  background:
+    radial-gradient(ellipse 68% 540px at 90% 2%, rgba(31, 90, 157, 0.24), transparent 72%),
+    radial-gradient(ellipse 58% 520px at 14% 48%, rgba(20, 75, 132, 0.14), transparent 75%),
+    linear-gradient(155deg, #081221, #080f1c 70%);
+}
+
+/* Layer 1: Channel Navigation Bar (Cinematic Blue Glass) */
+.v6-main .v6-channel-tabs-wrap{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin:0 0 14px;
+  padding:6px 8px;
+  border-radius:16px;
+  background:linear-gradient(135deg, rgba(38, 68, 108, 0.54), rgba(13, 27, 49, 0.84));
+  border:1px solid rgba(169, 210, 255, 0.20);
+  box-shadow:inset 0 1px 0 rgba(230, 244, 255, 0.12), 0 14px 36px rgba(0, 4, 14, 0.22);
+  backdrop-filter:blur(22px) saturate(145%);
+  -webkit-backdrop-filter:blur(22px) saturate(145%);
+}
+.v6-main .v6-channel-tabs-wrap > .v6-channel-tabs{
+  border-bottom:0;
+  gap:5px;
+  padding:1px 0;
+}
+.v6-main .v6-channel-tab{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  min-height:38px;
+  padding:0 14px;
+  margin-bottom:0;
+  border:1px solid transparent;
+  border-radius:11px;
+  color:#a8bfd8;
+  font-size:.83rem;
+  font-weight:580;
+  transition:background-color .16s ease, border-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.v6-main .v6-channel-tab:hover{
+  background:rgba(104, 160, 232, 0.14);
+  color:#eff6ff;
+}
+.v6-main .v6-channel-tab.is-active{
+  background:linear-gradient(135deg, rgba(62, 142, 240, 0.36), rgba(39, 99, 196, 0.30));
+  border-color:rgba(128, 196, 255, 0.44);
+  color:#ffffff;
+  font-weight:650;
+  box-shadow:inset 0 1px 0 rgba(220, 240, 255, 0.16), 0 4px 14px rgba(24, 84, 176, 0.22);
+}
+.v6-main .v6-channel-tab[data-adult-channel="1"]::after{
+  content:"";
+  width:6px;
+  height:6px;
+  border-radius:999px;
+  background:rgba(248, 113, 113, 0.65);
+  flex:none;
+}
+.v6-main .v6-channel-tab:focus-visible{
+  outline:2px solid #8acaff;
+  outline-offset:2px;
+}
+.v6-main .v6-channel-scroll{
+  width:34px;
+  height:34px;
+  border-radius:10px;
+  background:rgba(15, 31, 56, 0.78);
+  border-color:rgba(154, 198, 244, 0.24);
+  color:#c5dcf5;
+}
+.v6-main .v6-channel-scroll:hover:not(:disabled){
+  background:rgba(57, 123, 230, 0.28);
+  border-color:rgba(128, 196, 255, 0.48);
+  color:#ffffff;
+}
+
+/* Layer 2: Unified Frosted-Glass Filter Toolbar */
+.v6-main .v6-discover-toolbar{
+  padding:10px 14px;
+  margin-bottom:12px;
+  border-radius:16px;
+  background:linear-gradient(135deg, rgba(44, 78, 122, 0.36), rgba(14, 29, 52, 0.78));
+  border:1px solid rgba(164, 206, 252, 0.18);
+  box-shadow:inset 0 1px 0 rgba(232, 245, 255, 0.10), 0 12px 30px rgba(0, 4, 14, 0.18);
+  backdrop-filter:blur(20px) saturate(140%);
+  -webkit-backdrop-filter:blur(20px) saturate(140%);
+}
+.v6-main .v6-toolbar__divider{
+  background:rgba(164, 205, 245, 0.18);
+}
+.v6-main .v6-segmented{
+  background:rgba(6, 15, 29, 0.62);
+  border:1px solid rgba(145, 192, 240, 0.20);
+  padding:3px;
+  gap:3px;
+}
+.v6-main .v6-segmented__btn{
+  min-height:32px;
+  padding:0 13px;
+  color:#a8bfd8;
+  font-size:.8rem;
+  font-weight:600;
+  transition:background-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.v6-main .v6-segmented__btn:hover{
+  color:#f0f6ff;
+  background:rgba(104, 160, 232, 0.12);
+}
+.v6-main .v6-segmented__btn.is-active{
+  background:linear-gradient(135deg, #3e8ef0, #2763c4);
+  color:#ffffff;
+  font-weight:650;
+  box-shadow:0 6px 16px rgba(36, 116, 221, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.v6-main .v6-sort__select{
+  appearance:none;
+  -webkit-appearance:none;
+  background:rgba(6, 15, 29, 0.62);
+  border:1px solid rgba(145, 192, 240, 0.24);
+  color:#eaf3ff;
+  border-radius:10px;
+  height:36px;
+  line-height:34px;
+  padding:0 28px 0 11px;
+}
+.v6-main .v6-discover-search{
+  flex:1 1 240px;
+  min-width:180px;
+  background:rgba(6, 15, 29, 0.66);
+  border-color:rgba(145, 192, 240, 0.24);
+  border-radius:11px;
+}
+.v6-main .v6-discover-search:focus-within{
+  border-color:#73c5ff;
+  box-shadow:0 0 0 3px rgba(77, 171, 239, 0.18);
+}
+.v6-main .v6-discover-search__submit{
+  background:linear-gradient(135deg, rgba(62, 142, 240, 0.28), rgba(39, 99, 196, 0.26));
+  border-color:rgba(128, 196, 255, 0.34);
+  color:#e8f4ff;
+  border-radius:8px;
+}
+.v6-main .v6-discover-search__submit:hover:not(:disabled){
+  background:linear-gradient(135deg, #3e8ef0, #2763c4);
+  color:#ffffff;
+}
+.v6-main .v6-filter-toggle{
+  background:rgba(6, 15, 29, 0.56);
+  border-color:rgba(145, 192, 240, 0.22);
+  color:#b6cde4;
+  min-height:36px;
+  border-radius:999px;
+}
+.v6-main .v6-filter-toggle.is-active{
+  background:rgba(57, 123, 230, 0.24);
+  border-color:rgba(128, 196, 255, 0.48);
+  color:#f0f7ff;
+}
+.v6-main .v6-filter-toggle.is-active .v6-filter-toggle__dot{
+  background:#72b9ff;
+  box-shadow:0 0 8px rgba(114, 185, 255, 0.7);
+}
+
+/* Standard Meta Bar + Foldable Info Disclosure (zero wasted vertical space) */
+.tmh-discover-metabar{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:10px 16px;
+  flex-wrap:wrap;
+  margin:0 0 16px;
+}
+.tmh-discover-metabar .v6-discover-meta{
+  margin:4px 0 0;
+  color:#9fb8d3;
+  font-size:.82rem;
+  font-variant-numeric:tabular-nums;
+}
+.tmh-info-fold{
+  position:relative;
+  display:inline-flex;
+  flex-direction:column;
+  align-items:flex-end;
+  max-width:100%;
+}
+.tmh-info-fold--start{
+  align-items:flex-start;
+}
+.tmh-info-fold__trigger{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  min-height:30px;
+  padding:3px 11px;
+  border-radius:999px;
+  border:1px solid rgba(138, 196, 250, 0.26);
+  background:rgba(36, 78, 132, 0.22);
+  color:#9bd3ff;
+  font-size:.76rem;
+  font-weight:620;
+  cursor:pointer;
+  list-style:none;
+  user-select:none;
+  transition:background-color .16s ease, border-color .16s ease, color .16s ease;
+}
+.tmh-info-fold__trigger::-webkit-details-marker{display:none}
+.tmh-info-fold__trigger:hover{
+  background:rgba(57, 123, 230, 0.28);
+  border-color:rgba(138, 202, 255, 0.48);
+  color:#ffffff;
+}
+.tmh-info-fold__trigger:focus-visible{
+  outline:2px solid #8acaff;
+  outline-offset:2px;
+}
+.tmh-info-fold__icon{
+  display:inline-grid;
+  place-items:center;
+  width:15px;
+  height:15px;
+  border-radius:999px;
+  border:1px solid currentColor;
+  font-size:.66rem;
+  font-weight:700;
+  line-height:1;
+}
+.tmh-info-fold__chev{
+  font-size:.7rem;
+  opacity:.85;
+  transition:transform .16s ease;
+}
+.tmh-info-fold[open] .tmh-info-fold__chev{
+  transform:rotate(180deg);
+}
+.tmh-info-fold__body{
+  margin-top:8px;
+  padding:12px 15px;
+  border-radius:14px;
+  max-width:min(640px, 100%);
+  background:linear-gradient(145deg, rgba(24, 46, 78, 0.94), rgba(11, 22, 41, 0.97));
+  border:1px solid rgba(145, 198, 248, 0.26);
+  box-shadow:inset 0 1px 0 rgba(230, 245, 255, 0.10), 0 14px 34px rgba(0, 4, 16, 0.34);
+  color:#c6dbf0;
+  font-size:.79rem;
+  line-height:1.55;
+  text-align:left;
+  text-wrap:pretty;
+}
+.tmh-info-fold__body p{
+  margin:0;
+}
+.tmh-info-fold__body p + p{
+  margin-top:6px;
+}
+
+/* Layer 3: Unified Poster Grid & Card Standard (aligned with catalog-blue.css) */
+.v6-main .v6-grid--discovery{
+  grid-template-columns:repeat(6, minmax(0, 1fr));
+  gap:24px clamp(12px, 1.15vw, 20px);
+}
+@media(min-width:1680px){
+  .v6-main .v6-grid--discovery{grid-template-columns:repeat(7, minmax(0, 1fr))}
+}
+@media(max-width:1399px){
+  .v6-main .v6-grid--discovery{grid-template-columns:repeat(5, minmax(0, 1fr))}
+}
+@media(max-width:1149px){
+  .v6-main .v6-grid--discovery{grid-template-columns:repeat(4, minmax(0, 1fr))}
+}
+@media(max-width:879px){
+  .v6-main .v6-grid--discovery{grid-template-columns:repeat(3, minmax(0, 1fr))}
+}
+@media(max-width:629px){
+  .v6-main .v6-grid--discovery{grid-template-columns:repeat(2, minmax(0, 1fr));gap:18px 12px}
+}
+
+.v6-grid--discovery > .v6-card--poster{
+  background:none;
+  border:0;
+  box-shadow:none;
+  border-radius:12px;
+  overflow:visible;
+  transition:transform .18s ease;
+}
+.v6-grid--discovery > .v6-card--poster:hover{
+  transform:translateY(-3px);
+  box-shadow:none;
+}
+.v6-grid--discovery > .v6-card--poster .v6-card__media{
+  position:relative;
+  isolation:isolate;
+  aspect-ratio:2/3;
+  border-radius:12px;
+  overflow:hidden;
+  background:#111c2b;
+  outline:1px solid rgba(255, 255, 255, 0.08);
+  outline-offset:-1px;
+  transition:box-shadow .18s ease, outline-color .18s ease;
+}
+.v6-grid--discovery > .v6-card--poster .v6-card__media > img{
+  position:relative;
+  z-index:1;
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  display:block;
+}
+/* Hover-reveal cover applies ONLY to adult/JAV/Indo cards (.v6-card--hover-cover),
+ * never to general movies, TV shows, anime, or donghua. */
+.v6-grid--discovery > .v6-card--poster.v6-card--hover-cover .v6-card__media > img{
+  position:absolute;
+  inset:0;
+  z-index:1;
+  opacity:0;
+  transform:scale(1.03);
+  transition:opacity .28s ease, transform .42s ease;
+}
+.v6-grid--discovery > .v6-card--poster.v6-card--hover-cover:is(:hover, :focus-visible, :focus-within) .v6-card__media > img{
+  opacity:1;
+  transform:scale(1.05);
+}
+@media(hover:none){
+  .v6-grid--discovery > .v6-card--poster.v6-card--hover-cover .v6-card__media > img{
+    opacity:1;
+    transform:none;
+  }
+}
+.v6-grid--discovery > .v6-card--poster:is(:hover, :focus-visible) .v6-card__media{
+  outline:2px solid #72b9ff;
+  box-shadow:0 12px 28px rgba(24, 102, 208, 0.28);
+}
+.v6-grid--discovery > .v6-card--poster .v6-card__fallback{
+  z-index:0;
+  background:radial-gradient(ellipse at 82% 8%, #1c4969, transparent 70%), linear-gradient(155deg, #18253a, #081221);
+  color:rgba(185, 234, 255, 0.42);
+}
+.v6-grid--discovery > .v6-card--poster .v6-card__badges{
+  z-index:2;
+  top:9px;
+  left:9px;
+  right:9px;
+  gap:5px;
+}
+.v6-grid--discovery > .v6-card--poster .v6-badge{
+  border-radius:6px;
+  background:rgba(6, 12, 22, 0.84);
+  border:1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter:blur(10px);
+  -webkit-backdrop-filter:blur(10px);
+  font-size:.72rem;
+  font-weight:650;
+  padding:3px 7px;
+  font-variant-numeric:tabular-nums;
+}
+/* Library-status icon badges (In Library / Was in Library / Not in Library) */
+.v6-grid--discovery > .v6-card--poster .v6-badge--icon{
+  width:26px;
+  height:26px;
+  padding:0;
+  border-radius:8px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  margin-left:auto;
+}
+.v6-grid--discovery > .v6-card--poster .v6-badge--icon .btn__svg{
+  width:15px;
+  height:15px;
+}
+.v6-grid--discovery > .v6-card--poster .v6-badge--ok,
+.tmh-discover-detail .v6-badge--ok{
+  background:rgba(16, 185, 129, 0.24);
+  border-color:rgba(52, 211, 153, 0.55);
+  color:#6ee7b7;
+}
+.v6-grid--discovery > .v6-card--poster .v6-badge--was,
+.tmh-discover-detail .v6-badge--was{
+  background:rgba(245, 158, 11, 0.24);
+  border-color:rgba(251, 191, 36, 0.55);
+  color:#fde68a;
+}
+.v6-grid--discovery > .v6-card--poster .v6-badge--icon[data-library-state="not_in_library"]{
+  background:rgba(8, 17, 32, 0.78);
+  border-color:rgba(164, 205, 245, 0.30);
+  color:#a8c1da;
+}
+.v6-badge--with-icon{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 10px;
+  border-radius:999px;
+  font-size:.74rem;
+  font-weight:650;
+  border:1px solid rgba(145, 192, 240, 0.26);
+  background:rgba(36, 78, 132, 0.20);
+  color:#cfe2f6;
+}
+.v6-badge--with-icon .v6-badge__ico{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex:none;
+}
+.v6-badge--with-icon .btn__svg{
+  width:14px;
+  height:14px;
+}
+.v6-grid--discovery > .v6-card--poster .v6-card__body{
+  padding:11px 2px 0;
+  gap:4px;
+}
+.v6-grid--discovery > .v6-card--poster .v6-card__title{
+  font-size:.96rem;
+  font-weight:620;
+  letter-spacing:-.02em;
+  line-height:1.3;
+  color:#f0f6ff;
+  white-space:normal;
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+  overflow:hidden;
+  overflow-wrap:anywhere;
+}
+.v6-grid--discovery > .v6-card--poster .v6-card__sub{
+  font-size:.78rem;
+  color:#9db4cd;
+  font-variant-numeric:tabular-nums;
+}
+
+/* Unified Release Row Cards (for NZB/indexer Discovery tabs) */
+.v6-grid--discovery > .v6-card--release{
+  background:linear-gradient(145deg, rgba(36, 62, 98, 0.36), rgba(14, 28, 50, 0.78));
+  border:1px solid rgba(154, 198, 244, 0.16);
+  border-radius:14px;
+  box-shadow:inset 0 1px 0 rgba(230, 244, 255, 0.08);
+  transition:border-color .16s ease, transform .16s ease, background-color .16s ease;
+}
+.v6-grid--discovery > .v6-card--release:hover{
+  border-color:rgba(128, 196, 255, 0.42);
+  transform:translateY(-2px);
+}
+
+/* Accessible Loading Spinner + Skeleton Poster Grid */
+.tmh-discover-loading{
+  display:flex;
+  flex-direction:column;
+  gap:16px;
+}
+.tmh-discover-loading__status{
+  display:inline-flex;
+  align-items:center;
+  gap:10px;
+  color:#a9c2dc;
+  font-size:.86rem;
+  font-weight:550;
+}
+.tmh-discover-skeleton{
+  display:grid;
+  grid-template-columns:repeat(6, minmax(0, 1fr));
+  gap:24px clamp(12px, 1.15vw, 20px);
+}
+@media(max-width:1399px){.tmh-discover-skeleton{grid-template-columns:repeat(5, minmax(0, 1fr))}}
+@media(max-width:1149px){.tmh-discover-skeleton{grid-template-columns:repeat(4, minmax(0, 1fr))}}
+@media(max-width:879px){.tmh-discover-skeleton{grid-template-columns:repeat(3, minmax(0, 1fr))}}
+@media(max-width:629px){.tmh-discover-skeleton{grid-template-columns:repeat(2, minmax(0, 1fr));gap:18px 12px}}
+.tmh-discover-skeleton__card{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.tmh-discover-skeleton__poster{
+  aspect-ratio:2/3;
+  border-radius:12px;
+  background:linear-gradient(120deg, rgba(28, 48, 78, 0.48) 25%, rgba(56, 94, 144, 0.42) 50%, rgba(28, 48, 78, 0.48) 75%);
+  background-size:220% 100%;
+  border:1px solid rgba(154, 198, 244, 0.12);
+  animation:tmhSkeletonSweep 1.6s ease-in-out infinite;
+}
+.tmh-discover-skeleton__line{
+  height:12px;
+  width:78%;
+  border-radius:6px;
+  background:rgba(145, 186, 232, 0.14);
+}
+.tmh-discover-skeleton__line--short{
+  width:42%;
+  height:10px;
+}
+@keyframes tmhSkeletonSweep{
+  0%{background-position:100% 0}
+  100%{background-position:-100% 0}
+}
+
+/* Layer 4: Unified Discovery Detail Sheet */
+.tmh-discover-detail .v6-detail__poster{
+  border-radius:14px;
+  overflow:hidden;
+  box-shadow:0 16px 38px rgba(0, 5, 18, 0.45);
+  outline:1px solid rgba(255, 255, 255, 0.10);
+  outline-offset:-1px;
+}
+.tmh-discover-detail__synopsis{
+  font-size:.94rem;
+  line-height:1.62;
+  color:#d8e6f5;
+  margin:0;
+  max-width:66ch;
+  text-wrap:pretty;
+}
+.tmh-discover-detail__series{
+  padding:12px 14px;
+  border-radius:14px;
+  background:rgba(7, 17, 33, 0.48);
+  border:1px solid rgba(154, 198, 244, 0.16);
+}
+.tmh-discover-detail .v6-tool{
+  border-radius:16px;
+  background:linear-gradient(145deg, rgba(30, 54, 88, 0.34), rgba(12, 24, 44, 0.72));
+  border:1px solid rgba(154, 198, 244, 0.16);
+  padding:16px 18px;
+}
+.tmh-discover-detail .v6-tag{
+  background:rgba(36, 78, 132, 0.24);
+  border-color:rgba(138, 196, 250, 0.26);
+  color:#d9ecff;
+  font-variant-numeric:tabular-nums;
+}
+
+@media(max-width:760px){
+  .v6-main .v6-channel-tabs-wrap{padding:5px 6px;border-radius:14px}
+  .v6-main .v6-discover-toolbar{padding:10px;gap:8px}
+  .v6-main .v6-discover-toolbar .v6-toolbar__lead{flex:1 1 100%;flex-wrap:wrap;overflow:visible;gap:8px}
+  .v6-main .v6-discover-toolbar .v6-toolbar__divider{display:none}
+  .v6-main .v6-discover-toolbar .v6-segmented{width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .v6-main .v6-discover-toolbar .v6-segmented__btn{padding:0 6px;font-size:.76rem;text-align:center}
+  .v6-main .v6-discover-search{flex:1 1 100%;min-width:0}
+  .tmh-discover-metabar{gap:8px}
+  .tmh-info-fold{align-items:flex-start}
+}
+@media(prefers-reduced-motion:reduce){
+  .v6-main .v6-channel-tab,.v6-main .v6-segmented__btn,.tmh-info-fold__trigger,.tmh-info-fold__chev,.v6-grid--discovery > .v6-card--poster,.v6-grid--discovery > .v6-card--poster .v6-card__media,.v6-grid--discovery > .v6-card--release{transition:none}
+  .v6-grid--discovery > .v6-card--poster:hover,.v6-grid--discovery > .v6-card--release:hover{transform:none}
+  .tmh-discover-skeleton__poster{animation:none}
+}

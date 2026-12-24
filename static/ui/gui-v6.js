@@ -2,7 +2,7 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
 import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";
 import { canSendWebdl } from "./core/media-contract.js";
 import { badgeRow, coverImage, fallbackNode, releaseCard, subLine, videoCard } from "./core/video-card.js";
-import { renderCatalog } from "./core/discovery/catalog.js";
+import { foldableInfo, renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, detailTabs, setDetailCover } from "./core/discovery/detail.js";
 import { downloadRequest } from "./core/discovery/download.js";
 import { renderSeriesView } from "./views/series-entry.js";
@@ -3469,7 +3469,7 @@ import {
       item.year ? el("span", { class: "v6-tag", text: String(item.year) }) : null,
       Number(item.rating) > 0 ? el("span", { class: "v6-tag", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
       item.episodes ? el("span", { class: "v6-tag", text: `${numberLabel(item.episodes)} episodes` }) : null,
-      discoveryBadgeNode(item),
+      discoveryBadgeNode(item, { showIcon: true }),
     ]);
 
     const searchHost = el("div", { class: "v6-tool__result" });
@@ -3518,11 +3518,11 @@ import {
       onclick: (e) => runSearch(e.currentTarget),
     });
 
-    const body = el("div", { class: "v6-detail" },
+    const body = el("div", { class: "v6-detail tmh-discover-detail" },
       detailHead(poster, detailInfo([
-        el("p", { style: "font-size:var(--v6-text-base);line-height:var(--v6-leading);color:#cbd5e1;margin:0", text: item.overview || item.plot || "No synopsis yet from the catalog source." }),
+        el("p", { class: "tmh-discover-detail__synopsis", text: item.overview || item.plot || "No synopsis yet from the catalog source." }),
         badges,
-        isSeries ? el("div", { class: "v6-inline" },
+        isSeries ? el("div", { class: "v6-inline tmh-discover-detail__series" },
           settingsField("Season", seasonInput),
           settingsField("Episode", episodeInput)
         ) : null,
@@ -3552,7 +3552,10 @@ import {
           cancelButton
         ),
       ])),
-      detailSection("Send to TorBox Cloud", [searchHost, note], { tag: "div" })
+      detailSection("Send to TorBox Cloud", [
+        searchHost,
+        foldableInfo("Release info", [note], { align: "start" }),
+      ], { tag: "div" })
     );
     const modal = openModal(item.title || "Untitled", body, () => {
       if (searchController) searchController.abort();
@@ -3617,10 +3620,12 @@ import {
     });
     [["mainstream", "Movies & series"], ["movies", "Curated films"], ["adult", "English adult 18+"], ["feeds", "Discovery feeds 18+"], ["finder", "Adults Media Finder"], ["selected", "Selected Adults Media"], ["drunkenslug", "DrunkenSlug"], ["indo", "Smart Indo Finder"], ["manual", "Manual finder"]].forEach(([key, label]) => {
       const active = d.tab === key;
+      const isAdultTab = ["adult", "feeds", "finder", "selected", "drunkenslug", "indo"].includes(key);
       tabs.append(el("button", {
         class: "v6-channel-tab" + (active ? " is-active" : ""),
         type: "button", text: label,
         "aria-current": active ? "page" : null,
+        "data-adult-channel": isAdultTab ? "1" : null,
         onclick: () => switchDiscoverTab(key),
       }));
     });
@@ -3925,6 +3930,15 @@ import {
         title: "No results yet",
         body: "Try another keyword or change the category.",
       };
+    const sourceName = ["anime", "donghua"].includes(d.cat) ? "AniList" : "TMDb";
+    const infoNode = foldableInfo("Info", [
+      `${catLabel} uses ${sourceName} catalog metadata. Click any poster to view details and automatically search available TorBox releases.`,
+      "Use Hide in Library to focus on titles you have not added yet. Series, Anime, and Donghua support Season and Episode selection inside the detail sheet.",
+    ]);
+    const introBar = el("div", { class: "tmh-discover-metabar" },
+      metaText ? el("p", { class: "v6-discover-meta", text: metaText }) : el("span", { style: "flex:1 1 auto" }),
+      infoNode
+    );
     renderCatalog(host, {
       emptyState,
       error: d.error,
@@ -3935,7 +3949,7 @@ import {
       loading: d.loading,
       loadingText: "Loading Discovery catalog...",
       items: visible,
-      intro: metaText ? el("p", { class: "v6-discover-meta", text: metaText }) : null,
+      intro: introBar,
       empty,
       hasMore: Boolean(d.hasMore),
       moreWhenEmpty: true,
@@ -3956,7 +3970,7 @@ import {
             ? el("span", { class: "v6-badge", text: CAT_LABELS[it.category] })
             : null,
           discoveryRatingBadge(it),
-          discoveryBadgeNode(it, { iconOnly: true, hideNot: true }),
+          discoveryBadgeNode(it, { iconOnly: true, hideNot: false }),
         ],
         onOpen: () => openDiscoverDetail(it),
         bodyNodes: [
@@ -4588,8 +4602,8 @@ import {
   function discoveryCardBadges(item) {
     return [
       discoveryRatingBadge(item),
-      // D-21a: silent when the item is not in the Library, one icon when it is.
-      libraryStatusNode(item, { baseClass: "v6-badge", iconOnly: true, hideNot: true }),
+      // Show all three Library states (In / Was / Not in Library) as compact icons on cover grids.
+      libraryStatusNode(item, { baseClass: "v6-badge", iconOnly: true, hideNot: false }),
     ];
   }
 

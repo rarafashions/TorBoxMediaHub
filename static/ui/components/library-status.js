@@ -35,11 +35,15 @@ export function libraryStatusNode(item, options = {}) {
   // positive states become one icon badge instead of a sentence that used to
   // clip against the 160px card edge. The full label survives in the tooltip
   // and in the screen-reader text, so nothing is lost.
+  const stateIcon = state === LIBRARY_STATES.IN ? ICON.bookmarkCheck
+    : state === LIBRARY_STATES.WAS ? ICON.history
+      : ICON.bookmark;
+
   if (options.iconOnly) {
     if (options.hideNot && !meta.tone) return null;
     const icon = state === LIBRARY_STATES.IN ? ICON.bookmarkCheck
       : state === LIBRARY_STATES.WAS ? ICON.history
-        : "";
+        : (!options.hideNot ? ICON.bookmark : "");
     if (icon) {
       const node = el("span", {
         class: `${base} ${family}--icon${toneClass ? ` ${toneClass}` : ""}${options.className ? ` ${options.className}` : ""}`,
@@ -53,12 +57,18 @@ export function libraryStatusNode(item, options = {}) {
     }
   }
 
-  const node = el("span", {
-    class: `${base}${toneClass ? ` ${toneClass}` : ""}${options.className ? ` ${options.className}` : ""}`,
-    text: label,
-    title: hint,
-    "aria-label": aria,
-  });
+  const node = options.showIcon && stateIcon
+    ? el("span", {
+      class: `${base} ${family}--with-icon${toneClass ? ` ${toneClass}` : ""}${options.className ? ` ${options.className}` : ""}`,
+      title: hint,
+      "aria-label": aria,
+    }, el("span", { class: "v6-badge__ico", "aria-hidden": "true", html: stateIcon }), el("span", { text: label }))
+    : el("span", {
+      class: `${base}${toneClass ? ` ${toneClass}` : ""}${options.className ? ` ${options.className}` : ""}`,
+      text: label,
+      title: hint,
+      "aria-label": aria,
+    });
   node.dataset.libraryState = state;
   return node;
 }
