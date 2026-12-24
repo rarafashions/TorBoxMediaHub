@@ -74,7 +74,7 @@ function viewingCard(ctx,item,mode) {
   const duration=Number(item.watch_duration_sec),pos=Number(item.watch_position_sec);
   const left=duration>pos ? Math.ceil((duration-pos)/60)+" min left" : "Resume";
   const picture=el("span",{class:"watch-art"},
-    el("span",{class:"watch-initials",text:initials(title)}));
+    el("span",{class:"watch-initials","aria-hidden":"true",text:initials(title)}));
   if(url){
     const image=el("img",{src:url,alt:"",loading:"lazy",decoding:"async"});
     image.addEventListener("load",()=>picture.classList.add("has-art"),{once:true});
@@ -101,7 +101,7 @@ function viewingCard(ctx,item,mode) {
     class:"watch-details",type:"button",title,"aria-label":"Details · "+title,
     onclick:()=> (group && typeof openSeriesDetail==="function" ? openSeriesDetail(group) : openMediaDetail(item)),
   },
-    picture,el("span",{class:"watch-title",text:title}),el("span",{class:"watch-meta",text:meta.join("  ·  ")}));
+    picture,el("span",{class:"watch-title",text:title}),el("span",{class:"watch-meta"},...meta.map(m=>el("span",{text:m}))));
   if(mode==="related"&&item.smart_reason) detail.append(el("span",{class:"watch-reason",text:item.smart_reason}));
   if(mode==="tonight"){
     const reason=String(item.smart_reason||"").split(" · ").find(x=>/^(Studio|Genre) /.test(x)) ||
@@ -116,7 +116,7 @@ function viewingCard(ctx,item,mode) {
 
 function shelf(ctx,id,title,rows,control=null) {
   const {el}=ctx;
-  const rail=el("div",{class:"v6-rail watch-rail",tabindex:"0","aria-label":title,role:"group"});
+  const rail=el("div",{class:"v6-rail watch-rail","aria-label":title,role:"group"});
   const countPill=el("span",{class:"watch-count",hidden:true});
   const titleWrap=el("div",{class:"watch-title-wrap"},el("h2",{text:title,title}),countPill);
   const head=el("div",{class:"watch-head"},titleWrap,control);

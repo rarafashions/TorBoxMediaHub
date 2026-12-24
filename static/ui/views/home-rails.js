@@ -11,6 +11,44 @@ import {
   tasteActionButton, tasteChipsNode, tasteFactsNode, tasteLibraryLink,
 } from "./taste-panel.js";
 
+function attachRailNav(ctx, head, rail, label) {
+  const { el, observer } = ctx;
+  const arrow = (direction) => el("button", {
+    type: "button",
+    class: "watch-arrow",
+    "aria-label": `${direction < 0 ? "Previous" : "Next"} · ${label}`,
+    text: direction < 0 ? "‹" : "›",
+    onclick: () => rail.scrollBy({
+      left: direction * rail.clientWidth * 0.93,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+    }),
+  });
+  const prev = arrow(-1);
+  const next = arrow(1);
+  head.append(prev, next);
+  const sync = () => {
+    const end = rail.scrollWidth - rail.clientWidth;
+    prev.hidden = next.hidden = end <= 2;
+    prev.disabled = rail.scrollLeft < 2;
+    next.disabled = rail.scrollLeft >= end - 2;
+  };
+  rail.addEventListener("scroll", sync, { passive: true });
+  if (ctx.observer) {
+    ctx.observer.observe(rail);
+  } else if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(() => {
+      if (!rail.isConnected) {
+        ro.disconnect();
+        return;
+      }
+      sync();
+    });
+    ro.observe(rail);
+  }
+  rail._sync = sync;
+  requestAnimationFrame(sync);
+}
+
 export function renderHomeRail(ctx, title, items, onMore) {
   const { el, mediaCard } = ctx;
   const grouped = collapseSeriesRows(items, ctx.state && ctx.state.items, ctx.posterUrl);
@@ -28,15 +66,15 @@ export function renderHomeRail(ctx, title, items, onMore) {
     }
     return card;
   }
-  return el("section", { class: "v6-rail-section" + (resume ? " tmh-resume" : "") },
-    el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: title }),
-      onMore
-        ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "See all", onclick: onMore })
-        : null
-    ),
-    el("div", { class: "v6-rail" }, ...grouped.map(renderCard))
+  const head = el("div", { class: "v6-section-head" },
+    el("h2", { class: "v6-section-title", text: title }),
+    onMore
+      ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "See all", onclick: onMore })
+      : null
   );
+  const rail = el("div", { class: "v6-rail" }, ...grouped.map(renderCard));
+  attachRailNav(ctx, head, rail, title);
+  return el("section", { class: "v6-rail-section" + (resume ? " tmh-resume" : "") }, head, rail);
 }
 
 function renderSmartRail(ctx, rail) {
@@ -44,13 +82,14 @@ function renderSmartRail(ctx, rail) {
   const rawItems = Array.isArray(rail && rail.items) ? rail.items : [];
   const items = collapseSeriesRows(rawItems, ctx.state && ctx.state.items, ctx.posterUrl);
   if (!items.length) return null;
-  return el("section", { class: "v6-rail-section v6-rail-section--smart" },
-    el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: rail.title || "For you" }),
-      el("span", { class: "v6-panel__note", text: rail.note || "Local Smart Engine" })
-    ),
-    el("div", { class: "v6-rail" }, ...items.map((item) => mediaCard(item)))
+  const title = rail.title || "For you";
+  const head = el("div", { class: "v6-section-head" },
+    el("h2", { class: "v6-section-title", text: title }),
+    el("span", { class: "v6-panel__note", text: rail.note || "Local Smart Engine" })
   );
+  const track = el("div", { class: "v6-rail" }, ...items.map((item) => mediaCard(item)));
+  attachRailNav(ctx, head, track, title);
+  return el("section", { class: "v6-rail-section v6-rail-section--smart" }, head, track);
 }
 
 export function cancelHomeRequests(state) {
@@ -205,11 +244,13 @@ function renderTop10Card(ctx, item, rank) {
     fallbackText: item.title || "?",
     initials,
     cover: coverAttrs(coverUrlFrom(item, ["poster_url"])),
-    badges: [
-      el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` }),
-      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "TV series" : "Movie" }),
-      discoveryBadgeNode(decorated),
-    ],
+    badges: el("div", { class: "v6-card__badges v6-card__badges--split" },
+      el("div", { class: "v6-card__badges-group" },
+        el("span", { class: "v6-badge v6-badge--rank", text: `#${rank}` }),
+        el("span", { class: "v6-badge", text: item.media_type === "tv" ? "TV series" : "Movie" }),
+      ),
+      discoveryBadgeNode(decorated, { iconOnly: true, hideNot: false }),
+    ),
     cardClass: "v6-card v6-card--top10",
     ariaLabel: `Top ${rank}: ${item.title || "title"}`,
     onOpen: open,
@@ -229,15 +270,16 @@ function renderTop10Rail(ctx, section) {
   const { el } = ctx;
   const items = Array.isArray(section.items) ? section.items : [];
   if (!items.length) return null;
-  return el("section", { class: "v6-rail-section v6-rail-section--top10" },
-    el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: section.title || "Top 10" }),
-      el("span", { class: "v6-panel__note", text: section.note || "TMDb" })
-    ),
-    el("div", { class: "v6-rail" },
-      ...items.map((item, index) => renderTop10Card(ctx, item, index + 1))
-    )
+  const title = section.title || "Top 10";
+  const head = el("div", { class: "v6-section-head" },
+    el("h2", { class: "v6-section-title", text: title }),
+    el("span", { class: "v6-panel__note", text: section.note || "TMDb" })
   );
+  const rail = el("div", { class: "v6-rail" },
+    ...items.map((item, index) => renderTop10Card(ctx, item, index + 1))
+  );
+  attachRailNav(ctx, head, rail, title);
+  return el("section", { class: "v6-rail-section v6-rail-section--top10" }, head, rail);
 }
 
 export function renderHomeTop10(ctx) {

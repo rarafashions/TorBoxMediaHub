@@ -18,7 +18,7 @@ import { initials as defaultInitials } from "./format.js";
 /** Initials fallback shown when a cover is missing or fails to load. */
 export function fallbackNode(text, initialsFn) {
   const render = typeof initialsFn === "function" ? initialsFn : defaultInitials;
-  return el("div", { class: "v6-card__fallback", text: render(text) });
+  return el("div", { class: "v6-card__fallback", "aria-hidden": "true", text: render(text) });
 }
 
 /** Badge row for a card's media area. */
@@ -80,7 +80,7 @@ export function markCoverMissing(media) {
 /** Metadata line with one `<span>` per value (Library/Katalog style). */
 export function subRow(values) {
   const spans = (values || [])
-    .filter((value) => value != null)
+    .filter((value) => value != null && String(value).trim() !== "")
     .map((value) => el("span", { text: value }));
   return spans.length ? el("div", { class: "v6-card__sub" }, ...spans) : null;
 }
