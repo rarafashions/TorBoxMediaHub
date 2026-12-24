@@ -77,7 +77,9 @@ function viewingCard(ctx,item,mode) {
     el("span",{class:"watch-initials",text:initials(title)}));
   if(url){
     const image=el("img",{src:url,alt:"",loading:"lazy",decoding:"async"});
+    image.addEventListener("load",()=>picture.classList.add("has-art"),{once:true});
     image.addEventListener("error",()=>image.remove(),{once:true});
+    if(image.complete && image.naturalWidth>0) picture.classList.add("has-art");
     picture.append(image);
   }
   const episode=item.episode_num!=null?"S"+(item.season_num||1)+" E"+item.episode_num:"";
@@ -115,7 +117,9 @@ function viewingCard(ctx,item,mode) {
 function shelf(ctx,id,title,rows,control=null) {
   const {el}=ctx;
   const rail=el("div",{class:"v6-rail watch-rail",tabindex:"0","aria-label":title,role:"group"});
-  const head=el("div",{class:"watch-head"},el("h2",{text:title,title}),control);
+  const countPill=el("span",{class:"watch-count",hidden:true});
+  const titleWrap=el("div",{class:"watch-title-wrap"},el("h2",{text:title,title}),countPill);
+  const head=el("div",{class:"watch-head"},titleWrap,control);
   const section=el("section",{class:"watch-shelf watch-"+id,id:"watch-"+id,tabindex:"-1"},head,rail);
   function arrow(direction) {
     return el("button",{type:"button",class:"watch-arrow","aria-label":(direction<0?"Previous · ":"Next · ")+title,
@@ -135,6 +139,8 @@ function shelf(ctx,id,title,rows,control=null) {
   rail._sync=sync;
   function fill(list){
     const grouped=collapseSeriesRows(list,ctx.state&&ctx.state.items,ctx.posterUrl);
+    countPill.textContent=String(grouped.length);
+    countPill.hidden=grouped.length<1;
     rail.replaceChildren(...grouped.map(x=>viewingCard(ctx,x,id)));
     rail.scrollLeft=0;
     requestAnimationFrame(sync);
@@ -157,10 +163,41 @@ function renderViewing(ctx,host) {
   const names=["Any mood",...Object.keys(moods).filter(k=>k!=="Any mood")].filter(k=>moods[k]?.length);
   if(names.length){
     if(!names.includes(home.mood)) home.mood=names[0];
+    home.maxRuntime=Number(home.maxRuntime||0);
     const choice=el("select",{class:"v6-input","aria-label":"Choose a mood or runtime"},
       ...names.map(k=>el("option",{value:k,text:k,selected:home.mood===k})));
-    const pick=shelf(ctx,"tonight","Tonight’s picks",moods[home.mood],names.length>1?choice:null);
-    choice.addEventListener("change",()=>{home.mood=choice.value;pick.fill(moods[choice.value]);});
+    const timeSelect=el("select",{class:"v6-input","aria-label":"Filter by available time"},
+      ...[
+        [0,"Any length"],
+        [45,"Up to 45 min"],
+        [90,"Up to 90 min"],
+        [120,"Up to 120 min"],
+      ].map(([mins,label])=>el("option",{value:String(mins),text:label,selected:home.maxRuntime===mins})));
+    const filterTonight=()=>{
+      const base=moods[home.mood]||[];
+      const maxMin=Number(home.maxRuntime||0);
+      if(!maxMin) return base;
+      const matching=base.filter(x=>Number(x.runtime)>0&&Number(x.runtime)<=maxMin);
+      return matching.length ? matching : base;
+    };
+    const surprise=el("button",{
+      type:"button",
+      class:"v6-btn v6-btn--ghost watch-surprise",
+      text:"Surprise pick",
+      title:"Open a random title from Tonight’s picks",
+      onclick:()=>{
+        const pool=filterTonight();
+        if(!pool.length) return;
+        const picked=pool[Math.floor(Math.random()*pool.length)];
+        const group=picked?._seriesGroup||null;
+        if(group && typeof ctx.openSeriesDetail==="function") ctx.openSeriesDetail(group);
+        else ctx.openMediaDetail(picked);
+      },
+    });
+    const controls=el("div",{class:"watch-head__controls"},names.length>1?choice:null,timeSelect,surprise);
+    const pick=shelf(ctx,"tonight","Tonight’s picks",filterTonight(),controls);
+    choice.addEventListener("change",()=>{home.mood=choice.value;pick.fill(filterTonight());});
+    timeSelect.addEventListener("change",()=>{home.maxRuntime=Number(timeSelect.value);pick.fill(filterTonight());});
     host.append(pick.section);
   } else {
     const cta=el("section",{class:"watch-invite",id:"watch-tonight",tabindex:"-1"},

@@ -77,7 +77,9 @@ export function finderAvailabilityRow(ctx, row, mode, av) {
     ),
     el("div", { class: "tmh-release-actions" },
       el("button", {
-        class: "v6-btn v6-btn--sm" + (mode === "cached" && !sent ? " v6-btn--primary" : "") + (sending ? " is-busy" : ""),
+        class: "v6-btn v6-btn--sm"
+          + (mode === "cached" && !sent ? " v6-btn--play" : (row.kind === "usenet" && !sent ? " v6-btn--cyan" : ""))
+          + (sending ? " is-busy" : ""),
         type: "button",
         disabled: sent || Boolean(av.sending),
         onclick: () => av.onSend(row, mode),
@@ -602,7 +604,7 @@ export function finderAvailabilityPanel(ctx, av) {
           )
         ),
         el("button", {
-          class: "v6-btn v6-btn--sm v6-btn--primary",
+          class: "v6-btn v6-btn--sm v6-btn--cyan",
           type: "button",
           text: "Find sources",
           onclick: () => {
