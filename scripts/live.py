@@ -114,6 +114,8 @@ ACTION_FIELDS = {
     "key": ("key",),
     "type": ("text",),
     "close": (),
+    "reload": (),
+    "back": (),
     "screenshot": (),
     "note": ("note",),
 }
@@ -132,10 +134,22 @@ SCENARIOS: dict[str, list[dict]] = {
                   " return [...main.querySelectorAll('.v6-chip.is-active')]"
                   "   .some((chip) => /^Genre:/.test(chip.textContent || '')); })()",
          "timeout": 30},
+        {"action": "wait",
+         "js": "location.pathname === '/library' && location.hash.indexOf('genre=') !== -1",
+         "timeout": 10, "note": "filter genre tertulis di hash URL"},
+        {"action": "reload",
+         "js": "(() => { const main = document.getElementById('v6-main');"
+               " if (!main || main.querySelector('.v6-skeleton')) return false;"
+               " const active = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .some((chip) => /^Genre:/.test(chip.textContent || ''));"
+               " return active && location.hash.indexOf('genre=') !== -1"
+               "   && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
+         "timeout": 40, "note": "reload memulihkan filter genre dari hash"},
         {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear genre filter']",
          "note": "hapus filter genre dari chip",
          "after": "(() => { const main = document.getElementById('v6-main');"
                   " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " if (location.hash.indexOf('genre=') !== -1) return false;"
                   " return ![...main.querySelectorAll('.v6-chip.is-active')]"
                   "   .some((chip) => /^Genre:/.test(chip.textContent || '')); })()",
          "timeout": 20},
@@ -151,10 +165,17 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "wait",
          "js": "(() => { const main = document.getElementById('v6-main');"
                " if (!main || main.querySelector('.v6-skeleton')) return false;"
-               " const active = [...main.querySelectorAll('.v6-chip.is-active')]"
-               "   .some((chip) => /^Director:/.test(chip.textContent || ''));"
-               " return active && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
-         "timeout": 30, "note": "hasil filter sutradara tampil"},
+               " const chip = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .find((node) => /^Director:/.test(node.textContent || ''));"
+               " if (!chip) return false;"
+               " const name = String(chip.textContent || '')"
+               "   .replace(/^Director:/, '').replace(/×$/, '').trim();"
+               " const list = document.getElementById('v6-director-options');"
+               " const suggested = !!list && [...list.options]"
+               "   .some((opt) => opt.value === name);"
+               " return suggested && location.hash.indexOf('director=') !== -1"
+               "   && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
+         "timeout": 30, "note": "hasil filter sutradara tampil, tersimpan di hash, dan ada di autocomplete"},
         {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear director filter']",
          "note": "hapus filter sutradara dari chip",
          "after": "(() => { const main = document.getElementById('v6-main');"
@@ -164,6 +185,13 @@ SCENARIOS: dict[str, list[dict]] = {
          "timeout": 20},
         {"action": "type", "selector": "input[aria-label='Any director']", "text": "Nol",
          "submit": True, "note": "ketik filter sutradara bebas"},
+        {"action": "wait",
+         "js": "(() => { const input = document.querySelector(\"input[aria-label='Any director']\");"
+               " if (!input || input.getAttribute('list') !== 'v6-director-options') return false;"
+               " const list = document.getElementById('v6-director-options');"
+               " return !!list && [...list.options]"
+               "   .some((opt) => /nolan/i.test(opt.value || '')); })()",
+         "timeout": 30, "note": "autocomplete sutradara memuat nama dari katalog penuh"},
         {"action": "wait",
          "js": "(() => { const main = document.getElementById('v6-main');"
                " if (!main || main.querySelector('.v6-skeleton')) return false;"
@@ -190,14 +218,35 @@ SCENARIOS: dict[str, list[dict]] = {
         {"action": "wait",
          "js": "(() => { const main = document.getElementById('v6-main');"
                " if (!main || main.querySelector('.v6-skeleton')) return false;"
-               " const active = [...main.querySelectorAll('.v6-chip.is-active')]"
-               "   .some((chip) => /^Cast:/.test(chip.textContent || ''));"
-               " return active && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
-         "timeout": 30, "note": "hasil filter pemeran tampil"},
+               " const chip = [...main.querySelectorAll('.v6-chip.is-active')]"
+               "   .find((node) => /^Cast:/.test(node.textContent || ''));"
+               " if (!chip) return false;"
+               " const name = String(chip.textContent || '')"
+               "   .replace(/^Cast:/, '').replace(/×$/, '').trim();"
+               " const list = document.getElementById('v6-cast-options');"
+               " const suggested = !!list && [...list.options]"
+               "   .some((opt) => opt.value === name);"
+               " const labelled = !!list && [...list.options]"
+               "   .some((opt) => opt.label && opt.label !== opt.value);"
+               " return suggested && labelled && location.hash.indexOf('cast=') !== -1"
+               "   && main.querySelectorAll('.v6-grid .v6-card').length >= 1; })()",
+         "timeout": 30, "note": "hasil filter pemeran tampil, tersimpan di hash, ada di autocomplete, dan saran populer berlabel hitungan"},
+        {"action": "back", "js": HOME_TASTE_READY, "timeout": 30,
+         "note": "tombol Back kembali ke panel taste asal"},
+        {"action": "wait", "js": "location.pathname === '/' && location.hash === ''",
+         "timeout": 10, "note": "URL kembali ke beranda tanpa hash filter"},
+        {"action": "click", "selector": ".v6-taste__group:nth-child(3) .v6-taste__chip--link",
+         "note": "buka lagi chip pemeran untuk uji hapus",
+         "after": "(() => { const main = document.getElementById('v6-main');"
+                  " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " return [...main.querySelectorAll('.v6-chip.is-active')]"
+                  "   .some((chip) => /^Cast:/.test(chip.textContent || '')); })()",
+         "timeout": 30},
         {"action": "click", "selector": ".v6-chip.is-active[aria-label^='Clear cast filter']",
          "note": "hapus filter pemeran dari chip",
          "after": "(() => { const main = document.getElementById('v6-main');"
                   " if (!main || main.querySelector('.v6-skeleton')) return false;"
+                  " if (location.hash.indexOf('cast=') !== -1) return false;"
                   " return ![...main.querySelectorAll('.v6-chip.is-active')]"
                   "   .some((chip) => /^Cast:/.test(chip.textContent || '')); })()",
          "timeout": 20},
@@ -821,6 +870,20 @@ class LiveSession:
             press_key(self.cdp, "Enter")
             wait_js(self.cdp, VIEW_READY, 30)
 
+    def do_reload(self, step: dict) -> None:
+        # Refresh like a bookmark: the route and its filter hash must rebuild
+        # the same view, not bounce back to Home.
+        self.cdp.send("Page.reload", {"ignoreCache": True})
+        if not wait_js(self.cdp, BOOT, 25):
+            raise RuntimeError("GUI v6 did not boot after reload")
+        wait_js(self.cdp, VIEW_READY, 25)
+        self.do_wait(step)
+
+    def do_back(self, step: dict) -> None:
+        # Browser Back after a deep-link must land on the panel that opened it.
+        self.cdp.eval("history.back(); 'ok'")
+        self.do_wait(step)
+
     def do_close(self, step: dict | None = None) -> None:
         if not self.cdp.eval(MODAL_OPEN):
             return
@@ -984,6 +1047,14 @@ def main(argv: list[str] | None = None) -> int:
                 cdp.send("Page.bringToFront")
             except Exception:
                 pass
+            # A window opened from an agent harness can still report
+            # visibilityState "hidden"; Chrome then drops the synthetic mouse
+            # events this script sends and every click times out. Focus
+            # emulation flips the page back to visible so clicks register.
+            try:
+                cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+            except Exception:
+                pass
 
         if not wait_js(cdp, BOOT, 25):
             raise SystemExit("GUI v6 did not boot")
@@ -997,6 +1068,15 @@ def main(argv: list[str] | None = None) -> int:
         if not wait_js(cdp, BOOT, 25):
             raise SystemExit("GUI v6 did not boot after reload")
         wait_js(cdp, VIEW_READY, 25)
+        try:
+            if not args.headless and cdp.eval("document.visibilityState") == "hidden":
+                print(
+                    "warning: Chrome still reports the tab as hidden; clicks may be"
+                    " dropped. Rerun with -Headless if steps time out.",
+                    flush=True,
+                )
+        except Exception:
+            pass
 
         session = LiveSession(cdp, args, out_dir)
         run = 0

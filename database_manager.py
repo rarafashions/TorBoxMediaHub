@@ -82,6 +82,7 @@ RICH_DETAIL_MIGRATION_ID = "tbh_v1_12_8_rich_media_detail"
 CURATED_FILMS_MIGRATION_ID = "tbh_v1_5_curated_films_feed"
 DS_CATALOG_MIGRATION_ID = "tbh_v1_9_drunkenslug_catalog"
 SELECTED_CATALOG_MIGRATION_ID = "tbh_v1_9_selected_keywords_catalog"
+DS_BROWSE_MIGRATION_ID = "tbh_v1_11_drunkenslug_browse"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -1314,6 +1315,30 @@ def _ds_catalog_migration_already_applied() -> bool:
         probe.close()
 
 
+def _ds_browse_migration_already_applied() -> bool:
+    """Return True when the DrunkenSlug Browse release table is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        browse_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ds_browse_items'"
+        ).fetchone()
+        migrations_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not browse_table and not migrations_table:
+            return True
+        if not migrations_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (DS_BROWSE_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def _selected_catalog_migration_already_applied() -> bool:
     """Return True when the Selected Adults Media keyword catalogue is recorded."""
     if not os.path.isfile(DB_PATH):
@@ -1358,6 +1383,7 @@ def init_db() -> None:
         and _curated_films_migration_already_applied()
         and _ds_catalog_migration_already_applied()
         and _selected_catalog_migration_already_applied()
+        and _ds_browse_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -1655,6 +1681,7 @@ def init_db() -> None:
         migrate_curated_films_schema(conn)
         migrate_ds_catalog_schema(conn)
         migrate_selected_catalog_schema(conn)
+        migrate_ds_browse_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
 
@@ -3626,6 +3653,91 @@ def count_media_items(
     return int(row[0] if row else 0)
 
 
+def get_media_person_facets(
+    category: str = "all", limit: Optional[int] = None
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Unique director/cast names and their catalog row counts for Library hints.
+
+    Cast merges TMDb objects in ``cast_json`` with legacy plain strings in
+    ``actresses_json``. Names are de-duplicated case-insensitively per row, so a
+    title never counts the same person twice, and oversized/blank values are
+    dropped to match the browser-side suggestion rules.
+
+    ``limit`` keeps only the most frequent names per list, with ties broken by
+    name, so a category with hundreds of one-off cast can return a small
+    payload. The kept names stay in the same alphabetical order as the
+    unlimited payload; the Library autocomplete ranks them again by count.
+    """
+    clauses, params = _build_media_item_filters(
+        category=str(category or "all"), playlist_scope="all"
+    )
+    sql = (
+        "SELECT director, cast_json, actresses_json FROM media_items "
+        f"WHERE {' AND '.join(clauses)} ORDER BY id"
+    )
+    with get_connection() as conn:
+        rows = conn.execute(sql, params).fetchall()
+
+    directors: Dict[str, Dict[str, Any]] = {}
+    cast_people: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        _add_person_facet(directors, row[0])
+        row_seen = set()
+        for raw in (row[1], row[2]):
+            entries = _safe_json_loads(raw, [])
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if isinstance(entry, str):
+                    name = entry
+                elif isinstance(entry, dict):
+                    name = entry.get("name")
+                else:
+                    continue
+                _add_person_facet(cast_people, name, row_seen)
+    return {
+        "director": _facet_people(directors, limit),
+        "cast": _facet_people(cast_people, limit),
+    }
+
+
+def _add_person_facet(
+    bucket: Dict[str, Dict[str, Any]], raw: Any, seen: Optional[set] = None
+) -> None:
+    name = str(raw or "").strip()
+    if not name or len(name) > 120:
+        return
+    key = name.casefold()
+    if seen is not None:
+        if key in seen:
+            return
+        seen.add(key)
+    entry = bucket.get(key)
+    if entry is None:
+        bucket[key] = {"name": name, "count": 1}
+    else:
+        entry["count"] += 1
+
+
+def _facet_people(
+    bucket: Dict[str, Dict[str, Any]], limit: Optional[int] = None
+) -> List[Dict[str, Any]]:
+    entries = sorted(
+        bucket.values(), key=lambda entry: (entry["name"].casefold(), entry["name"])
+    )
+    if limit is None or limit >= len(entries):
+        return entries
+    if limit <= 0:
+        return []
+    kept = sorted(
+        entries,
+        key=lambda entry: (-entry["count"], entry["name"].casefold(), entry["name"]),
+    )[:limit]
+    return sorted(
+        kept, key=lambda entry: (entry["name"].casefold(), entry["name"])
+    )
+
+
 def query_media_items_for_recommendations(
     category: str = "", *, limit: int = 2000
 ) -> List[Dict[str, Any]]:
@@ -4063,6 +4175,121 @@ def migrate_selected_catalog_schema(conn: Optional[sqlite3.Connection] = None) -
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
             (SELECTED_CATALOG_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_ds_browse_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the DrunkenSlug Browse release table (additive, idempotent).
+
+    The Browse DrunkenSlug surface used to spend one Newznab API call per 50
+    releases on every page view and kept the cards in a small JSON file. The
+    release rows now live in SQLite:
+
+    * ``ds_browse_items`` keeps one row per release per browse scope. It stores
+      the release name, the public release page, the public cover URL, and a
+      JSON ``meta`` blob (site label, provider, grabs, poster source), so a
+      cached page renders without contacting DrunkenSlug and a detail sheet can
+      rebuild the card after a restart.
+    * ``ds_browse_state`` keeps the append-only coverage of each scope: row
+      count, the highest API scan page fetched, the last sync timestamp and
+      whether the last fetched page was full, so "Load more" only spends an API
+      call for a page that is not in the table yet. ``new_sync_at`` remembers
+      the last page-1 check and ``page_sync`` maps each scanned API page to its
+      fetch timestamp, so Fetch older never makes the page-1 copy look fresh.
+    * ``ds_cover_status`` remembers releases whose public DrunkenSlug cover
+      answered 404, so the cover worker stops retrying a missing sample until
+      the weekly TTL expires and the detail sheet can explain the gap.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_ds_browse_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_browse_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                guid TEXT NOT NULL,
+                title TEXT NOT NULL,
+                release_url TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                published TEXT NOT NULL DEFAULT '',
+                grabs INTEGER,
+                meta TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(scope, guid)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_browse_scope "
+            "ON ds_browse_items(scope, published DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ds_browse_guid "
+            "ON ds_browse_items(guid)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_browse_state (
+                scope TEXT PRIMARY KEY,
+                item_count INTEGER NOT NULL DEFAULT 0,
+                last_sync_at TEXT,
+                last_error TEXT DEFAULT '',
+                pages_fetched INTEGER NOT NULL DEFAULT 0,
+                last_has_more INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT DEFAULT '',
+                new_sync_at TEXT DEFAULT '',
+                page_sync TEXT NOT NULL DEFAULT '{}'
+            )"""
+        )
+        # DrunkenSlug answers 404 for uploads it never matched to a thumbnail.
+        # The Browse tab remembers that answer per release for a week so the
+        # cover worker and the poster proxy stop asking, then tries again in
+        # case DrunkenSlug generates the sample later.
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS ds_cover_status (
+                guid TEXT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'missing',
+                checked_at TEXT NOT NULL,
+                tries INTEGER NOT NULL DEFAULT 1
+            )"""
+        )
+        # Older databases already have the state table without the per-page
+        # columns; add them in place so a live upgrade keeps its saved rows.
+        existing_state = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(ds_browse_state)").fetchall()
+        }
+        if "new_sync_at" not in existing_state:
+            conn.execute(
+                "ALTER TABLE ds_browse_state ADD COLUMN new_sync_at TEXT DEFAULT ''"
+            )
+        if "page_sync" not in existing_state:
+            conn.execute(
+                "ALTER TABLE ds_browse_state ADD COLUMN page_sync TEXT NOT NULL DEFAULT '{}'"
+            )
+        # A live row's last sync was a page-1 check before per-page tracking
+        # existed; seed the new column so Fetch older cannot refresh that stamp.
+        conn.execute(
+            "UPDATE ds_browse_state SET new_sync_at = COALESCE(last_sync_at, '') "
+            "WHERE COALESCE(new_sync_at, '') = ''"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(migration_id,applied_at) VALUES(?,?)",
+            (DS_BROWSE_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         if own_conn:

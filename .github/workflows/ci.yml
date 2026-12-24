@@ -77,3 +77,35 @@ jobs:
         env:
           TBH_DATA_DIR: ${{ runner.temp }}/tbh-ci-data
         run: python -m unittest discover -s tests
+
+  browser:
+    name: Browser E2E (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install Playwright and Chromium
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+
+      # The E2E module skips itself when a browser is absent, so a missing
+      # Chromium would look green; fail loudly if the browser did not install.
+      - name: Run browser E2E tests
+        shell: bash
+        run: |
+          python -m unittest tests.test_ds_browse_e2e -v
+          python - <<'PY'
+          from tests.test_ds_browse_e2e import _playwright_ready
+          if not _playwright_ready():
+              raise SystemExit("Playwright Chromium is not available")
+          PY

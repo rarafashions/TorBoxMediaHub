@@ -7,6 +7,116 @@
 
 import { ICON } from "../core/dom.js";
 
+// Suggestion order for the Library person filters: the names carried by the
+// most titles lead, because long cast lists (JAV, Indonesian adult) repeat the
+// same people across dozens of rows and the alphabetical head of that list is
+// mostly noise. Ties and entries without a count keep locale order so the list
+// stays deterministic. Node behaviour tests cover ranking, shape handling,
+// trimming, and case-insensitive dedupe.
+function rankPeople(people) {
+  return [...people.values()]
+    .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name));
+}
+
+// Pure suggestion rules for the Library person filters: TMDb cast objects and
+// legacy plain-name rows merge into one name list with a per-title count, and a
+// category view only suggests people who appear in it. A person is counted once
+// per row even when cast_json and actresses_json both carry them, matching the
+// server facet counts.
+export function libraryPeopleEntries(items, key, category) {
+  const people = new Map();
+  const push = (raw, rowSeen) => {
+    const name = String(raw == null ? "" : raw).trim();
+    const lower = name.toLowerCase();
+    if (!name || name.length > 120 || rowSeen.has(lower)) return;
+    rowSeen.add(lower);
+    const entry = people.get(lower);
+    if (entry) entry.count += 1;
+    else people.set(lower, { name, count: 1 });
+  };
+  const pushCast = (item, rowSeen) => {
+    for (const source of [item.cast, item.actresses]) {
+      for (const entry of Array.isArray(source) ? source : []) {
+        const name = typeof entry === "string"
+          ? entry
+          : (entry && typeof entry === "object" ? entry.name : "");
+        push(name, rowSeen);
+      }
+    }
+  };
+  for (const item of Array.isArray(items) ? items : []) {
+    if (!item || typeof item !== "object") continue;
+    if (category && category !== "all" && item.content_category !== category) continue;
+    const rowSeen = new Set();
+    if (key === "director") push(item.director, rowSeen);
+    else pushCast(item, rowSeen);
+  }
+  return rankPeople(people);
+}
+
+// The name-only view stays the stable contract for callers and tests.
+export function libraryPeopleNames(items, key, category) {
+  return libraryPeopleEntries(items, key, category).map((entry) => entry.name);
+}
+
+// Server facets carry `{name, count}` entries; accept plain strings too so a
+// cached or mocked payload cannot break the datalist. Duplicate spellings keep
+// the highest count, and invalid/negative counts rank as zero.
+export function peopleFacetEntries(people, key) {
+  const entries = people && Array.isArray(people[key]) ? people[key] : [];
+  const ranked = new Map();
+  for (const entry of entries) {
+    const raw = typeof entry === "string"
+      ? entry
+      : (entry && typeof entry === "object" ? entry.name : "");
+    const name = String(raw == null ? "" : raw).trim();
+    const lower = name.toLowerCase();
+    if (!name || name.length > 120) continue;
+    const rawCount = entry && typeof entry === "object" ? Number(entry.count) : 0;
+    const count = Number.isFinite(rawCount) && rawCount > 0 ? rawCount : 0;
+    const seen = ranked.get(lower);
+    if (seen) seen.count = Math.max(seen.count, count);
+    else ranked.set(lower, { name, count });
+  }
+  return rankPeople(ranked);
+}
+
+export function peopleFacetNames(people, key) {
+  return peopleFacetEntries(people, key).map((entry) => entry.name);
+}
+
+// Datalist labels surface the title count before the user commits to a name, so
+// a person carried by a dozen titles reads differently from a one-off. Single
+// titles stay plain: most of the catalog is one-title people, and "(1)" on
+// hundreds of options is noise rather than a useful signal.
+export function peopleOptionLabel(entry) {
+  const name = String(entry && entry.name != null ? entry.name : "").trim();
+  const count = Number(entry && entry.count);
+  return Number.isFinite(count) && count > 1 ? `${name} (${count})` : name;
+}
+
+// A capped facet list can drop the name the filter is currently set to (a
+// one-off director or guest actor in a large category), so the active value is
+// appended to keep the datalist aligned with the input. It carries no count and
+// therefore sits after the ranked suggestions.
+export function withActivePerson(entries, active) {
+  const list = Array.isArray(entries) ? entries : [];
+  const name = String(active == null ? "" : active).trim();
+  if (!name || name.length > 120) return list;
+  const lower = name.toLowerCase();
+  if (list.some((entry) => String((entry && entry.name) || "").toLowerCase() === lower)) {
+    return list;
+  }
+  return [...list, { name, count: 0 }];
+}
+
+// Fetches are keyed by category + catalog total; a shared module map keeps a
+// repaint from firing a second request while the first one is still in flight.
+// The server keeps at most PEOPLE_FACET_LIMIT names per list, choosing the most
+// frequent first, so categories with hundreds of one-off cast stay light.
+const PEOPLE_FACET_LIMIT = 100;
+const PEOPLE_FACET_REQUESTS = new Map();
+
 export function renderHomeExplore(ctx) {
   const {
     state, el, catalogTotals, catalogCategoryCounts, CAT_LABELS,
@@ -52,7 +162,7 @@ export function renderHomeExplore(ctx) {
 }
 
 export function renderLibraryFilters(ctx) {
-  const { state, el, filterField, selectInput, render } = ctx;
+  const { state, el, filterField, selectInput, render, api } = ctx;
   const f = state.library.filters;
   const update = (patch) => {
     Object.assign(f, patch);
@@ -82,13 +192,81 @@ export function renderLibraryFilters(ctx) {
   const genreOptions = [["", "All genres"], ...genreNames.map((name) => [name, name])];
 
   // Director and cast have too many distinct names for a select, so they stay
-  // free text: typing only updates state so a re-render cannot steal focus
-  // mid-word, and Enter or leaving the field applies the filter.
+  // free text with a native datalist of catalog names: typing only updates
+  // state so a re-render cannot steal focus mid-word, and Enter or leaving the
+  // field applies the filter. Suggestions come from /api/media/facets (one
+  // cheap request per category, capped to the most frequent names) so the whole
+  // catalog is covered without paging every row into the browser; loaded rows
+  // are only the first-paint fallback. Names are ranked by title count and
+  // repeating people carry that count in the option label, so the dropdown
+  // shows popularity before a pick.
+  const cacheTotal = Number(state.catalogTotal) || 0;
+  if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {
+    state.library.peopleFacets = {};
+    state.library.peopleFacetTotal = cacheTotal;
+  }
+  const peopleCache = state.library.peopleFacets;
+  const facetKey = state.cat || "all";
+  const cachedPeople = () => peopleCache[facetKey] || null;
+  const peopleOptions = (key) => {
+    const facet = cachedPeople();
+    const entries = facet
+      ? peopleFacetEntries(facet, key)
+      : libraryPeopleEntries(state.items, key, state.cat);
+    return withActivePerson(entries, f[key]);
+  };
+  const peopleLists = {
+    director: el("datalist", { id: "v6-director-options" }),
+    cast: el("datalist", { id: "v6-cast-options" }),
+  };
+  const fillPeopleList = (list, key) => {
+    if (!list) return;
+    list.replaceChildren(...peopleOptions(key).map((entry) => el("option", {
+      value: entry.name,
+      label: peopleOptionLabel(entry),
+    })));
+  };
+  const fillPeopleLists = () => {
+    for (const key of Object.keys(peopleLists)) fillPeopleList(peopleLists[key], key);
+  };
+  // The fetch can finish after a filter edit re-rendered the panel, so refresh
+  // whichever datalists are live now instead of the detached ones.
+  const refreshPeopleLists = () => {
+    fillPeopleList(document.getElementById("v6-director-options"), "director");
+    fillPeopleList(document.getElementById("v6-cast-options"), "cast");
+  };
+  fillPeopleLists();
+
+  const place = `${facetKey}|${cacheTotal}`;
+  if (!cachedPeople() && typeof api === "function" && !PEOPLE_FACET_REQUESTS.has(place)) {
+    const query = new URLSearchParams({
+      people: "1",
+      limit: String(PEOPLE_FACET_LIMIT),
+    });
+    if (facetKey !== "all") query.set("category", facetKey);
+    const request = api(`/api/media/facets?${query.toString()}`)
+      .then((data) => {
+        const people = data && data.people;
+        if (!people || typeof people !== "object") return;
+        if (state.library.peopleFacets !== peopleCache) return;
+        peopleCache[facetKey] = {
+          director: Array.isArray(people.director) ? people.director : [],
+          cast: Array.isArray(people.cast) ? people.cast : [],
+        };
+        if (state.view === "library" && state.cat === facetKey) refreshPeopleLists();
+      })
+      .catch(() => {})
+      .finally(() => { PEOPLE_FACET_REQUESTS.delete(place); });
+    PEOPLE_FACET_REQUESTS.set(place, request);
+  }
+
   const textFilter = (key, label, placeholder) => filterField(label, el("input", {
     class: "v6-input",
     type: "search",
     placeholder,
     "aria-label": placeholder,
+    list: `v6-${key}-options`,
+    autocomplete: "off",
     value: f[key] || "",
     oninput: (e) => { f[key] = e.target.value; },
     onchange: (e) => update({ [key]: e.target.value }),
@@ -118,6 +296,9 @@ export function renderLibraryFilters(ctx) {
     textFilter("director", "Director", "Any director"),
     textFilter("cast", "Cast", "Any cast")
   );
+  // A datalist is never painted, so it can sit beside the fields without
+  // touching the filter grid layout.
+  panel.append(peopleLists.director, peopleLists.cast);
 
   // The fold matters on a phone only (CSS hides the toggle elsewhere). Start
   // closed there so ten selects do not fill the viewport, open on a desktop.

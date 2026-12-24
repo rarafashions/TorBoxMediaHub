@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import adult_ds_browse
 import adult_nzb_discovery as adult_nzb
 import adult_registry
 import adult_torrent_discovery as adult_torrent
@@ -1379,6 +1380,12 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
             payload = adult_nzb.browse_drunkenslug(**kwargs)
         return payload, spy
 
+    def setUp(self):
+        # Every test starts from an empty Browse table so the first request is
+        # the one that spends an indexer call.
+        adult_ds_browse.clear_cache()
+        adult_nzb.reset_drunkenslug_item_cache(disk=True)
+
     def test_site_keyword_comes_from_registry(self):
         payload, spy = self._browse(site_id="pornhub", page=2, per_page=40, order="newest")
         self.assertEqual(spy.call_args.args[0], "Pornhub")
@@ -1468,30 +1475,54 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         self.assertEqual(spy.call_args.kwargs["offset"], 0)
         self.assertEqual(spy.call_args.kwargs["sort"], "age")
 
-    def test_page_three_uses_offset_100(self):
-        payload, spy = self._browse(query="", page=3, per_page=50, order="size")
-        self.assertEqual(spy.call_args.kwargs["offset"], 100)
+    def test_deep_page_without_saved_rows_fetches_only_page_one(self):
+        # Paging never fetches past the saved table: a cold page 3 reads the
+        # saved rows (none) after the empty feed fetches page 1.
+        rows = [
+            dict(self._ROWS[0], nzb_item_id=f"page1-{i}", title=f"Page 1 item {i}")
+            for i in range(50)
+        ]
+        with patch(
+            "database_manager.get_settings",
+            return_value={"drunkenslug_api_key": "k" * 32},
+        ), patch.object(disc_idx, "search_drunkenslug", return_value=rows) as spy:
+            payload = adult_nzb.browse_drunkenslug(
+                query="", page=3, per_page=50, order="size"
+            )
+        self.assertEqual(spy.call_count, 1)
+        self.assertEqual(spy.call_args.kwargs["offset"], 0)
         self.assertEqual(spy.call_args.kwargs["sort"], "size")
+        self.assertEqual(payload["items"], [])
+        self.assertEqual(payload["total"], 50)
         self.assertEqual(payload["page"], 3)
         self.assertEqual(payload["offset"], 100)
         self.assertEqual(payload["per_page"], 50)
 
     def test_route_pages_fifty_rows_and_reports_has_more(self):
-        rows = [
-            dict(self._ROWS[0], nzb_item_id=f"h{i}", hash=f"h{i}", title=f"Release {i}")
-            for i in range(50)
-        ]
+        def fake_search(keyword, **kwargs):
+            start = int(kwargs.get("offset") or 0)
+            return [
+                dict(
+                    self._ROWS[0],
+                    nzb_item_id=f"h{start + index}",
+                    hash=f"h{start + index}",
+                    title=f"Release {start + index}",
+                )
+                for index in range(50)
+            ]
+
         client = app_module.app.test_client()
         with patch("database_manager.get_settings", return_value={"drunkenslug_api_key": "k" * 32}), \
-                patch.object(disc_idx, "search_drunkenslug", return_value=rows) as spy:
-            res = client.get("/api/discovery/drunkenslug/browse?page=3&per_page=50&order=size")
+                patch.object(disc_idx, "search_drunkenslug", side_effect=fake_search) as spy:
+            res = client.get("/api/discovery/drunkenslug/browse?page=1&per_page=50&order=size")
         data = res.get_json()
-        self.assertEqual(spy.call_args.kwargs["offset"], 100)
+        self.assertEqual(spy.call_args.kwargs["offset"], 0)
         self.assertEqual(spy.call_args.kwargs["limit"], 50)
         self.assertEqual(len(data["items"]), 50)
         self.assertTrue(data["has_more"])
-        self.assertEqual(data["page"], 3)
-        self.assertEqual(data["offset"], 100)
+        self.assertEqual(data["page"], 1)
+        self.assertEqual(data["offset"], 0)
+        self.assertEqual(data["fetched_page"], 1)
 
     def test_route_returns_catalog_envelope_without_secret(self):
         client = app_module.app.test_client()
@@ -1608,6 +1639,10 @@ class DrunkenSlugSourceTests(unittest.TestCase):
 
     def setUp(self):
         routes_adult._reset_ds_source_rate_limit()
+        # The durable Browse table replaces the old JSON card cache; clear it
+        # so every test's first browse is a real indexer call.
+        adult_ds_browse.clear_cache()
+        adult_nzb.reset_drunkenslug_item_cache(disk=True)
 
     def _browse(self, guid="guidFase5", title="Release 1080p"):
         row = dict(self._ROW, nzb_item_id=guid, title=title)
@@ -1624,21 +1659,17 @@ class DrunkenSlugSourceTests(unittest.TestCase):
         # Only opaque ids are accepted; a path or token is never looked up.
         self.assertIsNone(adult_nzb.drunkenslug_item("../../etc/passwd"))
 
-    def test_cards_survive_a_restart_through_the_cache_file(self):
+    def test_cards_survive_a_restart_through_the_database(self):
         self._browse(guid="guidRestart", title="Still open 1080p")
-        cache_file = os.path.join(db.CACHE_DIR, adult_nzb._DS_ITEMS_FILE)
-        self.assertTrue(os.path.exists(cache_file))
         adult_nzb.reset_drunkenslug_item_cache(disk=False)
         item = adult_nzb.drunkenslug_item("guidRestart")
         self.assertIsNotNone(item)
         self.assertEqual(item["title"], "Still open 1080p")
 
-    def test_corrupt_cache_file_is_ignored(self):
-        self._browse(guid="guidCorrupt", title="Safe 1080p")
-        adult_nzb.reset_drunkenslug_item_cache(disk=False)
-        with open(os.path.join(db.CACHE_DIR, adult_nzb._DS_ITEMS_FILE), "w", encoding="utf-8") as handle:
-            handle.write("{not json")
-        self.assertIsNone(adult_nzb.drunkenslug_item("guidCorrupt"))
+    def test_browse_no_longer_writes_the_legacy_json_file(self):
+        self._browse(guid="guidLegacy", title="No legacy file 1080p")
+        cache_file = os.path.join(db.CACHE_DIR, adult_nzb._DS_ITEMS_FILE)
+        self.assertFalse(os.path.exists(cache_file))
 
     def test_cache_state_hashes_the_nzb_file(self):
         item = self._browse(guid="guidHash", title="Hash me 1080p")

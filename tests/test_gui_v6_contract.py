@@ -701,6 +701,56 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, manual_module)
 
+    def test_ds_detail_uses_sibling_cover_and_upload_list_when_thumbnail_is_missing(self):
+        # The grid keeps both uploads as separate cards; only the detail sheet
+        # borrows the cached cover of a re-upload, marks its source, shows the
+        # missing-thumbnail note, offers a retry, and opens each sibling upload.
+        pure = (ROOT / "static" / "ui" / "core" / "ds-browse.js").read_text(encoding="utf-8")
+        for needle in (
+            "fallback_cover_url",
+            'String(poster.source || "") === "drunkenslug-sibling"',
+            '"Cover from a matching upload."',
+            '"No thumbnail on DrunkenSlug."',
+            "export function dsCoverPlan",
+            "export function dsCoverErrorFallback",
+            "export function dsSiblingDetailItem",
+            "export function dsSiblingCoverLabel",
+            "export function dsUploadCount",
+            "export function dsCardCoverNote",
+            '"Cover from another upload"',
+        ):
+            with self.subTest(pure=needle):
+                self.assertIn(needle, pure)
+        for needle in (
+            "dsCoverPlan(coverItem)",
+            "dsCoverErrorFallback(cover, usedFallback)",
+            "dsSiblingDetailItem(sibling)",
+            "dsSiblingCoverLabel(sibling.cover_status)",
+            "dsUploadCount(siblings, coverItem.upload_sibling_count)",
+            "coverItem.upload_siblings",
+            "`${numberLabel(uploadCount)} uploads`",
+            "v6-ds-uploads",
+            "v6-ds-uploads__row--open",
+            "v6-ds-uploads__cover",
+            "v6-ds-cover-note",
+            "v6-ds-card-note",
+            "dsCardCoverNote(item)",
+            "openDsFinderDetail(seed)",
+            '"Try cover again"',
+            "/api/adult/drunkenslug/cover/retry",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for rule in (
+            ".v6-ds-uploads",
+            ".v6-ds-cover-note:empty",
+            ".v6-ds-card-note",
+            ".v6-ds-uploads__row--open",
+            ".v6-ds-uploads__cover",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+
     def test_finder_does_not_duplicate_browse_drunkenslug(self):
         # Browse DrunkenSlug is its own Discovery tab. The Finder keeps only
         # registry-site search (cached catalogue + live per-site query) and the
@@ -709,12 +759,70 @@ class GuiV6ContractTests(unittest.TestCase):
             "function finderBrowseNode(",
             "FINDER_BROWSE_PER_PAGE = 50",
             "setFinderBrowseOrder",
-            '"Load 50 more"',
-            "Page ${numberLabel(b.page)} \u00b7 offset",
-            "Browse DrunkenSlug \u00b7 XXX 6000",
+            "discoverySearchCapsule({",
+            '"Fetch new releases"',
+            '"Fetch older"',
+            "v6-discover-toolbar",
+            "v6-discover-meta",
+            "v6-pagination",
+            'loadFinderBrowse(true, 1, true, "update")',
+            'loadFinderBrowse(true, 1, false, "older")',
+            '"Fetching page 1..."',
+            "Fetching page ${numberLabel(b.nextPage || 1)}...",
+            "dsBrowseJump(",
+            "dsBrowseAddedIds(",
+            'from "./core/ds-browse.js"',
+            "b.nextPage = Number(data.next_page) || 0;",
+            'params.set("anchor", anchorGuid)',
+            "goFinderBrowsePage",
+            "goFinderBrowseFirstPage",
+            "ds_page",
+            "ds_order",
+            "v6-badge v6-badge--new",
+            'text: "New"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        # The browse surface borrows the Discovery toolbar shape: capsule,
+        # order, Refresh (back to page 1 from the saved copy), Fetch older and
+        # Fetch new releases (the only API fetches), one honest meta line, then
+        # page navigation that stops at the last saved page.
+        browse = self.js.split("function finderBrowseNode()", 1)[1]
+        browse = browse.split("// Fase 6:", 1)[0]
+        for needle in (
+            "discoverySearchCapsule({",
+            '"Fetch new releases"',
+            '"Fetch older"',
+            '"Refresh"',
+            "toolbarLead(orderBar)",
+            "v6-discover-meta",
+            "v6-pagination",
+            "Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}",
+            "of ${numberLabel(savedTotal)} releases",
+            "const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);",
+            "const canNext = b.page < totalPages;",
+            "const olderEnabled = Number(b.nextPage) > 0;",
+            "Updated ${discoveryDateLabel(b.lastFetched)}",
+            "Older pages fetched ${discoveryDateLabel(b.lastScanAt)}",
+            "Page fetched ${discoveryDateLabel(b.pageFetchedAt)}",
+            "archive window full, narrow the search",
+            "stale saved copy",
+            "update failed, showing saved copy",
+            "more available via Fetch older",
+            "markNew: freshIds.has",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, browse)
+        pure = (ROOT / "static" / "ui" / "core" / "ds-browse.js").read_text(encoding="utf-8")
+        for needle in (
+            'action: "update-jump"',
+            'action: "older-jump"',
+            "export function dsBrowseJump",
+            "export function dsBrowseAddedIds",
+        ):
+            with self.subTest(pure=needle):
+                self.assertIn(needle, pure)
+        self.assertIn(".v6-badge--new", self.css)
         finder = self.js.split("function renderFinder(host)", 1)[1]
         finder = finder.split("function renderFinderManualTab(", 1)[0]
         self.assertNotIn("Browse DrunkenSlug", finder)
@@ -723,9 +831,9 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("state.discover.drunkenslug.active", self.js)
 
     def test_drunkenslug_discovery_tab_is_standalone(self):
-        # Fase 6: the DrunkenSlug tab is its own browse surface: key/caps status
-        # box with the account link, its own search/order/paging, and the 18+
-        # gate. It no longer needs the Finder to host its controls.
+        # Fase 6: the DrunkenSlug tab is its own browse surface: a foldable
+        # key/caps box with the account link, its own search/order/paging, and
+        # the 18+ gate. It no longer needs the Finder to host its controls.
         for needle in (
             '["finder", "Adults Media Finder"], ["selected", "Selected Adults Media"], ["drunkenslug", "DrunkenSlug"]',
             "function renderDrunkenSlug(",
@@ -734,14 +842,15 @@ class GuiV6ContractTests(unittest.TestCase):
             "state.discover.drunkenslug",
             '"Buy/manage account \\u2197"',
             "DrunkenSlug API key status",
+            "DrunkenSlug API status",
+            "v6-warning-fold v6-ds-fold",
             "category XXX 6000 available",
             "limit ${numberLabel(limit)} results per request",
             "Could not read DrunkenSlug caps",
-            '"aria-label": "Sort DrunkenSlug browse results"',
+            '"Sort DrunkenSlug browse results"',
             '"DrunkenSlug releases"',
-            "v6-finder-browse__status",
             "finderBrowseNode()",
-            "loadFinderBrowse(true)",
+            "loadFinderBrowse(true, ds.page || 1)",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -1323,6 +1432,117 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, grid)
+
+    def test_library_person_filters_suggest_catalog_names(self):
+        # Director/cast stay free text, but a native datalist offers the unique
+        # names from /api/media/facets so the whole catalog is covered without
+        # paging every row into the browser; the names are ranked by title count
+        # so recurring people lead long lists and carry that count in the option
+        # label, the fetch is capped to the most frequent names, the active
+        # filter value is always suggested, the loaded rows are the first-paint
+        # fallback, and the fetch is cached per category.
+        components = (
+            ROOT / "static" / "ui" / "views" / "home-library-components.js"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "export function libraryPeopleEntries(items, key, category) {",
+            "export function libraryPeopleNames(items, key, category) {",
+            "for (const source of [item.cast, item.actresses]) {",
+            'if (category && category !== "all" && item.content_category !== category) continue;',
+            "function rankPeople(people) {",
+            ".sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))",
+            "const rowSeen = new Set();",
+            "if (seen) seen.count = Math.max(seen.count, count);",
+            "export function peopleFacetEntries(people, key) {",
+            "export function peopleFacetNames(people, key) {",
+            "export function peopleOptionLabel(entry) {",
+            "return Number.isFinite(count) && count > 1 ? `${name} (${count})` : name;",
+            "export function withActivePerson(entries, active) {",
+            "return [...list, { name, count: 0 }];",
+            "const { state, el, filterField, selectInput, render, api } = ctx;",
+            "if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {",
+            "state.library.peopleFacets = {};",
+            "const facetKey = state.cat || \"all\";",
+            "const entries = facet",
+            "? peopleFacetEntries(facet, key)",
+            ": libraryPeopleEntries(state.items, key, state.cat);",
+            "return withActivePerson(entries, f[key]);",
+            'director: el("datalist", { id: "v6-director-options" }),',
+            'cast: el("datalist", { id: "v6-cast-options" }),',
+            "list.replaceChildren(...peopleOptions(key).map((entry) => el(\"option\", {",
+            "value: entry.name,",
+            "label: peopleOptionLabel(entry),",
+            'fillPeopleList(document.getElementById("v6-director-options"), "director");',
+            'fillPeopleList(document.getElementById("v6-cast-options"), "cast");',
+            'list: `v6-${key}-options`,',
+            'autocomplete: "off",',
+            "const PEOPLE_FACET_LIMIT = 100;",
+            "const query = new URLSearchParams({",
+            'people: "1",',
+            "limit: String(PEOPLE_FACET_LIMIT),",
+            'if (facetKey !== "all") query.set("category", facetKey);',
+            "const request = api(`/api/media/facets?${query.toString()}`)",
+            "if (state.library.peopleFacets !== peopleCache) return;",
+            "peopleCache[facetKey] = {",
+            'if (state.view === "library" && state.cat === facetKey) refreshPeopleLists();',
+            "PEOPLE_FACET_REQUESTS.has(place)",
+            "PEOPLE_FACET_REQUESTS.set(place, request);",
+            "panel.append(peopleLists.director, peopleLists.cast);",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, components)
+        # Suggestions no longer need to drain the full catalog while typing.
+        self.assertNotIn("drainPeopleCatalog", components)
+        self.assertNotIn("ensureFullCatalog", components)
+        # The module still receives the full-catalog drainer for filter results.
+        self.assertIn("ensureFullCatalog, runTask,", self.js)
+
+    def test_library_filter_hash_survives_reload_and_back_returns_to_origin(self):
+        # Deep-linked genre/director/cast live in the hash next to the real
+        # /library path, so a reload restores the slice and Back returns to the
+        # taste panel that opened it instead of walking through filter edits.
+        for needle in (
+            'const LIBRARY_HASH_KEYS = ["genre", "director", "cast"];',
+            "function libraryFiltersFromHash(hash) {",
+            "function libraryFilterHash() {",
+            "function applyLibraryFilterHash(filters) {",
+            "function syncLibraryFilterHash() {",
+            'if (!raw || raw.startsWith("/")) return {};',
+            'filters: view === "library" ? libraryFiltersFromHash(location.hash) : {},',
+            "const target = pathForView(view, tab) + hash;",
+            'history.replaceState({ view: "library", tab: "" }, "", target);',
+            'syncRoute("library", "", "push");',
+            'if (state.view === "library") applyLibraryFilterHash(initialRoute.filters);',
+            'if (route.view === "library") applyLibraryFilterHash(route.filters);',
+            "syncLibraryFilterHash();",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # Filter edits replace, deep links push: Back must not walk the edits.
+        self.assertNotIn('history.replaceState(null, "", "#/library")', self.js)
+
+    def test_drunkenslug_browse_hash_keeps_page_and_sort_without_the_keyword(self):
+        # The DrunkenSlug tab stores only the page and sort in the hash, so a
+        # reload or Back restores the same slice while a keyword never lands
+        # in the URL.
+        for needle in (
+            "const DS_BROWSE_MAX_PAGE = 40;",
+            "function discoverDsRouteFromHash(hash) {",
+            "function discoverDsHash(view, tab) {",
+            "function applyDiscoverDsRoute(route) {",
+            "function syncDiscoverDsHash() {",
+            'params.set("ds_order", b.order)',
+            'params.set("ds_page", String(Math.min(Number(b.page), DS_BROWSE_MAX_PAGE)))',
+            'if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(initialRoute.ds);',
+            'if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(route.ds);',
+            'syncRoute("discover", "drunkenslug", "replace");',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        ds_hash = self.js.split("function discoverDsHash(view, tab) {", 1)[1]
+        ds_hash = ds_hash.split("function syncDiscoverDsHash()", 1)[0]
+        self.assertNotIn('params.set("q"', ds_hash)
+        self.assertNotIn('params.set("ds_q"', ds_hash)
 
     def test_intelligence_shows_the_full_taste_profile(self):
         for needle in (

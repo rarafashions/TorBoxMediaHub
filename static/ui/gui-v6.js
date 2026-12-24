@@ -41,6 +41,7 @@ import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./component
 import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass, subtitleKindMeta, subtitleProviderStateText } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
+import { dsBrowseAddedIds, dsBrowseJump, dsCardCoverNote, dsCoverErrorFallback, dsCoverPlan, dsSiblingCoverLabel, dsSiblingDetailItem, dsUploadCount } from "./core/ds-browse.js";
 import {
   normalizeRoxxyManifest,
   roxxyCatalogKey as sharedRoxxyCatalogKey,
@@ -256,10 +257,15 @@ import {
       },
       drunkenslug: {
         approved: false,
-        q: "", order: "newest",
-        items: [], page: 1, hasMore: false, loading: false, pending: false,
-        error: "", hint: "", message: "", configured: null, loadedKey: "",
+        q: "", draft: "", order: "newest",
+        items: [], page: 1, hasMore: false, loading: false, loadingPage: 0,
+        loadingAction: "", pending: null, error: "", errorPage: 0, hint: "",
+        message: "", configured: null, loadedKey: "",
         status: null, statusLoading: false, statusLoaded: false, statusError: "",
+        statusOpen: null,
+        total: 0, coveredPages: 0, fromCache: false, stale: false,
+        expired: false, scopeHasMore: true, lastFetched: "",
+        lastScanAt: "", nextPage: 0, pageFetchedAt: "", newIds: new Set(),
       },
       finder: {
         approved: false,
@@ -363,6 +369,8 @@ import {
       playlistTarget: "",
       newPlaylistName: "",
       busy: "",
+      peopleFacets: {},
+      peopleFacetTotal: -1,
       audit: { summary: null, results: [], byId: {}, busy: false, error: "" },
     },
     intelligence: { data: null, loading: false, loadedAt: 0, error: "", deletions: null, deletionsError: "" },
@@ -375,7 +383,7 @@ import {
       indexerDrafts: { newznabUrl: "", prowlarrUrl: "" },
       tmdbDraft: "",
       indexerHealth: { busy: false, rows: [], error: "", checkedAt: 0 },
-      coverHealth: { busy: false, data: null, error: "", checkedAt: 0 },
+      coverHealth: { busy: false, sweepBusy: false, sweepStopBusy: false, data: null, error: "", checkedAt: 0 },
       egress: { busy: false, data: null, error: "", checkedAt: 0 },
     },
     roxxy: {
@@ -1079,6 +1087,126 @@ import {
     return VIEW_ROUTES[view] || "/";
   }
 
+  // Library filters are user-generated slices, so they live in the hash while
+  // the view keeps its real path: /library#genre=Sci-Fi&director=Denis+Villeneuve.
+  // A reload, bookmark, or shared link therefore restores the exact slice.
+  const LIBRARY_HASH_KEYS = ["genre", "director", "cast"];
+
+  function libraryFiltersFromHash(hash) {
+    const raw = String(hash || "").replace(/^#/, "");
+    // Legacy #/library bookmarks are paths, not filter queries.
+    if (!raw || raw.startsWith("/")) return {};
+    let params;
+    try {
+      params = new URLSearchParams(raw);
+    } catch (_) {
+      return {};
+    }
+    const filters = {};
+    for (const key of LIBRARY_HASH_KEYS) {
+      const value = String(params.get(key) || "").trim();
+      if (value) filters[key] = value.slice(0, 200);
+    }
+    return filters;
+  }
+
+  function libraryFilterHash() {
+    const filters = state.library.filters;
+    const params = new URLSearchParams();
+    for (const key of LIBRARY_HASH_KEYS) {
+      const value = String(filters[key] || "").trim();
+      if (value) params.set(key, value);
+    }
+    const query = params.toString();
+    return query ? `#${query}` : "";
+  }
+
+  function applyLibraryFilterHash(filters) {
+    const next = filters || {};
+    for (const key of LIBRARY_HASH_KEYS) {
+      state.library.filters[key] = String(next[key] || "");
+    }
+  }
+
+  // DrunkenSlug keeps its page and sort in the hash (query string after #), so
+  // a refresh or Back returns to the same slice without putting a search
+  // keyword in the URL. `#ds_page=2&ds_order=size`.
+  const DS_BROWSE_MAX_PAGE = 40;
+
+  function discoverDsRouteFromHash(hash) {
+    const raw = String(hash || "").replace(/^#/, "");
+    if (!raw || raw.startsWith("/")) return { order: "", page: 1 };
+    let params;
+    try {
+      params = new URLSearchParams(raw);
+    } catch (_) {
+      return { order: "", page: 1 };
+    }
+    const order = String(params.get("ds_order") || "").trim().toLowerCase();
+    const page = Number.parseInt(String(params.get("ds_page") || ""), 10);
+    return {
+      order: FINDER_BROWSE_ORDERS.some(([id]) => id === order) ? order : "",
+      page: Number.isFinite(page) && page > 1 ? Math.min(page, DS_BROWSE_MAX_PAGE) : 1,
+    };
+  }
+
+  function discoverDsHash(view, tab) {
+    if (view !== "discover" || tab !== "drunkenslug") return "";
+    const b = state.discover.drunkenslug;
+    const params = new URLSearchParams();
+    if (b.order && b.order !== "newest") params.set("ds_order", b.order);
+    if (Number(b.page) > 1) {
+      params.set("ds_page", String(Math.min(Number(b.page), DS_BROWSE_MAX_PAGE)));
+    }
+    const query = params.toString();
+    return query ? `#${query}` : "";
+  }
+
+  function syncDiscoverDsHash() {
+    if (state.view !== "discover" || state.discover.tab !== "drunkenslug") return;
+    syncRoute("discover", "drunkenslug", "replace");
+  }
+
+  function applyDiscoverDsRoute(route) {
+    const b = state.discover.drunkenslug;
+    const next = route || {};
+    const order = next.order || "newest";
+    const page = Math.max(1, Math.min(Number(next.page) || 1, DS_BROWSE_MAX_PAGE));
+    // Back to a tab whose state still matches the link (items kept in memory)
+    // must not throw those items away.
+    if (b.order === order && b.page === page && (b.items.length || b.loading)) return;
+    b.order = order;
+    b.page = page;
+    b.loadedKey = "";
+    b.items = [];
+    b.hasMore = false;
+    b.total = 0;
+    b.coveredPages = 0;
+    b.fromCache = false;
+    b.stale = false;
+    b.expired = false;
+    b.error = "";
+    b.hint = "";
+    b.message = "";
+    b.scopeHasMore = true;
+    b.lastFetched = "";
+    b.lastScanAt = "";
+    b.nextPage = 0;
+    b.pageFetchedAt = "";
+    b.newIds = new Set();
+  }
+
+  // Filter tweaks replace the current entry instead of pushing one per
+  // keystroke, so Back still returns to the panel that opened the slice.
+  function syncLibraryFilterHash() {
+    if (state.view !== "library") return;
+    const target = pathForView("library", "") + libraryFilterHash();
+    if (location.pathname + location.hash === target) return;
+    try {
+      history.replaceState({ view: "library", tab: "" }, "", target);
+    } catch (_) { /* file:// or old browser */ }
+  }
+
   function routeFromLocation() {
     let path = location.pathname || "/";
     try {
@@ -1104,13 +1232,25 @@ import {
         }
       }
     }
-    return { view, tab, known, alias: first === "gui-v6" };
+    return {
+      view,
+      tab,
+      known,
+      alias: first === "gui-v6",
+      filters: view === "library" ? libraryFiltersFromHash(location.hash) : {},
+      ds: view === "discover"
+        ? discoverDsRouteFromHash(location.hash)
+        : { order: "", page: 1 },
+    };
   }
 
   function syncRoute(view, tab, mode) {
     if (mode === "none") return;
-    const target = pathForView(view, tab);
-    if (location.pathname === target && !location.hash) return;
+    const hash = view === "library"
+      ? libraryFilterHash()
+      : discoverDsHash(view, tab);
+    const target = pathForView(view, tab) + hash;
+    if (location.pathname + location.hash === target) return;
     try {
       const method = mode === "replace" ? "replaceState" : "pushState";
       history[method]({ view, tab: tab || "" }, "", target);
@@ -2631,7 +2771,9 @@ import {
     if (options.cat !== undefined) state.cat = options.cat;
     if (options.sort) state.library.sort = options.sort;
     if (options.filters) Object.assign(state.library.filters, options.filters);
-    try { history.replaceState(null, "", "#/library"); } catch (_) { /* private mode */ }
+    // Push, not replace: Back returns to the panel that opened this slice, and
+    // the hash keeps the exact filters across a reload or shared link.
+    syncRoute("library", "", "push");
     render();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -5233,132 +5375,357 @@ import {
     ["grabs", "Most grabbed"],
   ];
 
+  function resetFinderBrowseResults() {
+    const b = state.discover.drunkenslug;
+    b.page = 1;
+    b.loadedKey = "";
+    b.items = [];
+    b.hasMore = false;
+    b.total = 0;
+    b.coveredPages = 0;
+    b.fromCache = false;
+    b.stale = false;
+    b.expired = false;
+    b.error = "";
+    b.errorPage = 0;
+    b.hint = "";
+    b.message = "";
+    b.scopeHasMore = true;
+    b.lastFetched = "";
+    b.lastScanAt = "";
+    b.nextPage = 0;
+    b.pageFetchedAt = "";
+    b.newIds = new Set();
+  }
+
   function setFinderBrowseOrder(value) {
     const b = state.discover.drunkenslug;
     if (!FINDER_BROWSE_ORDERS.some((entry) => entry[0] === value) || b.order === value) return;
     b.order = value;
-    b.page = 1;
-    b.loadedKey = "";
-    b.items = [];
-    loadFinderBrowse(true);
+    resetFinderBrowseResults();
+    syncDiscoverDsHash();
+    loadFinderBrowse(true, 1);
   }
 
-  async function loadFinderBrowse(force, append) {
+  async function loadFinderBrowse(force, page, refresh, action) {
     const b = state.discover.drunkenslug;
+    const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
+    const act = action || "";
     if (b.loading) {
-      b.pending = true;
+      b.pending = {
+        force: force !== false,
+        page: target,
+        refresh: Boolean(refresh),
+        action: act,
+      };
       return;
     }
-    const page = append ? b.page + 1 : 1;
+    // One request reads one saved page. `refresh` is Fetch new releases and
+    // `action === "older"` is Fetch older: the server asks DrunkenSlug for page
+    // 1 or the next unsaved page, while Previous, Next, Refresh and searches
+    // only read the saved table. Paging never spends an API call, so Next stops
+    // at the last saved page.
     const query = b.q.trim();
-    const key = `${query}|${b.order}|${page}`;
-    if (!force && !append && b.loadedKey === key && b.items.length) {
+    const older = act === "older";
+    const jumping = act.endsWith("-jump");
+    // Keep the first visible release as a page anchor: the live DrunkenSlug
+    // feed inserts rows above the saved table, so the same page number can
+    // point at a different release after a fetch.
+    const prevPage = Math.max(1, Number(b.page) || 1);
+    const anchorGuid = act === "update" && prevPage > 1 && b.items.length
+      ? String(b.items[0].nzb_item_id || "")
+      : "";
+    const key = `${query}|${b.order}|${target}`;
+    const isCurrent = () => key === `${b.q.trim()}|${b.order}|${target}`;
+    if (!force && !refresh && !older && b.loadedKey === key && b.items.length) {
       render();
       return;
     }
     b.loading = true;
+    b.loadingPage = target;
+    b.loadingAction = act;
     b.error = "";
-    b.page = page;
+    b.errorPage = 0;
+    if (!jumping) b.message = "";
     render();
     try {
       const params = new URLSearchParams({
-        page: String(page),
+        page: String(target),
         per_page: String(FINDER_BROWSE_PER_PAGE),
         order: b.order,
       });
       if (query) params.set("q", query);
+      if (refresh) params.set("refresh", "1");
+      if (older) params.set("older", "1");
+      if (anchorGuid) params.set("anchor", anchorGuid);
       const data = await api(`/api/discovery/drunkenslug/browse?${params.toString()}`);
-      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
+      if (!isCurrent()) return;
       if (data.ok === false) {
-        if (append) b.page = page - 1;
-        else b.items = [];
         b.error = String(data.error || data.message || "Could not browse DrunkenSlug.");
+        b.errorPage = target;
         return;
       }
       const rows = Array.isArray(data.items) ? data.items : [];
-      const merged = append ? b.items.concat(rows) : rows;
-      const seen = new Set();
-      b.items = merged.filter((row) => {
-        const id = row.id || row.nzb_item_id || row.title;
-        if (!id || seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
-      b.hasMore = Boolean(data.has_more);
+      b.total = Number(data.total) || b.total;
+      b.coveredPages = Number(data.covered_pages) || b.coveredPages;
+      if (data.scope_has_more != null) b.scopeHasMore = data.scope_has_more === true;
+      b.lastFetched = String(data.last_fetched || b.lastFetched || "");
+      b.lastScanAt = String(data.last_scan_at || "");
+      b.pageFetchedAt = String(data.page_fetched_at || "");
+      b.nextPage = Number(data.next_page) || 0;
+      b.fromCache = data.from_cache === true;
+      b.stale = data.stale === true;
+      b.expired = data.expired === true;
       b.configured = data.configured !== false;
       b.hint = String(data.hint || "");
-      b.message = String(data.message || "");
+      if (!jumping) b.message = String(data.message || "");
+      const added = Number(data.added) || 0;
+      const fetchedPage = Number(data.fetched_page) || 0;
+      const anchorPage = Number(data.anchor_page) || 0;
+      if (!(b.newIds instanceof Set)) b.newIds = new Set();
+      dsBrowseAddedIds(data.added_ids).forEach((id) => b.newIds.add(id));
+      if (!rows.length && target > 1) {
+        // A link past the saved rows falls back to the last page; paging never
+        // fetches, so the grid is not reloaded in a loop.
+        b.hasMore = false;
+        b.message = "No more releases are available.";
+        if (!b.items.length) {
+          const lastPage = Math.max(
+            1,
+            Math.min(
+              DS_BROWSE_MAX_PAGE,
+              Math.ceil((Number(b.total) || 0) / FINDER_BROWSE_PER_PAGE) || 1
+            )
+          );
+          b.page = lastPage;
+          b.loadedKey = "";
+          if (!b.pending) {
+            b.pending = { force: true, page: lastPage, refresh: false, action: "page" };
+          }
+          return;
+        }
+        b.loadedKey = key;
+        syncDiscoverDsHash();
+        return;
+      }
+      b.items = rows;
+      b.page = target;
+      b.hasMore = Boolean(data.has_more);
+      if (!b.total) {
+        b.total = (target - 1) * FINDER_BROWSE_PER_PAGE + rows.length;
+      }
       b.loadedKey = key;
+      if (act === "update" || act === "older") {
+        const noun = added === 1 ? "release" : "releases";
+        if (act === "update") {
+          if (b.stale) {
+            b.message = "Could not fetch new releases; showing the saved copy.";
+          } else if (added > 0) {
+            b.message = `Fetched ${numberLabel(added)} new ${noun} from DrunkenSlug.`;
+          } else if (!b.scopeHasMore) {
+            b.message = "No newer releases on DrunkenSlug; all saved pages are up to date.";
+          } else {
+            b.message = "No newer releases on DrunkenSlug.";
+          }
+        } else if (b.stale) {
+          b.message = "Could not fetch older releases; showing the saved copy.";
+        } else if (added > 0) {
+          b.message = `Fetched ${numberLabel(added)} more ${noun} from DrunkenSlug page ${numberLabel(fetchedPage)}.`;
+        } else if (b.coveredPages >= DS_BROWSE_MAX_PAGE) {
+          b.message = `All ${numberLabel(DS_BROWSE_MAX_PAGE)} DrunkenSlug pages are already saved.`;
+        } else if (!b.nextPage) {
+          b.message = "No more older releases on DrunkenSlug.";
+        } else {
+          b.message = `DrunkenSlug page ${numberLabel(fetchedPage || b.nextPage - 1)} only had releases already saved.`;
+        }
+        // Fetch new releases grows page 1 but the release that was at the top
+        // of the grid is still saved; follow its new page so the view stays
+        // on the same rows while DrunkenSlug keeps publishing. Fetch older
+        // appends at the end of the saved table; show that tail page instead
+        // of treating the API scan page as a saved page.
+        const jump = dsBrowseJump({
+          action: act,
+          prevPage,
+          target,
+          anchorPage,
+          added,
+          stale: b.stale,
+          total: b.total,
+          perPage: FINDER_BROWSE_PER_PAGE,
+          maxPage: DS_BROWSE_MAX_PAGE,
+        });
+        if (jump) {
+          b.pending = {
+            force: true,
+            page: jump.page,
+            refresh: false,
+            action: jump.action,
+          };
+          return;
+        }
+      }
+      syncDiscoverDsHash();
     } catch (err) {
-      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
-      if (append) b.page = page - 1;
-      else b.items = [];
+      if (!isCurrent()) return;
       b.error = err.message;
+      b.errorPage = target;
     } finally {
       b.loading = false;
-      if (b.pending) {
-        b.pending = false;
-        loadFinderBrowse(true);
+      b.loadingPage = 0;
+      b.loadingAction = "";
+      const pending = b.pending;
+      b.pending = null;
+      if (pending) {
+        loadFinderBrowse(pending.force, pending.page, pending.refresh, pending.action);
         return;
       }
       render();
     }
+  }
+
+  function scrollFinderBrowseTop() {
+    const node = document.querySelector(".v6-finder-browse");
+    if (!node || typeof node.scrollIntoView !== "function") return;
+    const reduceMotion = window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false;
+    node.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
+  function goFinderBrowsePage(page) {
+    const b = state.discover.drunkenslug;
+    const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
+    if (target === b.page || b.loading) return;
+    loadFinderBrowse(false, target, false, "page").then(scrollFinderBrowseTop);
+  }
+
+  function goFinderBrowseFirstPage() {
+    const b = state.discover.drunkenslug;
+    if (b.loading) return;
+    loadFinderBrowse(true, 1, false, "refresh").then(scrollFinderBrowseTop);
   }
 
   function finderBrowseNode() {
     const b = state.discover.drunkenslug;
     const wrap = el("section", { class: "v6-finder-browse" });
-    const input = el("input", {
-      class: "v6-input", type: "search", value: b.q,
+    const search = discoverySearchCapsule({
+      value: b.draft != null ? b.draft : b.q,
+      label: "Search DrunkenSlug releases",
       placeholder: "Keyword (optional): studio, performer, or title...",
-      "aria-label": "Search DrunkenSlug keyword",
-    });
-    input.addEventListener("input", () => { b.q = input.value; });
-    const form = el("form", {
-      class: "v6-searchbar",
-      onsubmit: (event) => {
-        event.preventDefault();
-        b.q = input.value;
-        b.page = 1;
-        b.loadedKey = "";
-        b.items = [];
-        loadFinderBrowse(true);
+      submitText: b.loading ? "Searching..." : "Search",
+      disabled: b.loading,
+      onSearch: (q) => {
+        b.q = q;
+        b.draft = q;
+        resetFinderBrowseResults();
+        syncDiscoverDsHash();
+        loadFinderBrowse(true, 1);
       },
-    },
-      input,
-      el("button", {
-        class: "v6-btn v6-btn--primary", type: "submit",
-        text: b.loading ? "Searching..." : "Search DrunkenSlug",
-        disabled: b.loading,
-      })
+      onClear: () => {
+        const hadQuery = Boolean(b.q.trim());
+        b.q = "";
+        b.draft = "";
+        resetFinderBrowseResults();
+        syncDiscoverDsHash();
+        if (hadQuery) loadFinderBrowse(true, 1);
+        else render();
+      },
+    });
+    search.input.addEventListener("input", () => { b.draft = search.input.value; });
+    const orderSelect = selectInput(
+      FINDER_BROWSE_ORDERS, b.order, setFinderBrowseOrder,
+      "Sort DrunkenSlug browse results",
     );
-    const orderSelect = el("select", {
-      class: "v6-sort__select", "aria-label": "Sort DrunkenSlug browse results",
-      onchange: (event) => setFinderBrowseOrder(event.target.value),
-    }, ...FINDER_BROWSE_ORDERS.map(([id, label]) => el("option", {
-      value: id, selected: b.order === id, text: label,
-    })));
-    const orderRow = el("label", { class: "v6-sort" },
+    orderSelect.className = "v6-sort__select";
+    const orderBar = el("label", { class: "v6-sort" },
       el("span", { class: "v6-sort__label", text: "Sort" }),
       orderSelect,
       el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
     );
-    const offset = Math.max(0, (b.page - 1) * FINDER_BROWSE_PER_PAGE);
+    const offset = (Math.max(1, b.page) - 1) * FINDER_BROWSE_PER_PAGE;
+    const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);
+    const totalPages = Math.min(
+      DS_BROWSE_MAX_PAGE,
+      Math.max(1, Math.ceil(savedTotal / FINDER_BROWSE_PER_PAGE))
+    );
+    // Next pages through the saved table and stops at its last page; only
+    // Fetch new releases and Fetch older ask DrunkenSlug for more releases.
+    // The API scan page is separate from the saved page: Fetch older advances
+    // one API page each time, so new releases only add duplicates, not gaps.
+    const canNext = b.page < totalPages;
+    const updating = b.loadingAction === "update";
+    const fetchingOlder = b.loadingAction === "older";
+    const olderEnabled = Number(b.nextPage) > 0;
     wrap.append(
-      el("div", { class: "v6-finder-browse__controls" },
-        form,
-        orderRow
-      ),
-      el("p", { class: "v6-panel__note v6-finder-browse__status" },
-        el("span", { text: "Browse DrunkenSlug · XXX 6000" }),
-        el("span", { text: " · " }),
-        el("span", {
-          text: `Page ${numberLabel(b.page)} · offset ${numberLabel(offset)}`,
+      el("div", { class: "v6-discover-toolbar" },
+        toolbarLead(orderBar),
+        el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+        search.form,
+        el("span", { style: "flex:1 1 auto" }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: b.loadingAction === "refresh" ? "Loading..." : "Refresh",
+          disabled: b.loading,
+          title: "Reload the saved releases and go back to page 1 without calling DrunkenSlug.",
+          onclick: () => goFinderBrowseFirstPage(),
         }),
-        el("span", { text: " · " }),
-        el("span", { text: "Source: category 6000 API (XXX), 50 per page." })
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: fetchingOlder
+            ? `Fetching page ${numberLabel(b.nextPage || 1)}...`
+            : "Fetch older",
+          disabled: b.loading || !olderEnabled,
+          title: olderEnabled
+            ? `Fetch older page ${numberLabel(b.nextPage)} from the DrunkenSlug API and save it.`
+            : "No older DrunkenSlug pages are available for this search.",
+          onclick: () => loadFinderBrowse(true, 1, false, "older"),
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: updating ? "Fetching page 1..." : "Fetch new releases",
+          disabled: b.loading,
+          title: "Fetch new releases from the DrunkenSlug API and save them.",
+          onclick: () => loadFinderBrowse(true, 1, true, "update"),
+        })
       )
     );
+    const metaParts = [];
+    if (b.items.length) {
+      const first = offset + 1;
+      const last = offset + b.items.length;
+      metaParts.push(
+        `Showing ${numberLabel(first)}\u2013${numberLabel(last)} of ${numberLabel(savedTotal)} releases`
+      );
+    } else if (savedTotal) {
+      metaParts.push(`${numberLabel(savedTotal)} releases saved`);
+    }
+    metaParts.push(
+      totalPages > 1
+        ? `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}`
+        : `Page ${numberLabel(b.page)}`
+    );
+    if (!b.loading && b.nextPage > 0 && b.page >= totalPages) {
+      metaParts.push("more available via Fetch older");
+    }
+    metaParts.push((FINDER_BROWSE_ORDERS.find(([id]) => id === b.order) || [b.order, b.order])[1]);
+    if (b.loading) {
+      metaParts.push(`Loading page ${numberLabel(b.loadingPage || b.page)}...`);
+    } else if (b.stale) {
+      metaParts.push("update failed, showing saved copy");
+    } else if (b.lastFetched && b.expired) {
+      metaParts.push("stale saved copy");
+    } else if (b.lastFetched) {
+      metaParts.push("fresh");
+    }
+    if (b.lastFetched) metaParts.push(`Updated ${discoveryDateLabel(b.lastFetched)}`);
+    if (b.lastScanAt) metaParts.push(`Older pages fetched ${discoveryDateLabel(b.lastScanAt)}`);
+    if (b.pageFetchedAt && b.page > 1) {
+      metaParts.push(`Page fetched ${discoveryDateLabel(b.pageFetchedAt)}`);
+    }
+    if (b.scopeHasMore && Number(b.coveredPages) >= DS_BROWSE_MAX_PAGE) {
+      metaParts.push("archive window full, narrow the search");
+    }
+    wrap.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
     if (b.message) wrap.append(el("p", { class: "v6-panel__note", text: b.message }));
     if (b.configured === false) {
       wrap.append(el("div", { class: "v6-inline" },
@@ -5368,13 +5735,23 @@ import {
         })
       ));
     }
-    if (b.error) {
+    if (b.error && !b.items.length) {
+      const retryPage = b.errorPage || b.page;
       wrap.append(emptyState("Could not browse DrunkenSlug", b.error, [
-        el("button", { class: "v6-btn", type: "button", text: "Try again", onclick: () => loadFinderBrowse(true) }),
+        el("button", {
+          class: "v6-btn", type: "button", text: "Try again",
+          onclick: () => loadFinderBrowse(true, retryPage),
+        }),
       ]));
       return wrap;
     }
-    if (b.loading && !b.items.length) {
+    if (b.error) {
+      wrap.append(el("p", {
+        class: "v6-panel__note",
+        text: `Could not load page ${numberLabel(b.errorPage || b.page)}: ${b.error}`,
+      }));
+    }
+    if (b.loading) {
       wrap.append(skeletonReleaseList(6));
       return wrap;
     }
@@ -5386,15 +5763,28 @@ import {
       return wrap;
     }
     const grid = el("div", { class: "v6-release-list" });
-    b.items.forEach((item) => grid.append(finderNzbCard(item)));
+    const freshIds = b.newIds instanceof Set ? b.newIds : new Set();
+    b.items.forEach((item) => grid.append(
+      finderNzbCard(item, {
+        markNew: freshIds.has(String(item.nzb_item_id || "")),
+      })
+    ));
     wrap.append(grid);
-    if (b.hasMore) {
+    if (totalPages > 1 || b.page > 1 || b.scopeHasMore) {
       wrap.append(el("div", { class: "v6-pagination" },
         el("button", {
-          class: "v6-btn", type: "button",
-          text: b.loading ? "Loading..." : "Load 50 more",
-          disabled: b.loading,
-          onclick: () => loadFinderBrowse(false, true),
+          class: "v6-btn v6-btn--sm", type: "button", text: "Previous",
+          disabled: b.loading || b.page <= 1,
+          onclick: () => goFinderBrowsePage(b.page - 1),
+        }),
+        el("span", {
+          class: "v6-pagination__info",
+          text: `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)} \u00B7 ${numberLabel(b.items.length)} on this page`,
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Next",
+          disabled: b.loading || !canNext,
+          onclick: () => goFinderBrowsePage(b.page + 1),
         })
       ));
     }
@@ -5429,7 +5819,7 @@ import {
     const status = ds.status || {};
     const configured = status.configured === true;
     const keyText = configured
-      ? `Stored · ${numberLabel(Number(status.key_length) || 0)} characters`
+      ? `Stored \u00B7 ${numberLabel(Number(status.key_length) || 0)} characters`
       : "Not saved yet";
     const facts = [];
     if (status.server) facts.push(`Server ${status.server}`);
@@ -5445,33 +5835,54 @@ import {
       }),
     ];
     const capsError = ds.statusError || status.caps_error;
-    return el("section", { class: "v6-ds-status" },
-      el("div", { class: "v6-key-field__top" },
-        el("h3", { class: "v6-panel__title", text: "DrunkenSlug API key status" }),
-        el("span", { class: "v6-tag" + (configured ? " v6-tag--ok" : ""), text: keyText }),
-        el("span", { style: "flex:1 1 auto" }),
-        ...actions
-      ),
-      ds.statusLoading && !ds.status
-        ? el("p", { class: "v6-panel__note", text: "Reading DrunkenSlug caps..." })
-        : null,
-      facts.length
-        ? el("p", { class: "v6-panel__note", text: facts.join(" · ") })
-        : null,
-      capsError
-        ? el("div", { class: "v6-inline" },
-          el("span", { class: "v6-panel__note", text: `Could not read DrunkenSlug caps: ${capsError}` }),
-          el("button", {
-            class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
-            disabled: ds.statusLoading,
-            onclick: () => loadDsStatus(true),
+    // The key box is reference material, not an everyday control: it folds to
+    // one muted line so the toolbar and the release grid stay above the fold.
+    // A missing key or a failed caps read opens it so the fix is visible.
+    const openDefault = !configured || Boolean(capsError);
+    const open = ds.statusOpen == null ? openDefault : Boolean(ds.statusOpen);
+    const summaryParts = [
+      "DrunkenSlug API status",
+      configured ? keyText : (capsError ? "Status unavailable" : keyText),
+    ];
+    if (status.server) summaryParts.push(status.server);
+    return el("details", {
+      class: "v6-warning-fold v6-ds-fold",
+      open,
+      ontoggle: (event) => {
+        if (event && event.target) ds.statusOpen = Boolean(event.target.open);
+      },
+    },
+      el("summary", { text: summaryParts.join(" \u00B7 ") }),
+      el("div", { class: "v6-warning-fold__body" },
+        el("section", { class: "v6-ds-status" },
+          el("div", { class: "v6-key-field__top" },
+            el("h3", { class: "v6-panel__title", text: "DrunkenSlug API key status" }),
+            el("span", { class: "v6-tag" + (configured ? " v6-tag--ok" : ""), text: keyText }),
+            el("span", { style: "flex:1 1 auto" }),
+            ...actions
+          ),
+          ds.statusLoading && !ds.status
+            ? el("p", { class: "v6-panel__note", text: "Reading DrunkenSlug caps..." })
+            : null,
+          facts.length
+            ? el("p", { class: "v6-panel__note", text: facts.join(" \u00B7 ") })
+            : null,
+          capsError
+            ? el("div", { class: "v6-inline" },
+              el("span", { class: "v6-panel__note", text: `Could not read DrunkenSlug caps: ${capsError}` }),
+              el("button", {
+                class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
+                disabled: ds.statusLoading,
+                onclick: () => loadDsStatus(true),
+              })
+            )
+            : null,
+          el("p", {
+            class: "v6-panel__note v6-ds-status__note",
+            text: "Read via the DrunkenSlug category 6000 (XXX) API; no requests are made to site domains.",
           })
         )
-        : null,
-      el("p", {
-        class: "v6-panel__note v6-ds-status__note",
-        text: "Read via the DrunkenSlug category 6000 (XXX) API; no requests are made to site domains.",
-      })
+      )
     );
   }
 
@@ -5489,7 +5900,7 @@ import {
       return;
     }
     if (!ds.loadedKey && !ds.items.length && !ds.loading && !ds.error) {
-      loadFinderBrowse(true);
+      loadFinderBrowse(true, ds.page || 1);
       return;
     }
     host.append(
@@ -5622,7 +6033,8 @@ import {
     return parts.filter(Boolean);
   }
 
-  function finderNzbCard(item) {
+  function finderNzbCard(item, options) {
+    const opts = options || {};
     const title = item.title || "Untitled";
     const actions = [
       el("button", {
@@ -5639,14 +6051,19 @@ import {
         text: "Release page",
       }));
     }
+    const badges = [
+      el("span", { class: "v6-badge", text: "DS" }),
+      ...discoveryCardBadges(item),
+    ];
+    if (opts.markNew) {
+      badges.unshift(el("span", { class: "v6-badge v6-badge--new", text: "New" }));
+    }
+    const coverNote = dsCardCoverNote(item);
     return releaseCard(item, {
       title,
       fallbackText: title,
       initials,
-      badges: [
-        el("span", { class: "v6-badge", text: "DS" }),
-        ...discoveryCardBadges(item),
-      ],
+      badges,
       badgesClass: "v6-card__badges v6-card__badges--release",
       cardClass: "v6-card v6-card--adult",
       ariaLabel: `Open DrunkenSlug release ${title}`,
@@ -5654,6 +6071,11 @@ import {
       onOpen: () => openDsFinderDetail(item),
       facts: finderNzbFacts(item),
       actions,
+      // The grid stays a monogram tile; the marker only names a borrowed
+      // cover so a later thumbnail grid cannot pass it off as this upload.
+      bodyNodes: coverNote
+        ? [el("p", { class: "v6-panel__note v6-ds-card-note", text: coverNote })]
+        : [],
     });
   }
 
@@ -5661,7 +6083,7 @@ import {
     const title = item.title || "DrunkenSlug release";
     const guid = String(item.nzb_item_id || "").trim();
     const box = el("div", { class: "v6-detail" });
-    const av = { sending: "", sent: new Set(), repaint: null };
+    const av = { sending: "", sent: new Set(), repaint: null, retryingCover: false };
     const status = { loading: true, error: "", data: null };
     let alive = true;
     let timer = null;
@@ -5722,15 +6144,125 @@ import {
     };
     const paint = () => {
       if (!alive) return;
+      const modalHost = box.closest(".v6-modal");
+      const restoreFocus = Boolean(document.activeElement && box.contains(document.activeElement));
       const data = status.data;
       const cache = (data && data.cache) || {};
       const download = (data && data.download) || null;
       const playUrl = String((data && data.play_url) || "");
-      const poster = detailPoster({ url: coverUrlFrom(item), title, initials });
+      // The grid card carries the fallback plan; the sources payload carries
+      // the same plan plus the sibling list and, when this release's own sample
+      // is a known 404, the effective sibling poster.
+      const coverItem = Object.assign({}, item, (data && data.item) || {});
+      const cover = dsCoverPlan(coverItem);
+      const coverNote = el("p", { class: "v6-panel__note v6-ds-cover-note" });
+      const setCoverNote = (text) => {
+        coverNote.textContent = text;
+        coverNote.hidden = !text;
+      };
+      setCoverNote(cover.note);
+      let usedFallback = cover.usedFallback;
+      let poster = null;
+      poster = detailPoster({
+        url: cover.url,
+        title,
+        initials,
+        onError: () => {
+          const next = dsCoverErrorFallback(cover, usedFallback);
+          usedFallback = next.usedFallback;
+          if (next.url) setDetailCover(poster, next.url);
+          setCoverNote(next.note);
+        },
+      });
+      const siblings = Array.isArray(coverItem.upload_siblings)
+        ? coverItem.upload_siblings
+        : [];
+      const uploadCount = dsUploadCount(siblings, coverItem.upload_sibling_count);
+      const uploadsNode = siblings.length
+        ? el("details", { class: "v6-ds-uploads" },
+          el("summary", { text: `${numberLabel(uploadCount)} uploads` }),
+          el("div", { class: "v6-ds-uploads__list" },
+            ...siblings.map((sibling) => {
+              const seed = dsSiblingDetailItem(sibling);
+              const coverLabel = dsSiblingCoverLabel(sibling.cover_status);
+              const facts = [
+                sibling.size_bytes ? formatBytes(sibling.size_bytes) : "",
+                sibling.published ? discoveryDateLabel(sibling.published) : "",
+                sibling.grabs != null ? `${numberLabel(sibling.grabs)} grab` : "",
+              ].filter(Boolean).join(" \u00B7 ");
+              const body = [
+                el("strong", {
+                  class: "v6-ds-uploads__title",
+                  text: sibling.title || "Untitled",
+                }),
+                el("span", { class: "v6-ds-uploads__meta" },
+                  coverLabel
+                    ? el("span", {
+                      class: "v6-ds-uploads__cover",
+                      dataset: { cover: String(sibling.cover_status || "unknown") },
+                      text: coverLabel,
+                    })
+                    : null,
+                  facts ? el("span", { class: "v6-panel__note", text: facts }) : null
+                ),
+              ];
+              // Each sibling is its own release; the row opens that release's
+              // sheet instead of merging both uploads into one card.
+              return seed
+                ? el("button", {
+                  class: "v6-ds-uploads__row v6-ds-uploads__row--open",
+                  type: "button",
+                  "aria-label": `Open ${sibling.title || "this upload"}`,
+                  onclick: () => openDsFinderDetail(seed),
+                }, ...body)
+                : el("div", { class: "v6-ds-uploads__row" }, ...body);
+            })
+          )
+        )
+        : null;
+      const retryCover = async () => {
+        if (!guid || av.retryingCover) return;
+        av.retryingCover = true;
+        paint();
+        try {
+          const result = await api(
+            "/api/adult/drunkenslug/cover/retry",
+            jsonBody({ guid })
+          );
+          if (!alive) return;
+          if (result && result.item && status.data) {
+            status.data = Object.assign({}, status.data, { item: result.item });
+            paint();
+          } else {
+            await load();
+          }
+          toast(
+            result && result.cached
+              ? "Cover loaded."
+              : "DrunkenSlug still has no thumbnail for this release."
+          );
+        } catch (err) {
+          if (alive) toast(err.message || "Cover retry failed.");
+        } finally {
+          av.retryingCover = false;
+          if (alive) paint();
+        }
+      };
+      const coverRetry = cover.missing
+        ? el("div", { class: "v6-inline" },
+          el("button", {
+            class: "v6-btn v6-btn--sm",
+            type: "button",
+            text: av.retryingCover ? "Trying..." : "Try cover again",
+            disabled: Boolean(av.retryingCover),
+            onclick: retryCover,
+          })
+        )
+        : null;
       const info = detailInfo([
         el("h2", { class: "v6-detail__title", style: "margin:0", text: title }),
         detailTagRow([
-          finderLibraryBadge(item),
+          finderLibraryBadge(coverItem, Boolean(coverItem.library_state)),
           el("span", { class: "v6-tag", text: "DrunkenSlug" }),
           item.date ? el("span", { class: "v6-tag", text: discoveryDateLabel(item.date) }) : null,
           item.size_bytes ? el("span", { class: "v6-tag", text: formatBytes(item.size_bytes) }) : null,
@@ -5743,6 +6275,9 @@ import {
           class: "v6-panel__note",
           text: "Metadata comes from the DrunkenSlug release name. The cover uses the public DrunkenSlug thumbnail; no synopsis or page is fetched from tube domains.",
         }),
+        coverNote,
+        coverRetry,
+        uploadsNode,
       ]);
       if (/^https:\/\//i.test(String(item.release_url || ""))) {
         info.append(el("a", {
@@ -5873,6 +6408,12 @@ import {
         }),
         el("p", { class: "v6-panel__note v6-ds-status", text: autoAddNote })
       );
+      if (restoreFocus && !box.contains(document.activeElement)) {
+        // Rebuilding the sheet removed the control that had focus. Keep the
+        // keyboard inside the dialog instead of dropping it to <body>, where
+        // Escape and the Tab trap no longer reach the sheet.
+        if (modalHost && typeof modalHost.focus === "function") modalHost.focus();
+      }
     };
     av.repaint = paint;
     paint();
@@ -11523,6 +12064,9 @@ function selectCuratedSub(subId) {
   }
 
   function render() {
+    // Every Library filter mutation funnels through render(), so the hash stays
+    // in sync without each control having to remember the URL contract.
+    syncLibraryFilterHash();
     // The home hero owns a requestAnimationFrame loop; tear it down before the
     // viewport is replaced so SPA navigation cannot leak an animation frame.
     if (heroCarouselDestroy) heroCarouselDestroy();
@@ -11880,14 +12424,22 @@ function selectCuratedSub(subId) {
     // Legacy #/view bookmarks still work and are rewritten to a real path.
     const initialRoute = routeFromLocation();
     state.view = initialRoute.view;
-    if (state.view === "discover") state.discover.tab = initialRoute.tab || "mainstream";
+    if (state.view === "library") applyLibraryFilterHash(initialRoute.filters);
+    if (state.view === "discover") {
+      state.discover.tab = initialRoute.tab || "mainstream";
+      if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(initialRoute.ds);
+    }
     if (!location.search && !initialRoute.alias) {
       syncRoute(state.view, state.discover.tab, "replace");
     }
     syncDocumentTitle(state.view);
     window.addEventListener("popstate", () => {
       const route = routeFromLocation();
-      if (route.view === "discover") state.discover.tab = route.tab || "mainstream";
+      if (route.view === "library") applyLibraryFilterHash(route.filters);
+      if (route.view === "discover") {
+        state.discover.tab = route.tab || "mainstream";
+        if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(route.ds);
+      }
       showView(route.view, { history: "none" });
       if (route.view === "discover") primeDiscoverTab(state.discover.tab);
     });
