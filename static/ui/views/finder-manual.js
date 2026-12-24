@@ -5,6 +5,8 @@
  * the mainstream/adult Finder view remains in gui-v6.js.
  */
 import { downloadRequest } from "../core/discovery/download.js";
+import { foldableInfo } from "../core/discovery/catalog.js";
+import { sourceTabs } from "../core/discovery/detail.js";
 
 export function finderAvailabilityMeta(ctx, row) {
   const { formatBytes, numberLabel } = ctx;
@@ -23,7 +25,7 @@ export function finderAvailabilityMeta(ctx, row) {
 }
 
 export function finderAvailabilityRow(ctx, row, mode, av) {
-  const { el, sourceFactsNode, sourceLinkNode, formatBytes, numberLabel } = ctx;
+  const { el, sourceLinkNode, parseReleaseMeta } = ctx;
   const key = `${row.kind}:${row.hash}:${mode}`;
   const sent = av.sent.has(key);
   const sending = av.sending === key;
@@ -34,20 +36,51 @@ export function finderAvailabilityRow(ctx, row, mode, av) {
       : row.kind === "usenet"
         ? "Send NZB"
         : mode === "cached" ? "Send cached" : "Send uncached";
-  return el("div", { class: "v6-availability__row" },
-    el("div", { class: "v6-availability__copy" },
-      el("strong", { class: "v6-availability__title", text: row.title || "Source" }),
-      el("span", { class: "v6-panel__note", text: finderAvailabilityMeta(ctx, row) }),
-      sourceFactsNode(row, { bytesLabel: formatBytes, numberLabel }),
-      sourceLinkNode(row)
-    ),
-    el("button", {
-      class: "v6-btn v6-btn--sm" + (mode === "cached" && !sent ? " v6-btn--primary" : ""),
-      type: "button",
-      text: label,
-      disabled: sent || Boolean(av.sending),
-      onclick: () => av.onSend(row, mode),
+  const rawTitle = String(row.title || "Source");
+  const displayTitle = rawTitle.replace(/[._]+/g, " ").replace(/\s+/g, " ").trim() || rawTitle;
+  const meta = typeof parseReleaseMeta === "function"
+    ? parseReleaseMeta(rawTitle, {
+      cached: mode === "cached" ? true : (row.kind === "usenet" ? false : row.cached),
+      kind: row.kind,
     })
+    : { badges: [], resBucket: "other" };
+  const badges = [...(meta.badges || [])];
+  const score = Number(row.match_score);
+  if (row.match_score != null && Number.isFinite(score) && score > 0) {
+    badges.push({ text: `Match ${Math.round(Math.min(1, score) * 100)}%`, tone: "subtle" });
+  }
+  const badgeRowNode = badges.length
+    ? el("div", { class: "tmh-release-badges" },
+      ...badges.map((b) => el("span", {
+        class: `tmh-rel-badge tmh-rel-badge--${b.tone || "subtle"}`,
+        text: b.text,
+      }))
+    )
+    : null;
+  const linkNode = sourceLinkNode(row);
+  return el("div", {
+    class: "v6-availability__row tmh-release-card",
+    dataset: { res: meta.resBucket || "other" },
+  },
+    el("div", { class: "v6-availability__copy tmh-release-main" },
+      el("strong", {
+        class: "v6-availability__title tmh-release-title",
+        text: displayTitle,
+        title: rawTitle,
+      }),
+      badgeRowNode,
+      el("span", { class: "v6-panel__note tmh-release-sub", text: finderAvailabilityMeta(ctx, row) }),
+      linkNode
+    ),
+    el("div", { class: "tmh-release-actions" },
+      el("button", {
+        class: "v6-btn v6-btn--sm" + (mode === "cached" && !sent ? " v6-btn--primary" : ""),
+        type: "button",
+        text: label,
+        disabled: sent || Boolean(av.sending),
+        onclick: () => av.onSend(row, mode),
+      })
+    )
   );
 }
 
@@ -335,7 +368,7 @@ function finderStage2Note(ctx, av) {
 }
 
 export function finderAvailabilityPanel(ctx, av) {
-  const { el, numberLabel } = ctx;
+  const { el, numberLabel, progressBar } = ctx;
   // The Adults Media Finder is a two-source surface: DrunkenSlug NZB and
   // cached TorBox. The manual Finder keeps the wider indexer list.
   const finderOnly = Boolean(ctx.finderOnly);
@@ -343,18 +376,26 @@ export function finderAvailabilityPanel(ctx, av) {
     el("div", { class: "v6-section-head" },
       el("h3", { class: "v6-section-title", text: av.label || "TorBox availability" }),
       av.data ? el("span", {
-        class: "v6-panel__note",
+        class: "v6-panel__note tmh-tabular",
         text: av.data.cache_state && av.data.cache_state.hit
-          ? `cache · ${numberLabel(av.data.cache_state.age_seconds || 0)}s`
+          ? `Cached · ${numberLabel(av.data.cache_state.age_seconds || 0)}s`
           : `${numberLabel(av.data.elapsed_ms || 0)} ms`,
+      }) : null,
+      el("span", { style: "flex:1 1 auto" }),
+      av.data ? el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Check again",
+        disabled: Boolean(av.sending) || Boolean(av.loading), onclick: () => av.onCheck(true),
       }) : null
     )
   );
   if (av.loading) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: "Stage 1: searching public indexers and checking TorBox cache status...",
-    }));
+    box.append(el("div", { class: "tmh-manual-progress", role: "status", "aria-live": "polite" },
+      el("div", { class: "tmh-manual-progress__head" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("strong", { text: "Step 1/2 · Searching DrunkenSlug (Site Rip → fallback) & checking TorBox cache..." })
+      ),
+      typeof progressBar === "function" ? progressBar(45) : null
+    ));
     return box;
   }
   if (av.error) {
@@ -373,7 +414,7 @@ export function finderAvailabilityPanel(ctx, av) {
         class: "v6-panel__note",
         text: finderOnly
           ? "Check DrunkenSlug NZB and TorBox cache status for this release. The Finder only uses DrunkenSlug NZB and cached TorBox."
-          : "Search public torrent/NZB indexers and check the TorBox cache. Metadata and covers are read from the release page; no media is downloaded from here.",
+          : "Search DrunkenSlug, Prowlarr, and TorBox cache. No media is downloaded until you choose a source.",
       }),
       el("button", {
         class: "v6-btn v6-btn--primary", type: "button",
@@ -389,151 +430,198 @@ export function finderAvailabilityPanel(ctx, av) {
   const nzbGroups = data.nzb_groups && typeof data.nzb_groups === "object"
     ? {
       drunkenslug: Array.isArray(data.nzb_groups.drunkenslug) ? data.nzb_groups.drunkenslug : [],
+      prowlarr: Array.isArray(data.nzb_groups.prowlarr) ? data.nzb_groups.prowlarr : [],
       nzb_other: Array.isArray(data.nzb_groups.nzb_other) ? data.nzb_groups.nzb_other : [],
     }
     : nzbBuckets(data.nzb);
-  const chips = finderOnly
-    ? [
-      ["DrunkenSlug", counts.drunkenslug || 0],
-      ["Cached", counts.cached || 0],
-    ]
-    : [
-      ["DrunkenSlug", counts.drunkenslug || 0],
-      ["Cached", counts.cached || 0],
-      ["Uncached", counts.uncached || 0],
-      ...(counts.unknown ? [["Unknown", counts.unknown]] : []),
-      ["Other NZB", counts.nzb_other != null ? counts.nzb_other : counts.nzb || 0],
-    ];
-  box.append(el("div", { class: "v6-tagrow" },
-    ...chips.map(([label, value]) => el("span", {
-      class: "v6-tag", text: `${label}: ${numberLabel(value)}`,
-    }))
-  ));
-  if (data.release_page_url) {
-    box.append(el("div", { class: "v6-tagrow" },
-      el("a", {
-        class: "v6-btn v6-btn--sm",
-        href: data.release_page_url,
-        target: "_blank",
-        rel: "noopener noreferrer",
-        text: data.release_page_label || "Open release page",
-      })
-    ));
-  }
-  // WebDL is an action for a supported host, not a ranked download row, so it
-  // never appears in the order above. The send button lives in the release
-  // detail panel; here the panel only states the capability honestly.
+
+  const cachedRows = Array.isArray(data.torrents && data.torrents.cached) ? data.torrents.cached : [];
+  const uncachedRows = [
+    ...(Array.isArray(data.torrents && data.torrents.uncached) ? data.torrents.uncached : []),
+    ...(Array.isArray(data.torrents && data.torrents.unknown) ? data.torrents.unknown : []),
+  ];
+  const nzbRows = [
+    ...nzbGroups.drunkenslug,
+    ...nzbGroups.prowlarr,
+    ...nzbGroups.nzb_other,
+  ];
+
+  const infoNotes = [];
   if (data.webdl_supported) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: "This release page host supports TorBox WebDL. The WebDL send button is in the release detail panel.",
-    }));
-  }
-  if (order.length && !finderOnly) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: "Source recommendation order: "
-        + order
-          .slice()
-          .sort((a, b) => (a.rank || 0) - (b.rank || 0))
-          .map((row) => `${numberLabel(row.rank || 0)}. ${row.label || row.id}`
-            + (row.count ? ` (${numberLabel(row.count)})` : ""))
-          .join(" → ")
-        + ". Trailers/samples do not count as a full video.",
-    }));
+    infoNotes.push("This release page host supports TorBox WebDL. The WebDL send button is in the release detail panel.");
   }
   if (data.cache && data.cache.ok === false) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: finderOnly
+    infoNotes.push(
+      finderOnly
         ? `TorBox cache status could not be verified${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}.`
-        : `TorBox cache status could not be verified${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}. The torrent can still be sent as uncached.`,
-    }));
+        : `TorBox cache status could not be verified${data.cache.http_status ? ` (HTTP ${data.cache.http_status})` : ""}. The torrent can still be sent as uncached.`
+    );
   } else if (data.cache && data.cache.checked) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: `${numberLabel(data.cache.cached)} of ${numberLabel(data.cache.checked)} matching torrents are already cached on TorBox.`,
-    }));
+    infoNotes.push(`${numberLabel(data.cache.cached)} of ${numberLabel(data.cache.checked)} matching torrents are already cached on TorBox.`);
   }
   if (data.cache_state && data.cache_state.hit) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: `Results from the local cache (${numberLabel(data.cache_state.age_seconds || 0)} seconds). Press Check again for the latest status.`,
-    }));
+    infoNotes.push(`Results from local cache (${numberLabel(data.cache_state.age_seconds || 0)}s). Press Check again for the latest status.`);
   }
-  const stage2Note = finderStage2Note(ctx, av);
-  if (stage2Note) box.append(stage2Note);
-  if (data.message) box.append(el("p", { class: "v6-panel__note", text: data.message }));
+  const stage2Running = Boolean(av.stage2 && av.stage2.state === "running");
+  const stage2Label = stage2SourceLabel(av.stage2);
+  if (av.stage2 && av.stage2.state === "done") {
+    infoNotes.push(`Stage 2 done: ${stage2Label} checked in ${numberLabel(av.stage2.elapsed_ms || 0)} ms.`);
+  } else if (av.stage2 && av.stage2.state === "error") {
+    infoNotes.push(`Stage 2 (${stage2Label}) failed: ${av.stage2.error || "connection error"}`);
+  }
+  if (data.message) infoNotes.push(data.message);
   const attempts = Array.isArray(data.query_attempts) ? data.query_attempts : [];
-  if (attempts.length > 1) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: "Keyword attempts: "
+  if (attempts.length > 0) {
+    infoNotes.push(
+      "Keyword attempts: "
         + attempts
           .map((row, index) => `${index + 1}. «${row.query}»${row.broadened ? " (broadened)" : ""}`)
           .join(" → ")
-        + ".",
-    }));
+        + "."
+    );
   }
 
-  const dsRank = priorityRank(order, "drunkenslug") || 1;
-  const cachedRank = priorityRank(order, "torbox_cached") || 2;
-  const uncachedRank = priorityRank(order, "torrent_uncached") || 3;
-  const otherRank = priorityRank(order, "nzb_other") || 4;
-  const dsGroup = finderAvailabilityGroup(
-    ctx,
-    `${dsRank} · DrunkenSlug`,
-    "Primary NZB indexer: one straight shot to the NZB file.",
-    nzbGroups.drunkenslug,
-    "nzb",
-    av
-  );
-  const cachedGroup = finderAvailabilityGroup(
-    ctx,
-    `${cachedRank} · Cached on TorBox`,
-    "Fastest: already available in the TorBox account.",
-    data.torrents.cached,
-    "cached",
-    av
-  );
-  const groups = (finderOnly
-    ? [dsGroup, cachedGroup]
-    : [
-      dsGroup,
-      cachedGroup,
-      finderAvailabilityUncachedGroup(ctx, data.torrents.uncached, av, uncachedRank),
-      finderAvailabilityGroup(
-        ctx,
-        `${otherRank} · Other NZB indexers`,
-        "NZBGeek, NZBFinder, Newznab, NZBIndex, and similar.",
-        nzbGroups.nzb_other,
-        "nzb",
-        av
+  if (finderOnly) {
+    const chips = [
+      ["DrunkenSlug", counts.drunkenslug || 0],
+      ["Cached", counts.cached || 0],
+    ];
+    box.append(el("div", { class: "tmh-discover-metabar" },
+      el("div", { class: "v6-tagrow" },
+        ...chips.map(([label, value]) => el("span", {
+          class: "v6-tag tmh-tabular", text: `${label}: ${numberLabel(value)}`,
+        }))
       ),
-      finderAvailabilityGroup(ctx, "Cache status unknown", "Send as uncached if you still want to try.", data.torrents.unknown, "uncached", av),
-    ]).filter(Boolean);
-  if (groups.length) box.append(...groups);
-  else if (finderOnly) {
-    box.append(el("p", {
-      class: "v6-panel__note",
-      text: "No DrunkenSlug or cached TorBox source matches this release.",
-    }));
+      infoNotes.length ? foldableInfo("Search info", infoNotes) : null
+    ));
+    if (data.release_page_url) {
+      box.append(el("div", { class: "v6-tagrow" },
+        el("a", {
+          class: "v6-btn v6-btn--sm",
+          href: data.release_page_url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          text: data.release_page_label || "Open release page",
+        })
+      ));
+    }
+    const dsGroup = finderAvailabilityGroup(
+      ctx,
+      `${priorityRank(order, "drunkenslug") || 1} · DrunkenSlug`,
+      "Primary NZB indexer: one straight shot to the NZB file.",
+      nzbGroups.drunkenslug,
+      "nzb",
+      av
+    );
+    const cachedGroup = finderAvailabilityGroup(
+      ctx,
+      `${priorityRank(order, "torbox_cached") || 2} · Cached on TorBox`,
+      "Fastest: already available in the TorBox account.",
+      cachedRows,
+      "cached",
+      av
+    );
+    const groups = (finderOnly
+    ? [dsGroup, cachedGroup]
+    : []).filter(Boolean);
+    if (groups.length) box.append(...groups);
+    else {
+      box.append(el("p", {
+        class: "v6-panel__note",
+        text: "No DrunkenSlug or cached TorBox source matches this release.",
+      }));
+    }
+    return box;
+  }
+
+  const matchedLabel = data.matched_query && data.matched_query !== data.query
+    ? `Matched: «${data.matched_query}»`
+    : (data.query ? `Query: «${data.query}»` : "");
+  box.append(el("div", { class: "tmh-discover-metabar" },
+    el("div", { class: "v6-tagrow" },
+      el("span", { class: "v6-tag v6-tag--ok tmh-tabular", text: `Cached TorBox: ${numberLabel(cachedRows.length)}` }),
+      el("span", { class: "v6-tag tmh-tabular", text: `NZB: ${numberLabel(nzbRows.length)}` }),
+      el("span", { class: "v6-tag tmh-tabular", text: `Uncached: ${numberLabel(uncachedRows.length)}` }),
+      matchedLabel ? el("span", { class: "v6-tag", text: matchedLabel }) : null
+    ),
+    infoNotes.length ? foldableInfo("Search info", infoNotes) : null
+  ));
+
+  if (stage2Running) {
+    box.append(el("div", { class: "tmh-manual-progress is-compact", role: "status", "aria-live": "polite" },
+      el("div", { class: "tmh-manual-progress__head" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("span", { text: `Step 2/2 · Checking ${stage2Label} for more NZB & torrent sources...` })
+      ),
+      typeof progressBar === "function" ? progressBar(75) : null
+    ));
+  }
+
+  const makeTabList = (rows, mode, emptyText) => {
+    if (!rows.length) return el("p", { class: "v6-panel__note", text: emptyText });
+    const rowNodes = rows.map((row) => finderAvailabilityRow(ctx, row, mode, av));
+    const listWrap = el("div", { class: "tmh-release-scroll" }, ...rowNodes);
+    const resCounts = { all: rows.length, "4k": 0, "1080p": 0, "720p": 0 };
+    rowNodes.forEach((node) => {
+      const r = node.dataset.res;
+      if (r && resCounts[r] != null) resCounts[r] += 1;
+    });
+    const availRes = [["all", "All qualities"]].concat(
+      [["4k", "4K"], ["1080p", "1080p"], ["720p", "720p"]].filter(([k]) => resCounts[k] > 0)
+    );
+    if (availRes.length <= 1) return listWrap;
+    let activeRes = "all";
+    const filterBar = el("div", { class: "tmh-release-filters" });
+    const applyFilter = () => {
+      rowNodes.forEach((node) => {
+        node.hidden = activeRes !== "all" && node.dataset.res !== activeRes;
+      });
+      Array.from(filterBar.children).forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.filter === activeRes);
+      });
+    };
+    availRes.forEach(([key, label]) => {
+      filterBar.append(el("button", {
+        class: "tmh-filter-chip" + (key === "all" ? " is-active" : ""),
+        type: "button",
+        dataset: { filter: key },
+        text: `${label} (${numberLabel(resCounts[key])})`,
+        onclick: () => { activeRes = key; applyFilter(); },
+      }));
+    });
+    return el("div", {}, filterBar, listWrap);
+  };
+
+  const defaultTab = cachedRows.length ? "cached" : (nzbRows.length ? "nzb" : "uncached");
+  if (cachedRows.length || nzbRows.length || uncachedRows.length) {
+    box.append(sourceTabs([
+      {
+        id: "cached",
+        label: `Cached TorBox (${numberLabel(cachedRows.length)})`,
+        node: makeTabList(cachedRows, "cached", "No cached TorBox torrents match this keyword."),
+      },
+      {
+        id: "nzb",
+        label: `NZB (${numberLabel(nzbRows.length)})`,
+        node: makeTabList(nzbRows, "nzb", "No validated full-video NZBs found on DrunkenSlug or Prowlarr."),
+      },
+      {
+        id: "uncached",
+        label: `Uncached torrents (${numberLabel(uncachedRows.length)})`,
+        node: makeTabList(uncachedRows, "uncached", "No uncached torrents match this keyword."),
+      },
+    ], { ariaLabel: "Manual finder download sources", active: defaultTab }));
   } else {
-    const stage2Running = Boolean(av.stage2 && av.stage2.state === "running");
     box.append(el("p", {
       class: "v6-panel__note",
       text: stage2Running
         ? "Stage 1 found no matching source yet. Stage 2 (Prowlarr/Jackett) is still running and its results will be added automatically."
-        : "No matching source in the public indexers. Try checking again in a moment.",
+        : "No matching source found. Try checking again or simplifying the keyword.",
     }));
   }
   if (data.auto_add && data.auto_add.note) {
     box.append(el("p", { class: "v6-panel__note", text: String(data.auto_add.note) }));
   }
-  box.append(el("button", {
-    class: "v6-btn v6-btn--sm", type: "button", text: "Check again",
-    disabled: Boolean(av.sending), onclick: () => av.onCheck(true),
-  }));
   return box;
 }
 
@@ -674,37 +762,22 @@ function finderManualGuide(ctx) {
   const { el, state } = ctx;
   const m = state.discover.finder.manual;
   const tips = [
+    "Priority search: DrunkenSlug tries \"<keyword> Site Rip\" first (e.g. Wife Swap Site Rip), then falls back to broader variations and Prowlarr.",
+    "Download source priority: 1. Cached TorBox, 2. Validated full-video NZB (no samples/trailers/errors), 3. Uncached torrents.",
     "JAV: type the release code like MIDV-123, MIDV_123, or MIDV123. When nothing matches, the search is automatically retried without hyphens.",
-    "Titles that start with a code (e.g. \"SIVR-544 Long Title\") are also searched by the code alone.",
     "English adult: use the scene title as-is; quality tags like 1080p or XXX are not needed.",
-    "A studio or site name works as an extra keyword when the title is too generic, e.g. \"Brazzers coffee morning\".",
     "Paste just the title or code, never a URL. Spaces and simple punctuation are enough as separators.",
     "The match percentage on each result shows how close the indexer title is to your keyword.",
-    "Search runs in two stages: public indexers appear first, then Prowlarr/Jackett is added automatically in stage 2 when its URL and API key are active.",
-    "Active indexers: 1337x, BTDigg, TorrentsCSV, Knaben, APIBay, Sukebei, plus NZBGeek/NZBFinder/Newznab/Prowlarr when API keys are set in Settings.",
+    "Search runs in two stages: public indexers + DrunkenSlug appear first, then Prowlarr/Jackett is added automatically in stage 2 when configured.",
   ];
-  // #27: an empty panel above ~480px of dead space looked unfinished. The guide
-  // starts open while there is nothing to read yet and steps aside once a result
-  // exists; an explicit toggle wins from then on.
-  const open = m.guideOpen != null
-    ? Boolean(m.guideOpen)
-    : !(m.data || m.loading || m.error);
-  const details = el("details", { class: "v6-manual__guide", open: open ? true : null });
-  details.addEventListener("toggle", () => { m.guideOpen = details.open; });
-  details.append(
-    el("summary", { class: "v6-manual__guide-summary", text: "Keyword & indexer guide" }),
-    el("ul", { class: "v6-manual__tips" },
-      ...tips.map((text) => el("li", { text }))
-    )
-  );
-  return details;
+  return foldableInfo("Keyword & indexer guide", tips);
 }
 
 const MANUAL_RECENT_KEY = "tbh_manual_recent_v1";
 const MANUAL_RECENT_MAX = 5;
 /* Shown until the user has searched once: three shapes of a valid query say
  * more about the accepted format than repeating the rule in prose (#27). */
-const MANUAL_EXAMPLES = ["MIDV-123", "SIVR-544", "Brazzers coffee morning"];
+const MANUAL_EXAMPLES = ["Wife Swap", "MIDV-123", "Brazzers coffee morning"];
 
 export function loadRecentQueries() {
   try {
@@ -759,24 +832,10 @@ export function finderManualNode(ctx) {
   const { state, el, numberLabel, finderContentLabel, render } = ctx;
   const f = state.discover.finder;
   const m = f.manual;
-  const details = el("details", {
-    class: "v6-manual",
-    open: m.open ? true : null,
-  });
-  details.addEventListener("toggle", () => { m.open = details.open; });
-  const summary = el("summary", { class: "v6-manual__summary" },
-    el("span", { text: "Check availability directly" }),
-    m.data
-      ? el("span", {
-        class: "v6-panel__note",
-        text: ` · ${numberLabel((m.data.counts || {}).cached || 0)} cached`,
-      })
-      : null
-  );
-  const body = el("div", { class: "v6-manual__body" });
+  const body = el("section", { class: "v6-manual tmh-manual-surface" });
   const input = el("input", {
     class: "v6-input", type: "search", value: m.q,
-    placeholder: "Release title or JAV code, e.g. MIDV-123",
+    placeholder: "Release title or JAV code, e.g. Wife Swap or MIDV-123",
     "aria-label": "TorBox availability keyword",
     style: "flex:1 1 260px",
   });
@@ -784,11 +843,13 @@ export function finderManualNode(ctx) {
     m.q = input.value;
     if (m.loading) m.requestKey = "";
   });
-  const contentRow = el("div", { class: "v6-chips" });
+  const contentBar = el("div", {
+    class: "v6-segmented", role: "group", "aria-label": "Content type",
+  });
   [["all", "All"], ["english_adult", finderContentLabel("english_adult")], ["jav", finderContentLabel("jav")]]
     .forEach(([key, label]) => {
-      contentRow.append(el("button", {
-        class: "v6-chip" + (m.content === key ? " is-active" : ""),
+      contentBar.append(el("button", {
+        class: "v6-segmented__btn" + (m.content === key ? " is-active" : ""),
         type: "button", text: label,
         "aria-pressed": m.content === key ? "true" : "false",
         onclick: () => {
@@ -812,30 +873,28 @@ export function finderManualNode(ctx) {
     input,
     el("button", {
       class: "v6-btn v6-btn--primary", type: "submit",
-      text: m.loading ? "Searching..." : "Check availability",
+      text: m.loading ? "Searching..." : "Search",
       disabled: m.loading,
     })
   );
   body.append(
-    el("p", {
-      class: "v6-panel__note",
-      text: "Enter a release title or code that is not in the catalog yet, for example MIDV-123 or a scene title as-is. Text only, never a URL; cached, uncached, and NZB results can be sent straight to TorBox. When nothing matches, the search is retried with looser keyword variations.",
-    }),
-    form,
-    el("div", { class: "v6-filter" },
-      el("span", { class: "v6-filter__label", text: "Content type" }),
-      contentRow
+    el("div", { class: "v6-discover-toolbar" },
+      contentBar,
+      el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+      form
     ),
-    manualRecentRow(ctx, (query, examplesOnly) => {
-      input.value = query;
-      m.q = query;
-      if (examplesOnly) {
-        input.focus();
-        return;
-      }
-      runManualAvailability(ctx, false);
-    }),
-    finderManualGuide(ctx)
+    el("div", { class: "tmh-discover-metabar" },
+      manualRecentRow(ctx, (query, examplesOnly) => {
+        input.value = query;
+        m.q = query;
+        if (examplesOnly) {
+          input.focus();
+          return;
+        }
+        runManualAvailability(ctx, false);
+      }),
+      finderManualGuide(ctx)
+    )
   );
   const av = {
     loading: m.loading, sending: m.sending, error: m.error, data: m.data,
@@ -846,6 +905,5 @@ export function finderManualNode(ctx) {
     onSend: (row, mode) => finderSendSource(ctx, row, mode, av, (m.data && m.data.release) || {}, render),
   };
   if (m.loading || m.error || m.data) body.append(finderAvailabilityPanel(ctx, av));
-  details.append(summary, body);
-  return details;
+  return body;
 }
