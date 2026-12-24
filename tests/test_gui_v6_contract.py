@@ -583,7 +583,9 @@ class GuiV6ContractTests(unittest.TestCase):
             '"Cached in TorBox"',
             '"Not cached yet"',
             '"TorBox key needed"',
-            "return row(release.title || \"Release\", subtitle, [checkButton, sendButton]);",
+            "actions.push(checkButton);",
+            "actions.push(sendButton);",
+            'el("div", { class: "tmh-release-card__actions" }, ...actions)',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -710,10 +712,12 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "function finderBrowseNode(",
             "FINDER_BROWSE_PER_PAGE = 50",
+            "DS_BROWSE_MAX_PAGE = 40",
             "setFinderBrowseOrder",
-            '"Load 50 more"',
-            "Page ${numberLabel(b.page)} \u00b7 offset",
-            "Browse DrunkenSlug \u00b7 XXX 6000",
+            '"Fetch older"',
+            '"Fetch new releases"',
+            'text: "Previous"',
+            'text: "Next"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -725,11 +729,15 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("state.discover.drunkenslug.active", self.js)
 
     def test_drunkenslug_discovery_tab_is_standalone(self):
-        # Fase 6: the DrunkenSlug tab is its own browse surface: key/caps status
-        # box with the account link, its own search/order/paging, and the 18+
-        # gate. It no longer needs the Finder to host its controls.
+        # Merged DrunkenSlug Hub: hosts Adults Media Finder, Selected Adults
+        # Media, and New Release DSG under one DrunkenSlug channel tab, while
+        # keeping backwards-compatible /discover/finder|selected|drunkenslug routing.
         for needle in (
-            '["finder", "Adults Media Finder"], ["selected", "Selected Adults Media"], ["drunkenslug", "DrunkenSlug"]',
+            '["drunkenslug", "DrunkenSlug"]',
+            '["finder", "Adults Media Finder"]',
+            '["selected", "Selected Adults Media"]',
+            '["browse", "New Release DSG"]',
+            "function renderDrunkenSlugHub(",
             "function renderDrunkenSlug(",
             'adultGateNode("DrunkenSlug")',
             'api("/api/discovery/drunkenslug/status")',
@@ -739,19 +747,18 @@ class GuiV6ContractTests(unittest.TestCase):
             "category XXX 6000 available",
             "limit ${numberLabel(limit)} results per request",
             "Could not read DrunkenSlug caps",
-            '"aria-label": "Sort DrunkenSlug browse results"',
-            '"DrunkenSlug releases"',
-            "v6-finder-browse__status",
+            "Sort DrunkenSlug browse results",
+            'foldableInfo("API key & caps"',
             "finderBrowseNode()",
-            "loadFinderBrowse(true)",
+            "loadFinderBrowse(true,",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
-        # The tab paints inside its own channel-tab branch and keeps its own
+        # The tab paints inside its own hub branch and keeps its own
         # state object; there is no second browse state shared with the Finder.
         self.assertNotIn("state.discover.finder.browse", self.js)
         discover = self.js.split("function renderDiscover(host)", 1)[1]
-        self.assertIn('if (d.tab === "drunkenslug") {', discover)
+        self.assertIn('if (d.tab === "finder" || d.tab === "selected" || d.tab === "drunkenslug") {', discover)
 
     def test_finder_control_panel_uses_the_discovery_toolbar(self):
         # Standard TMH hierarchy (Film & Serial / Smart Indo Finder): one glass
@@ -2084,7 +2091,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function feedRecommendationRow(row)",
             'class: "v6-recs__row"',
             "`${score}% match`",
-            "ctx && ctx.recoHost ? [ctx.recoHost] : []",
+            "box.append(detailHead(poster, info), sourceHost, ...(recoHost ? [recoHost] : []));",
             "curated: true,",
         ):
             with self.subTest(needle=needle):
@@ -2851,9 +2858,9 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, combined_js)
         self.assertGreaterEqual(
-            self.js.count('cardClass: "v6-card v6-card--adult v6-card--hover-cover"'),
+            self.js.count('"v6-card v6-card--adult v6-card--hover-cover"'),
             4,
-            "adult provider, feed, catalog finder and Indo cards must all reveal on hover",
+            "adult provider, feed (when adult), catalog finder and Indo cards must all reveal on hover",
         )
         rule = re.search(
             r"\.v6-poster-card--cover-static \.v6-poster-card__media img,[^{]*\{([^}]*)\}",
@@ -3462,16 +3469,13 @@ class CardVariantContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.card)
 
-    def test_nzb_results_use_release_rows_not_a_poster_grid(self):
+    def test_nzb_results_use_adult_hover_cover_grid(self):
         block = self.app.split("function finderNzbCard(", 1)[1].split("\n  function ", 1)[0]
-        self.assertIn("releaseCard(item, {", block)
-        self.assertNotIn("coverAttrs(coverUrlFrom(item))", block)
-        self.assertIn('class: "v6-release-list"', self.app)
-        self.assertNotIn(
-            'const grid = el("div", { class: "v6-grid v6-grid--discovery" });\n'
-            '    b.items.forEach((item) => grid.append(finderNzbCard(item)));',
-            self.app,
-        )
+        self.assertIn("videoCard(item, {", block)
+        self.assertIn("coverAttrs(coverUrlFrom(coverItem))", block)
+        self.assertIn("v6-card--adult v6-card--hover-cover", block)
+        self.assertIn("discoveryCardBadges(item)", block)
+        self.assertNotIn("releaseCard(item, {", block)
 
     def test_release_loading_state_uses_matching_skeleton(self):
         self.assertIn("export function skeletonReleaseList(", self.ui)

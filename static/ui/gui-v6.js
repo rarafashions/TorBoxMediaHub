@@ -2,8 +2,8 @@ import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as
 import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";
 import { canSendWebdl } from "./core/media-contract.js";
 import { badgeRow, coverImage, fallbackNode, releaseCard, subLine, videoCard } from "./core/video-card.js";
-import { foldableInfo, renderCatalog } from "./core/discovery/catalog.js";
-import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, detailTabs, setDetailCover } from "./core/discovery/detail.js";
+import { foldableInfo, providerNote, renderCatalog } from "./core/discovery/catalog.js";
+import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, detailTabs, sourceTabs, setDetailCover } from "./core/discovery/detail.js";
 import { downloadRequest } from "./core/discovery/download.js";
 import { renderSeriesView } from "./views/series-entry.js";
 import { taskDisplay, renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
@@ -41,6 +41,7 @@ import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./component
 import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass, subtitleKindMeta, subtitleProviderStateText } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
+import { dsBrowseAddedIds, dsBrowseJump, dsCardCoverNote, dsCoverErrorFallback, dsCoverPlan, dsSiblingCoverLabel, dsSiblingDetailItem, dsUploadCount } from "./core/ds-browse.js";
 import {
   normalizeRoxxyManifest,
   roxxyCatalogKey as sharedRoxxyCatalogKey,
@@ -244,6 +245,7 @@ import {
     },
     discover: {
       tab: "mainstream",
+      dsSub: "finder",
       cat: "general_movie", feed: "trending", q: "", hideLibrary: false,
       items: [], loading: false, loaded: false, offset: 0, hasMore: false, error: "",
       pending: false, loadKey: "",
@@ -257,10 +259,14 @@ import {
       },
       drunkenslug: {
         approved: false,
-        q: "", order: "newest",
-        items: [], page: 1, hasMore: false, loading: false, pending: false,
-        error: "", hint: "", message: "", configured: null, loadedKey: "",
+        q: "", draft: "", order: "newest",
+        items: [], page: 1, hasMore: false, loading: false, loadingPage: 0,
+        loadingAction: "", pending: null, error: "", errorPage: 0, hint: "",
+        message: "", configured: null, loadedKey: "",
         status: null, statusLoading: false, statusLoaded: false, statusError: "",
+        total: 0, coveredPages: 0, fromCache: false, stale: false,
+        expired: false, scopeHasMore: true, lastFetched: "",
+        lastScanAt: "", nextPage: 0, pageFetchedAt: "", newIds: new Set(),
       },
       finder: {
         approved: false,
@@ -399,6 +405,7 @@ import {
         if (v === null || v === undefined || v === false) continue;
         if (k === "text") node.textContent = String(v);
         else if (k === "class") node.className = String(v);
+        else if (k === "dataset" && typeof v === "object") Object.assign(node.dataset, v);
         else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
         else if (v === true) node.setAttribute(k, "");
         else node.setAttribute(k, String(v));
@@ -504,7 +511,19 @@ import {
     onBusy: setApiBusy,
     onActivity: updateActivityTitle,
   });
-  const { api } = apiClient;
+  const rawApi = apiClient.api;
+  async function api(path, options) {
+    const data = await rawApi(path, options);
+    const method = String((options && options.method) || "GET").toUpperCase();
+    if (
+      method === "POST"
+      && /^\/api\/(?:download\/submit|torbox\/add|local-download\/start|webdl\/submit)/i.test(String(path || ""))
+      && data && data.ok !== false
+    ) {
+      triggerDownloadMonitor();
+    }
+    return data;
+  }
 
   function jsonBody(obj) {
     return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) };
@@ -1063,6 +1082,69 @@ import {
     return VIEW_ROUTES[view] || "/";
   }
 
+  const DS_BROWSE_MAX_PAGE = 40;
+
+  function discoverDsRouteFromHash(hash) {
+    const raw = String(hash || "").replace(/^#/, "");
+    if (!raw || raw.startsWith("/")) return { order: "", page: 1 };
+    let params;
+    try {
+      params = new URLSearchParams(raw);
+    } catch (_) {
+      return { order: "", page: 1 };
+    }
+    const order = String(params.get("ds_order") || "").trim().toLowerCase();
+    const page = Number.parseInt(String(params.get("ds_page") || ""), 10);
+    return {
+      order: FINDER_BROWSE_ORDERS.some(([id]) => id === order) ? order : "",
+      page: Number.isFinite(page) && page > 1 ? Math.min(page, DS_BROWSE_MAX_PAGE) : 1,
+    };
+  }
+
+  function discoverDsHash(view, tab) {
+    if (view !== "discover" || tab !== "drunkenslug") return "";
+    const b = state.discover.drunkenslug;
+    const params = new URLSearchParams();
+    if (b.order && b.order !== "newest") params.set("ds_order", b.order);
+    if (Number(b.page) > 1) {
+      params.set("ds_page", String(Math.min(Number(b.page), DS_BROWSE_MAX_PAGE)));
+    }
+    const query = params.toString();
+    return query ? `#${query}` : "";
+  }
+
+  function syncDiscoverDsHash() {
+    if (state.view !== "discover" || state.discover.tab !== "drunkenslug") return;
+    syncRoute("discover", "drunkenslug", "replace");
+  }
+
+  function applyDiscoverDsRoute(route) {
+    const b = state.discover.drunkenslug;
+    const next = route || {};
+    const order = next.order || "newest";
+    const page = Math.max(1, Math.min(Number(next.page) || 1, DS_BROWSE_MAX_PAGE));
+    if (b.order === order && b.page === page && (b.items.length || b.loading)) return;
+    b.order = order;
+    b.page = page;
+    b.loadedKey = "";
+    b.items = [];
+    b.hasMore = false;
+    b.total = 0;
+    b.coveredPages = 0;
+    b.fromCache = false;
+    b.stale = false;
+    b.expired = false;
+    b.error = "";
+    b.hint = "";
+    b.message = "";
+    b.scopeHasMore = true;
+    b.lastFetched = "";
+    b.lastScanAt = "";
+    b.nextPage = 0;
+    b.pageFetchedAt = "";
+    b.newIds = new Set();
+  }
+
   function routeFromLocation() {
     let path = location.pathname || "/";
     try {
@@ -1088,13 +1170,22 @@ import {
         }
       }
     }
-    return { view, tab, known, alias: first === "gui-v6" };
+    return {
+      view,
+      tab,
+      known,
+      alias: first === "gui-v6",
+      ds: view === "discover"
+        ? discoverDsRouteFromHash(location.hash)
+        : { order: "", page: 1 },
+    };
   }
 
   function syncRoute(view, tab, mode) {
     if (mode === "none") return;
-    const target = pathForView(view, tab);
-    if (location.pathname === target && !location.hash) return;
+    const hash = discoverDsHash(view, tab);
+    const target = pathForView(view, tab) + hash;
+    if (location.pathname + location.hash === target) return;
     try {
       const method = mode === "replace" ? "replaceState" : "pushState";
       history[method]({ view, tab: tab || "" }, "", target);
@@ -3207,6 +3298,134 @@ import {
     return el("p", { class: "v6-panel__note", text: `Source status: ${parts.join(" · ")}` });
   }
 
+  function parseReleaseMeta(rawTitle, release) {
+    const text = String(rawTitle || "");
+    const badges = [];
+    let resBucket = "other";
+    let packKind = "other";
+
+    if (release.cached === true) badges.push({ text: "⚡ CACHED", tone: "cached" });
+    else if (release.kind === "usenet") badges.push({ text: "NZB", tone: "nzb" });
+    else if (release.cached == null) badges.push({ text: "CACHE ?", tone: "warn" });
+    else badges.push({ text: "TORRENT", tone: "muted" });
+
+    const suspicious = text.match(/\.(exe|scr|bat|cmd|lnk|msi|vbs|ps1|zipx)$/i);
+    if (suspicious) {
+      badges.push({ text: `⚠ Suspicious (.${suspicious[1].toLowerCase()})`, tone: "danger" });
+    }
+
+    if (/\b(2160p|4k|uhd)\b/i.test(text)) {
+      resBucket = "4k";
+      badges.push({ text: "4K", tone: "4k" });
+    } else if (/\b(1080p|fhd)\b/i.test(text)) {
+      resBucket = "1080p";
+      badges.push({ text: "1080p", tone: "hd" });
+    } else if (/\b720p\b/i.test(text)) {
+      resBucket = "720p";
+      badges.push({ text: "720p", tone: "sd" });
+    } else if (/\b(480p|576p)\b/i.test(text)) {
+      badges.push({ text: "SD", tone: "muted" });
+    }
+
+    const epMatch = text.match(/\b(S\d{1,2}E\d{1,3})\b/i);
+    const packMatch = !epMatch && text.match(/\b(S\d{1,2})\b(?!E)/i);
+    if (epMatch) {
+      packKind = "episode";
+      badges.push({ text: epMatch[1].toUpperCase(), tone: "ep" });
+    } else if (packMatch || /\b(complete\s*series|season\s*\d+\s*complete|full\s*season)\b/i.test(text)) {
+      packKind = "pack";
+      badges.push({ text: packMatch ? `${packMatch[1].toUpperCase()} Pack` : "Season Pack", tone: "pack" });
+    }
+
+    if (/\b(cam|hdcam|hdts|telesync|workprint)\b/i.test(text)) {
+      badges.push({ text: "CAM / TS", tone: "warn" });
+    } else if (/\bremux\b/i.test(text)) {
+      badges.push({ text: "REMUX", tone: "accent" });
+    } else if (/\b(blu-?ray|bdrip|brrip)\b/i.test(text)) {
+      badges.push({ text: "BluRay", tone: "subtle" });
+    } else if (/\bweb-?dl\b/i.test(text)) {
+      badges.push({ text: "WEB-DL", tone: "subtle" });
+    } else if (/\bwebrip\b/i.test(text)) {
+      badges.push({ text: "WEBRip", tone: "subtle" });
+    }
+
+    if (/\b(dv|dovi|dolby\.?vision)\b/i.test(text)) badges.push({ text: "DV", tone: "subtle" });
+    else if (/\bhdr(10\+?)?\b/i.test(text)) badges.push({ text: "HDR", tone: "subtle" });
+
+    if (/\b(x265|h\.?265|hevc)\b/i.test(text)) badges.push({ text: "HEVC", tone: "subtle" });
+
+    // Break dense dot/underscore runs cleanly so mobile never truncates mid-token.
+    const displayTitle = text.replace(/[._]+/g, " ").replace(/\s{2,}/g, " ").trim() || "Release";
+    return { badges, resBucket, packKind, displayTitle, suspicious: Boolean(suspicious) };
+  }
+
+  function buildReleaseBucket(bucketRows, renderCard, { isSeries = false } = {}) {
+    let activeRes = "all";
+    let activePack = "all";
+    const cardEntries = bucketRows.map((rel) => {
+      const node = renderCard(rel);
+      return { node, res: node.dataset.res || "other", pack: node.dataset.pack || "other" };
+    });
+    const listNode = el("div", { class: "tmh-release-scroll" }, ...cardEntries.map((c) => c.node));
+    const emptyFilterNote = el("p", { class: "v6-panel__empty", hidden: true, text: "No releases match this filter." });
+    listNode.append(emptyFilterNote);
+
+    const resCounts = { "4k": 0, "1080p": 0, "720p": 0 };
+    const packCounts = { pack: 0, episode: 0 };
+    cardEntries.forEach((c) => {
+      if (resCounts[c.res] != null) resCounts[c.res] += 1;
+      if (packCounts[c.pack] != null) packCounts[c.pack] += 1;
+    });
+
+    const applyFilters = (bar) => {
+      let shown = 0;
+      cardEntries.forEach((c) => {
+        const okRes = activeRes === "all" || c.res === activeRes;
+        const okPack = activePack === "all" || c.pack === activePack;
+        const vis = okRes && okPack;
+        c.node.hidden = !vis;
+        if (vis) shown += 1;
+      });
+      emptyFilterNote.hidden = shown > 0;
+      bar.querySelectorAll("[data-res-filter]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.resFilter === activeRes);
+      });
+      bar.querySelectorAll("[data-pack-filter]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.packFilter === activePack);
+      });
+    };
+
+    const filterChips = [];
+    const availableRes = ["4k", "1080p", "720p"].filter((k) => resCounts[k] > 0);
+    if (availableRes.length > 1 || (availableRes.length === 1 && resCounts[availableRes[0]] < cardEntries.length)) {
+      const resLabels = { all: "All qualities", "4k": `4K (${resCounts["4k"]})`, "1080p": `1080p (${resCounts["1080p"]})`, "720p": `720p (${resCounts["720p"]})` };
+      ["all", ...availableRes].forEach((key) => {
+        filterChips.push(el("button", {
+          type: "button",
+          class: "tmh-rel-filter" + (key === "all" ? " is-active" : ""),
+          dataset: { resFilter: key },
+          text: resLabels[key],
+          onclick: (e) => { activeRes = key; applyFilters(e.currentTarget.closest(".tmh-release-filters")); },
+        }));
+      });
+    }
+    if (isSeries && packCounts.pack > 0 && packCounts.episode > 0) {
+      if (filterChips.length) filterChips.push(el("span", { class: "tmh-rel-filter__sep", "aria-hidden": "true" }));
+      [["all", "All types"], ["pack", `Season packs (${packCounts.pack})`], ["episode", `Episodes (${packCounts.episode})`]].forEach(([key, lbl]) => {
+        filterChips.push(el("button", {
+          type: "button",
+          class: "tmh-rel-filter" + (key === "all" ? " is-active" : ""),
+          dataset: { packFilter: key },
+          text: lbl,
+          onclick: (e) => { activePack = key; applyFilters(e.currentTarget.closest(".tmh-release-filters")); },
+        }));
+      });
+    }
+
+    const filterBar = filterChips.length ? el("div", { class: "tmh-release-filters" }, ...filterChips) : null;
+    return el("div", { class: "tmh-release-bucket" }, filterBar, listNode);
+  }
+
   function releaseRowNode(release, item, opts, modal) {
     const category = opts.category || state.discover.cat;
     const season = Number(opts.season) || 1;
@@ -3226,7 +3445,9 @@ import {
       anilist_id: item.anilist_id || null,
       _metadataSource: metadataSource,
     };
-    const cacheLabel = release.cached === true ? "CACHED" : (release.cached == null ? "CACHE ?" : (release.kind || "").toUpperCase());
+    const rawTitle = release.title || "Release";
+    const parsed = parseReleaseMeta(rawTitle, release);
+
     const sendButton = el("button", {
       class: "v6-btn v6-btn--sm" + (release.cached ? " v6-btn--primary" : ""),
       type: "button",
@@ -3239,7 +3460,7 @@ import {
           nzbIndexer: release.nzb_indexer,
           nzbItemId: release.nzb_item_id,
           cacheMode: release.cached ? "cached" : "uncached",
-          title: release.title || "Release",
+          title: rawTitle,
           category,
           metadata,
           posterUrl: item.poster_source || item.poster_url || "",
@@ -3256,44 +3477,73 @@ import {
         modal.close();
       }, { busyText: "Sending..." }).catch((err) => toast(err.message)),
     });
-    const subtitle = [cacheLabel, release.source, release.seeders != null ? `Seed: ${numberLabel(release.seeders)}` : "", formatBytes(release.size || release.file_size)].filter(Boolean).join(" · ");
-    if (release.kind !== "usenet" || release.nzb_indexer !== "drunkenslug" || !release.nzb_item_id) {
-      return row(release.title || "Release", subtitle, sendButton);
-    }
-    // DrunkenSlug publishes no file hash, so the TorBox Usenet cache state is
-    // checked on demand: the server fetches and hashes the small NZB file.
-    const checkButton = el("button", {
-      class: "v6-btn v6-btn--sm",
-      type: "button",
-      text: "Check cache",
-      onclick: (e) => {
-        // The response flips the button label, so keep the element; the click
-        // event's currentTarget is only valid until the handler first awaits.
-        const button = e.currentTarget;
-        return runAsyncAction(button, async () => {
-          const params = new URLSearchParams({
-            indexer: "drunkenslug",
-            id: release.nzb_item_id,
-            title: release.title || "",
+
+    const actions = [];
+    if (release.kind === "usenet" && release.nzb_indexer === "drunkenslug" && release.nzb_item_id) {
+      const checkButton = el("button", {
+        class: "v6-btn v6-btn--sm",
+        type: "button",
+        text: "Check cache",
+        onclick: (e) => {
+          const button = e.currentTarget;
+          return runAsyncAction(button, async () => {
+            const params = new URLSearchParams({
+              indexer: "drunkenslug",
+              id: release.nzb_item_id,
+              title: rawTitle,
+            });
+            const data = await api(`/api/discovery/nzb/cache-status?${params.toString()}`);
+            if (data.configured === false) {
+              button.textContent = "TorBox key needed";
+              button.title = data.message || "Add the TorBox API key in Settings to check the Usenet cache.";
+            } else if (data.checked) {
+              button.textContent = data.cached ? "Cached in TorBox" : "Not cached yet";
+              button.title = data.message || "";
+              if (data.cached) {
+                const parentCard = button.closest(".tmh-release-card");
+                if (parentCard) parentCard.classList.add("is-cached");
+                sendButton.classList.add("v6-btn--primary");
+              }
+            } else {
+              button.textContent = "Cache unknown";
+              button.title = `TorBox cache status could not be verified${data.reason ? ` (${data.reason})` : ""}.`;
+            }
+            button.disabled = true;
+          }, { busyText: "Checking..." }).catch((err) => {
+            toast(`Cache check failed: ${err.message}`);
           });
-          const data = await api(`/api/discovery/nzb/cache-status?${params.toString()}`);
-          if (data.configured === false) {
-            button.textContent = "TorBox key needed";
-            button.title = data.message || "Add the TorBox API key in Settings to check the Usenet cache.";
-          } else if (data.checked) {
-            button.textContent = data.cached ? "Cached in TorBox" : "Not cached yet";
-            button.title = data.message || "";
-          } else {
-            button.textContent = "Cache unknown";
-            button.title = `TorBox cache status could not be verified${data.reason ? ` (${data.reason})` : ""}.`;
-          }
-          button.disabled = true;
-        }, { busyText: "Checking..." }).catch((err) => {
-          toast(`Cache check failed: ${err.message}`);
-        });
-      },
-    });
-    return row(release.title || "Release", subtitle, [checkButton, sendButton]);
+        },
+      });
+      actions.push(checkButton);
+    }
+    actions.push(sendButton);
+
+    const sizeText = formatBytes(release.size || release.file_size);
+    const seedCount = release.seeders != null ? Number(release.seeders) : null;
+    const factNodes = [];
+    if (release.source) factNodes.push(el("span", { class: "tmh-rel-fact tmh-rel-fact--src", text: release.source }));
+    if (seedCount != null && !Number.isNaN(seedCount)) {
+      factNodes.push(el("span", {
+        class: "tmh-rel-fact" + (seedCount >= 20 ? " tmh-rel-fact--healthy" : ""),
+        text: `Seeds: ${numberLabel(seedCount)}`,
+      }));
+    }
+    if (sizeText) factNodes.push(el("span", { class: "tmh-rel-fact", text: sizeText }));
+
+    const card = el("div", {
+      class: "tmh-release-card" + (release.cached === true ? " is-cached" : "") + (parsed.suspicious ? " is-suspicious" : ""),
+      dataset: { res: parsed.resBucket, pack: parsed.packKind },
+    },
+      el("div", { class: "tmh-release-card__main" },
+        el("div", { class: "tmh-release-card__badges" },
+          ...parsed.badges.map((b) => el("span", { class: `tmh-rel-pill tmh-rel-pill--${b.tone}`, text: b.text }))
+        ),
+        el("div", { class: "tmh-release-card__title", text: parsed.displayTitle, title: rawTitle }),
+        factNodes.length ? el("div", { class: "tmh-release-card__facts" }, ...factNodes) : null
+      ),
+      el("div", { class: "tmh-release-card__actions" }, ...actions)
+    );
+    return card;
   }
 
   async function runReleaseSearch(item, opts, host, note, modal) {
@@ -3340,6 +3590,7 @@ import {
       if (text.includes("720p")) return 2;
       return 3;
     };
+    let activeSourceTab = "";
     const rankedRows = () => collected.slice().sort((a, b) => (
       (a.cached === true ? 0 : 1) - (b.cached === true ? 0 : 1)
       || resolutionScore(a) - resolutionScore(b)
@@ -3356,6 +3607,10 @@ import {
       const rows = rankedRows();
       const statusNote = providerStatusNote(statuses);
       const noticeNodes = notices.map((message) => el("p", { class: "v6-panel__note", text: message }));
+      const extraInfoNodes = [statusNote, ...noticeNodes].filter(Boolean);
+      const foldedStatus = extraInfoNodes.length
+        ? foldableInfo("Indexer status", extraInfoNodes, { align: "start" })
+        : null;
       if (!rows.length) {
         const names = Array.from(new Set(providerErrors.map((entry) => entry.provider).filter(Boolean)));
         host.replaceChildren(
@@ -3365,35 +3620,72 @@ import {
               ? `No releases yet. Some sources did not respond: ${names.join(", ")}.`
               : "No related releases from the available indexers right now.",
           }),
-          ...(pendingSecondStage ? [el("p", { class: "v6-panel__note", text: "Still searching Prowlarr/Newznab..." })] : []),
-          ...(statusNote ? [statusNote] : []),
-          ...noticeNodes
+          ...(pendingSecondStage ? [el("p", { class: "v6-panel__note v6-inline", role: "status", "aria-live": "polite" },
+            el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+            el("span", { text: "Still searching Prowlarr/Newznab..." }))] : []),
+          ...(foldedStatus ? [foldedStatus] : [])
         );
         return;
       }
       const cachedCount = rows.filter((release) => release.cached === true).length;
       const summary = el("p", {
-        class: "v6-panel__note",
-        text: `${numberLabel(cachedCount)} cached / ${numberLabel(rows.length)} releases found${rows.some((release) => release.cached == null) ? " · some cache statuses unknown" : ""}${pendingSecondStage ? " · searching Prowlarr/Newznab" : ""}.`,
+        class: "v6-panel__note tmh-release-summary",
+        text: `${numberLabel(cachedCount)} cached · ${numberLabel(rows.length)} releases found${rows.some((release) => release.cached == null) ? " · some cache statuses unknown" : ""}${pendingSecondStage ? " · searching Prowlarr/Newznab..." : ""}.`,
       });
       const cacheNotice = cacheCheckOk === false
         ? el("p", { class: "v6-panel__note", text: "The TorBox cache status could not be verified; choices will be sent as uncached." })
         : null;
+      const allInfo = [cacheNotice, ...extraInfoNodes].filter(Boolean);
+      const foldedMeta = allInfo.length
+        ? foldableInfo("Indexer status", allInfo)
+        : null;
+
+      // Group into flat, scannable tabs instead of 4-layer nested <details> boxes.
+      const isSeriesCat = SERIES_CATEGORIES.has(category);
+      const buildTabBucket = (bucketRows) => buildReleaseBucket(
+        bucketRows,
+        (rel) => releaseRowNode(rel, item, { ...opts, category, season, episode }, modal),
+        { isSeries: isSeriesCat }
+      );
+
+      const cachedBucket = rows.filter((r) => r.kind !== "usenet" && r.cached === true);
+      const uncachedBucket = rows.filter((r) => r.kind !== "usenet" && r.cached !== true);
+      const nzbBucket = rows.filter((r) => r.kind === "usenet");
+
+      const sourceTabList = [];
+      if (cachedBucket.length) {
+        sourceTabList.push({ id: "cached", label: "Cached TorBox", count: cachedBucket.length, node: buildTabBucket(cachedBucket) });
+      }
+      if (uncachedBucket.length) {
+        sourceTabList.push({ id: "torrents", label: "Uncached torrents", count: uncachedBucket.length, node: buildTabBucket(uncachedBucket) });
+      }
+      if (nzbBucket.length) {
+        sourceTabList.push({ id: "nzb", label: "Usenet / NZB", count: nzbBucket.length, node: buildTabBucket(nzbBucket) });
+      }
+
+      const tabsNode = sourceTabList.length > 1
+        ? sourceTabs(sourceTabList, {
+          ariaLabel: "Download sources",
+          active: activeSourceTab,
+          scroll: false,
+          onSelect: (id) => { activeSourceTab = id; },
+        })
+        : (sourceTabList[0] ? sourceTabList[0].node : null);
+
       host.replaceChildren(
-        summary,
-        ...(statusNote ? [statusNote] : []),
-        ...noticeNodes,
-        ...(cacheNotice ? [cacheNotice] : []),
-        ...groupedSourceNodes(rows.slice(0, 40), (release) => releaseRowNode(
-          release, item, { ...opts, category, season, episode }, modal
-        ))
+        el("div", { class: "tmh-release-bar" }, summary, foldedMeta),
+        tabsNode
       );
     };
 
     host.replaceChildren(el("p", {
-      class: "v6-panel__note",
-      text: "Searching public indexers and checking the TorBox cache...",
-    }));
+      class: "v6-panel__note v6-inline",
+      role: "status",
+      "aria-live": "polite",
+    },
+      el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: "Searching public indexers and checking the TorBox cache..." })
+    ));
     if (note) note.textContent = "Cache check is running.";
     try {
       mergeData(await fetchStage("fast"));
@@ -3453,7 +3745,7 @@ import {
       ? el("input", { class: "v6-input", type: "number", min: "1", value: "1", "aria-label": "Season" })
       : null;
     const episodeInput = isSeries
-      ? el("input", { class: "v6-input", type: "number", min: "1", placeholder: "Episode (optional)", "aria-label": "Episode" })
+      ? el("input", { class: "v6-input", type: "number", min: "1", placeholder: "Optional", "aria-label": "Episode" })
       : null;
 
     const poster = detailPoster({
@@ -3465,12 +3757,43 @@ import {
     });
 
     const badges = detailTagRow([
-      el("span", { class: "v6-tag", text: CAT_LABELS[category] || "Media" }),
+      el("span", { class: "v6-tag tmh-tag--cat", text: CAT_LABELS[category] || "Media" }),
       item.year ? el("span", { class: "v6-tag", text: String(item.year) }) : null,
-      Number(item.rating) > 0 ? el("span", { class: "v6-tag", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
+      Number(item.rating) > 0 ? el("span", { class: "v6-tag tmh-tag--rating", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
       item.episodes ? el("span", { class: "v6-tag", text: `${numberLabel(item.episodes)} episodes` }) : null,
       discoveryBadgeNode(item, { showIcon: true }),
     ]);
+
+    const genreList = Array.isArray(item.genres) ? item.genres.filter(Boolean).slice(0, 5) : [];
+    const genreRow = genreList.length
+      ? el("div", { class: "tmh-discover-detail__genres" }, ...genreList.map((g) => el("span", { class: "tmh-genre-pill", text: String(g) })))
+      : null;
+
+    const rawSynopsis = String(item.overview || item.plot || "").trim();
+    const cleanedSynopsis = rawSynopsis.length === 240 && !/[.!?…)"']$/.test(rawSynopsis)
+      ? `${rawSynopsis.replace(/\s+\S*$/, "")}…`
+      : rawSynopsis;
+    const synopsisText = cleanedSynopsis || "No synopsis yet from the catalog source.";
+    const longSynopsis = cleanedSynopsis.length > 260;
+    const synopsisP = el("p", {
+      class: "tmh-discover-detail__synopsis" + (longSynopsis ? " is-clamped" : ""),
+      text: synopsisText,
+    });
+    let synopsisBlock = synopsisP;
+    if (longSynopsis) {
+      const expandBtn = el("button", {
+        type: "button",
+        class: "tmh-synopsis-toggle",
+        text: "Show full synopsis",
+        "aria-expanded": "false",
+        onclick: () => {
+          const expanded = !synopsisP.classList.toggle("is-clamped");
+          expandBtn.textContent = expanded ? "Show less" : "Show full synopsis";
+          expandBtn.setAttribute("aria-expanded", String(expanded));
+        },
+      });
+      synopsisBlock = el("div", { class: "tmh-discover-detail__story" }, synopsisP, expandBtn);
+    }
 
     const searchHost = el("div", { class: "v6-tool__result" });
     const note = el("p", { class: "v6-panel__note", text: "CACHED releases import instantly. UNCACHED can still be sent, but TorBox downloads first before importing to the Library." });
@@ -3518,44 +3841,56 @@ import {
       onclick: (e) => runSearch(e.currentTarget),
     });
 
+    const heroActions = el("div", { class: "v6-inline tmh-discover-detail__actions" },
+      libraryMedia
+        ? el("button", {
+          class: "v6-btn v6-btn--primary", type: "button", text: "Watch",
+          onclick: () => {
+            modal.close();
+            openBrowserPlayer(libraryMedia);
+          },
+        })
+        : null,
+      libraryMedia
+        ? el("button", {
+          class: "v6-btn", type: "button", text: "Watch VLC/MPV",
+          onclick: () => {
+            modal.close();
+            playExternal(libraryMedia);
+          },
+        })
+        : null,
+      libraryMedia ? el("button", { class: "v6-btn", type: "button", text: "Library details",
+        onclick: () => { modal.close(); openMediaDetail(libraryMedia); } }) : null,
+      coverSearchFor(item)
+    );
+
+    const movieQueryLabel = [item.search_query || item.title || "Title", item.year || ""].filter(Boolean).join(" · ");
+    const queryToolbar = el("div", { class: "tmh-source-querybar" },
+      isSeries ? el("div", { class: "tmh-source-querybar__inputs" },
+        settingsField("Season", seasonInput),
+        settingsField("Episode", episodeInput)
+      ) : el("div", { class: "tmh-source-querybar__target" },
+        el("span", { class: "tmh-source-querybar__kicker", text: "Release query" }),
+        el("span", { class: "tmh-source-querybar__query", text: movieQueryLabel })
+      ),
+      el("div", { class: "tmh-source-querybar__btns" },
+        searchButton,
+        cancelButton
+      )
+    );
+
     const body = el("div", { class: "v6-detail tmh-discover-detail" },
       detailHead(poster, detailInfo([
-        el("p", { class: "tmh-discover-detail__synopsis", text: item.overview || item.plot || "No synopsis yet from the catalog source." }),
         badges,
-        isSeries ? el("div", { class: "v6-inline tmh-discover-detail__series" },
-          settingsField("Season", seasonInput),
-          settingsField("Episode", episodeInput)
-        ) : null,
-        coverSearchFor(item),
-        el("div", { class: "v6-inline" },
-          libraryMedia
-            ? el("button", {
-              class: "v6-btn v6-btn--primary", type: "button", text: "Watch",
-              onclick: () => {
-                modal.close();
-                openBrowserPlayer(libraryMedia);
-              },
-            })
-            : null,
-          libraryMedia
-            ? el("button", {
-              class: "v6-btn", type: "button", text: "Watch VLC/MPV",
-              onclick: () => {
-                modal.close();
-                playExternal(libraryMedia);
-              },
-            })
-            : null,
-          libraryMedia ? el("button",{class:"v6-btn",type:"button",text:"Library details",
-            onclick:()=>{modal.close();openMediaDetail(libraryMedia);}}) : null,
-          searchButton,
-          cancelButton
-        ),
+        genreRow,
+        synopsisBlock,
+        heroActions,
       ])),
-      detailSection("Send to TorBox Cloud", [
-        searchHost,
-        foldableInfo("Release info", [note], { align: "start" }),
-      ], { tag: "div" })
+      detailSection("Send to TorBox Cloud", [queryToolbar, searchHost], {
+        tag: "div",
+        actions: [foldableInfo("Release info", [note])],
+      })
     );
     const modal = openModal(item.title || "Untitled", body, () => {
       if (searchController) searchController.abort();
@@ -3618,9 +3953,9 @@ import {
       class: "v6-channel-tabs", id: "v6-channel-tabs",
       "aria-label": "Discovery channels",
     });
-    [["mainstream", "Movies & series"], ["movies", "Curated films"], ["adult", "English adult 18+"], ["feeds", "Discovery feeds 18+"], ["finder", "Adults Media Finder"], ["selected", "Selected Adults Media"], ["drunkenslug", "DrunkenSlug"], ["indo", "Smart Indo Finder"], ["manual", "Manual finder"]].forEach(([key, label]) => {
-      const active = d.tab === key;
-      const isAdultTab = ["adult", "feeds", "finder", "selected", "drunkenslug", "indo"].includes(key);
+    [["mainstream", "Movies & series"], ["movies", "Curated films"], ["adult", "English adult 18+"], ["feeds", "Discovery feeds 18+"], ["drunkenslug", "DrunkenSlug"], ["indo", "Smart Indo Finder"], ["manual", "Manual finder"]].forEach(([key, label]) => {
+      const active = d.tab === key || (key === "drunkenslug" && (d.tab === "finder" || d.tab === "selected"));
+      const isAdultTab = ["adult", "feeds", "drunkenslug", "indo"].includes(key);
       tabs.append(el("button", {
         class: "v6-channel-tab" + (active ? " is-active" : ""),
         type: "button", text: label,
@@ -3654,16 +3989,8 @@ import {
       renderMovies(host);
       return;
     }
-    if (d.tab === "finder") {
-      renderFinder(host);
-      return;
-    }
-    if (d.tab === "selected") {
-      renderSelected(host);
-      return;
-    }
-    if (d.tab === "drunkenslug") {
-      renderDrunkenSlug(host);
+    if (d.tab === "finder" || d.tab === "selected" || d.tab === "drunkenslug") {
+      renderDrunkenSlugHub(host);
       return;
     }
     if (d.tab === "indo") {
@@ -3697,20 +4024,30 @@ import {
       return;
     }
     if (tab === "finder") {
+      d.dsSub = "finder";
       ensureFinder(false);
       return;
     }
     if (tab === "selected") {
+      d.dsSub = "selected";
       ensureSelected(false);
       return;
     }
     if (tab === "manual") return;
-    if (tab === "drunkenslug") return;
+    if (tab === "drunkenslug") {
+      if (d.dsSub === "selected") ensureSelected(false);
+      else if (d.dsSub === "finder") ensureFinder(false);
+      return;
+    }
     if (!a.loaded && !a.loading && !a.providersLoading) ensureAdultDiscover(false);
   }
 
   function switchDiscoverTab(tab, options) {
     const d = state.discover;
+    if (tab === "finder" || tab === "selected") {
+      d.dsSub = tab;
+      tab = "drunkenslug";
+    }
     if (d.tab === tab) return;
     d.tab = DISCOVER_TABS.has(tab) ? tab : "mainstream";
     if (state.view === "discover") {
@@ -3964,9 +4301,9 @@ import {
         initials,
         cover: coverAttrs(coverUrlFrom(it)),
         badges: [
-          // The active type tab already names the category ("Film", "Serial
-          // TV", ...). Print it only when a search row differs from the tab.
-          CAT_LABELS[it.category] && CAT_LABELS[it.category] !== catLabel
+          // The active type tab already names the category ("Movies", "TV shows", ...).
+          // Print it only when a search row differs from the active category id.
+          CAT_LABELS[it.category] && it.category !== d.cat
             ? el("span", { class: "v6-badge", text: CAT_LABELS[it.category] })
             : null,
           discoveryRatingBadge(it),
@@ -4515,7 +4852,13 @@ import {
     if (modeLabel) metaParts.push(modeLabel.label);
     if (a.provider === "free_torrent") metaParts.push("sorted by seeds");
     if (a.q) metaParts.push(`Search "${a.q}"`);
-    host.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
+    host.append(el("div", { class: "tmh-discover-metabar" },
+      el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }),
+      foldableInfo("Info", [
+        "English Adult 18+ aggregates configured adult catalog providers plus Free NZB and Free Torrent sources.",
+        "Hover or focus any poster to reveal artwork. Click a card to inspect stream sources, WebDL, TorBox cache, or NZB.",
+      ])
+    ));
 
     const manual = a.providers.filter((p) => p.manual);
     if (manual.length) {
@@ -4562,7 +4905,20 @@ import {
       }));
     }
     if (a.loading && !a.items.length) {
-      host.append(el("p", { class: "v6-panel__empty", text: "Loading the adult catalog..." }));
+      host.append(
+        el("div", { class: "tmh-discover-loading", role: "status", "aria-live": "polite" },
+          el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+          el("span", { text: "Loading the adult catalog..." })
+        ),
+        el("div", { class: "v6-grid v6-grid--discovery tmh-discover-skeleton", "aria-hidden": "true" },
+          ...Array.from({ length: 6 }, () =>
+            el("div", { class: "tmh-discover-skeleton__card" },
+              el("div", { class: "tmh-discover-skeleton__poster" }),
+              el("div", { class: "tmh-discover-skeleton__line" })
+            )
+          )
+        )
+      );
       return;
     }
     if (!a.items.length) {
@@ -4935,15 +5291,23 @@ import {
 
   function selectedKeywordCard(card) {
     const cover = /^https?:\/\//i.test(String(card.cover_url || "")) ? String(card.cover_url) : "";
-    const media = el("span", { class: "v6-registry-card__media" },
-      el("span", { class: "v6-registry-card__initial", text: initials(card.label || "?") })
+    const isLogo = /google\.com\/s2\/favicons|\/favicon\/|-logo\.png/i.test(cover);
+    const label = String(card.label || card.keyword || "?");
+    const media = el("span", { class: "v6-registry-card__media" + (isLogo ? " is-logo" : "") },
+      el("span", { class: "tmh-selected-art" },
+        el("span", { class: "tmh-selected-art__badge", text: isLogo ? "Studio" : "Theme" }),
+        el("span", { class: "tmh-selected-art__title", text: label })
+      )
     );
     if (cover) {
       const img = el("img", {
         ...coverAttrs(cover), alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
-      img.addEventListener("error", () => img.remove());
+      img.addEventListener("error", () => {
+        img.remove();
+        media.classList.remove("is-logo");
+      });
       media.append(img);
     }
     const count = Number(card.catalog_count) || 0;
@@ -4979,6 +5343,47 @@ import {
     );
   }
 
+  const DRUNKENSLUG_SUBTABS = [
+    ["finder", "Adults Media Finder"],
+    ["selected", "Selected Adults Media"],
+    ["browse", "New Release DSG"],
+  ];
+
+  function renderDrunkenSlugHub(host) {
+    const d = state.discover;
+    if (d.tab === "finder" || d.tab === "selected") {
+      d.dsSub = d.tab;
+      d.tab = "drunkenslug";
+    }
+    const activeSub = DRUNKENSLUG_SUBTABS.some(([k]) => k === d.dsSub) ? d.dsSub : "finder";
+    d.dsSub = activeSub;
+    const subTabs = el("nav", {
+      class: "v6-channel-tabs v6-channel-tabs--sub",
+      "aria-label": "DrunkenSlug sub-channels",
+    });
+    DRUNKENSLUG_SUBTABS.forEach(([key, label]) => {
+      const active = activeSub === key;
+      subTabs.append(el("button", {
+        class: "v6-channel-tab" + (active ? " is-active" : ""),
+        type: "button",
+        text: label,
+        "aria-current": active ? "page" : null,
+        onclick: () => {
+          if (d.dsSub === key) return;
+          d.dsSub = key;
+          render();
+          if (key === "finder") ensureFinder(false);
+          else if (key === "selected") ensureSelected(false);
+        },
+      }));
+    });
+    const section = el("section", { class: "v6-tool v6-tool--flush" }, subTabs);
+    if (activeSub === "selected") renderSelected(section);
+    else if (activeSub === "browse") renderDrunkenSlug(section);
+    else renderFinder(section);
+    host.append(section);
+  }
+
   function renderSelected(host) {
     const s = state.discover.selected;
     if (!s.approved) s.approved = adultGateApproved();
@@ -4997,7 +5402,13 @@ import {
         return;
       }
       if (s.loading) {
-        host.append(el("p", { class: "v6-panel__empty", text: "Loading keyword cards..." }));
+        host.append(
+          el("div", { class: "tmh-discover-loading", role: "status", "aria-live": "polite" },
+            el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+            el("span", { text: "Loading keyword cards..." })
+          ),
+          skeletonReleaseList(6)
+        );
         return;
       }
       loadSelectedCards(false);
@@ -5023,14 +5434,9 @@ import {
       } else {
         metaParts.push(`${numberLabel(s.cards.length)} keyword card${s.cards.length === 1 ? "" : "s"}`);
       }
-      metaParts.push("searches go through DrunkenSlug NZB; site domains are not contacted");
       host.append(
-        el("div", { class: "v6-section-head" },
-          el("h3", { class: "v6-section-title", text: "Keyword cards" }),
-          el("span", {
-            class: "v6-panel__note",
-            text: `${numberLabel(s.cards.length)} card${s.cards.length === 1 ? "" : "s"}`,
-          }),
+        el("div", { class: "v6-discover-toolbar" },
+          el("span", { class: "v6-panel__note", text: `${numberLabel(s.cards.length)} keyword card${s.cards.length === 1 ? "" : "s"}` }),
           el("span", { style: "flex:1 1 auto" }),
           el("button", {
             class: "v6-btn v6-btn--sm", type: "button",
@@ -5041,10 +5447,13 @@ import {
           }),
           adultGateExitButton()
         ),
-        el("p", {
-          class: "v6-discover-meta",
-          text: metaParts.join(" \u00B7 "),
-        })
+        el("div", { class: "tmh-discover-metabar" },
+          el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }),
+          foldableInfo("Info", [
+            "Selected Adults Media groups curated keyword cards backed by DrunkenSlug NZB (category XXX 6000).",
+            "Searches go through DrunkenSlug NZB; site domains are not contacted.",
+          ])
+        )
       );
       if (!s.cards.length) {
         host.append(emptyState("No cards yet", "The keyword list is not available yet."));
@@ -5073,11 +5482,7 @@ import {
     );
 
     host.append(
-      el("div", { class: "v6-section-head" },
-        el("h3", {
-          class: "v6-section-title",
-          text: `${s.label || s.keyword} \u00B7 DrunkenSlug`,
-        }),
+      el("div", { class: "v6-discover-toolbar" },
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Back to cards",
           onclick: resetSelected,
@@ -5090,10 +5495,13 @@ import {
           onclick: refreshSelectedCatalog,
         })
       ),
-      el("p", {
-        class: "v6-discover-meta",
-        text: `Cataloged releases from DrunkenSlug NZB (category XXX 6000) for keyword "${s.keyword}". If fewer than 100 releases, the query is loosened automatically. No requests are made to site domains.`,
-      })
+      el("div", { class: "tmh-discover-metabar" },
+        el("p", { class: "v6-discover-meta", text: `${s.label || s.keyword} · ${numberLabel(s.items.length)} releases` }),
+        foldableInfo("Info", [
+          `Cataloged releases from DrunkenSlug NZB (category XXX 6000) for keyword "${s.keyword}".`,
+          "If fewer than 100 releases, the query is loosened automatically. No requests are made to site domains.",
+        ])
+      )
     );
     if (s.message) host.append(el("p", { class: "v6-panel__note", text: s.message }));
     if (s.configured === false) {
@@ -5126,7 +5534,7 @@ import {
       ));
       return;
     }
-    const grid = el("div", { class: "v6-release-list" });
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
     s.items.forEach((item) => grid.append(finderNzbCard(item)));
     host.append(grid);
     if (s.hasMore) {
@@ -5373,130 +5781,347 @@ import {
     ["grabs", "Most grabbed"],
   ];
 
+  function resetFinderBrowseResults() {
+    const b = state.discover.drunkenslug;
+    b.page = 1;
+    b.loadedKey = "";
+    b.items = [];
+    b.hasMore = false;
+    b.total = 0;
+    b.coveredPages = 0;
+    b.fromCache = false;
+    b.stale = false;
+    b.expired = false;
+    b.error = "";
+    b.errorPage = 0;
+    b.hint = "";
+    b.message = "";
+    b.scopeHasMore = true;
+    b.lastFetched = "";
+    b.lastScanAt = "";
+    b.nextPage = 0;
+    b.pageFetchedAt = "";
+    b.newIds = new Set();
+  }
+
   function setFinderBrowseOrder(value) {
     const b = state.discover.drunkenslug;
     if (!FINDER_BROWSE_ORDERS.some((entry) => entry[0] === value) || b.order === value) return;
     b.order = value;
-    b.page = 1;
-    b.loadedKey = "";
-    b.items = [];
-    loadFinderBrowse(true);
+    resetFinderBrowseResults();
+    syncDiscoverDsHash();
+    loadFinderBrowse(true, 1);
   }
 
-  async function loadFinderBrowse(force, append) {
+  async function loadFinderBrowse(force, page, refresh, action) {
     const b = state.discover.drunkenslug;
+    const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
+    const act = action || "";
     if (b.loading) {
-      b.pending = true;
+      b.pending = {
+        force: force !== false,
+        page: target,
+        refresh: Boolean(refresh),
+        action: act,
+      };
       return;
     }
-    const page = append ? b.page + 1 : 1;
     const query = b.q.trim();
-    const key = `${query}|${b.order}|${page}`;
-    if (!force && !append && b.loadedKey === key && b.items.length) {
+    const older = act === "older";
+    const jumping = act.endsWith("-jump");
+    const prevPage = Math.max(1, Number(b.page) || 1);
+    const anchorGuid = act === "update" && prevPage > 1 && b.items.length
+      ? String(b.items[0].nzb_item_id || "")
+      : "";
+    const key = `${query}|${b.order}|${target}`;
+    const isCurrent = () => key === `${b.q.trim()}|${b.order}|${target}`;
+    if (!force && !refresh && !older && b.loadedKey === key && b.items.length) {
       render();
       return;
     }
     b.loading = true;
+    b.loadingPage = target;
+    b.loadingAction = act;
     b.error = "";
-    b.page = page;
+    b.errorPage = 0;
+    if (!jumping) b.message = "";
     render();
     try {
       const params = new URLSearchParams({
-        page: String(page),
+        page: String(target),
         per_page: String(FINDER_BROWSE_PER_PAGE),
         order: b.order,
       });
       if (query) params.set("q", query);
+      if (refresh) params.set("refresh", "1");
+      if (older) params.set("older", "1");
+      if (anchorGuid) params.set("anchor", anchorGuid);
       const data = await api(`/api/discovery/drunkenslug/browse?${params.toString()}`);
-      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
+      if (!isCurrent()) return;
       if (data.ok === false) {
-        if (append) b.page = page - 1;
-        else b.items = [];
         b.error = String(data.error || data.message || "Could not browse DrunkenSlug.");
+        b.errorPage = target;
         return;
       }
       const rows = Array.isArray(data.items) ? data.items : [];
-      const merged = append ? b.items.concat(rows) : rows;
-      const seen = new Set();
-      b.items = merged.filter((row) => {
-        const id = row.id || row.nzb_item_id || row.title;
-        if (!id || seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
-      b.hasMore = Boolean(data.has_more);
+      b.total = Number(data.total) || b.total;
+      b.coveredPages = Number(data.covered_pages) || b.coveredPages;
+      if (data.scope_has_more != null) b.scopeHasMore = data.scope_has_more === true;
+      b.lastFetched = String(data.last_fetched || b.lastFetched || "");
+      b.lastScanAt = String(data.last_scan_at || "");
+      b.pageFetchedAt = String(data.page_fetched_at || "");
+      b.nextPage = Number(data.next_page) || 0;
+      b.fromCache = data.from_cache === true;
+      b.stale = data.stale === true;
+      b.expired = data.expired === true;
       b.configured = data.configured !== false;
       b.hint = String(data.hint || "");
-      b.message = String(data.message || "");
+      if (!jumping) b.message = String(data.message || "");
+      const added = Number(data.added) || 0;
+      const fetchedPage = Number(data.fetched_page) || 0;
+      const anchorPage = Number(data.anchor_page) || 0;
+      if (!(b.newIds instanceof Set)) b.newIds = new Set();
+      dsBrowseAddedIds(data.added_ids).forEach((id) => b.newIds.add(id));
+      if (!rows.length && target > 1) {
+        b.hasMore = false;
+        b.message = "No more releases are available.";
+        if (!b.items.length) {
+          const lastPage = Math.max(
+            1,
+            Math.min(
+              DS_BROWSE_MAX_PAGE,
+              Math.ceil((Number(b.total) || 0) / FINDER_BROWSE_PER_PAGE) || 1
+            )
+          );
+          b.page = lastPage;
+          b.loadedKey = "";
+          if (!b.pending) {
+            b.pending = { force: true, page: lastPage, refresh: false, action: "page" };
+          }
+          return;
+        }
+        b.loadedKey = key;
+        syncDiscoverDsHash();
+        return;
+      }
+      b.items = rows;
+      b.page = target;
+      b.hasMore = Boolean(data.has_more);
+      if (!b.total) {
+        b.total = (target - 1) * FINDER_BROWSE_PER_PAGE + rows.length;
+      }
       b.loadedKey = key;
+      if (act === "update" || act === "older") {
+        const noun = added === 1 ? "release" : "releases";
+        if (act === "update") {
+          if (b.stale) {
+            b.message = "Could not fetch new releases; showing the saved copy.";
+          } else if (added > 0) {
+            b.message = `Fetched ${numberLabel(added)} new ${noun} from DrunkenSlug.`;
+          } else if (!b.scopeHasMore) {
+            b.message = "No newer releases on DrunkenSlug; all saved pages are up to date.";
+          } else {
+            b.message = "No newer releases on DrunkenSlug.";
+          }
+        } else if (b.stale) {
+          b.message = "Could not fetch older releases; showing the saved copy.";
+        } else if (added > 0) {
+          b.message = `Fetched ${numberLabel(added)} more ${noun} from DrunkenSlug page ${numberLabel(fetchedPage)}.`;
+        } else if (b.coveredPages >= DS_BROWSE_MAX_PAGE) {
+          b.message = `All ${numberLabel(DS_BROWSE_MAX_PAGE)} DrunkenSlug pages are already saved.`;
+        } else if (!b.nextPage) {
+          b.message = "No more older releases on DrunkenSlug.";
+        } else {
+          b.message = `DrunkenSlug page ${numberLabel(fetchedPage || b.nextPage - 1)} only had releases already saved.`;
+        }
+        const jump = dsBrowseJump({
+          action: act,
+          prevPage,
+          target,
+          anchorPage,
+          added,
+          stale: b.stale,
+          total: b.total,
+          perPage: FINDER_BROWSE_PER_PAGE,
+          maxPage: DS_BROWSE_MAX_PAGE,
+        });
+        if (jump) {
+          b.pending = {
+            force: true,
+            page: jump.page,
+            refresh: false,
+            action: jump.action,
+          };
+          return;
+        }
+      }
+      syncDiscoverDsHash();
     } catch (err) {
-      if (key !== `${b.q.trim()}|${b.order}|${page}`) return;
-      if (append) b.page = page - 1;
-      else b.items = [];
+      if (!isCurrent()) return;
       b.error = err.message;
+      b.errorPage = target;
     } finally {
       b.loading = false;
-      if (b.pending) {
-        b.pending = false;
-        loadFinderBrowse(true);
+      b.loadingPage = 0;
+      b.loadingAction = "";
+      const pending = b.pending;
+      b.pending = null;
+      if (pending) {
+        loadFinderBrowse(pending.force, pending.page, pending.refresh, pending.action);
         return;
       }
       render();
     }
+  }
+
+  function scrollFinderBrowseTop() {
+    const node = document.querySelector(".v6-finder-browse");
+    if (!node || typeof node.scrollIntoView !== "function") return;
+    const reduceMotion = window.matchMedia
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false;
+    node.scrollIntoView({ block: "start", behavior: reduceMotion ? "auto" : "smooth" });
+  }
+
+  function goFinderBrowsePage(page) {
+    const b = state.discover.drunkenslug;
+    const target = Math.max(1, Math.min(Number(page) || 1, DS_BROWSE_MAX_PAGE));
+    if (target === b.page || b.loading) return;
+    loadFinderBrowse(false, target, false, "page").then(scrollFinderBrowseTop);
+  }
+
+  function goFinderBrowseFirstPage() {
+    const b = state.discover.drunkenslug;
+    if (b.loading) return;
+    loadFinderBrowse(true, 1, false, "refresh").then(scrollFinderBrowseTop);
   }
 
   function finderBrowseNode() {
     const b = state.discover.drunkenslug;
     const wrap = el("section", { class: "v6-finder-browse" });
-    const input = el("input", {
-      class: "v6-input", type: "search", value: b.q,
+    const search = discoverySearchCapsule({
+      value: b.draft != null ? b.draft : b.q,
+      label: "Search DrunkenSlug releases",
       placeholder: "Keyword (optional): studio, performer, or title...",
-      "aria-label": "Search DrunkenSlug keyword",
-    });
-    input.addEventListener("input", () => { b.q = input.value; });
-    const form = el("form", {
-      class: "v6-searchbar",
-      onsubmit: (event) => {
-        event.preventDefault();
-        b.q = input.value;
-        b.page = 1;
-        b.loadedKey = "";
-        b.items = [];
-        loadFinderBrowse(true);
+      submitText: b.loading ? "Searching..." : "Search",
+      disabled: b.loading,
+      onSearch: (q) => {
+        b.q = q;
+        b.draft = q;
+        resetFinderBrowseResults();
+        syncDiscoverDsHash();
+        loadFinderBrowse(true, 1);
       },
-    },
-      input,
-      el("button", {
-        class: "v6-btn v6-btn--primary", type: "submit",
-        text: b.loading ? "Searching..." : "Search DrunkenSlug",
-        disabled: b.loading,
-      })
+      onClear: () => {
+        const hadQuery = Boolean(b.q.trim());
+        b.q = "";
+        b.draft = "";
+        resetFinderBrowseResults();
+        syncDiscoverDsHash();
+        if (hadQuery) loadFinderBrowse(true, 1);
+        else render();
+      },
+    });
+    search.input.addEventListener("input", () => { b.draft = search.input.value; });
+    const orderSelect = selectInput(
+      FINDER_BROWSE_ORDERS, b.order, setFinderBrowseOrder,
+      "Sort DrunkenSlug browse results",
     );
-    const orderSelect = el("select", {
-      class: "v6-sort__select", "aria-label": "Sort DrunkenSlug browse results",
-      onchange: (event) => setFinderBrowseOrder(event.target.value),
-    }, ...FINDER_BROWSE_ORDERS.map(([id, label]) => el("option", {
-      value: id, selected: b.order === id, text: label,
-    })));
-    const orderRow = el("label", { class: "v6-sort" },
+    orderSelect.className = "v6-sort__select";
+    const orderBar = el("label", { class: "v6-sort" },
       el("span", { class: "v6-sort__label", text: "Sort" }),
       orderSelect,
       el("span", { class: "v6-sort__caret", "aria-hidden": "true", text: "\u25BE" })
     );
-    const offset = Math.max(0, (b.page - 1) * FINDER_BROWSE_PER_PAGE);
+    const offset = (Math.max(1, b.page) - 1) * FINDER_BROWSE_PER_PAGE;
+    const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);
+    const totalPages = Math.min(
+      DS_BROWSE_MAX_PAGE,
+      Math.max(1, Math.ceil(savedTotal / FINDER_BROWSE_PER_PAGE))
+    );
+    const canNext = b.page < totalPages;
+    const updating = b.loadingAction === "update";
+    const fetchingOlder = b.loadingAction === "older";
+    const olderEnabled = Number(b.nextPage) > 0;
     wrap.append(
-      el("div", { class: "v6-finder-browse__controls" },
-        form,
-        orderRow
-      ),
-      el("p", { class: "v6-panel__note v6-finder-browse__status" },
-        el("span", { text: "Browse DrunkenSlug · XXX 6000" }),
-        el("span", { text: " · " }),
-        el("span", {
-          text: `Page ${numberLabel(b.page)} · offset ${numberLabel(offset)}`,
+      el("div", { class: "v6-discover-toolbar" },
+        toolbarLead(orderBar),
+        el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }),
+        search.form,
+        el("span", { style: "flex:1 1 auto" }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: b.loadingAction === "refresh" ? "Loading..." : "Refresh",
+          disabled: b.loading,
+          title: "Reload the saved releases and go back to page 1 without calling DrunkenSlug.",
+          onclick: () => goFinderBrowseFirstPage(),
         }),
-        el("span", { text: " · " }),
-        el("span", { text: "Source: category 6000 API (XXX), 50 per page." })
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: fetchingOlder
+            ? `Fetching page ${numberLabel(b.nextPage || 1)}...`
+            : "Fetch older",
+          disabled: b.loading || !olderEnabled,
+          title: olderEnabled
+            ? `Fetch older page ${numberLabel(b.nextPage)} from the DrunkenSlug API and save it.`
+            : "No older DrunkenSlug pages are available for this search.",
+          onclick: () => loadFinderBrowse(true, 1, false, "older"),
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button",
+          text: updating ? "Fetching page 1..." : "Fetch new releases",
+          disabled: b.loading,
+          title: "Fetch new releases from the DrunkenSlug API and save them.",
+          onclick: () => loadFinderBrowse(true, 1, true, "update"),
+        }),
+        adultGateExitButton()
+      )
+    );
+    const metaParts = [];
+    if (b.items.length) {
+      const first = offset + 1;
+      const last = offset + b.items.length;
+      metaParts.push(
+        `Showing ${numberLabel(first)}\u2013${numberLabel(last)} of ${numberLabel(savedTotal)} releases`
+      );
+    } else if (savedTotal) {
+      metaParts.push(`${numberLabel(savedTotal)} releases saved`);
+    }
+    metaParts.push(
+      totalPages > 1
+        ? `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}`
+        : `Page ${numberLabel(b.page)}`
+    );
+    if (!b.loading && b.nextPage > 0 && b.page >= totalPages) {
+      metaParts.push("more available via Fetch older");
+    }
+    metaParts.push((FINDER_BROWSE_ORDERS.find(([id]) => id === b.order) || [b.order, b.order])[1]);
+    if (b.loading) {
+      metaParts.push(`Loading page ${numberLabel(b.loadingPage || b.page)}...`);
+    } else if (b.stale) {
+      metaParts.push("update failed, showing saved copy");
+    } else if (b.lastFetched && b.expired) {
+      metaParts.push("stale saved copy");
+    } else if (b.lastFetched) {
+      metaParts.push("fresh");
+    }
+    if (b.lastFetched) metaParts.push(`Updated ${discoveryDateLabel(b.lastFetched)}`);
+    if (b.lastScanAt) metaParts.push(`Older pages fetched ${discoveryDateLabel(b.lastScanAt)}`);
+    if (b.pageFetchedAt && b.page > 1) {
+      metaParts.push(`Page fetched ${discoveryDateLabel(b.pageFetchedAt)}`);
+    }
+    if (b.scopeHasMore && Number(b.coveredPages) >= DS_BROWSE_MAX_PAGE) {
+      metaParts.push("archive window full, narrow the search");
+    }
+    wrap.append(
+      el("div", { class: "tmh-discover-metabar" },
+        el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }),
+        el("div", { class: "v6-inline" },
+          foldableInfo("API key & caps", [dsStatusNode()]),
+          foldableInfo("Info", [
+            "New Release DSG saves DrunkenSlug XXX 6000 releases in SQLite (up to 40 pages). Previous/Next pages locally; Fetch older and Fetch new releases query the DrunkenSlug API.",
+          ])
+        )
       )
     );
     if (b.message) wrap.append(el("p", { class: "v6-panel__note", text: b.message }));
@@ -5508,13 +6133,23 @@ import {
         })
       ));
     }
-    if (b.error) {
+    if (b.error && !b.items.length) {
+      const retryPage = b.errorPage || b.page;
       wrap.append(emptyState("Could not browse DrunkenSlug", b.error, [
-        el("button", { class: "v6-btn", type: "button", text: "Try again", onclick: () => loadFinderBrowse(true) }),
+        el("button", {
+          class: "v6-btn", type: "button", text: "Try again",
+          onclick: () => loadFinderBrowse(true, retryPage),
+        }),
       ]));
       return wrap;
     }
-    if (b.loading && !b.items.length) {
+    if (b.error) {
+      wrap.append(el("p", {
+        class: "v6-panel__note",
+        text: `Could not load page ${numberLabel(b.errorPage || b.page)}: ${b.error}`,
+      }));
+    }
+    if (b.loading) {
       wrap.append(skeletonReleaseList(6));
       return wrap;
     }
@@ -5525,16 +6160,29 @@ import {
       ));
       return wrap;
     }
-    const grid = el("div", { class: "v6-release-list" });
-    b.items.forEach((item) => grid.append(finderNzbCard(item)));
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
+    const freshIds = b.newIds instanceof Set ? b.newIds : new Set();
+    b.items.forEach((item) => grid.append(
+      finderNzbCard(item, {
+        markNew: freshIds.has(String(item.nzb_item_id || "")),
+      })
+    ));
     wrap.append(grid);
-    if (b.hasMore) {
+    if (totalPages > 1 || b.page > 1 || b.scopeHasMore) {
       wrap.append(el("div", { class: "v6-pagination" },
         el("button", {
-          class: "v6-btn", type: "button",
-          text: b.loading ? "Loading..." : "Load 50 more",
-          disabled: b.loading,
-          onclick: () => loadFinderBrowse(false, true),
+          class: "v6-btn v6-btn--sm", type: "button", text: "Previous",
+          disabled: b.loading || b.page <= 1,
+          onclick: () => goFinderBrowsePage(b.page - 1),
+        }),
+        el("span", {
+          class: "v6-pagination__info",
+          text: `Page ${numberLabel(b.page)} of ${numberLabel(totalPages)} \u00B7 ${numberLabel(b.items.length)} on this page`,
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Next",
+          disabled: b.loading || !canNext,
+          onclick: () => goFinderBrowsePage(b.page + 1),
         })
       ));
     }
@@ -5629,22 +6277,10 @@ import {
       return;
     }
     if (!ds.loadedKey && !ds.items.length && !ds.loading && !ds.error) {
-      loadFinderBrowse(true);
+      loadFinderBrowse(true, ds.page || 1);
       return;
     }
-    host.append(
-      el("div", { class: "v6-section-head v6-ds-head" },
-        el("h2", { class: "v6-section-title", text: "DrunkenSlug releases" }),
-        el("span", {
-          class: "v6-panel__note",
-          text: "Primary NZB indexer · category 6000 (XXX) · 50 per page",
-        }),
-        el("span", { style: "flex:1 1 auto" }),
-        adultGateExitButton()
-      ),
-      dsStatusNode(),
-      finderBrowseNode()
-    );
+    host.append(finderBrowseNode());
   }
 
   function finderRegistryCard(site, active) {
@@ -5762,46 +6398,50 @@ import {
     return parts.filter(Boolean);
   }
 
-  function finderNzbCard(item) {
+  function finderNzbCard(item, options) {
+    const opts = options || {};
     const title = item.title || "Untitled";
-    const actions = [
-      el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Detail",
-        onclick: () => openDsFinderDetail(item),
-      }),
+    const coverPlan = dsCoverPlan(item);
+    const coverItem = coverPlan.url ? Object.assign({}, item, { cover_url: coverPlan.url }) : item;
+    const badges = [
+      el("span", { class: "v6-badge", text: "DS" }),
+      ...discoveryCardBadges(item),
     ];
-    if (/^https:\/\//i.test(String(item.release_url || ""))) {
-      actions.push(el("a", {
-        class: "v6-btn v6-btn--sm",
-        href: item.release_url,
-        target: "_blank",
-        rel: "noopener noreferrer",
-        text: "Release page",
-      }));
+    if (opts.markNew) {
+      badges.unshift(el("span", { class: "v6-badge v6-badge--new", text: "New" }));
     }
-    return releaseCard(item, {
+    const coverNote = dsCardCoverNote(item);
+    const bodyNodes = [
+      discoveryFactLine([
+        item.size_bytes ? formatBytes(item.size_bytes) : "",
+        item.date ? discoveryDateLabel(item.date) : "",
+        item.indexer_label || "DrunkenSlug",
+      ]),
+    ];
+    if (coverNote) {
+      bodyNodes.push(el("p", { class: "v6-panel__note v6-ds-card-note", text: coverNote }));
+    }
+    return videoCard(item, {
       title,
       fallbackText: title,
       initials,
-      badges: [
-        el("span", { class: "v6-badge", text: "DS" }),
-        ...discoveryCardBadges(item),
-      ],
-      badgesClass: "v6-card__badges v6-card__badges--release",
-      cardClass: "v6-card v6-card--adult",
+      variant: "poster",
+      cover: coverAttrs(coverUrlFrom(coverItem)),
+      badges,
+      badgesClass: "v6-card__badges v6-card__badges--adult",
+      cardClass: "v6-card v6-card--adult v6-card--hover-cover",
       ariaLabel: `Open DrunkenSlug release ${title}`,
       titleAttr: `Open DrunkenSlug release ${title}`,
       onOpen: () => openDsFinderDetail(item),
-      facts: finderNzbFacts(item),
-      actions,
+      bodyNodes,
     });
   }
 
   function openDsFinderDetail(item) {
     const title = item.title || "DrunkenSlug release";
     const guid = String(item.nzb_item_id || "").trim();
-    const box = el("div", { class: "v6-detail" });
-    const av = { sending: "", sent: new Set(), repaint: null };
+    const box = el("div", { class: "v6-detail tmh-discover-detail tmh-discover-detail--ds" });
+    const av = { sending: "", sent: new Set(), repaint: null, retryingCover: false };
     const status = { loading: true, error: "", data: null };
     let alive = true;
     let timer = null;
@@ -5817,18 +6457,18 @@ import {
       }
     };
     // A sent NZB only becomes playable once TorBox finishes; the panel re-reads
-    // its own status every 15 s (max 20 tries) and stops as soon as a URL
+    // its own status every 5 s (max 60 tries) and stops as soon as a URL
     // exists or the sheet is closed. No player button is ever invented.
     const schedule = () => {
       stopPolling();
       if (!alive || !status.data || status.data.play_url) return;
       const pending = Boolean(status.data.download) || av.sent.size > 0;
-      if (!pending || polls >= 20) return;
+      if (!pending || polls >= 60) return;
       polls += 1;
       timer = setTimeout(() => {
         timer = null;
         if (alive) load();
-      }, 15000);
+      }, 5000);
     };
     const load = async () => {
       if (!guid) {
@@ -5855,6 +6495,7 @@ import {
     const sendNzb = async () => {
       await finderSendSource(item, "", av, item, paint);
       if (!alive || !av.sent.size) return;
+      activeSourceTab = "torbox";
       polls = 0;
       status.loading = true;
       paint();
@@ -5866,33 +6507,133 @@ import {
       const cache = (data && data.cache) || {};
       const download = (data && data.download) || null;
       const playUrl = String((data && data.play_url) || "");
-      const poster = detailPoster({ url: coverUrlFrom(item), title, initials });
+      const coverItem = Object.assign({}, item, (data && data.item) || {});
+      const cover = dsCoverPlan(coverItem);
+      const coverNote = el("p", { class: "v6-panel__note v6-ds-cover-note" });
+      const setCoverNote = (text) => {
+        coverNote.textContent = text;
+        coverNote.hidden = !text;
+      };
+      setCoverNote(cover.note);
+      let usedFallback = cover.usedFallback;
+      let poster = null;
+      poster = detailPoster({
+        url: cover.url,
+        title,
+        initials,
+        style: "aspect-ratio:2/3",
+        onError: () => {
+          const next = dsCoverErrorFallback(cover, usedFallback);
+          usedFallback = next.usedFallback;
+          if (next.url) setDetailCover(poster, next.url);
+          setCoverNote(next.note);
+        },
+      });
+      const siblings = Array.isArray(coverItem.upload_siblings) ? coverItem.upload_siblings : [];
+      const uploadCount = dsUploadCount(siblings, coverItem.upload_sibling_count);
+      const uploadsNode = siblings.length
+        ? el("details", { class: "v6-ds-uploads" },
+          el("summary", { text: `${numberLabel(uploadCount)} uploads` }),
+          el("div", { class: "v6-ds-uploads__list" },
+            ...siblings.map((sibling) => {
+              const seed = dsSiblingDetailItem(sibling);
+              const coverLabel = dsSiblingCoverLabel(sibling.cover_status);
+              const facts = [
+                sibling.size_bytes ? formatBytes(sibling.size_bytes) : "",
+                sibling.published ? discoveryDateLabel(sibling.published) : "",
+                sibling.grabs != null ? `${numberLabel(sibling.grabs)} grab` : "",
+              ].filter(Boolean).join(" \u00B7 ");
+              const body = [
+                el("strong", { class: "v6-ds-uploads__title", text: sibling.title || "Untitled" }),
+                el("span", { class: "v6-ds-uploads__meta" },
+                  coverLabel
+                    ? el("span", {
+                      class: "v6-ds-uploads__cover",
+                      dataset: { cover: String(sibling.cover_status || "unknown") },
+                      text: coverLabel,
+                    })
+                    : null,
+                  facts ? el("span", { class: "v6-panel__note", text: facts }) : null
+                ),
+              ];
+              return seed
+                ? el("button", {
+                  class: "v6-ds-uploads__row v6-ds-uploads__row--open",
+                  type: "button",
+                  "aria-label": `Open ${sibling.title || "this upload"}`,
+                  onclick: () => openDsFinderDetail(seed),
+                }, ...body)
+                : el("div", { class: "v6-ds-uploads__row" }, ...body);
+            })
+          )
+        )
+        : null;
+      const retryCover = async () => {
+        if (!guid || av.retryingCover) return;
+        av.retryingCover = true;
+        paint();
+        try {
+          const result = await api("/api/adult/drunkenslug/cover/retry", jsonBody({ guid }));
+          if (!alive) return;
+          if (result && result.item && status.data) {
+            status.data = Object.assign({}, status.data, { item: result.item });
+            paint();
+          } else {
+            await load();
+          }
+          toast(
+            result && result.cached
+              ? "Cover loaded."
+              : "DrunkenSlug still has no thumbnail for this release."
+          );
+        } catch (err) {
+          if (alive) toast(err.message || "Cover retry failed.");
+        } finally {
+          av.retryingCover = false;
+          if (alive) paint();
+        }
+      };
+      const coverRetry = cover.missing
+        ? el("div", { class: "v6-inline" },
+          el("button", {
+            class: "v6-btn v6-btn--sm",
+            type: "button",
+            text: av.retryingCover ? "Trying..." : "Try cover again",
+            disabled: Boolean(av.retryingCover),
+            onclick: retryCover,
+          })
+        )
+        : null;
+      const releasePageBtn = /^https:\/\//i.test(String(item.release_url || ""))
+        ? el("a", {
+          class: "v6-btn v6-btn--sm",
+          href: item.release_url,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          text: "Open DrunkenSlug release page",
+        })
+        : null;
       const info = detailInfo([
-        el("h2", { class: "v6-detail__title", style: "margin:0", text: title }),
         detailTagRow([
-          finderLibraryBadge(item),
-          el("span", { class: "v6-tag", text: "DrunkenSlug" }),
+          el("span", { class: "v6-tag tmh-tag--cat", text: "DrunkenSlug" }),
           item.date ? el("span", { class: "v6-tag", text: discoveryDateLabel(item.date) }) : null,
           item.size_bytes ? el("span", { class: "v6-tag", text: formatBytes(item.size_bytes) }) : null,
           item.category ? el("span", { class: "v6-tag", text: item.category }) : null,
           item.grabs != null
             ? el("span", { class: "v6-tag", text: `${numberLabel(item.grabs)} grab` })
             : null,
+          finderLibraryBadge(coverItem),
         ]),
-        el("p", {
-          class: "v6-panel__note",
-          text: "Metadata comes from the DrunkenSlug release name. The cover uses the public DrunkenSlug thumbnail; no synopsis or page is fetched from tube domains.",
-        }),
+        coverNote,
+        coverRetry,
+        uploadsNode,
+        el("div", { class: "v6-inline tmh-discover-detail__actions" },
+          releasePageBtn,
+          foldableInfo("Release details", [
+            "Metadata comes from the DrunkenSlug release name. The cover uses the public DrunkenSlug thumbnail; no synopsis or page is fetched from tube domains.",
+          ], { align: "start" })
+        ),
       ]);
-      if (/^https:\/\//i.test(String(item.release_url || ""))) {
-        info.append(el("a", {
-          class: "v6-btn v6-btn--sm",
-          href: item.release_url,
-          target: "_blank",
-          rel: "noopener noreferrer",
-          text: "Open DrunkenSlug release page",
-        }));
-      }
 
       const sent = av.sent.size > 0;
       const send = el("button", {
@@ -5907,12 +6648,18 @@ import {
         item.size_bytes ? formatBytes(item.size_bytes) : "",
         "Usenet",
       ].filter(Boolean).join(" · ");
-      const dsRow = el("div", { class: "v6-availability__row" },
-        el("div", { class: "v6-availability__copy" },
-          el("strong", { class: "v6-availability__title", text: item.title || "DrunkenSlug release" }),
-          el("span", { class: "v6-panel__note", text: facts })
+      const parsedDs = parseReleaseMeta(item.title || "DrunkenSlug release", { cached: Boolean(cache.cached), kind: "usenet" });
+      const dsRow = el("div", {
+        class: "tmh-release-card" + (cache.cached ? " is-cached" : "") + (parsedDs.suspicious ? " is-suspicious" : ""),
+      },
+        el("div", { class: "tmh-release-card__main" },
+          el("div", { class: "tmh-release-card__badges" },
+            ...parsedDs.badges.map((b) => el("span", { class: `tmh-rel-pill tmh-rel-pill--${b.tone}`, text: b.text }))
+          ),
+          el("div", { class: "tmh-release-card__title", text: parsedDs.displayTitle, title: item.title || "DrunkenSlug release" }),
+          facts ? el("div", { class: "tmh-release-card__facts" }, el("span", { class: "tmh-rel-fact", text: facts })) : null
         ),
-        el("div", { class: "v6-inline" }, send)
+        el("div", { class: "tmh-release-card__actions" }, send)
       );
       const dsGroup = el("section", { class: "v6-availability__group" },
         el("div", { class: "v6-availability__group-head" },
@@ -5964,6 +6711,10 @@ import {
           onclick: sendNzb,
         })
         : null;
+      const progressPct = download && Number.isFinite(Number(download.progress)) && Number(download.progress) >= 0
+        ? Math.max(0, Math.min(100, Math.round(normalizeProgress(Number(download.progress)))))
+        : null;
+      const trackingActive = !playUrl && (Boolean(download) || sent);
       const cachedGroup = el("section", { class: "v6-availability__group" },
         el("div", { class: "v6-availability__group-head" },
           el("h4", { class: "v6-availability__group-title", text: "2 · Cached TorBox" }),
@@ -5975,12 +6726,13 @@ import {
               class: "v6-availability__title",
               text: download
                 ? (download.title || title)
-                : (cache.cached ? "Ready to send from cache" : "Waiting for TorBox"),
+                : (sent ? "Sent to TorBox · checking progress..." : (cache.cached ? "Ready to send from cache" : "Waiting for TorBox")),
             }),
             el("span", { class: "v6-panel__note", text: cacheNote }),
             downloadParts.length
               ? el("span", { class: "v6-panel__note", text: `TorBox: ${downloadParts.join(" · ")}` })
-              : null
+              : null,
+            trackingActive && progressPct != null ? progressBar(progressPct) : null
           ),
           el("div", { class: "v6-inline" }, cachedSend, check)
         ),
@@ -5988,8 +6740,8 @@ import {
           ? roxxyPlayerBar({ url: playUrl }, { name: title }, [])
           : el("p", {
             class: "v6-panel__note",
-            text: download
-              ? "Web / VLC / MPV buttons appear automatically once TorBox finishes this download."
+            text: trackingActive
+              ? "Auto-checking TorBox progress every 5s. Web / VLC / MPV buttons appear automatically once ready."
               : "Web / VLC / MPV buttons activate once the release is sent to TorBox and finishes processing.",
           })
       );
@@ -5999,19 +6751,21 @@ import {
         : "Releases sent to TorBox from DrunkenSlug are tracked automatically and imported into the English Adult Library shelf once the download completes.";
       box.replaceChildren(
         detailHead(poster, info),
-        el("p", {
-          class: "v6-panel__note",
-          text: "Finder sources are DrunkenSlug NZB and cached TorBox only. Uncached torrents are not shown here, and no requests are made to tube site domains.",
-        }),
-        detailTabs([
-          { id: "nzb", label: "DrunkenSlug NZB", node: dsGroup },
-          { id: "torbox", label: "Cached TorBox", node: cachedGroup },
+        detailSection("Send to TorBox Cloud", [
+          sourceTabs([
+            { id: "nzb", label: "DrunkenSlug NZB", node: dsGroup },
+            { id: "torbox", label: "Cached TorBox", node: cachedGroup },
+          ], {
+            ariaLabel: "DrunkenSlug download sources",
+            active: activeSourceTab,
+            onSelect: (id) => { activeSourceTab = id; },
+          }),
+          el("p", { class: "v6-panel__note v6-ds-status", text: autoAddNote }),
         ], {
-          ariaLabel: "DrunkenSlug download sources",
-          active: activeSourceTab,
-          onSelect: (id) => { activeSourceTab = id; },
-        }),
-        el("p", { class: "v6-panel__note v6-ds-status", text: autoAddNote })
+          actions: foldableInfo("Release info", [
+            "Finder sources are DrunkenSlug NZB and cached TorBox only. Uncached torrents are not shown here, and no requests are made to tube site domains.",
+          ]),
+        })
       );
     };
     av.repaint = paint;
@@ -6273,7 +7027,13 @@ import {
         return;
       }
       if (f.sitesLoading) {
-        host.append(el("p", { class: "v6-panel__empty", text: "Loading the site registry..." }));
+        host.append(
+          el("div", { class: "tmh-discover-loading", role: "status", "aria-live": "polite" },
+            el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+            el("span", { text: "Loading the site registry..." })
+          ),
+          skeletonReleaseList(6)
+        );
         return;
       }
       loadFinderRegistry(false);
@@ -6415,8 +7175,13 @@ import {
     } else {
       metaParts.push(`${numberLabel(f.sites.length)} registry sites`);
     }
-    metaParts.push("searches go through DrunkenSlug NZB; site domains are not contacted");
-    host.append(el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }));
+    host.append(el("div", { class: "tmh-discover-metabar" },
+      el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") }),
+      foldableInfo("Info", [
+        "Adults Media Finder searches go through DrunkenSlug NZB (category XXX 6000); site domains are not contacted.",
+        "Pick one site to browse its catalog or enter a keyword.",
+      ])
+    ));
 
     const activeSite = f.siteId ? f.sites.find((site) => site.id === f.siteId) : null;
     const searching = Boolean(activeSite || f.siteIds.length || f.q.trim());
@@ -6623,9 +7388,7 @@ import {
       return;
     }
 
-    const grid = f.dsMode
-      ? el("div", { class: "v6-release-list" })
-      : el("div", { class: "v6-grid v6-grid--discovery" });
+    const grid = el("div", { class: "v6-grid v6-grid--discovery" });
     f.items.forEach((item) => grid.append(f.dsMode ? finderNzbCard(item) : finderCard(item)));
     host.append(grid);
     if (f.hasMore) {
@@ -7481,13 +8244,17 @@ import {
       openIndoSiteDetail(item);
       return;
     }
-    const box = el("div", { class: "v6-detail" });
+    const box = el("div", { class: "v6-detail tmh-discover-detail tmh-discover-detail--ds" });
     const ctx = { alive: true };
     const modal = openModal(item.title || "English Adult", box, () => { ctx.alive = false; });
     box.append(el("p", {
-      class: "v6-panel__note",
-      text: "Reading details and download sources from the provider page...",
-    }));
+      class: "v6-panel__note v6-inline",
+      role: "status",
+      "aria-live": "polite",
+    },
+      el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+      el("span", { text: "Reading details and download sources from the provider page..." })
+    ));
 
     const manual = item.source_kind === "manual" || item.title_is_placeholder;
     (async () => {
@@ -7626,28 +8393,48 @@ import {
       text: "Open release page",
     }) : null;
 
+    const descP = el("p", {
+      class: description
+        ? ("tmh-discover-detail__synopsis" + (description.length > 260 ? " is-clamped" : ""))
+        : "v6-panel__note",
+      text: description || "Synopsis is not available from the provider page yet.",
+    });
+    let descBlock = descP;
+    if (description.length > 260) {
+      const toggleBtn = el("button", {
+        type: "button",
+        class: "tmh-synopsis-toggle",
+        text: "Show full synopsis",
+        "aria-expanded": "false",
+        onclick: () => {
+          const expanded = !descP.classList.toggle("is-clamped");
+          toggleBtn.textContent = expanded ? "Show less" : "Show full synopsis";
+          toggleBtn.setAttribute("aria-expanded", String(expanded));
+        },
+      });
+      descBlock = el("div", { class: "tmh-discover-detail__story" }, descP, toggleBtn);
+    }
+    const detailInfoNotes = [
+      libraryNote,
+      cardFacts.length ? el("p", { class: "v6-panel__note", text: cardFacts.join(" | ") }) : null,
+    ].filter(Boolean);
     const info = detailInfo([
       detailTagRow([
-        el("span", { class: "v6-tag", text: merged.site_label || merged.provider || "Adult" }),
+        el("span", { class: "v6-tag tmh-tag--cat", text: merged.site_label || merged.provider || "Adult" }),
         duration ? el("span", { class: "v6-tag", text: duration }) : null,
-        Number(merged.rating) > 0 ? el("span", { class: "v6-tag", text: `★ ${Number(merged.rating).toFixed(1)}` }) : null,
+        Number(merged.rating) > 0 ? el("span", { class: "v6-tag tmh-tag--rating", text: `★ ${Number(merged.rating).toFixed(1)}` }) : null,
         merged.views ? el("span", { class: "v6-tag", text: `${numberLabel(merged.views)} views` }) : null,
         webdlTag,
+        discoveryBadgeNode(merged, { showIcon: true }),
       ]),
-      description
-        ? el("p", { class: "v6-hero__plot", text: description })
-        : el("p", { class: "v6-panel__note", text: "Synopsis is not available from the provider page yet." }),
-      // D-21: the card keeps only the rating and the Library verdict, so the
-      // facts it used to stack under the title (size, torrent sources, seeds,
-      // peers, leech, ratio, publish date) are listed here.
-      cardFacts.length
-        ? el("p", { class: "v6-panel__note", text: cardFacts.join(" | ") })
-        : null,
       uniqueTags.length
-        ? detailTagRow(uniqueTags.slice(0, 8))
+        ? el("div", { class: "tmh-discover-detail__genres" }, ...uniqueTags.slice(0, 8).map((t) => el("span", { class: "tmh-genre-pill", text: t })))
         : null,
-      libraryNote,
-      coverSearchFor(merged, { adult: true }),
+      descBlock,
+      el("div", { class: "v6-inline tmh-discover-detail__actions" },
+        coverSearchFor(merged, { adult: true }),
+        detailInfoNotes.length ? foldableInfo("Release details", detailInfoNotes, { align: "start" }) : null
+      ),
     ]);
 
     // The WebDL action only exists for a supported host. An unsupported page
@@ -7813,7 +8600,7 @@ import {
            count: buckets.get(key).length,
            node: el("div", { class: "v6-tabs-stack" }, ...buckets.get(key)),
          }));
-       const tabbed = detailTabs(tabs, { ariaLabel: "Download sources" });
+       const tabbed = sourceTabs(tabs, { ariaLabel: "Download sources" });
        if (tabbed) list.append(tabbed);
       running = true;
       refreshButton.disabled = true;
@@ -7834,9 +8621,13 @@ import {
 
     return el("section", { class: "v6-tool" },
       el("div", { class: "v6-section-head" },
-        el("h3", { class: "v6-tool__title", text: "Download sources" }),
+        el("h3", { class: "v6-tool__title", text: "Send to TorBox Cloud" }),
         el("span", { class: "v6-panel__note", text: streams.length ? `${numberLabel(streams.length)} source${streams.length === 1 ? "" : "s"}` : "" }),
         el("span", { style: "flex:1 1 auto" }),
+        foldableInfo("Release info", [
+          "Every source is analyzed automatically: cached TorBox, Torrent/NZB to TorBox, or local download with yt-dlp/aria2c.",
+          "Sent items are automatically imported into the English Adult Library shelf.",
+        ]),
         refreshButton
       ),
       list,
@@ -8049,7 +8840,7 @@ import {
   }
 
   function openAdultNzbItem(item) {
-    const box = el("div", { class: "v6-settings" });
+    const box = el("div", { class: "v6-detail tmh-discover-detail tmh-discover-detail--ds" });
     const modal = openModal(item.title || "NZB result", box);
     const metadata = {
       name: item.title || "English Adult NZB",
@@ -8107,14 +8898,20 @@ import {
     });
 
     box.append(
-      el("p", { class: "v6-panel__note", text: [item.indexer_label || "NZB Indexer", adultFileSize(item), item.published].filter(Boolean).join(" · ") }),
-      el("p", { class: "v6-panel__note", text: "Download source: NZB Usenet. No local download or WebDL for this result." }),
-      note,
-      el("div", { class: "v6-inline" }, submit),
-      el("h3", { class: "v6-tool__title", text: "Alternative torrent sources" }),
-      el("p", { class: "v6-panel__note", text: "Search torrent hashes from SolidTorrents, APIBay, and Sukebei. Seeds and leechers follow the indexer reports." }),
-      torrentButton,
-      torrentHost
+      detailTagRow([
+        el("span", { class: "v6-tag tmh-tag--cat", text: item.indexer_label || "NZB Indexer" }),
+        adultFileSize(item) ? el("span", { class: "v6-tag", text: adultFileSize(item) }) : null,
+        item.published ? el("span", { class: "v6-tag", text: String(item.published) }) : null,
+      ]),
+      detailSection("Send to TorBox Cloud", [
+        note,
+        el("div", { class: "v6-inline tmh-discover-detail__actions" }, submit, torrentButton),
+        torrentHost,
+      ], {
+        actions: foldableInfo("Release info", [
+          "Download source: NZB Usenet. Alternative torrent sources search SolidTorrents, APIBay, and Sukebei.",
+        ]),
+      })
     );
   }
 
@@ -8136,32 +8933,24 @@ import {
       );
       return;
     }
-    const nodes = [
-      el("p", { class: "v6-panel__note", text: `${rows.length} source${rows.length === 1 ? "" : "s"}, sorted by most seeds then seeds/leechers ratio.` }),
-    ];
-    if (statusText) nodes.push(el("p", { class: "v6-panel__note", text: statusText }));
-    rows.forEach((torrent) => {
-      const counts = [
-        `Seeds ${torrent.seeders == null ? "—" : numberLabel(torrent.seeders)}`,
-        `Peers ${torrent.peers == null ? "—" : numberLabel(torrent.peers)}`,
-        `Leech ${torrent.leechers == null ? "—" : numberLabel(torrent.leechers)}`,
-        ...(torrent.health_ratio != null ? [`Ratio ${torrent.health_ratio}`] : []),
-      ].join(" · ");
+    const renderTorrentCard = (torrent) => {
+      const rawTitle = torrent.title || "Torrent";
+      const parsed = parseReleaseMeta(rawTitle, { cached: false, kind: "torrent" });
       const send = el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: "Send torrent",
+        class: "v6-btn v6-btn--sm", type: "button", text: "Download TorBox",
         onclick: async (event) => {
           runAsyncAction(event.currentTarget, async () => {
             const sources = (torrent.sources || [torrent.source]).filter(Boolean).join(", ");
             const torrentMetadata = {
               ...metadata,
-              name: torrent.title || metadata.name || "English Adult",
+              name: metadata.name || rawTitle || "English Adult",
               description: `Torrent indexer: ${sources || "Indexer"}`,
               _metadataSource: "adult_nzb",
             };
             const request = downloadRequest("torrent", {
               magnet: torrent.magnet,
               cacheMode: "uncached",
-              title: torrent.title || metadata.name || "English Adult torrent",
+              title: rawTitle || metadata.name || "English Adult torrent",
               sourceKey: "adult_feed",
               metadata: torrentMetadata,
             });
@@ -8171,13 +8960,35 @@ import {
           }, { busyText: "Sending..." }).catch((err) => toast(`Torrent send failed: ${err.message}`));
         },
       });
-      nodes.push(row(
-        torrent.title || "Torrent",
-        [Array.isArray(torrent.sources) ? torrent.sources.join(" + ") : torrent.source || "Indexer", counts].filter(Boolean).join(" · "),
-        send
-      ));
-    });
-    host.replaceChildren(...nodes);
+      const seedCount = torrent.seeders != null ? Number(torrent.seeders) : null;
+      const srcName = Array.isArray(torrent.sources) ? torrent.sources.join(" + ") : (torrent.source || "Indexer");
+      const factNodes = [
+        el("span", { class: "tmh-rel-fact tmh-rel-fact--src", text: srcName }),
+        seedCount != null && !Number.isNaN(seedCount)
+          ? el("span", { class: "tmh-rel-fact" + (seedCount >= 20 ? " tmh-rel-fact--healthy" : ""), text: `Seeds: ${numberLabel(seedCount)}` })
+          : null,
+        torrent.leechers != null ? el("span", { class: "tmh-rel-fact", text: `Leech: ${numberLabel(torrent.leechers)}` }) : null,
+        torrent.size_bytes ? el("span", { class: "tmh-rel-fact", text: formatBytes(torrent.size_bytes) }) : null,
+      ].filter(Boolean);
+      return el("div", {
+        class: "tmh-release-card" + (parsed.suspicious ? " is-suspicious" : ""),
+        dataset: { res: parsed.resBucket, pack: parsed.packKind },
+      },
+        el("div", { class: "tmh-release-card__main" },
+          el("div", { class: "tmh-release-card__badges" },
+            ...parsed.badges.map((b) => el("span", { class: `tmh-rel-pill tmh-rel-pill--${b.tone}`, text: b.text }))
+          ),
+          el("div", { class: "tmh-release-card__title", text: parsed.displayTitle, title: rawTitle }),
+          el("div", { class: "tmh-release-card__facts" }, ...factNodes)
+        ),
+        el("div", { class: "tmh-release-card__actions" }, send)
+      );
+    };
+    const bar = el("div", { class: "tmh-release-bar" },
+      el("p", { class: "v6-panel__note tmh-release-summary", text: `${rows.length} source${rows.length === 1 ? "" : "s"}, sorted by seeds.` }),
+      statusText ? foldableInfo("Indexer status", [statusText]) : null
+    );
+    host.replaceChildren(bar, buildReleaseBucket(rows, renderTorrentCard));
   }
 
   function openAdultTorrentItem(item) {
@@ -8187,7 +8998,7 @@ import {
       description: `Torrent indexer: ${sources}`,
       _metadataSource: "adult_nzb",
     };
-    const box = el("div", { class: "v6-settings" });
+    const box = el("div", { class: "v6-detail tmh-discover-detail tmh-discover-detail--ds" });
     const modal = openModal(item.title || "English Adult torrent", box);
     const values = [
       item.size_bytes ? `Size: ${formatBytes(item.size_bytes)}` : "Size: unavailable",
@@ -8380,14 +9191,18 @@ import {
       ensureFeeds(false);
     }
 
-    const header = el("div", { class: "v6-section-head" },
-      el("h2", { class: "v6-section-title", text: movie ? "Curated films" : "Discovery feeds" }),
-      el("span", {
-        class: "v6-panel__note",
-        text: movie
-          ? "Mainstream films curated by Rotten Tomatoes - Hollywood, Netflix, Prime Video, HBO"
-          : "18+ · public catalog with automatic source checks",
-      }),
+    const feedBar = el("div", { class: "v6-segmented", role: "group", "aria-label": "Discovery feeds" });
+    visibleFeedDefinitions(movie).forEach((definition) => {
+      const active = f.feedId === definition.id;
+      feedBar.append(el("button", {
+        class: "v6-segmented__btn" + (active ? " is-active" : ""),
+        type: "button", text: definition.title,
+        "aria-pressed": active ? "true" : "false",
+        onclick: () => selectFeed(definition.id),
+      }));
+    });
+    const toolbar = el("div", { class: "v6-discover-toolbar" },
+      feedBar,
       el("span", { style: "flex:1 1 auto" }),
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button",
@@ -8397,24 +9212,28 @@ import {
       }),
       movie ? null : adultGateExitButton()
     );
-    host.append(header);
-
-    const chips = el("div", { class: "v6-chips", role: "group", "aria-label": "Discovery feeds" });
-    visibleFeedDefinitions(movie).forEach((definition) => {
-      const active = f.feedId === definition.id;
-      chips.append(el("button", {
-        class: "v6-chip" + (active ? " is-active" : ""),
-        type: "button", text: definition.title,
-        "aria-pressed": active ? "true" : "false",
-        onclick: () => selectFeed(definition.id),
-      }));
-    });
-    host.append(chips);
+    host.append(toolbar);
 
     const active = feedDefinition(f.feedId);
+    const visibleItems = f.needsPreferences ? [] : f.items;
+    const metaParts = [];
+    if (visibleItems.length) metaParts.push(`${numberLabel(visibleItems.length)} item`);
+    if (active && active.title) metaParts.push(active.title);
+    const infoLines = [
+      active && active.subtitle ? String(active.subtitle) : "",
+      movie
+        ? "Mainstream films curated by Rotten Tomatoes - Hollywood, Netflix, Prime Video, HBO."
+        : "18+ · public catalog with automatic TorBox, NZB, and direct source checks.",
+    ].filter(Boolean);
+    const introBar = el("div", { class: "tmh-discover-metabar" },
+      metaParts.length
+        ? el("p", { class: "v6-discover-meta", text: metaParts.join(" \u00B7 ") })
+        : el("span", { style: "flex:1 1 auto" }),
+      foldableInfo("Info", infoLines)
+    );
     renderCatalog(host, {
       emptyState,
-      intro: el("p", { class: "v6-panel__note", text: active.subtitle || "" }),
+      intro: introBar,
       error: f.defsError || f.error,
       errorTitle: f.defsError ? "The feed could not load" : "Feed failed to load",
       errorActions: [
@@ -8563,17 +9382,27 @@ import {
       const parts = [];
       const count = (c.serverPaged && c.resultTotal) ? c.resultTotal : activeSub.item_count;
       if (count) parts.push(`${numberLabel(count)} films`);
-      if (activeSub.label) parts.push(activeSub.label);
+      if (c.serverPaged && c.resultPages > 1) parts.push(`page ${c.page}/${c.resultPages}`);
+      // Source, crawl progress, errors and paging notes fold into one Info
+      // disclosure so no explanatory line prints above the grid.
+      const infoLines = [];
+      if (activeSub.label) infoLines.push(`Source: ${activeSub.label}.`);
       if (activeSub.paged || activeSub.crawl_total_pages) {
         const cp = activeSub.crawl_page || 0;
         const ct = activeSub.crawl_total_pages || 0;
-        if (ct) parts.push(`crawl page ${cp}/${ct}` + (activeSub.crawl_complete ? " complete" : ""));
+        if (ct) infoLines.push(`Crawl page ${cp}/${ct}${activeSub.crawl_complete ? " complete" : ""}.`);
       }
-      if (c.serverPaged && c.resultPages > 1) parts.push(`page ${c.page}/${c.resultPages}`);
-      if (activeSub.last_error) parts.push(activeSub.last_error);
-      if (parts.length) {
-        section.append(el("p", { class: "v6-discover-meta", text: parts.join(" \u00B7 ") }));
-      }
+      if (activeSub.last_error) infoLines.push(String(activeSub.last_error));
+      infoLines.push(c.serverPaged
+        ? "The next page is read from the local catalog, with no new crawl."
+        : "The next batch is fetched from the original source and stored permanently in the local catalog.");
+      if (activeMain && activeMain.subtitle) infoLines.push(String(activeMain.subtitle));
+      section.append(el("div", { class: "tmh-discover-metabar" },
+        parts.length
+          ? el("p", { class: "v6-discover-meta", text: parts.join(" \u00B7 ") })
+          : el("span", { style: "flex:1 1 auto" }),
+        foldableInfo(activeSub.last_error ? "Info (1 warning)" : "Info", infoLines)
+      ));
     }
 
     // The adult curation (Sexiest Movies of all time) carries the same 18+ gate
@@ -8617,9 +9446,6 @@ import {
       moreLabel: c.serverPaged ? "Load next page" : "Load more films",
       moreLoadingText: "Loading the next batch...",
       moreLoading: c.loadingMore,
-      moreNote: c.serverPaged
-        ? "The next page is read from the local catalog, with no new crawl."
-        : "The next batch is fetched from the original source and stored permanently in the local catalog.",
       onMore: () => loadCuratedItems(c.sub, false, true),
       providers: c.providers,
     });
@@ -8730,8 +9556,26 @@ import {
       complete: "Metadata complete", incomplete: "Metadata incomplete", poster: "Has cover", no_poster: "No cover",
     })[cf.metadata] || cf.metadata);
     if (cf.sort && cf.sort !== "rank") active.push(`Sort: ${({ rating_desc: "rating", rating_asc: "rating+", year_desc: "newest", year_asc: "oldest", title_asc: "title A-Z", title_desc: "title Z-A", duration_desc: "duration", duration_asc: "duration+", recommended: "recommended", added_desc: "new", metadata_desc: "metadata" })[cf.sort] || cf.sort}`);
-    if (active.length) bar.append(el("div", { class: "v6-chips" }, ...active.map((label) => el("span", { class: "v6-chip is-active", text: label }))));
-    return bar;
+    // Display standard: the dense filter form folds away by default; the
+    // active filters stay visible as chips beside the Filters trigger.
+    const fold = el("details", {
+      class: "tmh-filter-fold",
+      open: Boolean(c.filtersOpen),
+      ontoggle: (e) => { c.filtersOpen = e.target.open; },
+    },
+      el("summary", { class: "tmh-filter-fold__trigger" },
+        el("span", { text: "Filters" }),
+        active.length ? el("span", { class: "tmh-filter-fold__count", text: String(active.length) }) : null,
+        el("span", { class: "tmh-info-fold__chev", "aria-hidden": "true", text: "\u25BE" })
+      ),
+      el("div", { class: "tmh-filter-fold__body" }, bar)
+    );
+    return el("div", { class: "tmh-filter-wrap" },
+      fold,
+      active.length
+        ? el("div", { class: "tmh-filter-active" }, ...active.map((label) => el("span", { class: "tmh-filter-active__chip", text: label })))
+        : null
+    );
   }
 
 function selectCuratedSub(subId) {
@@ -8861,13 +9705,7 @@ function selectCuratedSub(subId) {
 
   function movieSearchPanel(host) {
     const s = state.discover.feeds.movieSearch;
-    const section = el("section", { class: "v6-tool" },
-      el("h2", { class: "v6-section-title", text: "Movie search" }),
-      el("p", {
-        class: "v6-panel__note",
-        text: "Search titles on TMDb and Rotten Tomatoes, then check Cached TorBox, uncached torrents, and NZB per film.",
-      })
-    );
+    const section = el("section", { class: "v6-tool v6-tool--flush" });
     const search = discoverySearchCapsule({
       value: s.q,
       placeholder: "Movie title, e.g. Body Heat...",
@@ -8877,15 +9715,20 @@ function selectCuratedSub(subId) {
       wide: true,
       onSearch: (q) => runMovieSearch(q),
     });
-    section.append(el("div", { class: "v6-discover-toolbar" }, search.form));
+    const searchWarnings = (s.warnings || []).slice(0, 3)
+      .filter(Boolean)
+      .map((warn) => warn.message || String(warn));
+    section.append(el("div", { class: "v6-discover-toolbar" },
+      search.form,
+      foldableInfo(searchWarnings.length ? `Info (${searchWarnings.length})` : "Info", [
+        "Search titles on TMDb and Rotten Tomatoes, then check Cached TorBox, uncached torrents, and NZB per film.",
+        ...searchWarnings,
+      ])
+    ));
 
     if (s.error) {
       section.append(el("p", { class: "v6-panel__note", text: s.error }));
     }
-    (s.warnings || []).slice(0, 3).forEach((warn) => {
-      if (!warn) return;
-      section.append(el("p", { class: "v6-panel__note", text: warn.message || String(warn) }));
-    });
     if (s.loaded && !s.results.length && !s.error) {
       section.append(el("p", {
         class: "v6-panel__empty",
@@ -8893,13 +9736,8 @@ function selectCuratedSub(subId) {
       }));
     }
     if (s.results.length) {
-      const failed = (s.providers || []).filter((row) => row && row.status && row.status !== "ok");
-      if (failed.length) {
-        section.append(el("p", {
-          class: "v6-panel__note",
-          text: `Some search engines could not load: ${failed.map((row) => `${row.label || row.id} (${row.status})`).join(", ")}.`,
-        }));
-      }
+      const failedNote = providerNote(s.providers);
+      if (failedNote) section.append(failedNote);
       const grid = el("div", { class: "v6-grid v6-grid--discovery" });
       s.results.forEach((row) => {
         grid.append(feedCard({
@@ -8976,6 +9814,9 @@ function selectCuratedSub(subId) {
   function feedCard(item) {
     const title = item.title || "Untitled";
     const isMovie = item.media_type === "movie";
+    // Display standard: hover-reveal cover is reserved for adult content. A
+    // general curated film shows its poster at rest like Movies & series.
+    const revealCover = !isMovie || String(item.category || "").toLowerCase() === "english_adult";
     return videoCard(item, {
       title,
       fallbackText: title,
@@ -8983,8 +9824,8 @@ function selectCuratedSub(subId) {
       variant: "poster",
       cover: coverAttrs(coverUrlFrom(item)),
       badges: discoveryCardBadges(item),
-      badgesClass: "v6-card__badges v6-card__badges--adult",
-      cardClass: "v6-card v6-card--adult v6-card--hover-cover",
+      badgesClass: revealCover ? "v6-card__badges v6-card__badges--adult" : "v6-card__badges",
+      cardClass: revealCover ? "v6-card v6-card--adult v6-card--hover-cover" : "v6-card",
       ariaLabel: `Check sources for ${title}`,
       titleAttr: `Check sources for ${title}`,
       onOpen: () => openFeedItem(item),
@@ -9005,12 +9846,16 @@ function selectCuratedSub(subId) {
     const category = item.category === "english_adult" ? "english_adult" : "general_movie";
     const base = {
       name: item.title || "Discovery Feed",
-      description: isMovie
+      description: item.overview || item.plot || (isMovie
         ? `Curated film: ${item.title || ""}${item.year ? ` (${item.year})` : ""}`.trim()
-        : `Discovery Feed: ${item.site_label || item.provider || "public source"}`,
+        : `Discovery Feed: ${item.site_label || item.provider || "public source"}`),
       poster: /^https:\/\//i.test(String(item.thumb || item.poster_url || ""))
         ? String(item.thumb || item.poster_url)
         : "",
+      year: item.year || null,
+      rating: Number(item.rating) || 0,
+      genres: Array.isArray(item.genres) ? item.genres : [],
+      tmdb_id: item.tmdb_id || null,
       external_id: item.id || "",
     };
     if (isMovie && category === "general_movie") {
@@ -9022,7 +9867,7 @@ function selectCuratedSub(subId) {
   }
 
   function openFeedItem(item) {
-    const box = el("div", { class: "v6-detail" });
+    const box = el("div", { class: "v6-detail tmh-discover-detail tmh-discover-detail--ds" });
     const ctx = { alive: true };
     const modal = openModal(item.title || "Discovery Feed", box, () => { ctx.alive = false; });
     const meta = feedDownloadMeta(item);
@@ -9034,23 +9879,39 @@ function selectCuratedSub(subId) {
     });
     const info = detailInfo([
       detailTagRow([
-        el("span", { class: "v6-tag", text: item.site_label || item.provider || (isMovie ? "Movie" : "Adult") }),
+        el("span", { class: "v6-tag tmh-tag--cat", text: item.site_label || item.provider || (isMovie ? "Movie" : "Adult") }),
         isMovie && item.year ? el("span", { class: "v6-tag", text: String(item.year) }) : null,
-        isMovie && Number(item.tomato_score) > 0 ? el("span", { class: "v6-tag", text: `Tomat ${Number(item.tomato_score)}%` }) : null,
-        Number(item.rating) > 0 ? el("span", { class: "v6-tag", text: `Rating ${Number(item.rating).toFixed(1)}` }) : null,
+        isMovie && Number(item.tomato_score) > 0 ? el("span", { class: "v6-tag tmh-tag--rating", text: `Tomat ${Number(item.tomato_score)}%` }) : null,
+        Number(item.rating) > 0 ? el("span", { class: "v6-tag tmh-tag--rating", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
         item.views ? el("span", { class: "v6-tag", text: `${numberLabel(item.views)} views` }) : null,
         durationLabel(item.duration_sec) ? el("span", { class: "v6-tag", text: durationLabel(item.duration_sec) }) : null,
+        discoveryBadgeNode(item, { showIcon: true }),
       ]),
+      el("div", { class: "v6-inline tmh-discover-detail__actions" },
+        coverSearchFor(item, { adult: !isMovie })
+      ),
+    ]);
+    ctx.infoEl = info;
+    ctx.actionsEl = info.querySelector(".tmh-discover-detail__actions");
+    ctx.isMovie = isMovie;
+    const sourceHost = el("div");
+    sourceHost.append(detailSection("Send to TorBox Cloud", [
       el("p", {
-        class: "v6-panel__note",
-        text: isMovie
+        class: "v6-panel__note v6-inline",
+        role: "status",
+        "aria-live": "polite",
+      },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("span", { text: "Analysing sources... Results appear per section as they arrive." })
+      ),
+    ], {
+      actions: foldableInfo("Release info", [
+        isMovie
           ? "When opened, TMH checks Cached TorBox, uncached torrents, and NZB; cover, synopsis, and trailer come from TMDB."
           : "When opened, TMH checks Cached TorBox, uncached torrents, NZB, and yt-dlp/aria2c sources from the original page.",
-      }),
-      coverSearchFor(item, { adult: !isMovie }),
-    ]);
-    const sourceHost = el("div");
-    sourceHost.append(el("p", { class: "v6-panel__note", text: "Analysing sources... Results appear per section as they arrive." }));
+        "CACHED releases import instantly. UNCACHED can still be sent, but TorBox downloads first before importing to the Library.",
+      ]),
+    }));
     // Curated films get the local similar/next-to-watch panels. paintFeedItem
     // re-renders the sheet body, so it receives the host through ctx and keeps
     // the already painted recommendation sections in place.
@@ -9179,6 +10040,14 @@ function selectCuratedSub(subId) {
     // Library item lose it.
     const resolvedPoster = coverUrlFrom(data);
     if (/^https:\/\//i.test(resolvedPoster)) meta.poster = resolvedPoster;
+    if (data.title) meta.name = data.title;
+    if (data.year) meta.year = data.year;
+    if (data.tmdb_id) meta.tmdb_id = data.tmdb_id;
+    if (data.overview) meta.description = data.overview;
+    if (Number(data.rating) > 0) meta.rating = Number(data.rating);
+    if (Array.isArray(data.genres) && data.genres.length) meta.genres = data.genres;
+    if (data.director) meta.director = data.director;
+    if (Array.isArray(data.cast) && data.cast.length) meta.cast = data.cast;
 
     const linkNodes = (Array.isArray(data.links) ? data.links : [])
       .filter((row) => row && /^https?:\/\//i.test(String(row.url || "")))
@@ -9209,22 +10078,47 @@ function selectCuratedSub(subId) {
       }));
     }
 
+    const statusNotes = [];
     if (data.media_type === "movie") {
-      const facts = [];
-      if (data.year) facts.push(String(data.year));
-      if (Number(data.tomato_score) > 0) facts.push(`Tomatometer ${Number(data.tomato_score)}%`);
-      if (Number(data.rating) > 0) facts.push(`${data.rating_source || "TMDB"} ${Number(data.rating).toFixed(1)}`);
-      if (data.director) facts.push(`Director ${data.director}`);
-      if (data.cast && data.cast.length) facts.push(`Cast ${data.cast.slice(0, 4).join(", ")}`);
-      if (facts.length) {
-        sections.push(el("p", { class: "v6-panel__note", text: facts.join(" | ") }));
-      }
-      if (data.overview) {
-        sections.push(el("p", { class: "v6-panel__note", text: data.overview }));
+      if (ctx && ctx.infoEl && !ctx.heroEnriched) {
+        ctx.heroEnriched = true;
+        const credits = [];
+        if (data.director) credits.push(`Director: ${data.director}`);
+        if (data.cast && data.cast.length) credits.push(`Cast: ${data.cast.slice(0, 4).join(", ")}`);
+        if (credits.length) {
+          ctx.infoEl.insertBefore(el("p", { class: "v6-panel__note", text: credits.join(" · ") }), ctx.actionsEl || null);
+        }
+        if (data.overview) {
+          const rawOv = String(data.overview || "").trim();
+          const cleanOv = rawOv.length === 240 && !/[.!?…)"']$/.test(rawOv)
+            ? `${rawOv.replace(/\s+\S*$/, "")}…`
+            : rawOv;
+          const longOv = cleanOv.length > 260;
+          const ovP = el("p", {
+            class: "tmh-discover-detail__synopsis" + (longOv ? " is-clamped" : ""),
+            text: cleanOv,
+          });
+          let ovBlock = ovP;
+          if (longOv) {
+            const ovBtn = el("button", {
+              type: "button",
+              class: "tmh-synopsis-toggle",
+              text: "Show full synopsis",
+              "aria-expanded": "false",
+              onclick: () => {
+                const expanded = !ovP.classList.toggle("is-clamped");
+                ovBtn.textContent = expanded ? "Show less" : "Show full synopsis";
+                ovBtn.setAttribute("aria-expanded", String(expanded));
+              },
+            });
+            ovBlock = el("div", { class: "tmh-discover-detail__story" }, ovP, ovBtn);
+          }
+          ctx.infoEl.insertBefore(ovBlock, ctx.actionsEl || null);
+        }
       }
       const metadataStatus = data.metadata_status || {};
       if (metadataStatus.tmdb && metadataStatus.tmdb !== "ok") {
-        sections.push(el("p", {
+        statusNotes.push(el("p", {
           class: "v6-panel__note",
           text: metadataStatus.tmdb === "unconfigured"
             ? "TMDB API Key is not set; TMDB cover, synopsis, and trailer are not available."
@@ -9232,73 +10126,6 @@ function selectCuratedSub(subId) {
         }));
       }
     }
-
-    if (availability.ok) {
-      const dsCount = Number(counts.drunkenslug || 0);
-      const otherCount = counts.nzb_other != null ? Number(counts.nzb_other || 0) : Number(counts.nzb || 0);
-      sections.push(el("p", {
-        class: "v6-panel__note",
-        text: `Torrent cached: ${numberLabel(counts.cached || 0)} | Uncached: ${numberLabel(counts.uncached || 0)}`
-          + ` | Other NZB: ${numberLabel(otherCount)}`
-          + (dsCount ? ` | DrunkenSlug: ${numberLabel(dsCount)}` : "")
-          + ".",
-      }));
-    } else if (availability.error) {
-      sections.push(el("p", {
-        class: "v6-panel__note",
-        text: `TorBox/NZB availability could not be checked yet: ${availability.error}`,
-      }));
-    }
-
-    const cachedRows = (Array.isArray(torrents.cached) ? torrents.cached : []).slice(0, 6)
-      .map((row) => ({ ...row, _source_kind: "torrent-cached" }));
-    const uncachedRows = (Array.isArray(torrents.uncached) ? torrents.uncached : []).slice(0, 6)
-      .map((row) => ({ ...row, _source_kind: "torrent-uncached" }));
-    const unknownRows = (Array.isArray(torrents.unknown) ? torrents.unknown : []).slice(0, 4)
-      .map((row) => ({ ...row, _source_kind: "torrent-uncached" }));
-    const nzbRows = (Array.isArray(availability.nzb) ? availability.nzb : []).slice(0, 6)
-      .map((row) => ({ ...row, _source_kind: "nzb" }));
-    const streams = (Array.isArray(data.streams) ? data.streams : []).slice(0, 8)
-      .map((stream) => ({
-        ...stream,
-        _source_kind: /yt[_-]?dl|aria/i.test(String(stream.route_hint || "")) ? "local" : "direct",
-      }));
-    const sourceRows = [...streams, ...cachedRows, ...uncachedRows, ...unknownRows, ...nzbRows];
-    const renderFeedSource = (source) => {
-      if (source._source_kind === "direct" || source._source_kind === "local") return feedStreamNode(source, meta);
-      const kind = source._source_kind === "nzb" ? "usenet"
-        : source._source_kind === "torrent-cached" ? "cached" : "uncached";
-      return feedSourceRow(source, kind, meta, modal);
-    };
-    const feedOrder = ["direct", "torrent", "nzb", "local"];
-    const feedLabels = {
-      direct: "Direct link",
-      torrent: "Torrent",
-      nzb: "NZB",
-      local: "yt-dlp / aria2c",
-    };
-    const feedBuckets = new Map();
-    sourceRows.forEach((source) => {
-      let key = sourceGroupKey(source);
-      if (key === "torrent-cached" || key === "torrent-uncached") key = "torrent";
-      if (!feedLabels[key]) key = "direct";
-      if (!feedBuckets.has(key)) feedBuckets.set(key, []);
-      feedBuckets.get(key).push(source);
-    });
-    const feedTabs = feedOrder
-      .filter((key) => (feedBuckets.get(key) || []).length)
-      .map((key) => ({
-        id: key,
-        label: feedLabels[key],
-        count: feedBuckets.get(key).length,
-        node: el("div", { class: "v6-tabs-stack" }, ...feedBuckets.get(key).map(renderFeedSource)),
-      }));
-    const feedTabNode = detailTabs(feedTabs, { ariaLabel: "Download sources" });
-    if (feedTabNode) sections.push(feedTabNode);
-    (data.stream_warnings || []).slice(0, 3).forEach((warn) => {
-      if (!warn) return;
-      sections.push(el("p", { class: "v6-panel__note", text: warn.message || String(warn) }));
-    });
 
     const canWebdl = canSendWebdl(data);
     const webdlButton = canWebdl ? el("button", {
@@ -9317,48 +10144,136 @@ function selectCuratedSub(subId) {
         }, { busyText: "Sending..." }).catch((err) => toast(`Failed to send WebDL: ${err.message}`));
       });
     }
+    if (ctx && ctx.actionsEl && (linkNodes.length || webdlButton)) {
+      ctx.actionsEl.append(...linkNodes, ...(webdlButton ? [webdlButton] : []));
+    }
 
-    sections.push(el("div", { class: "v6-inline" }, ...linkNodes, webdlButton));
-    sections.push(el("p", { class: "v6-panel__note", text: (data.auto_add && data.auto_add.note) || "Auto-add to the Library is active once the download finishes." }));
+    const cachedRows = (Array.isArray(torrents.cached) ? torrents.cached : []).slice(0, 25)
+      .map((row) => ({ ...row, _source_kind: "torrent-cached" }));
+    const uncachedRows = (Array.isArray(torrents.uncached) ? torrents.uncached : []).slice(0, 25)
+      .map((row) => ({ ...row, _source_kind: "torrent-uncached" }));
+    const unknownRows = (Array.isArray(torrents.unknown) ? torrents.unknown : []).slice(0, 15)
+      .map((row) => ({ ...row, _source_kind: "torrent-unknown" }));
+    const nzbRows = (Array.isArray(availability.nzb) ? availability.nzb : []).slice(0, 25)
+      .map((row) => ({ ...row, _source_kind: "nzb" }));
+    const streams = (Array.isArray(data.streams) ? data.streams : []).slice(0, 12)
+      .map((stream) => ({
+        ...stream,
+        _source_kind: /yt[_-]?dl|aria/i.test(String(stream.route_hint || "")) ? "local" : "direct",
+      }));
+    const directRows = streams.filter((s) => s._source_kind === "direct");
+    const localRows = streams.filter((s) => s._source_kind === "local");
+    const uncachedAll = [...uncachedRows, ...unknownRows];
 
-    host.replaceChildren(
-      el("section", { class: "v6-tool" },
-        el("h3", { class: "v6-tool__title", text: "Source availability" }),
-        ...sections
-      ),
-      ...(ctx && ctx.recoHost ? [ctx.recoHost] : [])
+    if (availability.ok) {
+      const dsCount = Number(counts.drunkenslug || 0);
+      const otherCount = counts.nzb_other != null ? Number(counts.nzb_other || 0) : Number(counts.nzb || 0);
+      statusNotes.push(el("p", {
+        class: "v6-panel__note",
+        text: `Cached: ${numberLabel(counts.cached || 0)} · Uncached: ${numberLabel(counts.uncached || 0)} · NZB: ${numberLabel(otherCount)}${dsCount ? ` · DrunkenSlug: ${numberLabel(dsCount)}` : ""}.`,
+      }));
+    } else if (availability.error) {
+      statusNotes.push(el("p", {
+        class: "v6-panel__note",
+        text: `TorBox/NZB availability could not be checked yet: ${availability.error}`,
+      }));
+    }
+    (data.stream_warnings || []).slice(0, 3).forEach((warn) => {
+      if (!warn) return;
+      statusNotes.push(el("p", { class: "v6-panel__note", text: warn.message || String(warn) }));
+    });
+
+    const totalFound = cachedRows.length + uncachedAll.length + nzbRows.length + directRows.length + localRows.length;
+    const summaryText = totalFound
+      ? `${numberLabel(cachedRows.length)} cached · ${numberLabel(totalFound)} releases found${unknownRows.length ? " · some cache statuses unknown" : ""}.`
+      : "No download sources found from the available indexers.";
+    const foldedMeta = statusNotes.length ? foldableInfo("Indexer status", statusNotes) : null;
+    sections.push(el("div", { class: "tmh-release-bar" },
+      el("p", { class: "v6-panel__note tmh-release-summary", text: summaryText }),
+      foldedMeta
+    ));
+
+    const feedTabs = [];
+    if (cachedRows.length) {
+      feedTabs.push({
+        id: "cached",
+        label: "Cached TorBox",
+        count: cachedRows.length,
+        node: buildReleaseBucket(cachedRows, (row) => feedSourceRow(row, "cached", meta, modal)),
+      });
+    }
+    if (uncachedAll.length) {
+      feedTabs.push({
+        id: "torrents",
+        label: "Uncached torrents",
+        count: uncachedAll.length,
+        node: buildReleaseBucket(uncachedAll, (row) => feedSourceRow(
+          row,
+          row._source_kind === "torrent-unknown" ? "unknown" : "uncached",
+          meta,
+          modal
+        )),
+      });
+    }
+    if (nzbRows.length) {
+      feedTabs.push({
+        id: "nzb",
+        label: "Usenet / NZB",
+        count: nzbRows.length,
+        node: buildReleaseBucket(nzbRows, (row) => feedSourceRow(row, "usenet", meta, modal)),
+      });
+    }
+    if (directRows.length) {
+      feedTabs.push({
+        id: "direct",
+        label: "Direct link",
+        count: directRows.length,
+        node: el("div", { class: "tmh-release-scroll" }, ...directRows.map((s) => feedStreamNode(s, meta))),
+      });
+    }
+    if (localRows.length) {
+      feedTabs.push({
+        id: "local",
+        label: "yt-dlp / aria2c",
+        count: localRows.length,
+        node: el("div", { class: "tmh-release-scroll" }, ...localRows.map((s) => feedStreamNode(s, meta))),
+      });
+    }
+    const feedTabNode = feedTabs.length > 1
+      ? sourceTabs(feedTabs, { ariaLabel: "Download sources", scroll: false })
+      : (feedTabs[0] ? feedTabs[0].node : el("p", { class: "v6-panel__empty", text: "No cached torrents, uncached torrents, or NZB sources found for this title." }));
+    if (feedTabNode) sections.push(feedTabNode);
+
+    const releaseNotes = [
+      ctx && ctx.isMovie
+        ? "When opened, TMH checks Cached TorBox, uncached torrents, and NZB; cover, synopsis, and trailer come from TMDB."
+        : "When opened, TMH checks Cached TorBox, uncached torrents, NZB, and yt-dlp/aria2c sources from the original page.",
+      "CACHED releases import instantly. UNCACHED can still be sent, but TorBox downloads first before importing to the Library.",
+      (data.auto_add && data.auto_add.note) || "Auto-add to the Library is active once the download finishes.",
+    ];
+    sourceHost.replaceChildren(
+      detailSection("Send to TorBox Cloud", sections, {
+        actions: foldableInfo("Release info", releaseNotes),
+      })
     );
-    sourceHost.replaceChildren();
   }
 
   function feedSourceRow(row, kind, meta, modal) {
-    const label = kind === "usenet"
-      ? (row.indexer_label || row.indexer || "NZB")
-      : kind === "cached"
-        ? "Torrent cached"
-        : kind === "unknown"
-          ? "Torrent (cache unknown)"
-          : "Torrent uncached";
-    const details = [];
-    if (kind === "usenet") {
-      if (row.published) details.push(String(row.published));
-      if (row.size_bytes) details.push(formatBytes(row.size_bytes));
-    } else {
-      if (row.seeders != null) details.push(`Seeds ${numberLabel(row.seeders)}`);
-      if (row.leechers != null) details.push(`Leech ${numberLabel(row.leechers)}`);
-      if (row.size_bytes) details.push(formatBytes(row.size_bytes));
-      if (row.sources && row.sources.length) details.push(row.sources.join(" + "));
-    }
-    const status = el("p", { class: "v6-panel__note" });
+    const rawTitle = row.title || meta.name || "Release";
+    const relMeta = {
+      cached: kind === "cached" ? true : (kind === "unknown" ? null : false),
+      kind: kind === "usenet" ? "usenet" : "torrent",
+    };
+    const parsed = parseReleaseMeta(rawTitle, relMeta);
     const button = el("button", {
-      class: "v6-btn v6-btn--sm v6-btn--primary", type: "button",
-      text: kind === "usenet" ? "Send NZB" : (kind === "cached" ? "Send cached" : "Send uncached"),
+      class: "v6-btn v6-btn--sm" + (kind === "cached" ? " v6-btn--primary" : ""),
+      type: "button",
+      text: kind === "usenet" ? "Send NZB" : (kind === "cached" ? "Add cached" : "Download TorBox"),
     });
-      button.addEventListener("click", async (event) => {
+    button.addEventListener("click", async (event) => {
       const metadata = {
         ...meta,
-        name: row.title || meta.name,
-        description: row.title ? `Discovery Feed: ${row.title}` : meta.description,
+        name: meta.name || row.title || "Release",
       };
       try {
         await runAsyncAction(event.currentTarget, async () => {
@@ -9374,28 +10289,48 @@ function selectCuratedSub(subId) {
             posterUrl: kind === "usenet" ? "" : meta.poster,
           });
           const result = await api(request.endpoint, jsonBody(request.body));
-          status.textContent = `${result.message || "Sent to TorBox."} Auto-add to the Library runs after the download finishes.`;
-          toast(result.message || "Sent to TorBox.");
+          toast(result.message || "Sent to TorBox Cloud. Auto-import to the Library is running.");
+          if (modal) modal.close();
         }, { busyText: "Sending..." });
       } catch (err) {
         const extra = err.data || {};
         const hint = extra.premium
           ? " The NZBFinder API key only works on premium accounts."
           : (extra.hint ? ` ${extra.hint}` : "");
-        status.textContent = `Failed: ${err.message}${hint}`;
-        toast(`Failed to send: ${err.message}`);
+        toast(`Failed to send: ${err.message}${hint}`);
       }
     });
-    return el("div", { class: "v6-stream" },
-      el("div", { class: "v6-stream__head" },
-        el("p", { class: "v6-stream__name", text: row.title || label }),
-        el("div", { class: "v6-tagrow" }, el("span", { class: "v6-tag", text: label }))
+
+    const sourceLabel = kind === "usenet"
+      ? (row.indexer_label || row.indexer || "NZB")
+      : (Array.isArray(row.sources) && row.sources.length ? row.sources.join(" + ") : (row.source || ""));
+    const seedCount = row.seeders != null ? Number(row.seeders) : null;
+    const sizeText = formatBytes(row.size_bytes || row.size || row.file_size);
+    const factNodes = [];
+    if (sourceLabel) factNodes.push(el("span", { class: "tmh-rel-fact tmh-rel-fact--src", text: sourceLabel }));
+    if (seedCount != null && !Number.isNaN(seedCount)) {
+      factNodes.push(el("span", {
+        class: "tmh-rel-fact" + (seedCount >= 20 ? " tmh-rel-fact--healthy" : ""),
+        text: `Seeds: ${numberLabel(seedCount)}`,
+      }));
+    }
+    if (row.published) factNodes.push(el("span", { class: "tmh-rel-fact", text: String(row.published) }));
+    if (sizeText) factNodes.push(el("span", { class: "tmh-rel-fact", text: sizeText }));
+
+    const link = sourceLinkNode(row);
+    return el("div", {
+      class: "tmh-release-card" + (kind === "cached" ? " is-cached" : "") + (parsed.suspicious ? " is-suspicious" : ""),
+      dataset: { res: parsed.resBucket, pack: parsed.packKind },
+    },
+      el("div", { class: "tmh-release-card__main" },
+        el("div", { class: "tmh-release-card__badges" },
+          ...parsed.badges.map((b) => el("span", { class: `tmh-rel-pill tmh-rel-pill--${b.tone}`, text: b.text }))
+        ),
+        el("div", { class: "tmh-release-card__title", text: parsed.displayTitle, title: rawTitle }),
+        factNodes.length ? el("div", { class: "tmh-release-card__facts" }, ...factNodes) : null,
+        link ? el("div", { class: "tmh-release-card__facts" }, link) : null
       ),
-      details.length ? el("p", { class: "v6-stream__file", text: details.join(" | ") }) : null,
-      sourceFactsNode(row, { bytesLabel: formatBytes, numberLabel }),
-      sourceLinkNode(row),
-      el("div", { class: "v6-inline" }, button),
-      status
+      el("div", { class: "tmh-release-card__actions" }, button)
     );
   }
 
@@ -9463,11 +10398,21 @@ function selectCuratedSub(subId) {
     });
   }
 
+  function triggerDownloadMonitor() {
+    loadDownloads().then(() => {
+      if (hasActiveDownloadsWork(state.downloads, state.task)) {
+        startDownloadsPoll();
+      }
+    }).catch(() => {});
+  }
+
   function startDownloadsPoll() {
     if (state.downloads.timer) return;
-    state.downloads.timer = setInterval(() => {
-      if (state.view !== "downloads" || !hasActiveDownloadsWork(state.downloads, state.task)) {
+    state.downloads.timer = setInterval(async () => {
+      if (!hasActiveDownloadsWork(state.downloads, state.task)) {
         stopDownloadsPoll();
+        await refreshBootstrap(false);
+        render();
         return;
       }
       if (document.hidden) return;
@@ -12154,14 +13099,20 @@ function selectCuratedSub(subId) {
     // Legacy #/view bookmarks still work and are rewritten to a real path.
     const initialRoute = routeFromLocation();
     state.view = initialRoute.view;
-    if (state.view === "discover") state.discover.tab = initialRoute.tab || "mainstream";
+    if (state.view === "discover") {
+      state.discover.tab = initialRoute.tab || "mainstream";
+      if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(initialRoute.ds);
+    }
     if (!location.search && !initialRoute.alias) {
       syncRoute(state.view, state.discover.tab, "replace");
     }
     syncDocumentTitle(state.view);
     window.addEventListener("popstate", () => {
       const route = routeFromLocation();
-      if (route.view === "discover") state.discover.tab = route.tab || "mainstream";
+      if (route.view === "discover") {
+        state.discover.tab = route.tab || "mainstream";
+        if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(route.ds);
+      }
       showView(route.view, { history: "none" });
       if (route.view === "discover") primeDiscoverTab(state.discover.tab);
     });
