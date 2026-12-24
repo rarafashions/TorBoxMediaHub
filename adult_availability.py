@@ -882,6 +882,22 @@ def resolve_cached(
     stage = str(stage or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
         raise AvailabilityError("Unknown search stage.", 400)
+    if scope == "manual" and not item.get("_skip_smart"):
+        try:
+            import adult_manual_smart
+            smart_payload = adult_manual_smart.resolve_smart_manual(
+                str(item.get("title") or ""),
+                "jav" if release_category(item) == "jav" else "all",
+                api_key=api_key,
+                stage=stage,
+                force=force,
+            )
+            if smart_payload is not None:
+                return smart_payload
+        except AvailabilityError:
+            raise
+        except Exception:
+            pass
     key = build_cache_key(item, api_key, include_nzb, scope=scope, stage=stage)
     now = _cache_now()
     if not force:
