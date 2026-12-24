@@ -24,9 +24,9 @@ class FinderPickerTests(unittest.TestCase):
         cls.js = (UI / "gui-v6.js").read_text(encoding="utf-8")
 
     def test_picker_body_spreads_option_nodes(self):
-        self.assertIn("v6-finder-site-picker__body", self.js)
-        self.assertIn("...visibleSites.map((site) => {", self.js)
-        # The picker is a `<details>`, so it must not sit inside a `<label>`.
+        self.assertIn("const siteSelect = selectInput(", self.js)
+        self.assertIn('siteSelect.className = "v6-sort__select";', self.js)
+        # The site picker is a compact single-select dropdown, not a `<label>` wrapper.
         self.assertNotIn("filterField(`Situs", self.js)
 
     def test_one_site_browses_without_a_keyword(self):

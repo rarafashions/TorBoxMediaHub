@@ -1,6 +1,7 @@
 """Serialization helpers for media and playlist payloads."""
 
 import re
+import hashlib
 from typing import Any, Dict, List
 
 import database_manager as db
@@ -44,7 +45,11 @@ def _attach_subtitle_track_summaries(items: List[Dict[str, Any]]) -> None:
                 f"WHERE media_id IN ({placeholders}) AND verified=1 ORDER BY CASE language WHEN 'en' THEN 0 ELSE 1 END",
                 ids,
             ).fetchall()
-        for row in rows:
+            variants = conn.execute(
+                f"SELECT media_id, language, is_embedded, subtitle_path, subtitle_source, track_kind, verified "
+                f"FROM media_subtitle_variants WHERE media_id IN ({placeholders}) AND verified=1", ids
+            ).fetchall()
+        for row in list(rows) + list(variants):
             grouped.setdefault(int(row["media_id"]), []).append(dict(row))
     except Exception:
         # Older databases/legacy records remain renderable without dual-source badges.
@@ -79,6 +84,10 @@ def _public_item(item, rich=True):
     if not item:
         return item
     copy = dict(item)
+    if copy.get("content_category") in ("english_adult", "jav", "indo"):
+        key = db.adult_series_source_key(copy)
+        if key:
+            copy["series_source_key"] = hashlib.sha256(key.encode("utf8")).hexdigest()
     copy.pop("stream_url", None)
     if not rich:
         for key in ("plot", "cast", "cast_json", "samples", "samples_json", "actresses", "actresses_json"):

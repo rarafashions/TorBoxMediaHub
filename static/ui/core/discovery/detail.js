@@ -124,7 +124,7 @@ let detailTabsSeq = 0;
  * running while hidden. ArrowLeft/ArrowRight/Home/End move focus and
  * selection, matching the WAI-ARIA tabs pattern.
  */
-export function detailTabs(tabs, { ariaLabel = "Download sources", active = "", className = "", onSelect = null } = {}) {
+export function detailTabs(tabs, { ariaLabel = "Download sources", active = "", className = "", onSelect = null, scroll = false } = {}) {
   const list = (tabs || []).filter((tab) => tab && tab.node);
   if (!list.length) return null;
   const group = `v6-tabs-${++detailTabsSeq}`;
@@ -162,6 +162,7 @@ export function detailTabs(tabs, { ariaLabel = "Download sources", active = "", 
       class: "v6-detail-tab",
       type: "button",
       role: "tab",
+      dataset: { tab: tab.id },
       id: tabId,
       "aria-controls": panelId,
       "aria-selected": "false",
@@ -180,7 +181,7 @@ export function detailTabs(tabs, { ariaLabel = "Download sources", active = "", 
       "aria-labelledby": tabId,
       tabindex: "0",
       hidden: true,
-    }, tab.node);
+    }, scroll ? el("div", { class: "tmh-source-scroll" }, tab.node) : tab.node);
     buttons.push(button);
     panels.push(panel);
     tablist.append(button);
@@ -202,6 +203,19 @@ export function detailTabs(tabs, { ariaLabel = "Download sources", active = "", 
 
   select(current, false);
   return el("section", { class: `v6-detail-tabs ${className}`.trim() }, tablist, panelsHost);
+}
+
+/**
+ * Discovery standard for every download-source list: segmented tabs
+ * (`.tmh-source-tabs`) whose panels scroll inside a bounded viewport
+ * (`.tmh-source-scroll`), so a long list never pushes the modal off screen.
+ */
+export function sourceTabs(tabs, options = {}) {
+  return detailTabs(tabs, {
+    ...options,
+    className: `tmh-source-tabs ${options.className || ""}`.trim(),
+    scroll: options.scroll !== false,
+  });
 }
 
 /**

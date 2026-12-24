@@ -10,3 +10,6 @@ import os
 import tempfile
 
 os.environ.setdefault("TBH_DATA_DIR", tempfile.mkdtemp(prefix="tbh-tests-"))
+# DrunkenSlug cover warming performs a real HTTPS image fetch in production;
+# the offline suite must opt in explicitly when it exercises the cache.
+os.environ.setdefault("TBH_DS_COVER_WARM", "0")

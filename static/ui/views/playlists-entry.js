@@ -25,7 +25,7 @@ function playlistSourceSummary(items) {
     if (source === "local") local += 1;
     else if (source === "cloud") cloud += 1;
   }
-  return [local ? "Local Disk" : "", cloud ? "TorBox Cloud" : ""].filter(Boolean).join(" + ");
+  return [local ? "Local" : "", cloud ? "TorBox" : ""].filter(Boolean).join(" + ");
 }
 
 // F18: a bare list of names made every playlist look identical. Three mini
@@ -37,7 +37,7 @@ function playlistPreview(ctx, items) {
   const sample = items.slice(0, 3);
   if (!sample.length) {
     box.classList.add("v6-pl-preview--empty");
-    box.append(el("span", { class: "v6-pl-preview__none", text: "\u2014" }));
+    box.append(el("span", { class: "v6-pl-preview__none", text: "♫" }));
     return box;
   }
   for (const item of sample) {
@@ -46,7 +46,9 @@ function playlistPreview(ctx, items) {
       && HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase());
     const cell = el("span", { class: "v6-pl-preview__item" + (reveal ? " v6-pl-preview__item--reveal" : "") });
     if (url) {
-      cell.append(el("img", { src: url, alt: "", loading: "lazy" }));
+      const img = el("img", {src:url,alt:"",loading:"lazy"});
+      img.addEventListener("error",()=>img.replaceWith(el("span",{class:"v6-pl-preview__fallback",text:initials(item.title || item.file_name || "?")})),{once:true});
+      cell.append(img);
     } else {
       cell.append(el("span", { class: "v6-pl-preview__fallback", text: initials(item.title || item.file_name || "?") }));
     }
@@ -278,22 +280,41 @@ export function renderPlaylistsView(host, ctx) {
     posterUrl, initials, HOVER_REVEAL_CATEGORIES,
   } = ctx;
 
-  host.append(el("div", { class: "v6-section-head v6-page-header" },
-    el("h2", { class: "v6-section-title", text: `Playlists (${numberLabel(state.playlists.length)})` }),
-    el("span", { class: "v6-panel__note", text: "Manage playlists here or from Catalog (select items, then create a playlist)." })
+  host.append(el("div", { class: "v6-section-head v6-page-header film-header" },
+    el("h2", {class:"v6-section-title"}, "Playlists",el("span",{text:numberLabel(state.playlists.length)})),
+    el("button",{class:"v6-btn v6-btn--primary",type:"button",text:"+ Create from Catalog",
+      onclick:()=>{state.library.selectMode=true;ctx.showView("library");}})
   ));
   if (!state.playlists.length) {
     host.append(emptyState("No playlists yet", "Open Catalog, select items, then create a playlist from the selection."));
     return;
   }
-  const list = el("div", { class: "v6-rowlist" });
+  const search=el("input",{class:"v6-input",type:"search",placeholder:"Find a playlist or video", "aria-label":"Find a playlist or video"});
+  const status=el("span",{role:"status"});
+  host.append(el("div",{class:"playlist-guide"},
+    el("div",{},el("strong",{text:"Choose a playlist"}),el("p",{text:"Open the cover to manage videos. Play starts the playlist. Use ⋯ to download an M3U file or delete the playlist."})),
+    el("div",{},search,status)));
+  const list = el("div", { class: "collection-playlists" });
+  const entries=[];
+  search.addEventListener("input",()=>{
+    const query=search.value.trim().toLowerCase();
+    let count=0;
+    for(const [card,words] of entries){
+      card.hidden=!words.includes(query);
+      if(!card.hidden) count++;
+    }
+    status.textContent=query ? (count ? count+" of "+entries.length+" playlists" : "No matches. Try a different name.") : "";
+  });
   state.playlists.forEach((pl) => {
     const items = Array.isArray(pl.items) ? pl.items : [];
     const count = items.length || Number(pl.item_count) || 0;
     const name = pl.name || "Untitled";
     const fileLabel = pl.file_name || "M3U not generated yet";
     const sources = playlistSourceSummary(items);
-    const subText = `${numberLabel(count)} ${count === 1 ? "item" : "items"}${sources ? ` · ${sources}` : ""}`;
+    const timed=items.filter(x=>Number(x.runtime)>0);
+    const runtime=Math.round(timed.reduce((sum,x)=>sum+Number(x.runtime),0));
+    const duration=runtime ? [Math.floor(runtime/60) ? Math.floor(runtime/60)+"h" : "",runtime%60 ? runtime%60+"m" : ""].filter(Boolean).join(" ")+(timed.length<count ? "+" : "") : "";
+    const subText=[sources || (count ? "Playlist" : "No videos yet"),duration].filter(Boolean).join(" · ");
     // #28: four stacked buttons made a phone row ~190px tall and the technical
     // file name filled the subtitle. Keep the two frequent actions inline, fold
     // the rest into a menu, and move the file name into the subtitle tooltip.
@@ -349,7 +370,11 @@ export function renderPlaylistsView(host, ctx) {
     const sub = node.querySelector(".v6-row__sub");
     if (sub) sub.title = fileLabel;
     node.classList.add("v6-row--playlist");
-    node.prepend(playlistPreview(ctx, items));
+    node.prepend(el("button", {type:"button",class:"collection-cover",
+      "aria-label":"Manage " + name,onclick:()=>openPlaylistManager(ctx,pl)},
+      playlistPreview(ctx,items),el("span",{class:"collection-count",text:count ? numberLabel(count) + (count===1 ? " video" : " videos") : "Empty"})));
+    entries.push([node,[name,...items.map(x=>x.title || x.file_name || "")].join(" ").toLowerCase()]);
+    if(timed.length<count && duration) sub.title=fileLabel+" · Some durations are unknown";
     list.append(node);
   });
   host.append(list);

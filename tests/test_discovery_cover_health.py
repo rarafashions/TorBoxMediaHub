@@ -28,6 +28,28 @@ class CoverHealthEndpointTests(unittest.TestCase):
         self.assertEqual(set(data["library"]), {"found", "pending", "missing"})
         self.assertEqual(set(data["proxy"]), {"hits", "fetches", "errors", "hosts"})
         self.assertEqual(data["retry_endpoint"], "/api/media/<id>/poster/retry")
+        self.assertEqual(
+            set(data["drunkenslug"]),
+            {
+                "rows", "cached", "missing", "unchecked", "not_found",
+                "batch_size", "sweep",
+            },
+        )
+        self.assertEqual(
+            data["drunkenslug"]["missing"],
+            data["drunkenslug"]["unchecked"] + data["drunkenslug"]["not_found"],
+        )
+        self.assertGreaterEqual(data["drunkenslug"]["batch_size"], 1)
+        self.assertEqual(
+            set(data["drunkenslug"]["sweep"]),
+            {
+                "running", "stop_requested", "total", "done", "cached",
+                "missing", "failed", "batch", "remaining", "started_at",
+                "finished_at", "error",
+            },
+        )
+        self.assertFalse(data["drunkenslug"]["sweep"]["running"])
+        self.assertFalse(data["drunkenslug"]["sweep"]["stop_requested"])
         self.assertIsInstance(data["items"], list)
 
     def test_proxy_counter_moves_and_is_per_host(self):
@@ -49,12 +71,45 @@ class CoverHealthWiringTests(unittest.TestCase):
         cls.settings = (UI / "views" / "settings-entry.js").read_text(encoding="utf-8")
         cls.app = (UI / "gui-v6.js").read_text(encoding="utf-8")
         cls.routes = (ROOT / "routes_discovery.py").read_text(encoding="utf-8")
+        cls.routes_adult = (ROOT / "routes_adult.py").read_text(encoding="utf-8")
 
     def test_settings_panel_reads_the_read_only_endpoint(self):
         self.assertIn('api("/api/discovery/cover/health")', self.settings)
         self.assertIn("coverHealthPanel(ctx),", self.settings)
         self.assertIn("/api/media/${encodeURIComponent(mediaId)}/poster/retry", self.settings)
-        self.assertIn("coverHealth: { busy: false", self.app)
+        self.assertIn(
+            "DrunkenSlug: ${numberLabel(ds.cached || 0)} of ${numberLabel(ds.rows || 0)} cached",
+            self.settings,
+        )
+        self.assertIn("coverHealth: { busy: false, sweepBusy: false", self.app)
+
+    def test_cover_sweep_button_and_progress_read_the_health_payload(self):
+        self.assertIn('"Try all missing covers"', self.settings)
+        self.assertIn('api("/api/adult/drunkenslug/cover/retry-all", { method: "POST" })', self.settings)
+        self.assertIn("coverSweepStateOf(h.data)", self.settings)
+        self.assertIn("Retrying covers:", self.settings)
+        self.assertIn("Last cover retry:", self.settings)
+        self.assertIn("Last cover batch", self.settings)
+        self.assertIn("left for the next batch.", self.settings)
+        self.assertIn('"aria-live": "polite"', self.settings)
+        self.assertIn("unchecked", self.settings)
+        self.assertIn("not found", self.settings)
+        self.assertIn("Retry next ${batchCovers}", self.settings)
+        self.assertIn("batch_size", self.settings)
+        # One additive payload carries progress; there is no GET status route.
+        self.assertNotIn("cover/sweep", self.settings)
+        self.assertNotIn('"/api/adult/drunkenslug/cover/sweep"', self.routes_adult)
+        self.assertIn("sweepStopBusy: false", self.app)
+        self.assertIn('"Stop sweep"', self.settings)
+        self.assertIn("Stopping cover retry:", self.settings)
+        self.assertIn(
+            '"/api/adult/drunkenslug/cover/retry-all/stop"',
+            self.settings,
+        )
+        self.assertIn(
+            '"/api/adult/drunkenslug/cover/retry-all/stop"',
+            self.routes_adult,
+        )
 
     def test_proxy_counts_every_outcome(self):
         self.assertIn('_cover_proxy_metric("hits", host)', self.routes)

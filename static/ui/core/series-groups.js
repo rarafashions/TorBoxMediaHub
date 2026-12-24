@@ -40,12 +40,17 @@ export function groupSeriesItems(items, posterUrl) {
     if (!String(item.series_title || "").trim() && item.episode_num == null) continue;
     const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
     if (!key) continue;
-    let group = map.get(key);
+    // A shared title alone must never merge an adult Series with a
+    // mainstream show; the first row otherwise determines the whole group's gate.
+    const isAdult = ADULT_SERIES_CATEGORIES.has(item.content_category);
+    const groupKey = (isAdult ? "adult:" : "mainstream:") + key + (isAdult && item.series_source_key ? ":" + item.series_source_key : "");
+    let group = map.get(groupKey);
     if (!group) {
       group = {
         key,
         title: String(item.series_title || item.title || item.file_name || "Untitled").trim(),
         category: item.content_category,
+        sourceScoped: Boolean(isAdult && item.series_source_key),
         items: [],
         seasons: new Map(),
         watched: 0,
@@ -57,7 +62,7 @@ export function groupSeriesItems(items, posterUrl) {
         year: item.year || null,
         aliases: new Set(),
       };
-      map.set(key, group);
+      map.set(groupKey, group);
     }
     if (item.parent_name) group.aliases.add(String(item.parent_name).toLowerCase());
     group.items.push(item);
@@ -100,4 +105,61 @@ export function groupSeriesItems(items, posterUrl) {
   return Array.from(map.values())
     .filter(qualifiesForSeriesView)
     .sort((a, b) => a.title.localeCompare(b.title));
+}
+
+function seriesItemGroupKey(item) {
+  if (!item || !SERIES_VIEW_CATEGORIES.has(item.content_category)) return "";
+  if (!String(item.series_title || "").trim() && item.episode_num == null) return "";
+  const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
+  if (!key) return "";
+  const isAdult = ADULT_SERIES_CATEGORIES.has(item.content_category);
+  return (isAdult ? "adult:" : "mainstream:") + key + (isAdult && item.series_source_key ? ":" + item.series_source_key : "");
+}
+
+/**
+ * Collapse episodic/grouped series items into 1 representative card per series
+ * while preserving the input list's order and non-series items.
+ */
+export function collapseSeriesRows(items, allItems, posterUrl) {
+  const rows = Array.isArray(items) ? items : [];
+  if (!rows.length) return [];
+  const groups = groupSeriesItems(
+    Array.isArray(allItems) && allItems.length ? allItems : rows,
+    posterUrl,
+  );
+  if (!groups.length) return rows;
+  const byId = new Map();
+  const byKey = new Map();
+  for (const group of groups) {
+    const gk = (group.sourceScoped || ADULT_SERIES_CATEGORIES.has(group.category) ? "adult:" : "mainstream:")
+      + group.key
+      + (group.sourceScoped && group.items[0] && group.items[0].series_source_key ? ":" + group.items[0].series_source_key : "");
+    byKey.set(gk, group);
+    for (const member of group.items) {
+      if (member && member.id != null) byId.set(Number(member.id), group);
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of rows) {
+    if (!item) continue;
+    const group = (item.id != null && byId.get(Number(item.id))) || byKey.get(seriesItemGroupKey(item)) || null;
+    if (!group) {
+      out.push(item);
+      continue;
+    }
+    if (seen.has(group)) continue;
+    seen.add(group);
+    const rep = group.posterItem || item;
+    out.push({
+      ...rep,
+      id: item.id != null ? item.id : rep.id,
+      watch_position_sec: item.watch_position_sec != null ? item.watch_position_sec : rep.watch_position_sec,
+      watch_duration_sec: item.watch_duration_sec != null ? item.watch_duration_sec : rep.watch_duration_sec,
+      season_num: item.season_num != null ? item.season_num : rep.season_num,
+      episode_num: item.episode_num != null ? item.episode_num : rep.episode_num,
+      _seriesGroup: group,
+    });
+  }
+  return out;
 }

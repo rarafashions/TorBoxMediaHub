@@ -6,6 +6,7 @@ metadata completeness, watch progress, deterministic sorting, validation on
 invalid values, and the lightweight facet counts used by the sidebar.
 """
 
+import json
 import os
 import tempfile
 import unittest
@@ -65,6 +66,18 @@ class MediaFilterFixtureMixin:
                     (f"test:{row[0]}", f"{row[0]}.mkv") + row + (row[15],)
                     for row in rows
                 ],
+            )
+            # TMDb-style cast objects merge with the legacy plain-name rows.
+            # Alpha repeats "Actor A" across cast_json and actresses_json, and
+            # Epsilon uses a different case, so the facet test pins the per-row
+            # case-insensitive de-dupe.
+            conn.execute(
+                "UPDATE media_items SET cast_json = ? WHERE title = 'Alpha'",
+                ('[{"name":"Actor A","character":"Lead"},{"name":"Guest Star","character":"Cameo"}]',),
+            )
+            conn.execute(
+                "UPDATE media_items SET cast_json = ? WHERE title = 'Epsilon'",
+                ('[{"name":"actor a","character":"Cameo"},{"name":"Series Regular","character":"Lead"}]',),
             )
 
     def _titles(self, **kwargs):
@@ -155,6 +168,204 @@ class MediaFilterRouteTests(MediaFilterFixtureMixin, unittest.TestCase):
         self.assertEqual(body["total"], 5)
         self.assertEqual(body["categories"]["general_movie"], 2)
         self.assertEqual(body["categories"]["indo_movie"], 1)
+        # Legacy callers keep the cheap payload; people are opt-in.
+        self.assertNotIn("people", body)
+
+    def test_person_facets_are_opt_in_and_count_titles(self):
+        body = self.client.get("/api/media/facets?people=1").get_json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["total"], 5)
+        self.assertEqual(body["people"]["director"], [
+            {"name": "Director B", "count": 1},
+            {"name": "Director C", "count": 1},
+            {"name": "Nolan", "count": 2},
+        ])
+        # Mixed TMDb objects and plain names merge; a person is counted once per
+        # title even when they appear in both cast_json and actresses_json.
+        self.assertEqual(body["people"]["cast"], [
+            {"name": "Actor A", "count": 2},
+            {"name": "Actor B", "count": 1},
+            {"name": "Actor C", "count": 1},
+            {"name": "Actor E", "count": 1},
+            {"name": "Guest Star", "count": 1},
+            {"name": "Series Regular", "count": 1},
+        ])
+
+    def test_person_facets_follow_the_category_filter(self):
+        movie = self.client.get(
+            "/api/media/facets?people=1&category=general_movie"
+        ).get_json()["people"]
+        self.assertEqual(movie["director"], [
+            {"name": "Director B", "count": 1},
+            {"name": "Nolan", "count": 1},
+        ])
+        self.assertEqual(movie["cast"], [
+            {"name": "Actor A", "count": 1},
+            {"name": "Actor B", "count": 1},
+            {"name": "Guest Star", "count": 1},
+        ])
+        anime = self.client.get(
+            "/api/media/facets?people=1&category=anime"
+        ).get_json()["people"]
+        self.assertEqual(anime["director"], [{"name": "Nolan", "count": 1}])
+        self.assertEqual(anime["cast"], [
+            # The TMDb cast_json spelling wins over the legacy actresses row,
+            # which only contributes the remaining unique people.
+            {"name": "actor a", "count": 1},
+            {"name": "Actor E", "count": 1},
+            {"name": "Series Regular", "count": 1},
+        ])
+        empty = self.client.get(
+            "/api/media/facets?people=1&category=tv_show"
+        ).get_json()["people"]
+        self.assertEqual(empty, {"director": [], "cast": []})
+        # "indo" keeps grouping indo + indo_movie like the Library grid.
+        indo = self.client.get(
+            "/api/media/facets?people=1&category=indo"
+        ).get_json()["people"]
+        self.assertEqual(indo["director"], [{"name": "Director C", "count": 1}])
+        self.assertEqual(indo["cast"], [{"name": "Actor C", "count": 1}])
+
+    def test_person_facets_ignore_corrupt_or_oversized_values(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET cast_json = ?, actresses_json = '[]', director = ? "
+                "WHERE title = 'Alpha'",
+                ("not-json", "x" * 121),
+            )
+        people = self.client.get("/api/media/facets?people=1&category=general_movie").get_json()["people"]
+        self.assertEqual(people["director"], [{"name": "Director B", "count": 1}])
+        self.assertEqual(people["cast"], [{"name": "Actor B", "count": 1}])
+
+    def test_person_facets_limit_keeps_the_most_frequent_names(self):
+        # Limit picks the highest counts first, while the kept names stay in the
+        # alphabetical order of the unlimited payload; the browser ranks again.
+        body = self.client.get("/api/media/facets?people=1&limit=2").get_json()
+        self.assertEqual(body["people"]["director"], [
+            {"name": "Director B", "count": 1},
+            {"name": "Nolan", "count": 2},
+        ])
+        self.assertEqual(body["people"]["cast"], [
+            {"name": "Actor A", "count": 2},
+            {"name": "Actor B", "count": 1},
+        ])
+        capped = self.client.get(
+            "/api/media/facets?people=1&category=general_movie&limit=1"
+        ).get_json()["people"]
+        # Ties at count 1 fall back to name order, so Director B beats Nolan.
+        self.assertEqual(capped["director"], [{"name": "Director B", "count": 1}])
+        self.assertEqual(capped["cast"], [{"name": "Actor A", "count": 1}])
+        # A limit larger than any list keeps every name.
+        full = self.client.get("/api/media/facets?people=1").get_json()["people"]
+        wide = self.client.get("/api/media/facets?people=1&limit=1000").get_json()["people"]
+        self.assertEqual(wide, full)
+        # The legacy cheap payload ignores limit along with people.
+        legacy = self.client.get("/api/media/facets?limit=2").get_json()
+        self.assertNotIn("people", legacy)
+
+    def test_person_facets_limit_holds_at_catalog_scale(self):
+        # Mirrors a large category: a few recurring names plus a long tail of
+        # one-off cast, like the real JAV/library lists. The capped payload
+        # keeps the top N by count with ties broken by name and stays
+        # alphabetical so the browser can rank it again.
+        one_off = [f"Guest {index:03d}" for index in range(145)]
+        recurring = {"All Idols": 5, "Big Ass": 3, "Solo Star": 2}
+        cast_rows = [
+            [
+                {"name": name},
+                *[{"name": person} for person, count in recurring.items() if index < count],
+            ]
+            for index, name in enumerate(one_off)
+        ]
+        with db.get_connection() as conn:
+            conn.executemany(
+                """
+                INSERT INTO media_items
+                    (unique_key, file_name, title, content_category, source_type, year, rating,
+                     runtime, director, genres_json, cast_json, actresses_json, plot,
+                     local_poster_path, has_metadata, is_watched, watch_position_sec,
+                     watch_duration_sec, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                # Inserted in reverse name order so the cut cannot pass by
+                # insertion order alone.
+                [
+                    (
+                        f"guest:{index}", f"Guest {index}.mkv", f"Guest Title {index}",
+                        "tv_show", "cloud", 2024, 7.0, 30, "", "[]",
+                        json.dumps(people), "[]", "", "", 1, 0, 0, 0,
+                        "2026-02-01", "2026-02-01",
+                    )
+                    for index, people in reversed(list(enumerate(cast_rows)))
+                ],
+            )
+
+        full = self.client.get(
+            "/api/media/facets?people=1&category=tv_show"
+        ).get_json()["people"]["cast"]
+        self.assertEqual(len(full), len(one_off) + len(recurring))
+        self.assertEqual({entry["name"] for entry in full}, set(one_off) | set(recurring))
+        self.assertEqual(
+            full, sorted(full, key=lambda entry: (entry["name"].casefold(), entry["name"]))
+        )
+
+        limited = self.client.get(
+            "/api/media/facets?people=1&category=tv_show&limit=100"
+        ).get_json()["people"]["cast"]
+        self.assertEqual(len(limited), 100)
+        # Output stays alphabetical after truncation and matches the unlimited
+        # payload entry for entry.
+        self.assertEqual(
+            limited, sorted(limited, key=lambda entry: (entry["name"].casefold(), entry["name"]))
+        )
+        full_counts = {entry["name"]: entry["count"] for entry in full}
+        for entry in limited:
+            self.assertEqual(entry["count"], full_counts[entry["name"]])
+        # Recurring people always survive; the tie at count 1 keeps the
+        # alphabetically first one-off names (Guest 000..Guest 096).
+        self.assertEqual(
+            {entry["name"]: entry["count"] for entry in limited if entry["count"] > 1},
+            recurring,
+        )
+        kept_guests = [entry["name"] for entry in limited if entry["name"].startswith("Guest ")]
+        self.assertEqual(kept_guests, one_off[: 100 - len(recurring)])
+        expected = sorted(
+            sorted(full, key=lambda e: (-e["count"], e["name"].casefold(), e["name"]))[:100],
+            key=lambda entry: (entry["name"].casefold(), entry["name"]),
+        )
+        self.assertEqual(limited, expected)
+
+        # Repeated calls are deterministic.
+        self.assertEqual(
+            self.client.get(
+                "/api/media/facets?people=1&category=tv_show&limit=100"
+            ).get_json()["people"]["cast"],
+            limited,
+        )
+        # A single slot goes to the most frequent person.
+        top = self.client.get(
+            "/api/media/facets?people=1&category=tv_show&limit=1"
+        ).get_json()["people"]["cast"]
+        self.assertEqual(top, [{"name": "All Idols", "count": 5}])
+        # A limit past the list length returns the whole list unchanged.
+        self.assertEqual(
+            self.client.get(
+                "/api/media/facets?people=1&category=tv_show&limit=1000"
+            ).get_json()["people"]["cast"],
+            full,
+        )
+
+    def test_person_facets_reject_invalid_limit(self):
+        for query in (
+            "?people=1&limit=abc",
+            "?people=1&limit=0",
+            "?people=1&limit=-1",
+            "?people=1&limit=1001",
+        ):
+            with self.subTest(query=query):
+                response = self.client.get("/api/media/facets" + query)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("limit", response.get_json()["error"])
 
     def test_invalid_params_return_400(self):
         for query in (

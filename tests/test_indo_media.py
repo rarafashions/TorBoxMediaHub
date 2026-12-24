@@ -437,7 +437,7 @@ class StreamsForTests(unittest.TestCase):
 
     def test_unknown_site_is_rejected(self):
         with self.assertRaises(indo_media.MediaError):
-            indo_media.streams_for("websitebokep", "https://www.websitebokep.com/video/x")
+            indo_media.streams_for("unknown_site", "https://example.com/video/x")
 
     def test_foreign_url_is_rejected(self):
         with self.assertRaises(indo_media.MediaError):
@@ -541,13 +541,18 @@ class SiteRegistryTests(unittest.TestCase):
             with self.subTest(site=site_id):
                 self.assertTrue(indo_sites.SITE_BY_ID[site_id]["direct_media"])
 
-    def test_sites_without_direct_media_are_declared_unsupported(self):
+    def test_websitebokep_and_indoav_are_supported_direct_media(self):
         import indo_sites
 
         for site_id in ("websitebokep", "indoav"):
             with self.subTest(site=site_id):
-                self.assertFalse(indo_sites.SITE_BY_ID[site_id]["direct_media"])
-                self.assertNotIn(site_id, indo_media.SUPPORTED_SITE_IDS)
+                self.assertTrue(indo_sites.SITE_BY_ID[site_id]["direct_media"])
+                self.assertIn(site_id, indo_media.SUPPORTED_SITE_IDS)
+
+    def test_rc4_js_decodes_known_key(self):
+        raw = "rqpSaEddZ156f342cjwOD8vc4/SYtI0ILIo5UUj45apkqA06FzRKvr92GErrdKGZozMV1L52EueOl7B7yO1efjk8uBhSzLOf"
+        decoded = indo_media._decode_rc4_embed_key(raw)
+        self.assertEqual(decoded, "AD()*@Eak2930:F><AFZxmvnyucnf03-=+!@%(^_#%&)$*(%akhad")
 
 
 if __name__ == "__main__":

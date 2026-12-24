@@ -81,7 +81,7 @@ class ProviderUnavailableKeepsCategoryTests(unittest.TestCase):
         self.assertEqual(int(result["is_adult"]), 0)
         self.assertEqual(result["metadata_source"], "tmdb_unavailable")
 
-    def test_healthy_provider_without_match_keeps_the_legacy_adult_fallback(self):
+    def test_healthy_provider_without_match_preserves_movie_category(self):
         item = {
             "unique_key": "obscure",
             "file_name": "Some Obscure Film 2019 720p.mkv",
@@ -90,8 +90,8 @@ class ProviderUnavailableKeepsCategoryTests(unittest.TestCase):
         with patch.object(meta, "download_poster_image_result", return_value=POSTER), \
                 patch.object(meta, "_fetch_tmdb_metadata", return_value=None):
             result = meta.enrich_media_item(item, {"tmdb_api_key": "valid-key"})
-        self.assertEqual(result["content_category"], "english_adult")
-        self.assertEqual(result["metadata_source"], "unmatched_adult_fallback")
+        self.assertEqual(result["content_category"], "general_movie")
+        self.assertEqual(result["metadata_source"], "filename_parser")
 
 
 class AdultFallbackRepairTests(unittest.TestCase):

@@ -6,16 +6,24 @@
  */
 import { renderLibraryFilters } from "./home-library-components.js";
 import { subRow, videoCard } from "../core/video-card.js";
+import { collapseSeriesRows } from "../core/series-groups.js";
 
-export function renderLibraryCard(ctx, item, selectable) {
+export function durationText(value) {
+  const minutes = Math.floor(Number(value));
+  if (!Number.isFinite(minutes) || minutes <= 0) return "";
+  return [minutes >= 60 && Math.floor(minutes / 60) + "h", minutes % 60 && minutes % 60 + "m"].filter(Boolean).join(" ");
+}
+
+export function renderLibraryCard(ctx, item, selectable, catalog = false) {
   const {
     state, el, posterUrl, initials, api, CAT_LABELS,
     AUDIT_BADGE_TEXT, AUDIT_STATUS_LABEL, pct, render,
     openMediaDetail, HOVER_REVEAL_CATEGORIES,
   } = ctx;
 
+  const group = !selectable ? (item._seriesGroup || null) : null;
   const pUrl = posterUrl(item);
-  const title = item.title || item.file_name;
+  const title = group ? group.title : (item.title || item.file_name);
   const badges = [
     el("span", { class: "v6-badge", text: CAT_LABELS[item.content_category] || "Media" }),
   ];
@@ -34,7 +42,9 @@ export function renderLibraryCard(ctx, item, selectable) {
   const mediaNodes = [];
   const pos = Number(item.watch_position_sec || 0);
   const dur = Number(item.watch_duration_sec || 0);
-  if (pos > 0 && dur > 0) {
+  if (group && group.total > 0) {
+    mediaNodes.push(el("div", { class: "v6-card__progress" }, el("span", { style: `width:${pct(group.watched, group.total)}%` })));
+  } else if (pos > 0 && dur > 0) {
     mediaNodes.push(el("div", { class: "v6-card__progress" }, el("span", { style: `width:${pct(pos, dur)}%` })));
   }
 
@@ -64,13 +74,46 @@ export function renderLibraryCard(ctx, item, selectable) {
 
   const activateCard = () => {
     if (state.library.selectMode && selectable && toggleSelection) toggleSelection();
+    else if (group && typeof ctx.openSeriesDetail === "function") ctx.openSeriesDetail(group);
     else openMediaDetail(item);
   };
   const revealCover = HOVER_REVEAL_CATEGORIES.has(String(item.content_category || "").toLowerCase());
+  let caption = null;
+  if (catalog) {
+    const score = Number(item.rating);
+    const quality = group
+      ? (group.seasonCount > 1 ? `${group.seasonCount}S · ${group.total} EP` : `${group.total} EP`)
+      : (item.quality || ctx.qualityLabel(item));
+    const source = item.source_type === "cloud" ? "TorBox" : item.source_type === "local" ? "Local" : "";
+    const watched = group ? (group.total > 0 && group.watched >= group.total) : ctx.truthyFlag(item.is_watched);
+    const inProgress = !watched && pos > 5 && dur > pos;
+    const category = CAT_LABELS[item.content_category] || "Media";
+    badges.shift(); // Category sits beneath the title so the cover stays visible.
+    if (quality) badges.unshift(el("span", {class:"v6-badge", text:quality, title:group ? "Series episodes" : (item.quality ? "Quality" : "Quality from release name")}));
+    if (!selectable && Number.isFinite(score) && score > 0) {
+      mediaNodes.push(el("span", {class:"film-score", title:"Metadata rating"}, el("b",{text:"★"}), score.toFixed(1)));
+    }
+    const status = group
+      ? `${group.watched}/${group.total} watched`
+      : (watched ? "Watched" : inProgress ? Math.ceil((dur-pos)/60) + " min left" : "");
+    mediaNodes.push(el("div", {class:"film-strip"},
+      source ? el("span", {class:"film-source", text:source}) : null,
+      status ? el("span", {class:watched ? "film-watched" : "",text:status}) : null
+    ));
+    const facts = group
+      ? [item.year, group.seasonCount > 1 ? `${group.seasonCount} seasons` : "", `${group.episodeCount || group.total} episodes`, category].filter(Boolean)
+      : [item.year, durationText(item.runtime), category].filter(Boolean);
+    caption = el("div", {class:"film-caption"},
+      el("div", {class:"film-facts"}, ...facts.map(t=>el("span",{text:t})))
+    );
+  }
   return videoCard(item, {
     title,
     variant: "poster",
     fallbackText: title || "Media",
+    fallback:catalog && !pUrl ? el("div",{class:"v6-card__fallback film-no-art","aria-hidden":"true"},
+      el("strong",{text:item.code_id || item.jav_code || item.movie_code || initials(title || "Media")}),
+      el("span",{text:"No cover"})) : null,
     initials,
     cover: pUrl ? { src: pUrl } : null,
     onCoverError: (img) => {
@@ -81,7 +124,7 @@ export function renderLibraryCard(ctx, item, selectable) {
     mediaClass: "v6-card__media" + (selectable ? " is-selectable" : ""),
     badges,
     mediaNodes,
-    cardClass: "v6-card"
+    cardClass: "v6-card" + (catalog ? " film-card" : "")
       + (revealCover ? " v6-card--hover-cover" : "")
       + (selectable && state.library.selection.has(idNum) ? " is-selected" : ""),
     role: selectable ? null : "button",
@@ -89,7 +132,7 @@ export function renderLibraryCard(ctx, item, selectable) {
     onOpen: activateCard,
     guardTarget: true,
     bodyNodes: [
-      subRow([item.year ? String(item.year) : "", item.source_type === "cloud" ? "TorBox" : "Local"]),
+      caption || subRow([item.year ? String(item.year) : "", item.source_type === "cloud" ? "TorBox" : "Local"]),
       item.smart_reason
         ? el("span", { class: "v6-card__reason", text: item.smart_reason, title: item.smart_reason })
         : null,
@@ -124,8 +167,60 @@ export function renderLibraryPagination(ctx, host, totalItems) {
 export function renderLibraryGrid(ctx, pageItems) {
   const { state, el, emptyState } = ctx;
   return pageItems.length
-    ? el("div", { class: "v6-grid" }, ...pageItems.map((item) => renderLibraryCard(ctx, item, state.library.selectMode)))
+    ? el("div", { class: "v6-grid film-grid" }, ...pageItems.map((item) => renderLibraryCard(ctx, item, state.library.selectMode, true)))
     : emptyState("No matching items", "Change the keyword or filter combination.");
+}
+
+// Suggestions use only standard, non-sensitive titles in the current results.
+function catalogPick(ctx,list) {
+  const {state,el,posterUrl,openMediaDetail,truthyFlag} = ctx;
+  const lib=state.library;
+  const titles=list.filter(x=>["general_movie","tv_show","anime","donghua"].includes(x.content_category)
+    && !truthyFlag(x.is_adult) && !truthyFlag(x.is_watched) && !ctx.HOVER_REVEAL_CATEGORIES.has(x.content_category));
+  if(!titles.length || lib.selectMode || state.page!==1) return null;
+  const minutes=x=>Number(x.watch_position_sec)>5 && Number(x.watch_duration_sec)>Number(x.watch_position_sec)+10
+    ? Math.ceil((x.watch_duration_sec-x.watch_position_sec)/60) : Number(x.runtime);
+  const panel=el("section",{class:"cinema-pick","aria-label":"Viewing suggestion"});
+  const stage=el("div",{class:"pick-stage","aria-live":"polite"});
+  const limit=el("select",{class:"v6-input","aria-label":"Time available for a suggestion"});
+  for(const n of [0,30,60,90,120,180]) limit.append(el("option",{value:String(n),text:n ? "Up to "+n+" min" : "Any length"}));
+  limit.value=String(lib.pickLimit || 0);
+  const next=el("button",{class:"v6-btn",type:"button",text:"Next pick",onclick:()=>paint(true)});
+  function paint(advance){
+    const options=titles.filter(x=>!lib.pickLimit || (minutes(x)>0 && minutes(x)<=lib.pickLimit));
+    let index=options.findIndex(x=>x.id===lib.pickId);
+    if(index<0) index=0;
+    else if(advance) index=(index+1)%options.length;
+    const item=options[index];
+    next.disabled=options.length<2;
+    if(!item){
+      stage.replaceChildren(el("div",{class:"pick-copy"},
+        el("strong",{text:"No known running time fits this limit."}),
+        el("p",{text:"Choose a longer time or Any length. Your catalog below is unchanged."})));
+      return;
+    }
+    lib.pickId=item.id;
+    const url=posterUrl(item);
+    const remaining=Number(item.watch_position_sec)>5 && Number(item.watch_duration_sec)>Number(item.watch_position_sec)+10;
+    const info=[ctx.CAT_LABELS[item.content_category],item.year,remaining ? minutes(item)+" min left" : durationText(item.runtime),
+      Number(item.rating)>0 ? "★ "+Number(item.rating).toFixed(1) : "",item.source_type==="cloud" ? "TorBox" : item.source_type==="local" ? "Local" : ""];
+    const title=item.title || item.file_name || "Untitled";
+    stage.replaceChildren(el("div",{class:"pick-copy"},
+      el("div",{class:"film-kicker",text:(remaining ? "Continue watching" : "From your results")+"  /  "+(index+1)+" of "+options.length}),
+      el("h3",{title,text:title}),el("p",{text:info.filter(Boolean).join("  ·  ")}),
+      el("button",{type:"button",class:"v6-btn v6-btn--primary",text:"View details",onclick:()=>openMediaDetail(item)})));
+    if(url){
+      const img=el("img",{src:url,alt:""});
+      img.addEventListener("error",()=>img.remove(),{once:true});
+      stage.append(img);
+    }
+  }
+  limit.addEventListener("change",()=>{lib.pickLimit=Number(limit.value);paint(false);});
+  panel.append(stage,el("div",{class:"pick-side"},el("strong",{text:"How much time do you have?"}),
+    el("p",{text:"Find an unwatched title by runtime or time left. This only changes the suggestion."}),
+    el("div",{},limit,next)));
+  paint(false);
+  return panel;
 }
 
 export function renderLibraryContent(host, ctx) {
@@ -181,13 +276,6 @@ export function renderLibraryContent(host, ctx) {
 
   const chips = el("div", { class: "v6-chips" });
   const activeGenre = String(state.library.filters.genre || "").trim();
-  for (const [k, label] of Object.entries(CAT_LABELS)) {
-    chips.append(el("button", {
-      class: "v6-chip" + (state.cat === k ? " is-active" : ""),
-      type: "button", text: label,
-      onclick: () => { state.cat = k; state.page = 1; state.library.selection.clear(); render(); },
-    }));
-  }
   if (activeGenre) {
     chips.append(el("button", {
       class: "v6-chip is-active",
@@ -235,16 +323,17 @@ export function renderLibraryContent(host, ctx) {
   const indoCount = t.indo;
   const watchedCount = t.watched;
   const uncategorizedCount = t.uncategorized;
-  host.append(el("div", { class: "v6-stat-grid" },
+  const overview = el("div", { class: "v6-stat-grid film-stats", id:"film-stats", hidden:!state.library.statsOpen },
     statTile(numberLabel(total), "Total catalog", `${numberLabel(movieCount)} movies · ${numberLabel(seriesCount)} series`),
     statTile(numberLabel(withMeta), "Complete metadata", `${numberLabel(Math.max(0, total - withMeta))} missing`),
     statTile(numberLabel(withSub), "Subtitles ready", `${Math.round(pct(withSub, Math.max(1, total)))}% of catalog`),
     statTile(numberLabel(adultCount), "JAV & Adult", `${numberLabel(indoCount)} Indonesia`),
     statTile(numberLabel(watchedCount), "Watched", `${numberLabel(Math.max(0, total - watchedCount))} unwatched`),
     statTile(numberLabel(uncategorizedCount), "Uncategorized", "Needs reclassification")
-  ));
+  );
 
-  const list = filteredItems();
+  const rawList = filteredItems();
+  const list = state.library.selectMode ? rawList : collapseSeriesRows(rawList, state.items, ctx.posterUrl);
 
   // Client-side filters only see the rows already fetched (the first page is
   // 250 rows). A category with hundreds of server rows can therefore match a
@@ -258,6 +347,7 @@ export function renderLibraryContent(host, ctx) {
     ensureFullCatalog().then(() => { if (state.view === "library") render(); });
   }
 
+  state.page = Math.min(state.page, Math.max(1, Math.ceil(list.length / PAGE_SIZE)));
   const start = (state.page - 1) * PAGE_SIZE;
   const pageItems = list.slice(start, start + PAGE_SIZE);
   state.library.pageIds = pageItems.map((item) => Number(item.id));
@@ -266,13 +356,22 @@ export function renderLibraryContent(host, ctx) {
   // an exact client-side filter). With no extra filters active and only part
   // of the catalog loaded, show the server total so the header never reads
   // smaller than the library actually is.
+  function libSummary(){
+    return list.length ? "Showing "+(start+1)+"–"+(start+pageItems.length)+" of "+numberLabel(filteredHeaderCount) : "No results";
+  }
   const filteredHeaderCount = state.catalogHasMore && !hasActiveLibraryFilters()
     ? state.catalogTotal
     : list.length;
 
   appendAll(host,
-    el("div", { class: "v6-section-head v6-page-header" },
-      el("h2", { class: "v6-section-title", text: `Catalog (${numberLabel(filteredHeaderCount)})` }),
+    el("div", { class: "v6-section-head v6-page-header film-header" },
+      el("h2", {class:"v6-section-title"}, "Catalog", el("span",{text:numberLabel(filteredHeaderCount)})),
+      el("button",{class:"v6-btn v6-btn--sm",type:"button",text:"Overview","aria-controls":"film-stats",
+        "aria-expanded":String(!!state.library.statsOpen), onclick:e=>{
+          state.library.statsOpen=!state.library.statsOpen;
+          overview.hidden=!state.library.statsOpen;
+          e.currentTarget.setAttribute("aria-expanded",String(state.library.statsOpen));
+        }}),
       state.catalogHasMore
         ? el("span", {
             class: "v6-panel__note",
@@ -305,8 +404,14 @@ export function renderLibraryContent(host, ctx) {
         },
       })
     ),
-    chips,
+    overview,
+    catalogPick(ctx,list),
     renderLibraryFilters(ctx),
+    chips.childElementCount ? chips : null,
+    el("div",{class:"film-results"},
+      el("strong",{text:libSummary()}),
+      el("span",{text:state.library.selectMode ? "Select videos below, then choose an action above the grid." :
+        "Open a title for playback, subtitles and playlists."})),
     subtitleAuditPanel(),
     state.library.selectMode ? bulkBar() : null,
     renderLibraryGrid(ctx, pageItems),

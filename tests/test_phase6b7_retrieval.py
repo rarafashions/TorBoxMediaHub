@@ -81,13 +81,98 @@ class Phase6B7RetrievalTests(unittest.TestCase):
         self.assertEqual(opensubs.call_args.args[0], 'XYZ-321')
         self.assertEqual(opensubs.call_args.kwargs['target_language'], 'en')
 
-    @patch('subtitle_engine._search_subtitlecat_jav')
+    @patch('subtitle_engine._search_external_subtitle', return_value=('/tmp/en.srt', 'en', 'subtitledb'))
+    def test_english_adult_searches_scene_without_untrusted_series_identity(self, search):
+        item = {'id': 6, 'source_type': 'remote', 'content_category': 'english_adult',
+                'title': 'Some pack', 'series_title': 'Some pack', 'season_num': 1, 'episode_num': 5,
+                'tmdb_id': '100', 'file_name': 'Specific.Scene.Name.1080p.mkv'}
+        result = se.fetch_subtitle_for_language(item, 'en', available_tracks=[])
+        self.assertEqual(result['subtitle_source'], 'subtitledb')
+        self.assertEqual(search.call_args.args[0], 'Specific Scene Name 1080p')
+        self.assertIsNone(search.call_args.kwargs['season'])
+        self.assertIsNone(search.call_args.kwargs['episode'])
+        self.assertNotIn('tmdb_id', search.call_args.kwargs['item'])
+        self.assertNotIn('series_title', search.call_args.kwargs['item'])
+
+    def test_english_adult_release_match_requires_specific_identity(self):
+        item = {'file_name': 'Specific.Scene.Name.1080p.mkv'}
+        self.assertTrue(se._english_adult_release_matches(item, {'MovieReleaseName': 'Specific.Scene.Name.1080p.en.srt'}))
+        self.assertFalse(se._english_adult_release_matches(item, {'MovieReleaseName': 'Specific.Other.Name.en.srt'}))
+        self.assertFalse(se._english_adult_release_matches(item, {'MovieReleaseName': ''}))
+        self.assertFalse(se._english_adult_release_matches({'file_name': 'Scene.mkv'}, {'MovieReleaseName': 'Scene.en.srt'}))
+
+    @patch('subtitle_engine._download_provided_subtitle', return_value='/tmp/adult.en.srt')
+    @patch('subtitle_engine._downloaded_subtitle_passes_audit', return_value=True)
+    @patch('subtitle_engine.HTTP_SESSION.get')
+    def test_subtitledb_adult_rejects_different_release_before_download(self, get, audit, download):
+        class Response:
+            status_code = 200
+            def json(self):
+                return {'title': {'name': 'Some pack'}, 'subtitles': {'items': [
+                    {'language': 'en', 'format': 'srt', 'release_name': 'Specific.Other.Name.en.srt',
+                     'download_url': 'https://example.test/a.srt'}]}}
+        get.return_value = Response()
+        item = {'content_category': 'english_adult', 'file_name': 'Specific.Scene.Name.1080p.mkv'}
+        with patch('subtitle_engine._provider_cooldown_remaining', return_value=0):
+            result = se._search_subtitledb('Specific Scene Name', 'fixture', target_language='en', item=item)
+        self.assertIsNone(result)
+        download.assert_not_called()
+
+    @patch('subtitle_engine._download_provided_subtitle', return_value='/tmp/adult.en.srt')
+    @patch('subtitle_engine._downloaded_subtitle_passes_audit', return_value=True)
+    @patch('subtitle_engine.HTTP_SESSION.get')
+    def test_subtitledb_adult_accepts_identifiable_release(self, get, audit, download):
+        class Response:
+            status_code = 200
+            def json(self):
+                return {'title': {'name': 'Specific Scene Name'}, 'subtitles': {'items': [
+                    {'language': 'en', 'format': 'srt', 'release_name': 'Specific.Scene.Name.1080p.en.srt',
+                     'download_url': 'https://example.test/a.srt'}]}}
+        get.return_value = Response()
+        item = {'content_category': 'english_adult', 'file_name': 'Specific.Scene.Name.1080p.mkv'}
+        with patch('subtitle_engine._provider_cooldown_remaining', return_value=0):
+            result = se._search_subtitledb('Specific Scene Name', 'fixture', target_language='en', item=item)
+        self.assertEqual(result, ('/tmp/adult.en.srt', 'en'))
+        download.assert_called_once()
+
+    @patch('subtitle_engine.HTTP_SESSION.post')
+    @patch('subtitle_engine.HTTP_SESSION.get')
+    def test_opensubtitles_adult_rejects_different_release_before_download(self, get, post):
+        class Response:
+            status_code = 200
+            def json(self):
+                return {'data': [{'attributes': {'language': 'en', 'release': 'Specific.Other.Name.en.srt',
+                        'files': [{'file_id': 123, 'file_name': 'Specific.Other.Name.en.srt'}],
+                        'feature_details': {'title': 'Specific Scene Name'}}}]}
+        get.return_value = Response()
+        item = {'content_category': 'english_adult', 'file_name': 'Specific.Scene.Name.1080p.mkv'}
+        with patch('subtitle_engine._provider_cooldown_remaining', return_value=0):
+            result = se._search_opensubtitles_api('Specific Scene Name', 'fixture', target_language='en',
+                                                  opensubtitles_api_key='synthetic', item=item)
+        self.assertIsNone(result)
+        post.assert_not_called()
+
+    @patch('subtitle_engine._search_subtitledb', return_value=None)
+    def test_external_diagnostics_distinguish_subtitledb_no_match(self, search):
+        reasons=[]
+        self.assertIsNone(se._search_external_subtitle('Scene', 'fixture', target_language='en', diagnostics=reasons))
+        self.assertIn('subtitledb_no_match', reasons)
+
     @patch('subtitle_engine._search_external_subtitle')
-    def test_english_adult_still_skips_public_providers(self, opensubs, subtitlecat):
-        item = {'id': 6, 'source_type': 'remote', 'content_category': 'english_adult', 'title': 'Adult title'}
-        self.assertIsNone(se.fetch_subtitle_for_language(item, 'en'))
-        opensubs.assert_not_called()
-        subtitlecat.assert_not_called()
+    def test_english_adult_existing_full_track_precedes_provider(self, search):
+        item = {'id': 6, 'source_type': 'remote', 'content_category': 'english_adult', 'file_name': 'Specific.Scene.Name.mkv'}
+        track = {'language': 'en', 'subtitle_path': '/tmp/existing.en.srt', 'subtitle_source': 'local', 'track_kind': 'full'}
+        result = se.fetch_subtitle_for_language(item, 'en', available_tracks=[track])
+        self.assertEqual(result['subtitle_path'], track['subtitle_path'])
+        search.assert_not_called()
+
+    @patch('subtitle_engine.check_embedded_subtitle', return_value=None)
+    @patch('subtitle_engine._search_external_subtitle', return_value=('/tmp/en.srt', 'en', 'subtitledb'))
+    def test_legacy_english_adult_path_searches_external(self, search, embedded):
+        item = {'id': 6, 'source_type': 'remote', 'content_category': 'english_adult', 'file_name': 'Specific.Scene.Name.mkv', 'tmdb_id': 123}
+        result = se.fetch_subtitle_for_item(item)
+        self.assertEqual(result['subtitle_source'], 'subtitledb')
+        self.assertNotIn('tmdb_id', search.call_args.kwargs['item'])
 
     @patch('subtitle_engine._search_external_subtitle', return_value=('/tmp/en.srt', 'en', 'opensubtitles'))
     def test_wrong_language_provider_result_is_rejected(self, search):

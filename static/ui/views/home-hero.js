@@ -1,71 +1,60 @@
 /* Home Hero carousel.
  *
- * The carousel owns only DOM and interaction state. Catalog aggregates,
- * navigation, and the controller's teardown boundary are injected.
+ * The carousel owns only DOM and interaction state. Navigation
+ * and the controller's teardown boundary are injected.
  */
 
 const HERO_SLIDE_MS = 6000;
+let manualPause = null;
 
-function heroSlides(ctx) {
-  const { catalogTotals, numberLabel } = ctx;
-  const totals = catalogTotals();
+function heroSlides() {
   return [
     {
       theme: "tmh",
       accent: "#00a8e1",
-      image: "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba?auto=format&fit=crop&w=1920&q=80",
-      badge: "TORBOX MEDIA HUB • ZERO-DOWNLOAD STREAMING",
-      stats: [
-        ["Catalog", numberLabel(totals.total)],
-        ["Cloud", numberLabel(totals.cloud)],
-        ["Local", numberLabel(totals.total - totals.cloud)],
-        ["Subtitles", numberLabel(totals.hasSub)],
-      ],
-      title: "Cloud-to-local streaming, with no downloads and no waiting.",
-      copy: "TMH plays media straight from TorBox Cloud through its streaming API — zero downloads and zero duplicate storage. Subtitles are tracked automatically, watch progress is saved, Trakt fills in recommendations, and .m3u playlists are ready for VLC or MPV.",
-      points: ["Direct API streaming", "Automatic subtitles", "Trakt integration", "Playlist .m3u · VLC & MPV"],
+      image: "/static/ui/cinematic/promo0.jpg",
+      badge: "TORBOX MEDIA HUB",
+      title: "Your cinema.",
+      subtitle: "Your next story.",
+      copy: "Pick up where you left off or find a film for tonight, from TorBox or your own collection.",
       actions: [
-        { label: "Open library", primary: true, view: "library" },
-        { label: "Settings", view: "settings" },
+        { label: "Tonight’s picks", primary: true, jump: "tonight" },
+        { label: "My watchlist", jump: "saved" },
       ],
-      note: "Self-hosted · All credentials stay on your own server",
     },
     {
       theme: "torbox",
       accent: "#22d3ee",
-      image: "https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=1920&q=80",
-      badge: "TORBOX CLOUD • +7 DAYS BONUS",
-      stats: [["Cache", "Instant"], ["Torrent", "Server-side"], ["Usenet", "Supported"], ["Bandwidth", "Unlimited"]],
-      title: "The engine behind your instant streaming.",
-      copy: "TorBox Cloud downloads torrents and Usenet on the server side, then serves them to TMH as cache that is ready to stream in seconds. Local storage stays free, no VPN is needed, and no seeding weighs down your home connection.",
-      points: ["Cached torrents", "Usenet ready", "No local load", "No VPN"],
+      image: "/static/ui/cinematic/promo1.jpg",
+      badge: "TORBOX CLOUD",
+      title: "Stream from TorBox.",
+      subtitle: "Save disk space.",
+      copy: "Play cached torrents and Usenet files from the cloud without saving a second copy.",
+      facts: ["Affiliate link","Subscription required","Check bonus eligibility on TorBox"],
       actions: [
-        { label: "Claim +7 days bonus", primary: true, href: "https://bit.ly/TorBox7DaysAdditions" },
-        { label: "Create a TorBox account", href: "https://bit.ly/TorBox7DaysAdditions" },
+        { label: "Sign up · 7-day bonus offer", primary: true, href: "https://bit.ly/TorBox7DaysAdditions" },
       ],
-      note: "Affiliate link · A TorBox account and subscription are required for related features",
     },
     {
       theme: "roxxy",
       accent: "#f472b6",
-      image: "https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37?auto=format&fit=crop&w=1920&q=80",
-      badge: "ROXXY HUB • CURATED VIDEO FEEDS",
-      stats: [["Feeds", "18+"], ["Catalog", "Curated"], ["Sources", "Multi"], ["Flow", "Cloud / Local"]],
-      title: "Endless curated video feeds, seamless with your player.",
-      copy: "Roxxy Hub brings curated video feeds — JAV, English Adult, OnlyFans, Donghua, and Indonesian films — right into TMH. Pick a source, review the details, then continue to the download or playback flow you use every day.",
-      points: ["Multiple feeds", "Smart curation", "Integrated discovery", "Cloud or local"],
+      image: "/static/ui/cinematic/promo2.jpg",
+      badge: "ROXXY HUB",
+      title: "Curated feeds.",
+      subtitle: "Your next watch.",
+      copy: "Explore Donghua, Indonesian cinema and more. Review the sources before choosing a video.",
+      facts: ["18+ feeds","Affiliate link","Availability varies by source"],
       actions: [
         { label: "Explore Roxxy feeds", primary: true, href: "https://bit.ly/VideoFeeds" },
         { label: "Open in TMH", view: "roxxy" },
       ],
-      note: "Affiliate link · Catalog availability depends on Roxxy and its sources",
     },
   ];
 }
 
 export function renderHomeHero(host, ctx) {
   const { el, showView, getSlideIndex, setSlideIndex } = ctx;
-  const slides = heroSlides(ctx);
+  const slides = heroSlides();
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const root = el("section", {
     class: "v6-hcar",
@@ -102,7 +91,7 @@ export function renderHomeHero(host, ctx) {
         })
         : el("button", {
           class: "v6-hcar__cta" + (action.primary ? " v6-hcar__cta--primary" : ""),
-          type: "button", text: action.label, onclick: () => showView(action.view),
+          type: "button", text: action.label, onclick: () => action.jump ? ctx.jump(action.jump) : showView(action.view),
         }));
     });
     return el("article", {
@@ -112,18 +101,10 @@ export function renderHomeHero(host, ctx) {
       media,
       el("div", { class: "v6-hcar__content" },
         el("span", { class: "v6-hcar__badge", text: slide.badge }),
-        el("h1", { class: "v6-hcar__title", text: slide.title }),
+        el("h1", { class: "v6-hcar__title" }, slide.title, el("span", { text: slide.subtitle })),
         el("p", { class: "v6-hcar__copy", text: slide.copy }),
-        el("div", { class: "v6-hcar__stats" },
-          ...slide.stats.map(([label, value]) => el("span", { class: "v6-hcar__stat" },
-            el("em", { text: value }), el("span", { text: label })
-          ))
-        ),
-        el("div", { class: "v6-hcar__points" },
-          ...slide.points.map((point) => el("span", { class: "v6-hcar__point", text: point }))
-        ),
         actions,
-        el("p", { class: "v6-hcar__note", text: slide.note })
+        slide.facts ? el("p", { class: "v6-hcar__note" },...slide.facts.map(text=>el("span",{text}))) : null
       )
     );
   }
@@ -157,7 +138,21 @@ export function renderHomeHero(host, ctx) {
     dotFills.push(fill);
     dotRow.append(dot);
   });
-  root.append(prevBtn, nextBtn, dotRow);
+  const stopped = () => manualPause ?? reduceMotion;
+  const pauseButton = el("button", { class: "tmh-pause", type: "button" });
+  function refreshPause() {
+    const label = stopped() ? "Resume rotation" : "Pause rotation";
+    pauseButton.title = label;
+    pauseButton.setAttribute("aria-label", label);
+    pauseButton.classList.toggle("is-stopped", stopped());
+  }
+  pauseButton.addEventListener("click", () => {
+    manualPause = !stopped();
+    refreshPause();
+    if (!stopped()) { paused = false; pauseButton.blur(); }
+  });
+  refreshPause();
+  root.append(el("div", {class: "tmh-controls"}, prevBtn, dotRow, nextBtn, pauseButton));
 
   function paintProgress(progress) {
     const fill = dotFills[active];
@@ -167,6 +162,7 @@ export function renderHomeHero(host, ctx) {
     active = (index + slides.length) % slides.length;
     panels.forEach((panel, i) => {
       const on = i === active;
+      panel.inert = !on;
       panel.classList.toggle("is-active", on);
       panel.setAttribute("aria-hidden", on ? "false" : "true");
     });
@@ -199,7 +195,7 @@ export function renderHomeHero(host, ctx) {
     if (!lastTs) lastTs = ts;
     const delta = Math.min(ts - lastTs, 250);
     lastTs = ts;
-    if (!paused && !reduceMotion) {
+    if (!paused && !stopped() && !document.hidden) {
       elapsed += delta;
       if (elapsed >= HERO_SLIDE_MS) { elapsed = 0; go(active + 1, true); }
     }
@@ -231,9 +227,10 @@ export function renderHomeHero(host, ctx) {
     if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy)) go(active + (dx < 0 ? 1 : -1));
     setPaused(false);
   }, { passive: true });
+  root.addEventListener("touchcancel", () => setPaused(false));
   document.addEventListener("visibilitychange", onVisibility);
   go(Number(getSlideIndex()) % slides.length);
   host.append(root);
-  if (!reduceMotion) rafId = window.requestAnimationFrame(tick);
+  rafId = window.requestAnimationFrame(tick);
   return destroy;
 }

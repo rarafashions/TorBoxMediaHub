@@ -781,6 +781,25 @@ def api_discover_poster_proxy():
         raise
 
 
+def _note_drunkenslug_cover(url: str, *, missing: bool) -> None:
+    """Record a DrunkenSlug 404 or success for the Browse cover cache.
+
+    The Browse tab reads this negative cache so a missing sample is not
+    re-fetched for a week and the detail sheet can show a sibling cover or the
+    "No thumbnail on DrunkenSlug" note without another failed image request.
+    Other hosts and any failure inside the cache are ignored.
+    """
+    try:
+        import adult_ds_browse
+
+        if missing:
+            adult_ds_browse.mark_cover_missing_for_url(url)
+        else:
+            adult_ds_browse.clear_cover_missing_for_url(url)
+    except Exception:
+        pass
+
+
 def _poster_proxy_respond():
     """
     Proxies and caches external discovery cover images with valid Referer headers so
@@ -821,6 +840,7 @@ def _poster_proxy_respond():
         if os.path.isfile(cached_file) and os.path.getsize(cached_file) > 256:
             mime = "image/webp" if ext == ".webp" else ("image/png" if ext == ".png" else "image/jpeg")
             _cover_proxy_metric("hits", host)
+            _note_drunkenslug_cover(raw_url, missing=False)
             return send_file(cached_file, mimetype=mime, max_age=86400)
 
     referer = f"{parsed.scheme}://{parsed.netloc}/"
@@ -883,6 +903,8 @@ def _poster_proxy_respond():
             return abort(502)
 
         if resp.status_code != 200:
+            if resp.status_code == 404:
+                _note_drunkenslug_cover(raw_url, missing=True)
             return abort(404)
         content_type = (resp.headers.get("Content-Type") or "image/jpeg").lower()
         if "image" not in content_type and "octet-stream" not in content_type:
@@ -896,9 +918,11 @@ def _poster_proxy_respond():
         if data is None:
             return abort(413)
         if len(data) < 256:
+            _note_drunkenslug_cover(raw_url, missing=True)
             return abort(404)
 
         _cover_proxy_metric("fetches", host)
+        _note_drunkenslug_cover(raw_url, missing=False)
         return _serve_poster_bytes(data, content_type, cache_dir, url_hash)
     except HTTPException:
         raise
@@ -918,9 +942,40 @@ def api_discovery_cover_health():
 
     Fase 13 E4. The panel in Settings reads this; retrying a `missing` row uses
     the existing `POST /api/media/<id>/poster/retry`, so there is no second
-    write path. No URL, error text, or cache path leaves the server.
+    write path. The additive ``drunkenslug`` block reports how many saved
+    DrunkenSlug Browse covers the proxy already cached, how many saved rows
+    still lack a cover file, and the manual retry sweep state. No URL, error
+    text, or cache path leaves the server.
     """
     library, items = _cover_library_snapshot()
+    drunkenslug = {
+        "rows": 0,
+        "cached": 0,
+        "missing": 0,
+        "unchecked": 0,
+        "not_found": 0,
+        "batch_size": 0,
+        "sweep": {
+            "running": False,
+            "stop_requested": False,
+            "total": 0,
+            "done": 0,
+            "cached": 0,
+            "missing": 0,
+            "failed": 0,
+            "batch": 0,
+            "remaining": 0,
+            "started_at": "",
+            "finished_at": "",
+            "error": "",
+        },
+    }
+    try:
+        import adult_ds_browse
+
+        drunkenslug = adult_ds_browse.cover_health_snapshot()
+    except Exception:
+        logger.debug("drunkenslug cover counts unavailable", exc_info=True)
     with _COVER_PROXY_METRICS_LOCK:
         proxy = {
             "hits": int(_COVER_PROXY_METRICS.get("hits") or 0),
@@ -941,6 +996,7 @@ def api_discovery_cover_health():
             "library": library,
             "items": items,
             "proxy": proxy,
+            "drunkenslug": drunkenslug,
             "retry_endpoint": "/api/media/<id>/poster/retry",
         }
     )
@@ -1217,6 +1273,7 @@ def api_series_episodes_status():
     series_title = (request.args.get("series_title") or "").strip()
     category = (request.args.get("category") or "tv_show").strip()
     season_arg = (request.args.get("season") or "").strip()
+    anchor_id = (request.args.get("anchor_id") or "").strip()
     force_refresh = request.args.get("refresh") == "1"
 
     if not series_title:
@@ -1227,25 +1284,44 @@ def api_series_episodes_status():
         if (it.get("series_title") or "").strip().lower() == series_title.lower()
     ]
 
+    anchor_adult_folder = False
+    if anchor_id:
+        anchor_row = next((it for it in all_series_items if str(it.get("id") or "") == anchor_id), None)
+        if anchor_row and category in {"english_adult", "jav", "indo_movie"}:
+            anchor_adult_folder = True
+            if anchor_row.get("source_type") == "cloud" and anchor_row.get("torbox_item_id") is not None:
+                tb_id = str(anchor_row.get("torbox_item_id"))
+                all_series_items = [
+                    it for it in all_series_items
+                    if it.get("source_type") == "cloud" and str(it.get("torbox_item_id") or "") == tb_id
+                ]
+            elif anchor_row.get("parent_name"):
+                parent = str(anchor_row.get("parent_name"))
+                all_series_items = [it for it in all_series_items if str(it.get("parent_name") or "") == parent]
+
     tmdb_id = next((it.get("tmdb_id") for it in all_series_items if it.get("tmdb_id")), None)
     anilist_id = next((it.get("anilist_id") for it in all_series_items if it.get("anilist_id")), None)
 
-    cache_key = f"{category}:{series_title.lower()}"
-    cached = None if force_refresh else db.get_cached_series_seasons(cache_key)
-    if cached and cached.get("seasons"):
-        official_seasons = cached["seasons"]
-        ext_id = cached.get("external_id")
+    if anchor_adult_folder:
+        ext_id = None
+        official_seasons = []
     else:
-        settings = db.get_settings()
-        ext_id, official_seasons = meta_eng.fetch_official_series_seasons(
-            series_title,
-            category=category,
-            tmdb_api_key=settings.get("tmdb_api_key", ""),
-            tmdb_id=tmdb_id,
-            anilist_id=anilist_id,
-        )
-        if official_seasons:
-            db.save_cached_series_seasons(cache_key, category, official_seasons, external_id=ext_id)
+        cache_key = f"{category}:{series_title.lower()}"
+        cached = None if force_refresh else db.get_cached_series_seasons(cache_key)
+        if cached and cached.get("seasons"):
+            official_seasons = cached["seasons"]
+            ext_id = cached.get("external_id")
+        else:
+            settings = db.get_settings()
+            ext_id, official_seasons = meta_eng.fetch_official_series_seasons(
+                series_title,
+                category=category,
+                tmdb_api_key=settings.get("tmdb_api_key", ""),
+                tmdb_id=tmdb_id,
+                anilist_id=anilist_id,
+            )
+            if official_seasons:
+                db.save_cached_series_seasons(cache_key, category, official_seasons, external_id=ext_id)
 
     season_map: Dict[int, Dict[str, Any]] = {}
     for s in official_seasons:

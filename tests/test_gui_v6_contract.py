@@ -335,8 +335,10 @@ class GuiV6ContractTests(unittest.TestCase):
             "function indexerConnectionButton(",
             "Test connection",
             "Prowlarr/Jackett XXX category guide",
-            "probePayload.url = String(urlOf() || \"\").trim();",
-            "jsonBody({ setting, value, url })",
+            "String(urlOf() || \"\").trim()",
+            "if (urlOf) payload.url = url;",
+            'api("/api/settings/test-key", jsonBody(payload))',
+            "requireUrl: true",
             "data.xxx_categories",
             "data.indexer_count",
             "data.categories_count",
@@ -493,7 +495,9 @@ class GuiV6ContractTests(unittest.TestCase):
             "data.release_page_url",
             "Open release page",
             "· DrunkenSlug",
-            "· Other NZB indexers",
+            "Cached TorBox (",
+            "NZB (",
+            "Uncached torrents (",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.manual_module)
@@ -581,7 +585,9 @@ class GuiV6ContractTests(unittest.TestCase):
             '"Cached in TorBox"',
             '"Not cached yet"',
             '"TorBox key needed"',
-            "return row(release.title || \"Release\", subtitle, [checkButton, sendButton]);",
+            "actions.push(checkButton);",
+            "actions.push(sendButton);",
+            'el("div", { class: "tmh-release-card__actions" }, ...actions)',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
@@ -701,6 +707,56 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, manual_module)
 
+    def test_ds_detail_uses_sibling_cover_and_upload_list_when_thumbnail_is_missing(self):
+        # The grid keeps both uploads as separate cards; only the detail sheet
+        # borrows the cached cover of a re-upload, marks its source, shows the
+        # missing-thumbnail note, offers a retry, and opens each sibling upload.
+        pure = (ROOT / "static" / "ui" / "core" / "ds-browse.js").read_text(encoding="utf-8")
+        for needle in (
+            "fallback_cover_url",
+            'String(poster.source || "") === "drunkenslug-sibling"',
+            '"Cover from a matching upload."',
+            '"No thumbnail on DrunkenSlug."',
+            "export function dsCoverPlan",
+            "export function dsCoverErrorFallback",
+            "export function dsSiblingDetailItem",
+            "export function dsSiblingCoverLabel",
+            "export function dsUploadCount",
+            "export function dsCardCoverNote",
+            '"Cover from another upload"',
+        ):
+            with self.subTest(pure=needle):
+                self.assertIn(needle, pure)
+        for needle in (
+            "dsCoverPlan(coverItem)",
+            "dsCoverErrorFallback(cover, usedFallback)",
+            "dsSiblingDetailItem(sibling)",
+            "dsSiblingCoverLabel(sibling.cover_status)",
+            "dsUploadCount(siblings, coverItem.upload_sibling_count)",
+            "coverItem.upload_siblings",
+            "`${numberLabel(uploadCount)} uploads`",
+            "v6-ds-uploads",
+            "v6-ds-uploads__row--open",
+            "v6-ds-uploads__cover",
+            "v6-ds-cover-note",
+            "v6-ds-card-note",
+            "dsCardCoverNote(item)",
+            "openDsFinderDetail(seed)",
+            '"Try cover again"',
+            "/api/adult/drunkenslug/cover/retry",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        for rule in (
+            ".v6-ds-uploads",
+            ".v6-ds-cover-note:empty",
+            ".v6-ds-card-note",
+            ".v6-ds-uploads__row--open",
+            ".v6-ds-uploads__cover",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+
     def test_finder_does_not_duplicate_browse_drunkenslug(self):
         # Browse DrunkenSlug is its own Discovery tab. The Finder keeps only
         # registry-site search (cached catalogue + live per-site query) and the
@@ -708,13 +764,74 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "function finderBrowseNode(",
             "FINDER_BROWSE_PER_PAGE = 50",
+            "DS_BROWSE_MAX_PAGE = 40",
             "setFinderBrowseOrder",
-            '"Load 50 more"',
-            "Page ${numberLabel(b.page)} \u00b7 offset",
-            "Browse DrunkenSlug \u00b7 XXX 6000",
+            "discoverySearchCapsule({",
+            '"Fetch new releases"',
+            '"Fetch older"',
+            "v6-discover-toolbar",
+            "v6-discover-meta",
+            "v6-pagination",
+            'loadFinderBrowse(true, 1, true, "update")',
+            'loadFinderBrowse(true, 1, false, "older")',
+            '"Fetching page 1..."',
+            "Fetching page ${numberLabel(b.nextPage || 1)}...",
+            "dsBrowseJump(",
+            "dsBrowseAddedIds(",
+            'from "./core/ds-browse.js"',
+            "b.nextPage = Number(data.next_page) || 0;",
+            'params.set("anchor", anchorGuid)',
+            "goFinderBrowsePage",
+            "goFinderBrowseFirstPage",
+            "ds_page",
+            "ds_order",
+            "v6-badge v6-badge--new",
+            'text: "New"',
+            'text: "Previous"',
+            'text: "Next"',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
+        # The browse surface borrows the Discovery toolbar shape: capsule,
+        # order, Refresh (back to page 1 from the saved copy), Fetch older and
+        # Fetch new releases (the only API fetches), one honest meta line, then
+        # page navigation that stops at the last saved page.
+        browse = self.js.split("function finderBrowseNode()", 1)[1]
+        browse = browse.split("// Fase 6:", 1)[0]
+        for needle in (
+            "discoverySearchCapsule({",
+            '"Fetch new releases"',
+            '"Fetch older"',
+            '"Refresh"',
+            "toolbarLead(orderBar)",
+            "v6-discover-meta",
+            "v6-pagination",
+            "Page ${numberLabel(b.page)} of ${numberLabel(totalPages)}",
+            "of ${numberLabel(savedTotal)} releases",
+            "const savedTotal = Math.max(Number(b.total) || 0, offset + b.items.length);",
+            "const canNext = b.page < totalPages;",
+            "const olderEnabled = Number(b.nextPage) > 0;",
+            "Updated ${discoveryDateLabel(b.lastFetched)}",
+            "Older pages fetched ${discoveryDateLabel(b.lastScanAt)}",
+            "Page fetched ${discoveryDateLabel(b.pageFetchedAt)}",
+            "archive window full, narrow the search",
+            "stale saved copy",
+            "update failed, showing saved copy",
+            "more available via Fetch older",
+            "markNew: freshIds.has",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, browse)
+        pure = (ROOT / "static" / "ui" / "core" / "ds-browse.js").read_text(encoding="utf-8")
+        for needle in (
+            'action: "update-jump"',
+            'action: "older-jump"',
+            "export function dsBrowseJump",
+            "export function dsBrowseAddedIds",
+        ):
+            with self.subTest(pure=needle):
+                self.assertIn(needle, pure)
+        self.assertIn(".v6-badge--new", self.css)
         finder = self.js.split("function renderFinder(host)", 1)[1]
         finder = finder.split("function renderFinderManualTab(", 1)[0]
         self.assertNotIn("Browse DrunkenSlug", finder)
@@ -723,33 +840,38 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("state.discover.drunkenslug.active", self.js)
 
     def test_drunkenslug_discovery_tab_is_standalone(self):
-        # Fase 6: the DrunkenSlug tab is its own browse surface: key/caps status
-        # box with the account link, its own search/order/paging, and the 18+
-        # gate. It no longer needs the Finder to host its controls.
+        # Merged DrunkenSlug Hub: hosts Adults Media Finder, Selected Adults
+        # Media, and New Release DSG under one DrunkenSlug channel tab, while
+        # keeping backwards-compatible /discover/finder|selected|drunkenslug routing.
         for needle in (
-            '["finder", "Adults Media Finder"], ["selected", "Selected Adults Media"], ["drunkenslug", "DrunkenSlug"]',
+            '["drunkenslug", "DrunkenSlug"]',
+            '["finder", "Adults Media Finder"]',
+            '["selected", "Selected Adults Media"]',
+            '["browse", "New Release DSG"]',
+            "function renderDrunkenSlugHub(",
             "function renderDrunkenSlug(",
             'adultGateNode("DrunkenSlug")',
             'api("/api/discovery/drunkenslug/status")',
             "state.discover.drunkenslug",
             '"Buy/manage account \\u2197"',
             "DrunkenSlug API key status",
+            "DrunkenSlug API status",
+            "v6-warning-fold v6-ds-fold",
             "category XXX 6000 available",
             "limit ${numberLabel(limit)} results per request",
             "Could not read DrunkenSlug caps",
-            '"aria-label": "Sort DrunkenSlug browse results"',
-            '"DrunkenSlug releases"',
-            "v6-finder-browse__status",
+            "Sort DrunkenSlug browse results",
+            'foldableInfo("API key & caps"',
             "finderBrowseNode()",
-            "loadFinderBrowse(true)",
+            "loadFinderBrowse(true,",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.js)
-        # The tab paints inside its own channel-tab branch and keeps its own
+        # The tab paints inside its own hub branch and keeps its own
         # state object; there is no second browse state shared with the Finder.
         self.assertNotIn("state.discover.finder.browse", self.js)
         discover = self.js.split("function renderDiscover(host)", 1)[1]
-        self.assertIn('if (d.tab === "drunkenslug") {', discover)
+        self.assertIn('if (d.tab === "finder" || d.tab === "selected" || d.tab === "drunkenslug") {', discover)
 
     def test_finder_control_panel_uses_the_discovery_toolbar(self):
         # Standard TMH hierarchy (Film & Serial / Smart Indo Finder): one glass
@@ -826,9 +948,9 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("runAsyncAction(button", stage_retry)
         # Settings key validation uses the shared lifecycle too.
         settings_entry = (ROOT / "static" / "ui" / "views" / "settings-entry.js").read_text(encoding="utf-8")
-        key_test = settings_entry.split("function keyTestButton(", 1)[1].split("function indexerConnectionButton(", 1)[0]
-        self.assertIn("runAsyncAction(btn", key_test)
-        self.assertNotIn("btn.disabled = true", key_test)
+        key_test = settings_entry.split("function keyProbeControl(", 1)[1].split("function keyTestButton(", 1)[0]
+        self.assertIn("runAsyncAction(node", key_test)
+        self.assertNotIn("node.disabled = true", key_test)
 
     def test_settings_legacy_implementation_is_gone_from_the_controller(self):
         # The live Settings view owns these helpers; a second copy in the
@@ -1142,11 +1264,6 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertNotIn("<iframe", discover.lower())
 
     def test_home_composition_is_compact_and_actionable(self):
-        # The home page is a funnel, not a dump: hero, then continue watching,
-        # the local taste panel, smart rails, newest, top rated, one explore
-        # hub, then TMDb top 10. The old four stat tiles, six quick tiles and
-        # nine per-category rails are gone; categories live in a single
-        # clickable grid.
         home_components = (ROOT / "static" / "ui" / "views" / "home-library-components.js").read_text(encoding="utf-8")
         for needle in (
             'text: "Explore your catalog"',
@@ -1165,17 +1282,18 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, self.js)
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
-        # Rail order matters: continue watching first, discovery last. Skip the
-        # empty-catalog early-return branch.
-        funnel = home_entry.split("const recent = state.items.slice()", 1)[1]
+        # Personalized shelves precede the local profile and explore panel.
+        funnel = home_entry.split("function renderViewing(ctx,host)", 1)[1]
         order = [
-            'renderHomeRail(ctx, "Continue watching"',
+            'add("resume","Continue watching"',
+            'shelf(ctx,"tonight"',
+            'shelf(ctx,"saved"',
+            'add("recent","Recently added"',
+            'add("rated","Your highest ratings"',
+            "renderHomeTop10(ctx)",
             "renderTasteProfile(ctx)",
             "renderSmartHome(ctx)",
-            'renderHomeRail(ctx, "Newly added"',
-            'renderHomeRail(ctx, "Highest rated"',
             "renderHomeExplore(ctx)",
-            "renderHomeTop10(ctx)",
         ]
         positions = [funnel.index(token) for token in order]
         self.assertEqual(positions, sorted(positions), "home sections must keep this funnel order")
@@ -1324,6 +1442,117 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, grid)
 
+    def test_library_person_filters_suggest_catalog_names(self):
+        # Director/cast stay free text, but a native datalist offers the unique
+        # names from /api/media/facets so the whole catalog is covered without
+        # paging every row into the browser; the names are ranked by title count
+        # so recurring people lead long lists and carry that count in the option
+        # label, the fetch is capped to the most frequent names, the active
+        # filter value is always suggested, the loaded rows are the first-paint
+        # fallback, and the fetch is cached per category.
+        components = (
+            ROOT / "static" / "ui" / "views" / "home-library-components.js"
+        ).read_text(encoding="utf-8")
+        for needle in (
+            "export function libraryPeopleEntries(items, key, category) {",
+            "export function libraryPeopleNames(items, key, category) {",
+            "for (const source of [item.cast, item.actresses]) {",
+            'if (category && category !== "all" && item.content_category !== category) continue;',
+            "function rankPeople(people) {",
+            ".sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))",
+            "const rowSeen = new Set();",
+            "if (seen) seen.count = Math.max(seen.count, count);",
+            "export function peopleFacetEntries(people, key) {",
+            "export function peopleFacetNames(people, key) {",
+            "export function peopleOptionLabel(entry) {",
+            "return Number.isFinite(count) && count > 1 ? `${name} (${count})` : name;",
+            "export function withActivePerson(entries, active) {",
+            "return [...list, { name, count: 0 }];",
+            "const { state, el, filterField, selectInput, render, api } = ctx;",
+            "if (!state.library.peopleFacets || state.library.peopleFacetTotal !== cacheTotal) {",
+            "state.library.peopleFacets = {};",
+            "const facetKey = state.cat || \"all\";",
+            "const entries = facet",
+            "? peopleFacetEntries(facet, key)",
+            ": libraryPeopleEntries(state.items, key, state.cat);",
+            "return withActivePerson(entries, f[key]);",
+            'director: el("datalist", { id: "v6-director-options" }),',
+            'cast: el("datalist", { id: "v6-cast-options" }),',
+            "list.replaceChildren(...peopleOptions(key).map((entry) => el(\"option\", {",
+            "value: entry.name,",
+            "label: peopleOptionLabel(entry),",
+            'fillPeopleList(document.getElementById("v6-director-options"), "director");',
+            'fillPeopleList(document.getElementById("v6-cast-options"), "cast");',
+            'list: `v6-${key}-options`,',
+            'autocomplete: "off",',
+            "const PEOPLE_FACET_LIMIT = 100;",
+            "const query = new URLSearchParams({",
+            'people: "1",',
+            "limit: String(PEOPLE_FACET_LIMIT),",
+            'if (facetKey !== "all") query.set("category", facetKey);',
+            "const request = api(`/api/media/facets?${query.toString()}`)",
+            "if (state.library.peopleFacets !== peopleCache) return;",
+            "peopleCache[facetKey] = {",
+            'if (state.view === "library" && state.cat === facetKey) refreshPeopleLists();',
+            "PEOPLE_FACET_REQUESTS.has(place)",
+            "PEOPLE_FACET_REQUESTS.set(place, request);",
+            "panel.append(peopleLists.director, peopleLists.cast);",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, components)
+        # Suggestions no longer need to drain the full catalog while typing.
+        self.assertNotIn("drainPeopleCatalog", components)
+        self.assertNotIn("ensureFullCatalog", components)
+        # The module still receives the full-catalog drainer for filter results.
+        self.assertIn("ensureFullCatalog, runTask,", self.js)
+
+    def test_library_filter_hash_survives_reload_and_back_returns_to_origin(self):
+        # Deep-linked genre/director/cast live in the hash next to the real
+        # /library path, so a reload restores the slice and Back returns to the
+        # taste panel that opened it instead of walking through filter edits.
+        for needle in (
+            'const LIBRARY_HASH_KEYS = ["genre", "director", "cast"];',
+            "function libraryFiltersFromHash(hash) {",
+            "function libraryFilterHash() {",
+            "function applyLibraryFilterHash(filters) {",
+            "function syncLibraryFilterHash() {",
+            'if (!raw || raw.startsWith("/")) return {};',
+            'filters: view === "library" ? libraryFiltersFromHash(location.hash) : {},',
+            "const target = pathForView(view, tab) + hash;",
+            'history.replaceState({ view: "library", tab: "" }, "", target);',
+            'syncRoute("library", "", "push");',
+            'if (state.view === "library") applyLibraryFilterHash(initialRoute.filters);',
+            'if (route.view === "library") applyLibraryFilterHash(route.filters);',
+            "syncLibraryFilterHash();",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        # Filter edits replace, deep links push: Back must not walk the edits.
+        self.assertNotIn('history.replaceState(null, "", "#/library")', self.js)
+
+    def test_drunkenslug_browse_hash_keeps_page_and_sort_without_the_keyword(self):
+        # The DrunkenSlug tab stores only the page and sort in the hash, so a
+        # reload or Back restores the same slice while a keyword never lands
+        # in the URL.
+        for needle in (
+            "const DS_BROWSE_MAX_PAGE = 40;",
+            "function discoverDsRouteFromHash(hash) {",
+            "function discoverDsHash(view, tab) {",
+            "function applyDiscoverDsRoute(route) {",
+            "function syncDiscoverDsHash() {",
+            'params.set("ds_order", b.order)',
+            'params.set("ds_page", String(Math.min(Number(b.page), DS_BROWSE_MAX_PAGE)))',
+            'if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(initialRoute.ds);',
+            'if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(route.ds);',
+            'syncRoute("discover", "drunkenslug", "replace");',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, self.js)
+        ds_hash = self.js.split("function discoverDsHash(view, tab) {", 1)[1]
+        ds_hash = ds_hash.split("function syncDiscoverDsHash()", 1)[0]
+        self.assertNotIn('params.set("q"', ds_hash)
+        self.assertNotIn('params.set("ds_q"', ds_hash)
+
     def test_intelligence_shows_the_full_taste_profile(self):
         for needle in (
             "loadTasteProfile, goLibrary",
@@ -1447,7 +1676,8 @@ class GuiV6ContractTests(unittest.TestCase):
         # a two-column grid.
         self.assertIn("function isDetailBody(", self.js)
         self.assertIn('"v6-modal v6-modal--wide"', self.js)
-        self.assertIn("el(\"div\", { class: \"v6-modal__detail\" }, poster, info)", self.js)
+        self.assertIn('class:"v6-modal__detail film-sheet"', self.js)
+        self.assertIn('class:"film-availability"', self.js)
         self.assertIn(".v6-modal--wide {", self.css)
         self.assertIn("width: min(1340px, 100%);", self.css)
         tools = re.search(r"\.v6-detail-tools \{([^}]*)\}", self.css)
@@ -1648,12 +1878,12 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "const HERO_SLIDE_MS = 6000;",
             "export function renderHomeHero(host, ctx)",
-            "const slides = heroSlides(ctx);",
-            "https://images.unsplash.com/photo-1489599849927-2ee91cede3ba",
-            "https://images.unsplash.com/photo-1558494949-ef010cbdcc31",
-            "https://images.unsplash.com/photo-1522869635100-9f4c5e86aa37",
-            "TORBOX CLOUD • +7 DAYS BONUS",
-            "ROXXY HUB • CURATED VIDEO FEEDS",
+            "const slides = heroSlides();",
+            "/static/ui/cinematic/promo0.jpg",
+            "/static/ui/cinematic/promo1.jpg",
+            "/static/ui/cinematic/promo2.jpg",
+            "TORBOX CLOUD",
+            "ROXXY HUB",
             "https://bit.ly/TorBox7DaysAdditions",
             "https://bit.ly/VideoFeeds",
             'rel: "noopener noreferrer sponsored"',
@@ -1668,7 +1898,7 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, hero if needle != "heroCarouselDestroy" else self.js)
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
-        self.assertIn("renderHomeHero(host, ctx)", home_entry)
+        self.assertIn("renderHomeHero(host,{...ctx,jump})", home_entry)
         self.assertIn("let heroCarouselDestroy = null;", self.js)
         self.assertIn("let heroSlideIndex = 0;", self.js)
         self.assertIn("heroCarouselDestroy = renderHomeContent(host, homeContext())", self.js)
@@ -1708,9 +1938,10 @@ class GuiV6ContractTests(unittest.TestCase):
         home_entry = (ROOT / "static" / "ui" / "views" / "home-entry.js").read_text(encoding="utf-8")
         ui_js = self.js + "\n" + series_entry + "\n" + library_grid + "\n" + home_entry
         for call in (
-            "appendAll(host, renderHomeRail(",
+            "if(resume && duration>0) picture.append(",
+            "appendAll(host, renderSmartHome(ctx),",
             'modeBar ? el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }) : null',
-            'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header" },',
+            'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header film-header" },',
             'mountAll(box,\n          completeness,\n          seasonBar,',
             'mountAll(host,\n      detailHead(poster, info),',
         ):
@@ -2084,7 +2315,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function feedRecommendationRow(row)",
             'class: "v6-recs__row"',
             "`${score}% match`",
-            "ctx && ctx.recoHost ? [ctx.recoHost] : []",
+            "box.append(detailHead(poster, info), sourceHost, ...(recoHost ? [recoHost] : []));",
             "curated: true,",
         ):
             with self.subTest(needle=needle):
@@ -2610,16 +2841,15 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn('text: "Manual finder"', finder_block)
         self.assertNotIn("Gunakan tab ini untuk judul atau kode", finder_block)
         self.assertNotIn("Cek langsung ketersediaan judul atau kode", finder_block)
-        self.assertEqual(1, manual_module.count("Enter a release title or code"))
+        self.assertIn("foldableInfo(\"Keyword & indexer guide\"", manual_module)
         for needle in (
             'const MANUAL_RECENT_KEY = "tbh_manual_recent_v1";',
-            'MANUAL_EXAMPLES = ["MIDV-123", "SIVR-544", "Brazzers coffee morning"]',
+            'MANUAL_EXAMPLES = ["Wife Swap", "MIDV-123", "Brazzers coffee morning"]',
             "function manualRecentRow(ctx, onPick)",
             "rememberQuery(q);",
             'text: examples ? "Keyword examples" : "Recent searches"',
-            "for example MIDV-123",
-            "const open = m.guideOpen != null",
-            "details.addEventListener(\"toggle\", () => { m.guideOpen = details.open; });",
+            "v6-discover-toolbar",
+            "tmh-discover-metabar",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, manual_module)
@@ -2638,7 +2868,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'text: "Delete playlist"',
             'node.classList.add("v6-row--playlist")',
             "sub.title = fileLabel",
-            '${numberLabel(count)} ${count === 1 ? "item" : "items"}',
+            'numberLabel(count) + (count===1 ? " video" : " videos")',
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, entry)
@@ -2664,7 +2894,8 @@ class GuiV6ContractTests(unittest.TestCase):
             'class: "v6-pl-preview"',
             '"aria-hidden": "true"',
             'class: "v6-pl-preview__item"',
-            "node.prepend(playlistPreview(ctx, items));",
+            'node.prepend(el("button", {type:"button",class:"collection-cover"',
+            "playlistPreview(ctx,items)",
             "disabled: count === 0,",
             'title: count === 0 ? "This playlist is empty" : `Play ${name}`',
             "if (count === 0) return;",
@@ -2744,8 +2975,8 @@ class GuiV6ContractTests(unittest.TestCase):
             'primaryStat(numberLabel(local), "Local Disk"',
             'primaryStat(numberLabel(watched), "Watched"',
             'class: "v6-stat-facts"',
-            'panel("Data coverage"',
-            'coverageRow("Covers"',
+            'panel("Library coverage"',
+            'coverageRow("Cover artwork"',
             'coverageRow("Metadata"',
             'coverageRow("Subtitles"',
         ):
@@ -2850,9 +3081,9 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, combined_js)
         self.assertGreaterEqual(
-            self.js.count('cardClass: "v6-card v6-card--adult v6-card--hover-cover"'),
+            self.js.count('"v6-card v6-card--adult v6-card--hover-cover"'),
             4,
-            "adult provider, feed, catalog finder and Indo cards must all reveal on hover",
+            "adult provider, feed (when adult), catalog finder and Indo cards must all reveal on hover",
         )
         rule = re.search(
             r"\.v6-poster-card--cover-static \.v6-poster-card__media img,[^{]*\{([^}]*)\}",
@@ -3001,9 +3232,8 @@ class GuiV6ContractTests(unittest.TestCase):
         catalog = self.js.split("function indoCatalogBar(f)", 1)[1].split(
             "async function loadIndoCategory(", 1
         )[0]
-        self.assertIn('class: "v6-warning-fold v6-indo-catalog-bar"', catalog)
-        self.assertIn("open: Boolean(c.open)", catalog)
-        self.assertIn("ontoggle:", catalog)
+        self.assertIn('class: "v6-discover-toolbar v6-indo-catalog-bar"', catalog)
+        self.assertIn("toolbarLead(siteBar, catBar)", catalog)
 
         for css_rule in (".v6-indo-catalog-bar", ".v6-indo-info"):
             with self.subTest(css_rule=css_rule):
@@ -3024,7 +3254,7 @@ class GuiV6ContractTests(unittest.TestCase):
         )[0]
         self.assertNotIn("WebDL", detail)
         self.assertNotIn("webdlButton", detail)
-        self.assertIn("Page and local downloads", detail)
+        self.assertIn('foldableInfo("Page & local downloads"', detail)
         paste = self.js.split("function indoPasteNode(", 1)[1].split("\n  function indoCatalogBar", 1)[0]
         self.assertIn("sendBtn.hidden = !supported;", paste)
         self.assertIn("sendBtn.disabled = !supported || !item.page_url;", paste)
@@ -3034,7 +3264,7 @@ class GuiV6ContractTests(unittest.TestCase):
         # in an Indo detail must expose the player bar and route Web playback
         # through the same-origin /api/adult/indo-site/stream proxy.
         for needle in (
-            "adultStreamSection(\n        streamData && Array.isArray(streamData.streams)",
+            "adultStreamSection(\n      streamData && Array.isArray(streamData.streams)",
             "stream.proxy_url",
             "Indo-site CDNs send no CORS headers",
         ):
@@ -3126,7 +3356,7 @@ class GuiV6ContractTests(unittest.TestCase):
         for needle in (
             "async function loadSmartProfile(",
             "async function loadSmartHome(",
-            "/api/smart/home?limit=12",
+            "/api/smart/home?limit=14&viewing=1",
             "/api/smart/profile",
             '["smart", "For you"]',
             "function relatedGrid(",
@@ -3167,7 +3397,10 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_task_panel_renders_task_buttons(self):
         # A missing spread turned the task chips into "[object HTMLButtonElement]".
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
-        self.assertIn("...Object.entries(TASKS).map", downloads_entry)
+        self.assertIn('[["enrich", "Enrich metadata"], ["subtitle", "Find subtitles"]]', downloads_entry)
+        self.assertIn('["classify", "enrichFilmAdult", "dsCatalog", "selectedKeywords"]', downloads_entry)
+        self.assertIn('el("section", { class: "tmh-monitor-actions"', downloads_entry)
+        self.assertNotIn('el("details", { class: "tmh-monitor-actions"', downloads_entry)
 
     def test_global_action_listeners_are_bound_once(self):
         # The prototype embedded a scanBtn listener inside several render
@@ -3199,7 +3432,6 @@ class GuiV6ContractTests(unittest.TestCase):
             "source.error",
             "activateCard",
             'tabindex: "0"',
-            "env.lan_url",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, combined_js)
@@ -3250,9 +3482,7 @@ class GuiV6ContractTests(unittest.TestCase):
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
         for needle in (
             "function setApiBusy(",
-            "function ensureBusyIndicator(",
             "function setButtonBusy(",
-            "v6-busy-indicator",
             "AbortController",
             'from "./core/v6-api-client.js"',
             "function stageChips(",
@@ -3367,7 +3597,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "export function renderLibraryPagination(",
             "export function renderLibraryGrid(",
             "export function renderLibraryContent(",
-            'class: "v6-grid"',
+            'class: "v6-grid film-grid"',
             'class: "v6-pagination"',
             "state.library.selectMode",
             "state.library.selection",
@@ -3377,7 +3607,7 @@ class GuiV6ContractTests(unittest.TestCase):
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, library_grid)
-        self.assertIn('import { renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";', self.js)
+        self.assertIn('import { durationText, renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";', self.js)
         self.assertIn("return renderLibraryCard(libraryContext(), item, selectable);", self.js)
         self.assertIn("return renderLibraryContent(host, libraryContext());", self.js)
         ctx = self.js.split("function libraryContext()", 1)[1].split("}", 1)[0]
@@ -3461,16 +3691,13 @@ class CardVariantContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.card)
 
-    def test_nzb_results_use_release_rows_not_a_poster_grid(self):
+    def test_nzb_results_use_adult_hover_cover_grid(self):
         block = self.app.split("function finderNzbCard(", 1)[1].split("\n  function ", 1)[0]
-        self.assertIn("releaseCard(item, {", block)
-        self.assertNotIn("coverAttrs(coverUrlFrom(item))", block)
-        self.assertIn('class: "v6-release-list"', self.app)
-        self.assertNotIn(
-            'const grid = el("div", { class: "v6-grid v6-grid--discovery" });\n'
-            '    b.items.forEach((item) => grid.append(finderNzbCard(item)));',
-            self.app,
-        )
+        self.assertIn("videoCard(item, {", block)
+        self.assertIn("coverAttrs(coverUrlFrom(coverItem))", block)
+        self.assertIn("v6-card--adult v6-card--hover-cover", block)
+        self.assertIn("discoveryCardBadges(item)", block)
+        self.assertNotIn("releaseCard(item, {", block)
 
     def test_release_loading_state_uses_matching_skeleton(self):
         self.assertIn("export function skeletonReleaseList(", self.ui)

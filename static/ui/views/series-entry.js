@@ -219,6 +219,43 @@ function seriesProgressItem(ctx, group) {
   return best;
 }
 
+function groupingDetails(ctx, item, getPacks) {
+  const { el } = ctx;
+  const details = el("details", { class: "v6-sd-details" });
+  const body = el("div", { class: "v6-sd-details__body" },
+    el("p", { class: "v6-panel__note", text: `Series: ${item.series_title || "Not assigned"}` }),
+    el("p", { class: "v6-panel__note", text: `Season: ${item.season_num ?? "Not assigned"} · Episode: ${item.episode_num ?? "Not assigned"}` }),
+    el("p", { class: "v6-panel__note", text: "Saved fields and the latest Pack decision are shown below. Earlier item-level decisions are not recorded." })
+  );
+  const packNote = el("p", { class: "v6-panel__note", text: "Open to check the Pack decision." });
+  body.append(packNote);
+  details.append(el("summary", { class: "v6-sd-details__summary", text: "Grouping details" }), body);
+  let loaded = false;
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loaded) return;
+    const kind = String(item.torbox_kind || "").trim().toLowerCase();
+    const id = String(item.torbox_item_id || "").trim();
+    if (!kind || !id) {
+      packNote.textContent = "No TorBox Pack is recorded for this item.";
+      loaded = true;
+      return;
+    }
+    packNote.textContent = "Checking the latest Pack decision...";
+    try {
+      const packs = await getPacks();
+      const pack = packs.find((entry) => entry.pack_key === `${kind}:${id}`);
+      const reasons = { auto: "Automatic grouping", sequential: "Sequential override", manual: "Manual override", off: "Grouping turned off", manual_title: "A manually edited title is protected", split_scenes: "Split scenes need clearer numbering", sxxe: "Episode numbering comes from the file name", no_evidence: "Not enough evidence for automatic grouping", no_title: "No usable Series title was found" };
+      packNote.textContent = pack
+        ? `Pack: ${pack.parent_name || "Unnamed"} · Decision: ${pack.decision || "unknown"} · ${reasons[pack.reason] || pack.reason || "No reason recorded"}${pack.overridden ? " · Override active" : ""}`
+        : "No Pack decision found in the available audit list.";
+      loaded = true;
+    } catch (error) {
+      packNote.textContent = `Could not load Pack decisions: ${error.message}. Close and reopen to retry.`;
+    }
+  });
+  return details;
+}
+
 export async function openSeriesDetailView(ctx, group) {
   const {
     el, mountAll, api, jsonBody, toast, openModal,
@@ -227,6 +264,11 @@ export async function openSeriesDetailView(ctx, group) {
   } = ctx;
   const box = el("div", null, el("p", { class: "v6-panel__empty", text: "Loading episodes..." }));
   const modalCtx = { alive: true, pollTimer: null, lastImported: 0, refreshing: false, loadToken: 0 };
+  let packRequest = null;
+  const getPacks = () => {
+    if (!packRequest) packRequest = api("/api/packs").then((result) => result.items || []).catch((error) => { packRequest = null; throw error; });
+    return packRequest;
+  };
   openModal(group.title, box, () => {
     modalCtx.alive = false;
     if (modalCtx.pollTimer) clearInterval(modalCtx.pollTimer);
@@ -239,6 +281,8 @@ export async function openSeriesDetailView(ctx, group) {
       modalCtx.pollTimer = null;
     }
     const params = new URLSearchParams({ series_title: group.title, category: group.category });
+    // Older servers omit series_source_key; keep their original API behavior.
+    if (group.sourceScoped && group.items[0] && group.items[0].id) params.set("anchor_id", String(group.items[0].id));
     if (season) params.set("season", String(season));
     try {
       const data = await api(`/api/series/episodes-status?${params.toString()}`);
@@ -341,7 +385,8 @@ export async function openSeriesDetailView(ctx, group) {
             ),
             progress > 0 && !watched
               ? el("div", { class: "v6-ep__bar" }, el("span", { style: `width:${progress}%` }))
-              : null
+              : null,
+            groupingDetails(ctx, ep, getPacks)
           ),
           el("div", { class: "v6-ep__actions" },
             el("button", {
@@ -578,7 +623,7 @@ function seriesCard(ctx, group) {
       el("span", { class: "v6-badge", text: CAT_LABELS[group.category] || "Series" }),
       el("span", {
         class: "v6-badge " + (status === "missing" ? "v6-badge--warn" : status === "complete" ? "v6-badge--ok" : ""),
-        text: status === "missing" ? `${numberLabel(group.missing)} MISSING` : status === "complete" ? "COMPLETE" : "NO EPISODES",
+        text: status === "missing" ? `${numberLabel(group.missing)} MISSING` : status === "complete" ? "NO GAPS" : "UNNUMBERED",
       }),
     ],
     badgesClass: "v6-serie__badges",
@@ -596,7 +641,7 @@ function seriesCard(ctx, group) {
           class: "v6-serie__status v6-serie__status--" + status,
           text: status === "missing"
             ? `${episodeCount(ctx, group.missing)} missing`
-            : status === "complete" ? "Complete 1-" + numberLabel(group.episodeCount) : "No episode numbers",
+            : status === "complete" ? "No gaps detected" : "No episode numbers",
         }),
         el("span", {
           class: "v6-serie__watched",
@@ -649,11 +694,11 @@ export function renderSeriesView(host, ctx) {
     0
   );
   const totalMissing = scoped.reduce((sum, g) => sum + g.missing, 0);
-  const completeCount = scoped.filter((g) => g.missing === 0).length;
+  const completeCount = scoped.filter(g=>g.episodeCount>0 && !g.missing).length;
 
   const head = el("div", { class: "v6-serie-head" },
     el("div", { class: "v6-serie-head__text" },
-      el("p", { class: "v6-serie-head__eyebrow", text: "SERIES COLLECTION" }),
+      el("p", { class: "v6-serie-head__eyebrow", text: "EPISODE TRACKER" }),
       el("h1", { class: "v6-serie-head__title", text: "Series" }),
       el("p", {
         class: "v6-serie-head__note",
@@ -663,7 +708,7 @@ export function renderSeriesView(host, ctx) {
     el("div", { class: "v6-serie-head__stats" },
       el("span", { class: "v6-serie-stat" },
         el("em", { text: numberLabel(completeCount) }),
-        el("span", { text: "Complete" })
+        el("span", { text: "No detected gaps" })
       ),
       el("span", {
         class: "v6-serie-stat v6-serie-stat--warn",
@@ -702,26 +747,20 @@ export function renderSeriesView(host, ctx) {
       }
     }
   }
-  const chips = el("div", { class: "v6-chips v6-serie-chips" });
-  chipDefs.forEach(([k, lbl]) => {
-    const count = all.filter((g) => k === "all" || g.category === k).length;
-    chips.append(el("button", {
-      class: "v6-chip" + (state.seriesCat === k ? " is-active" : ""),
-      type: "button",
-      onclick: () => { state.seriesCat = k; render(); window.scrollTo({ top: 0, behavior: "smooth" }); },
-    },
-      el("span", { text: lbl }),
-      el("span", { class: "v6-chip__count", text: numberLabel(count) })
-    ));
+  const categories = el("select", {class:"v6-input", "aria-label":"Series category"});
+  for (const [key,label] of chipDefs) {
+    const count = all.filter(g => key === "all" || g.category === key).length;
+    categories.append(el("option",{value:key,text:label + " (" + numberLabel(count) + ")"}));
+  }
+  categories.value = state.seriesCat || "all";
+  categories.addEventListener("change", () => {
+    state.seriesCat = categories.value;
+    render();
   });
-  chips.append(el("button", {
-    class: "v6-chip v6-chip--toggle" + (state.seriesGaps ? " is-active" : ""),
-    type: "button",
-    "aria-pressed": state.seriesGaps ? "true" : "false",
-    onclick: () => { state.seriesGaps = !state.seriesGaps; render(); },
-    text: "Incomplete only",
-  }));
-  host.append(chips);
+  const gaps = el("input", {type:"checkbox",checked:!!state.seriesGaps});
+  gaps.addEventListener("change", () => { state.seriesGaps = gaps.checked; render(); });
+  host.append(el("div",{class:"collection-filters"},categories,
+    el("label",{class:"v6-check"},gaps,"Incomplete only")));
 
   if (q) {
     host.append(el("div", { class: "v6-serie-filterbar" },
@@ -741,7 +780,7 @@ export function renderSeriesView(host, ctx) {
   if (!groups.length) {
     if (!(hiddenAdult.length && !approved)) {
       host.append(emptyState(
-        state.seriesGaps ? "All series complete" : "No series yet",
+        state.seriesGaps ? "No gaps found" : "No series yet",
         state.seriesGaps
           ? "No episode gaps detected with this filter."
           : "TV series, anime, donghua, and adult packs with at least 3 numbered videos appear here."
@@ -750,6 +789,22 @@ export function renderSeriesView(host, ctx) {
     return;
   }
 
+  const gapsFound=groups.filter(g=>g.missing);
+  if(gapsFound.length){
+    const details=el("details",{class:"season-report",open:!!state.seriesGaps},
+      el("summary",{text:"Review missing episodes · "+gapsFound.length+" series"}),
+      el("p",{text:"Numbers are checked from episode 1 to the highest episode in each season. Unreleased or later episodes are not counted."}));
+    for(const group of gapsFound){
+      const missing=Array.from(group.seasons.values()).filter(season=>season.missing.length).map(season=>
+        "Season "+season.season+" · "+season.missing.slice(0,6).map(n=>"E"+String(n).padStart(2,"0")).join(", ")+
+        (season.missing.length>6 ? " +"+(season.missing.length-6)+" more" : "")).join(" / ");
+      details.append(el("button",{type:"button",onclick:()=>openSeriesDetailView(ctx,group)},
+        el("strong",{text:group.title}),el("span",{text:missing}),el("b",{text:"View episodes →"})));
+    }
+    host.append(details);
+  }
+  host.append(el("div",{class:"film-results"},el("strong",{text:groups.length+" series"}),
+    el("span",{text:"Open a series to browse seasons and episodes. Progress is based on watched files."})));
   const grid = el("div", { class: "v6-grid v6-grid--series" });
   groups.forEach((g) => grid.append(seriesCard(ctx, g)));
   host.append(grid);

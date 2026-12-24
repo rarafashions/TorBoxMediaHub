@@ -1,6 +1,8 @@
 /* Trakt view module (migrated from gui-v6.js with full parity). */
 import { discoveryStatusNode } from "../core/discovery-index.js";
 import { coverAttrs, coverUrlFrom } from "../core/cover.js";
+import { foldableInfo } from "../core/discovery/catalog.js";
+import { skeletonGrid } from "../core/v6-ui.js";
 import { subRow, videoCard } from "../core/video-card.js";
 export const TRAKT_VIEW = Object.freeze({ name: "trakt", fallback: "gui-v6.js", status: "migrated" });
 
@@ -84,9 +86,14 @@ function searchTrakt(ctx) {
 
 function card(ctx, item) {
   const { el, openDiscoverDetail, initials } = ctx;
-  const category = item.category || "general_movie";
+  const category = item.category || (item.media_type === "tv" ? "tv_show" : "general_movie");
   const decorated = { ...item, category };
   const open = () => openDiscoverDetail(decorated);
+  const statusNode = (ctx.discoveryStatusNode || discoveryStatusNode)(decorated, {
+    baseClass: "v6-badge",
+    iconOnly: true,
+    hideNot: false,
+  });
   return videoCard(decorated, {
     title: item.title,
     variant: "poster",
@@ -94,16 +101,17 @@ function card(ctx, item) {
     initials,
     cover: coverAttrs(coverUrlFrom(item, ["poster_url"])),
     badges: [
-      el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Series" : "Movie" }),
-      Number(item.rating) > 0 ? el("span", { class: "v6-badge", text: `★ ${Number(item.rating).toFixed(1)}` }) : null,
+      Number(item.rating) > 0
+        ? el("span", { class: "v6-badge v6-badge--star", text: `★ ${Number(item.rating).toFixed(1)}` })
+        : el("span", { class: "v6-badge", text: item.media_type === "tv" ? "Series" : "Movie" }),
+      statusNode,
     ],
-    mediaNodes: [
-      (ctx.discoveryStatusNode || discoveryStatusNode)(decorated, { baseClass: "v6-badge" }),
-    ],
+    cardClass: "v6-card v6-card--poster",
     onOpen: open,
     onKeydown: (event) => { if (event.key === "Enter") open(); },
     bodyNodes: [
       subRow([
+        item.media_type === "tv" ? "Series" : "Movie",
         item.year ? String(item.year) : "",
         item.genres && item.genres.length ? item.genres.slice(0, 2).join(", ") : null,
       ]),
@@ -197,67 +205,117 @@ export function renderTraktView(host, ctx) {
     )
   ));
   if (!t.status.connected) { const needs = !t.status.configured; host.append(el("div", { class: "v6-panel v6-panel--cta" }, el("h2", { class: "v6-panel__title", text: "Connect a Trakt account" }), el("p", { class: "v6-panel__note", text: needs ? "Save your Trakt Client ID in Settings > Trakt first. Then connect an account to load recommendations, watchlists, and liked lists." : "Sign in with your Trakt account to load recommendations, watchlists, and liked lists as feeds in this app." }), el("div", { class: "v6-inline" }, needs ? el("button", { class: "v6-btn", type: "button", text: "Open settings", onclick: () => showView("settings") }) : el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Connect Trakt", onclick: (e) => connect(e.currentTarget) }), el("button", { class: "v6-btn", type: "button", text: "Check status", onclick: async (e) => { await runAsyncAction(e.currentTarget, async () => { await loadTraktStatus(ctx); render(); }, { busyText: "Checking..." }); } })))); return; }
-  const searchInput = el("input", { class: "v6-input", type: "search", value: t.searchQuery, placeholder: "Movie or series title...", "aria-label": "Search Trakt", oninput: (e) => { t.searchQuery = e.currentTarget.value; }, onkeydown: (e) => { if (e.key === "Enter") searchTrakt(ctx); } });
-  const searchType = el("select", { class: "v6-select", value: t.searchType, "aria-label": "Trakt media type", onchange: (e) => { t.searchType = e.currentTarget.value; } }, el("option", { value: "movie", text: "Movie" }), el("option", { value: "show", text: "Series" }));
-  const searchButton = el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Search", onclick: () => searchTrakt(ctx) });
-  host.append(el("div", { class: "v6-panel v6-trakt-search" },
-    el("div", { class: "v6-trakt-search__head" },
-      el("div", {},
-        el("h2", { class: "v6-panel__title", text: "Search Trakt" }),
-        el("p", { class: "v6-panel__note", text: "Find a movie or series by title." })
-      )
-    ),
+  const searchInput = el("input", {
+    class: "v6-input", type: "search", value: t.searchQuery,
+    placeholder: "Search Trakt movies or series...", "aria-label": "Search Trakt",
+    oninput: (e) => { t.searchQuery = e.currentTarget.value; },
+    onkeydown: (e) => { if (e.key === "Enter") searchTrakt(ctx); },
+  });
+  const searchType = el("select", {
+    class: "v6-select", value: t.searchType, "aria-label": "Trakt media type",
+    onchange: (e) => { t.searchType = e.currentTarget.value; },
+  }, el("option", { value: "movie", text: "Movie" }), el("option", { value: "show", text: "Series" }));
+  const searchButton = el("button", { class: "v6-btn v6-btn--primary", type: "button", text: t.searchLoading ? "Searching..." : "Search", disabled: t.searchLoading, onclick: () => searchTrakt(ctx) });
+  const clearSearchBtn = (t.searchQuery || t.searchItems.length || t.searchError)
+    ? el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Clear",
+      onclick: () => { t.searchQuery = ""; t.searchItems = []; t.searchError = ""; render(); },
+    })
+    : null;
+  host.append(el("div", { class: "v6-discover-toolbar v6-trakt-toolbar" },
     el("div", { class: "v6-trakt-search__row" }, searchInput, searchType, searchButton),
-    t.searchLoading ? el("p", { class: "v6-panel__note", text: "Searching Trakt..." }) : null,
-    t.searchError ? el("p", { class: "v6-error", text: t.searchError }) : null,
-    t.searchItems.length ? el("div", { class: "v6-grid v6-grid--trakt v6-trakt-search__results" }, ...t.searchItems.map((item) => card({ el, openDiscoverDetail, initials }, item))) : null
+    clearSearchBtn
   ));
+  if (t.searchLoading) {
+    host.append(
+      el("div", { class: "tmh-discover-loading", role: "status", "aria-live": "polite" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("span", { text: "Searching Trakt..." })
+      ),
+      skeletonGrid(6, false)
+    );
+  } else if (t.searchError) {
+    host.append(el("p", { class: "v6-error", text: t.searchError }));
+  } else if (t.searchItems.length) {
+    host.append(
+      el("div", { class: "tmh-discover-metabar" },
+        el("p", { class: "v6-discover-meta tmh-tabular", text: `${numberLabel(t.searchItems.length)} Trakt search results` }),
+        foldableInfo("Info", ["Click any poster to inspect metadata and search TorBox / NZB sources."])
+      ),
+      el("div", { class: "v6-grid v6-grid--trakt v6-grid--discovery v6-trakt-search__results" }, ...t.searchItems.map((item) => card({ el, openDiscoverDetail, initials, discoveryStatusNode: ctx.discoveryStatusNode }, item)))
+    );
+  }
   host.append(el("div", { class: "v6-trakt-summary" },
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "recommended" ? "true" : "false", onclick: () => { if (t.tab !== "recommended") { t.tab = "recommended"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Recommendations" }), el("strong", { text: String(feedCount("recommended")) })),
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "watchlist" ? "true" : "false", onclick: () => { if (t.tab !== "watchlist") { t.tab = "watchlist"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Watchlist" }), el("strong", { text: String(feedCount("watchlist")) })),
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "liked" ? "true" : "false", onclick: () => { if (t.tab !== "liked") { t.tab = "liked"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Liked lists" }), el("strong", { text: String(feedCount("liked")) }))
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "recommended" ? "true" : "false", onclick: () => { if (t.tab !== "recommended") { t.tab = "recommended"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Recommendations" }), el("strong", { class: "tmh-tabular", text: String(feedCount("recommended")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "watchlist" ? "true" : "false", onclick: () => { if (t.tab !== "watchlist") { t.tab = "watchlist"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Watchlist" }), el("strong", { class: "tmh-tabular", text: String(feedCount("watchlist")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "liked" ? "true" : "false", onclick: () => { if (t.tab !== "liked") { t.tab = "liked"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Liked lists" }), el("strong", { class: "tmh-tabular", text: String(feedCount("liked")) }))
   ));
-   if (t.error) {
-     host.append(emptyState("Could not load the Trakt feed", t.error, [
-       el("button", {
-         class: "v6-btn", type: "button", text: "Try again",
-         onclick: (event) => runAsyncAction(
-           event.currentTarget,
-           () => load(true),
-           { busyText: "Loading..." },
-         ),
-       }),
-     ]));
-     return;
-   }
-  if (t.loading && !t.items.length) { host.append(el("p", { class: "v6-panel__empty", text: "Loading Trakt feed..." })); return; }
+  if (t.error) {
+    host.append(emptyState("Could not load the Trakt feed", t.error, [
+      el("button", {
+        class: "v6-btn", type: "button", text: "Try again",
+        onclick: (event) => runAsyncAction(
+          event.currentTarget,
+          () => load(true),
+          { busyText: "Loading..." },
+        ),
+      }),
+    ]));
+    return;
+  }
+  if (t.loading && !t.items.length) {
+    host.append(
+      el("div", { class: "tmh-discover-loading", role: "status", "aria-live": "polite" },
+        el("span", { class: "v6-spinner", "aria-hidden": "true" }),
+        el("span", { text: "Loading Trakt feed..." })
+      ),
+      skeletonGrid(6, false)
+    );
+    return;
+  }
   if (t.tab === "liked") {
     if (!t.items.length) { host.append(emptyState("No liked lists yet", "Like a list on Trakt to see it here.")); return; }
     if (t.listSlug) {
-      host.append(el("div", { class: "v6-section-head" },
+      host.append(el("div", { class: "tmh-discover-metabar" },
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "\u2190 All lists",
           onclick: () => { t.listSlug = ""; t.listItems = []; render(); },
         }),
-        t.listLoading ? el("span", { class: "v6-panel__note", text: "Loading items..." }) : null
+        t.listLoading
+          ? el("span", { class: "v6-panel__note", text: "Loading items..." })
+          : el("p", { class: "v6-discover-meta tmh-tabular", text: `${numberLabel(t.listItems.length)} items in list` }),
+        foldableInfo("Info", ["Titles from this Trakt list show 3-state Library status icons (In / Was / Not in Library)."])
       ));
-       if (t.listError) host.append(emptyState("Could not load list items", t.listError, [
-         el("button", {
-           class: "v6-btn", type: "button", text: "Try again",
-           onclick: (event) => runAsyncAction(
-             event.currentTarget,
-             () => loadList(t.listUser, t.listSlug),
-             { busyText: "Loading..." },
-           ),
-         }),
-       ]));
-      else if (!t.listLoading && !t.listItems.length) host.append(emptyState("Empty list", "This list has no movies or series yet."));
-      else if (t.listItems.length) host.append(el("div", { class: "v6-grid v6-grid--trakt" }, ...t.listItems.map((item) => card({ el, openDiscoverDetail, initials }, item))));
+      if (t.listError) host.append(emptyState("Could not load list items", t.listError, [
+        el("button", {
+          class: "v6-btn", type: "button", text: "Try again",
+          onclick: (event) => runAsyncAction(
+            event.currentTarget,
+            () => loadList(t.listUser, t.listSlug),
+            { busyText: "Loading..." },
+          ),
+        }),
+      ]));
+      else if (t.listLoading) host.append(skeletonGrid(6, false));
+      else if (!t.listItems.length) host.append(emptyState("Empty list", "This list has no movies or series yet."));
+      else host.append(el("div", { class: "v6-grid v6-grid--trakt v6-grid--discovery" }, ...t.listItems.map((item) => card({ el, openDiscoverDetail, initials, discoveryStatusNode: ctx.discoveryStatusNode }, item))));
       return;
     }
-    host.append(el("div", { class: "v6-grid v6-grid--lists" }, ...t.items.map(listCard)));
+    host.append(
+      el("div", { class: "tmh-discover-metabar" },
+        el("p", { class: "v6-discover-meta tmh-tabular", text: `${numberLabel(t.items.length)} liked lists` }),
+        foldableInfo("Info", ["Open any Trakt list to browse its movies and series with Library status badges."])
+      ),
+      el("div", { class: "v6-grid v6-grid--lists" }, ...t.items.map(listCard))
+    );
     return;
   }
   if (!t.items.length) { host.append(emptyState(t.tab === "watchlist" ? "Watchlist is empty" : "No recommendations yet", "Add titles on Trakt or watch more so recommendations appear.")); return; }
-  host.append(el("div", { class: "v6-grid v6-grid--trakt" }, ...t.items.map((item) => card({ el, openDiscoverDetail, initials }, item))));
+  host.append(
+    el("div", { class: "tmh-discover-metabar" },
+      el("p", { class: "v6-discover-meta tmh-tabular", text: `${numberLabel(t.items.length)} ${t.tab === "watchlist" ? "watchlist" : "recommended"} titles` }),
+      foldableInfo("Info", ["Click any poster to open the full detail modal with Cached TorBox, Uncached torrents, and Usenet / NZB sources."])
+    ),
+    el("div", { class: "v6-grid v6-grid--trakt v6-grid--discovery" }, ...t.items.map((item) => card({ el, openDiscoverDetail, initials, discoveryStatusNode: ctx.discoveryStatusNode }, item)))
+  );
 }

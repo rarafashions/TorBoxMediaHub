@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import classification_engine as class_eng
 import database_manager as db
 import dual_subtitle_engine as dual_subs
+import builtin_inspection as builtin
 import metadata_engine as meta_eng
 import subtitle_engine as sub_eng
 from import_policy import (
@@ -58,7 +59,7 @@ def _path_is_under_any_root(path: str, roots: List[str]) -> bool:
     return False
 
 
-def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
+def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool = False) -> None:
     settings = db.get_settings()
     try:
         paths = json.loads(settings.get("local_scan_paths") or "[]")
@@ -98,8 +99,32 @@ def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
     ids: List[int] = []
     observed_paths: set[str] = set()
 
+    # Probe in a bounded pool before opening the database write transaction.
+    TASK_MGR.update(stage="Inspecting local files", current=0, total=len(found_files),
+                    message="Checking built-in metadata, artwork and subtitles...")
+    TASK_MGR.begin_builtin_progress(len(found_files))
+    def inspect_local(path):
+        probe = builtin.inspect_target(path)
+        supplied = builtin.supplied_files(os.path.basename(path), builtin.local_files(path))
+        probe["metadata_sidecars"] = [
+            {"source": "local_sidecar", "path": row["path"], "name": row["name"],
+             **builtin.read_nfo(row["path"])} for row in supplied["metadata"]]
+        probe.setdefault("subtitles", []).extend(
+            {"source": "local_sidecar", "path": row["path"], "name": row["name"]}
+            for row in supplied["subtitles"])
+        probe.setdefault("artwork", []).extend(
+            {"source": "local_sidecar", "path": row["path"], "name": row["name"]}
+            for row in supplied["artwork"])
+        return probe
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        probe_results = []
+        for done, probe in enumerate(pool.map(inspect_local, found_files), start=1):
+            probe_results.append(probe)
+            TASK_MGR.record_builtin_inspection(probe)
+            TASK_MGR.update(current=done)
+    inspections = {}
     with db.get_connection() as conn:
-        for idx, fp in enumerate(found_files, start=1):
+        for idx, (fp, probe) in enumerate(zip(found_files, probe_results), start=1):
             norm_p = os.path.normpath(fp)
             if not os.path.isfile(norm_p):
                 continue
@@ -110,7 +135,7 @@ def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
             except OSError:
                 fsize = 0
 
-            probed_runtime = meta_eng.probe_video_duration_minutes(norm_p)
+            probed_runtime = int((probe.get("duration_seconds") or 0) / 60)
             sidecar = sub_eng.find_local_sidecar_subtitle(norm_p)
             payload: Dict[str, Any] = {
                 "unique_key": f"local:{norm_p.lower()}",
@@ -122,7 +147,8 @@ def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
                 "runtime": probed_runtime,
                 "title": fn,
             }
-            if sidecar:
+            existing = conn.execute("SELECT subtitle_path FROM media_items WHERE unique_key = ?", (payload["unique_key"],)).fetchone()
+            if sidecar and not (existing and existing["subtitle_path"]):
                 payload["has_subtitle"] = 1
                 payload["subtitle_path"] = sidecar[0]
                 payload["subtitle_lang"] = sidecar[1]
@@ -130,6 +156,7 @@ def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
 
             mid = db.upsert_media_item(payload, conn=conn)
             ids.append(mid)
+            inspections[mid] = probe
             observed_paths.add(_normalized_local_path(norm_p))
             if idx % 25 == 0 or idx == len(found_files):
                 TASK_MGR.update(current=idx, message=f"Local Scan ({idx}/{len(found_files)}): {fn}")
@@ -151,19 +178,61 @@ def _scan_local_folders_worker(auto_enrich: bool = False) -> None:
             ):
                 missing_local_ids.append(int(row["id"]))
 
-    TASK_MGR.update(message=f"Archiving {len(missing_local_ids)} missing local Library item(s)...")
-    archived_missing_local = db.archive_media_items(
+    TASK_MGR.update(message=("Preserving missing local library items..." if preserve_missing else
+                             f"Archiving {len(missing_local_ids)} missing local Library item(s)..."))
+    archived_missing_local = 0 if preserve_missing else db.archive_media_items(
         missing_local_ids, reason="missing_local_file"
     )
     if archived_missing_local:
         invalidate_library_index()
 
-    if auto_enrich and ids:
-        _enrich_ids_internal(ids, force=False)
+    # Probe supplied media after committing the inventory so readers can use it.
+    # Keep provider lookups in the explicit enrichment actions.
+    TASK_MGR.update(stage="Saving inspection results", current=0, total=len(ids),
+                    message="Saving built-in inspection results...")
+    for done, mid in enumerate(ids, start=1):
+        item = db.get_media_item(mid) or {}
+        try:
+            probe = inspections.get(mid, {"status": "failed"})
+            builtin.save_result(mid, probe)
+            if probe.get("status") != "complete":
+                scan_warnings.append("Some media could not be inspected.")
+            existing_kinds = {(row["language"], dual_subs.track_kind(row), row.get("subtitle_path")) for row in db.get_media_subtitles(mid) if row.get("verified")}
+            tracks = dual_subs.scan_local_sidecars(item.get("file_path") or "") + builtin.compatible_tracks(probe)
+            for track in tracks:
+                identity = (track["language"], dual_subs.track_kind(track), track.get("subtitle_path"))
+                if identity in existing_kinds:
+                    continue
+                db.upsert_media_subtitle(
+                    mid, track["language"], track["subtitle_path"], track["subtitle_source"],
+                    is_embedded=track.get("is_embedded", False),
+                    stream_index=track.get("stream_index"), verified=True,
+                    track_kind=track.get("track_kind", "full"), preserve_existing=True,
+                )
+                existing_kinds.add(identity)
+        except Exception as exc:
+            logger.warning("Local subtitle inspection failed for media %s: %s", mid, type(exc).__name__)
+            scan_warnings.append("Some supplied subtitles could not be inspected.")
+        if item.get("file_path") and not item.get("has_poster"):
+            builtin.cache_supplied_artwork(mid, item, probe, item["file_path"])
+        # Only accept a nearby image whose name identifies this video, or a
+        # conventional folder poster. Keep existing user selections untouched.
+        path = item.get("file_path") or ""
+        if path and not (db.get_media_item(mid) or {}).get("has_poster") and not item.get("poster_is_manual"):
+            stem = os.path.splitext(path)[0]
+            folder = os.path.dirname(path)
+            candidates = [stem + ext for ext in (".jpg", ".jpeg", ".png", ".webp")]
+            candidates += [os.path.join(folder, name + ext) for name in ("poster", "folder", "cover")
+                           for ext in (".jpg", ".jpeg", ".png", ".webp")]
+            poster = next((candidate for candidate in candidates if db._is_valid_poster_file(candidate)), None)
+            if poster:
+                db.update_media_poster_state(mid, local_poster_path=poster, status="found", source="local")
+        TASK_MGR.update(current=done)
 
     summary = (
         f"Local scan completed: {len(ids)} files processed; "
-        f"{archived_missing_local} missing Library item(s) archived to history."
+        f"{archived_missing_local} missing Library item(s) archived to history. "
+        "Use Enrich metadata and Search subtitles in Download monitor to find additional information."
     )
     if scan_warnings:
         summary += " Warnings: " + " | ".join(scan_warnings[:3])
@@ -303,6 +372,8 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     items_to_process: List[Dict[str, Any]] = []
 
     for mid in media_ids:
+        if TASK_MGR.cancellation_requested():
+            break
         item = db.get_media_item(mid)
         if not item:
             continue
@@ -342,22 +413,31 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(_worker, it) for it in items_to_process]
         for fut in as_completed(futures):
+            if TASK_MGR.cancellation_requested():
+                for pending in futures:
+                    pending.cancel()
+                break
             completed += 1
             it, enriched, err = fut.result()
             if enriched:
                 enriched["unique_key"] = it["unique_key"]
                 enriched["file_name"] = it["file_name"]
                 enriched["_force_meta"] = True
+                # The metadata write must not replace a previously supplied or
+                # manually selected image. Save a new image only through the
+                # transactional poster guard, after the metadata update.
+                poster_url = enriched.pop("poster_url", None)
+                poster_path = enriched.pop("local_poster_path", None)
                 media_id = db.upsert_media_item(enriched)
                 if enriched.get("poster_status"):
                     db.update_media_poster_state(
                         media_id,
-                        poster_url=enriched.get("poster_url"),
-                        local_poster_path=enriched.get("local_poster_path"),
+                        poster_url=poster_url,
+                        local_poster_path=poster_path,
                         status=enriched.get("poster_status"),
                         error=enriched.get("poster_error"),
                         source=enriched.get("poster_source") or enriched.get("metadata_source"),
-                        replace_url=True,
+                        only_if_missing=True,
                     )
                 enriched_count += 1
                 lookup = enriched.get("_lookup") or {}
@@ -373,7 +453,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                             if d.get(key) not in (None, "")
                         )
                         for d in (lookup.get("diagnostics") or [])
-                        if d.get("provider") == "theporndb"
+                        if d.get("provider") in ("theporndb", "theporndb_jav")
                     )
                     # Keep persistent backend diagnostics useful without logging
                     # media titles, search text, or secret key values.
@@ -387,13 +467,20 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                         enriched.get("poster_status") or "",
                         diagnostic_summary or "none",
                     )
+                attempts = lookup.get("attempts") or lookup.get("diagnostics") or []
+                throttled = [d for d in attempts if d.get("status") == "rate_limited"]
+                if throttled:
+                    retry_after = max(int(d.get("retry_after_seconds") or 0) for d in throttled)
+                    log_line = f"ThePornDB rate limit reached; retry affected items after {retry_after} seconds."
+                elif report_lookup:
+                    log_line = (f"Metadata lookup {lookup.get('status')} via {lookup.get('provider')}; "
+                                f"poster={lookup.get('poster_status') or enriched.get('poster_status') or '-'}")
+                else:
+                    log_line = None
                 TASK_MGR.update(
                     current=completed,
-                    message=f"Enrich ({completed}/{total}): [{enriched.get('content_category')}] {it['file_name']} — {lookup.get('status', 'processed')}",
-                    log_line=(
-                        f"Metadata lookup {lookup.get('status')} via {lookup.get('provider')}; "
-                        f"poster={lookup.get('poster_status') or enriched.get('poster_status') or '-'}"
-                    ) if report_lookup else None,
+                    message=f"Enriching metadata ({completed}/{total}).",
+                    log_line=log_line,
                 )
             else:
                 db.record_media_process_event(
@@ -416,7 +503,10 @@ def _batch_enrich_worker(force: bool = False) -> None:
         return
     ids = [t["id"] for t in targets]
     count = _enrich_ids_internal(ids, force=force)
-    TASK_MGR.finish(f"Enrich Meta completed: {count}/{len(ids)} media items updated.")
+    if TASK_MGR.cancellation_requested():
+        TASK_MGR.finish(f"Metadata enrichment stopped: {count}/{len(ids)} selected items processed. Saved changes remain in the library.")
+    else:
+        TASK_MGR.finish(f"Metadata enrichment finished: {count}/{len(ids)} selected items processed. Some may have no match; review the task log.")
 
 
 def _batch_subtitle_worker() -> None:
@@ -464,20 +554,17 @@ def _batch_subtitle_worker() -> None:
     for item in targets:
         media_id = int(item["id"])
         try:
-            known = {r["language"]: r for r in db.get_media_subtitles(media_id)}
+            known = db.get_media_subtitles(media_id)
 
             # Phase 7.1 reliability guard: skip already-complete media before
             # running FFprobe or contacting any subtitle provider.
-            usable_known = {
-                row["language"]: row
-                for row in dual_subs.filter_usable_subtitle_tracks(list(known.values()), db.CACHE_DIR)
-            }
+            usable_known = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)
             missing = dual_subs.plan_missing_languages(
-                list(usable_known.values()), indonesian_enabled=indonesian_enabled
+                usable_known, indonesian_enabled=indonesian_enabled
             )
             if not missing:
                 status = dual_subs.subtitle_status(
-                    list(usable_known.values()), indonesian_enabled=indonesian_enabled
+                    usable_known, indonesian_enabled=indonesian_enabled
                 )
                 TASK_MGR.update(
                     current=processed + 1, total=total,
@@ -491,23 +578,23 @@ def _batch_subtitle_worker() -> None:
             # language is missing. This preserves the Phase 6B.8 discovery path
             # without repeatedly probing already-complete items.
             for local_track in dual_subs.scan_item_subtitles(item, torbox_api_key=torbox_key):
-                if local_track["language"] not in known:
+                if not any(row.get("language") == local_track["language"] and row.get("subtitle_path") == local_track["subtitle_path"] and dual_subs.track_kind(row) == dual_subs.track_kind(local_track) for row in known):
                     db.upsert_media_subtitle(media_id, local_track["language"], local_track["subtitle_path"],
                         local_track.get("subtitle_source", "local"),
                         is_embedded=bool(local_track.get("is_embedded")),
                         stream_index=local_track.get("stream_index"), verified=True,
                         track_kind=local_track.get("track_kind") or dual_subs.track_kind(local_track))
-                    known[local_track["language"]] = local_track
+                    known = db.get_media_subtitles(media_id)
 
-            known = {r["language"]: r for r in dual_subs.filter_usable_subtitle_tracks(list(known.values()), db.CACHE_DIR)}
-            missing = dual_subs.plan_missing_languages(list(known.values()), indonesian_enabled=indonesian_enabled)
+            known = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)
+            missing = dual_subs.plan_missing_languages(known, indonesian_enabled=indonesian_enabled)
             failure_reasons = []
             for language in missing:
                 diagnostics = []
                 result = sub_eng.fetch_subtitle_for_language(
                     item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
                     opensubtitles_api_key=opensubtitles_key,
-                    available_tracks=list(known.values()),
+                    available_tracks=known,
                     diagnostics=diagnostics,
                 )
                 if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
@@ -516,7 +603,7 @@ def _batch_subtitle_worker() -> None:
                         is_embedded=bool(result.get("is_embedded", False)),
                         stream_index=result.get("stream_index"), verified=True,
                         track_kind=result.get("track_kind") or dual_subs.track_kind(result))
-                    known[language] = result
+                    known = dual_subs.filter_usable_subtitle_tracks(db.get_media_subtitles(media_id), db.CACHE_DIR)
                     downloaded_count += 1
                 else:
                     failure_reasons.extend(diagnostics)
@@ -528,7 +615,7 @@ def _batch_subtitle_worker() -> None:
                         ),
                         language=language,
                     )
-            status = dual_subs.subtitle_status(list(known.values()), indonesian_enabled=indonesian_enabled)
+            status = dual_subs.subtitle_status(known, indonesian_enabled=indonesian_enabled)
             if status in ("Ready", "Complete"):
                 found_count += 1
             TASK_MGR.update(current=processed + 1, total=total,

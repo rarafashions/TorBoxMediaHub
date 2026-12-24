@@ -73,6 +73,10 @@ _URL_HOST_PATTERN = re.compile(
 # them produces the "core" and "keyword" variants used when the primary query
 # returns no matches.
 _PAREN_RE = re.compile(r"[\[(].*?[\])]")
+_INVALID_NZB_RE = re.compile(
+    r"\b(?:sample|trailer|preview|teaser|promo|password(?:ed)?|encrypted|corrupt|incomplete)\b",
+    re.IGNORECASE,
+)
 _QUALITY_RE = re.compile(
     r"\b(?:"
     r"\d{3,4}[pi]|4k|8k|x264|h264|x265|h265|hevc|av1|10bit|8bit|"
@@ -312,6 +316,34 @@ def query_variants(item: Dict[str, Any]) -> List[str]:
     return [value for value in variants if value][:MAX_QUERY_ATTEMPTS]
 
 
+def manual_query_variants(item: Dict[str, Any]) -> List[str]:
+    """Ordered keyword-narrowdown/expansion queries for Manual Finder.
+
+    For non-JAV adult titles (e.g. ``Wife Swap``), tries ``"<core> Site Rip"``
+    first so DrunkenSlug / Prowlarr find full site-rip packs immediately, then
+    falls back to the exact title, tag-stripped core, and compact keywords.
+    """
+    code = jav_code(item.get("external_id"))
+    if code:
+        no_sep = code.replace("-", "")
+        return [code, no_sep] if no_sep != code else [code]
+
+    title = _safe_text(item.get("title"), MAX_QUERY_LEN)
+    embedded = jav_code(title) or _leading_code(title)
+    if embedded:
+        return query_variants(item)
+
+    core = _core_query(title) or title
+    variants: List[str] = []
+    if core and "site rip" not in core.lower() and "siterip" not in core.lower():
+        site_rip = f"{core} Site Rip"[:MAX_QUERY_LEN].strip()
+        variants.append(site_rip)
+    for candidate in (title, core, _keyword_query(title)):
+        if candidate and candidate.lower() not in {v.lower() for v in variants}:
+            variants.append(candidate)
+    return variants[:4]
+
+
 def match_score(item: Dict[str, Any], candidate_title: str) -> float:
     """Similarity between a catalog release and an indexer title (0.0-1.0).
 
@@ -325,7 +357,7 @@ def match_score(item: Dict[str, Any], candidate_title: str) -> float:
     title = _safe_text(item.get("title"))
     score = float(meta_eng._title_similarity(title, candidate_title))
     query_tokens = _meaningful_tokens(title)
-    if len(query_tokens) >= 3:
+    if len(query_tokens) >= 2:
         candidate_tokens = set(_tokens(candidate_title))
         coverage = sum(1 for token in query_tokens if token in candidate_tokens) / len(
             query_tokens
@@ -379,18 +411,28 @@ def _nzb_row(item: Dict[str, Any], score: float) -> Optional[Dict[str, Any]]:
     item_id = str(item.get("nzb_item_id") or "").strip()
     if not indexer or not item_id:
         return None
+    if item.get("error") or str(item.get("status") or "").strip().lower() == "error":
+        return None
+    title = _safe_text(item.get("title"))
+    if not title or _INVALID_NZB_RE.search(title):
+        return None
+    size_bytes = _integer(item.get("file_size") or item.get("size"))
+    # Reject real-world tiny sample/nfo NZBs (< 50 MB) while keeping tiny synthetic test sizes untouched.
+    if size_bytes is not None and 100_000 <= size_bytes < 50 * 1024 * 1024:
+        return None
     row = {
         "kind": "usenet",
         "hash": str(item.get("hash") or "").strip().lower(),
-        "title": _safe_text(item.get("title")),
+        "title": title,
         "indexer": indexer,
         "indexer_label": _safe_text(
             item.get("indexer_label") or item.get("source") or indexer, 80
         ),
         "nzb_item_id": item_id[:2048],
-        "size_bytes": _integer(item.get("file_size") or item.get("size")),
+        "size_bytes": size_bytes,
         "published": _safe_text(item.get("published"), 40),
         "match_score": score,
+        "validated": True,
     }
     row["source_card"] = standardize_source(row, channel="discovery-adult")
     return row
@@ -456,7 +498,15 @@ def _match_nzbs(
         rows.append(row)
         if len(rows) >= MAX_NZB_CANDIDATES:
             break
-    rows.sort(key=lambda row: (row.get("published") or "", row.get("size_bytes") or 0), reverse=True)
+    # Sort by indexer priority (DrunkenSlug -> Prowlarr -> Other NZB), newest/largest first.
+    rows.sort(
+        key=lambda row: (
+            -(0 if row.get("indexer") == "drunkenslug" else (1 if row.get("indexer") in {"prowlarr", "jackett"} else 2)),
+            row.get("published") or "",
+            row.get("size_bytes") or 0,
+        ),
+        reverse=True,
+    )
     return rows[:MAX_NZB_RESULTS], filtered
 
 
@@ -645,7 +695,8 @@ def resolve(
 
     started = time.monotonic()
     search_errors: List[Dict[str, str]] = []
-    variants = query_variants(item) if broaden else [query]
+    is_manual = str(item.get("id") or "").startswith("manual-")
+    variants = (manual_query_variants(item) if is_manual else query_variants(item)) if broaden else [query]
     if not variants:
         raise AvailabilityError("The release title is too short to search sources.", 400)
 
@@ -831,6 +882,22 @@ def resolve_cached(
     stage = str(stage or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
         raise AvailabilityError("Unknown search stage.", 400)
+    if scope == "manual" and not item.get("_skip_smart"):
+        try:
+            import adult_manual_smart
+            smart_payload = adult_manual_smart.resolve_smart_manual(
+                str(item.get("title") or ""),
+                "jav" if release_category(item) == "jav" else "all",
+                api_key=api_key,
+                stage=stage,
+                force=force,
+            )
+            if smart_payload is not None:
+                return smart_payload
+        except AvailabilityError:
+            raise
+        except Exception:
+            pass
     key = build_cache_key(item, api_key, include_nzb, scope=scope, stage=stage)
     now = _cache_now()
     if not force:

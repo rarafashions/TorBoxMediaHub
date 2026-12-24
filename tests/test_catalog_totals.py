@@ -144,7 +144,8 @@ class GuiCatalogTotalsContractTests(unittest.TestCase):
             encoding="utf-8",
         ) as handle:
             hero = handle.read()
-        self.assertIn("catalogTotals()", hero)
+        self.assertIn("function heroSlides()", hero)
+        self.assertIn("export function renderHomeHero(host, ctx)", hero)
         self.assertNotIn("const total = state.items.length;", hero)
 
     def test_stats_view_uses_aggregates(self):

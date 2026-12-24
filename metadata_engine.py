@@ -7,6 +7,10 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import ipaddress
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
@@ -46,6 +50,57 @@ _HTTP_RETRY = Retry(
 _adapter = HTTPAdapter(pool_connections=8, pool_maxsize=8, max_retries=_HTTP_RETRY)
 HTTP_SESSION.mount("http://", _adapter)
 HTTP_SESSION.mount("https://", _adapter)
+
+class _TpdbRateGate:
+    """One shared provider circuit; never turn throttling into a no-match."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.until = 0.0
+
+    def reset(self):
+        with self.lock:
+            self.until = 0.0
+
+    def get(self, url, diagnostics, provider, **kwargs):
+        with self.lock:
+            remaining = self.until - time.monotonic()
+            if remaining > 0:
+                diagnostics.append({"provider": provider, "status": "rate_limited", "http_status": 429,
+                                    "retry_after_seconds": max(1, int(remaining + 0.999))})
+                return None
+            response = HTTP_SESSION.get(url, **kwargs)
+            if response.status_code == 429:
+                raw = str((getattr(response, "headers", {}) or {}).get("Retry-After", "")).strip()
+                try:
+                    seconds = float(raw)
+                except ValueError:
+                    try:
+                        dt = parsedate_to_datetime(raw)
+                        if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+                        seconds = (dt - datetime.now(timezone.utc)).total_seconds()
+                    except (AttributeError, TypeError, ValueError, OverflowError):
+                        seconds = 60
+                seconds = max(1, min(86400, seconds))
+                self.until = time.monotonic() + seconds
+                diagnostics.append({"provider": provider, "status": "rate_limited", "http_status": 429,
+                                    "retry_after_seconds": int(seconds)})
+                return None
+            return response
+
+
+_tpdb_rate_gate = _TpdbRateGate()
+
+
+def _series_identity_score(query: str, candidate: str) -> float:
+    """Do not conflate a show with a podcast, documentary, or derived title."""
+    def normalize(value):
+        return re.sub(r"[^a-z0-9]+", " ", _ascii_fold(value).casefold()).strip()
+    a, b = normalize(query), normalize(candidate)
+    if not a or not b: return 0.0
+    if a == b: return 1.0
+    if a in b or b in a: return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
 
 JAV_MAKER_PREFIXES = {
     p.upper()
@@ -296,10 +351,21 @@ def _has_explicit_english_adult_series(combined_text: str) -> Optional[str]:
     return None
 
 
-def _detect_english_adult_details(combined_text: str, filename: str) -> Optional[Dict[str, Any]]:
+def _known_adult_site_rip_parent(parent_name: str) -> Optional[str]:
+    """User-confirmed adult sources; a name alone is not a category verdict."""
+    normalized = re.sub(r"[^a-z0-9]+", " ", str(parent_name or "").lower()).strip()
+    if not re.search(r"(?:^|\s)(?:sites?\s*rip|videos?\s*pack)(?:$|\s)", normalized):
+        return None
+    for title in ("college rules", "hazeher haze", "massage czech"):
+        if re.search(rf"^{re.escape(title)}(?:$|\s)", normalized):
+            return title.title()
+    return None
+
+
+def _detect_english_adult_details(combined_text: str, filename: str, parent_name: str = "") -> Optional[Dict[str, Any]]:
     low = re.sub(r"[._-]+", " ", combined_text.lower())
     matched_studio = _has_explicit_english_adult_studio(combined_text)
-    matched_series = _has_explicit_english_adult_series(combined_text)
+    matched_series = _has_explicit_english_adult_series(combined_text) or _known_adult_site_rip_parent(parent_name)
     matched_brand = matched_studio or matched_series
 
     tokens = set(re.findall(r"[a-z0-9]+", low))
@@ -320,8 +386,8 @@ def _detect_english_adult_details(combined_text: str, filename: str) -> Optional
             rel_date = f"{full_y}-{mm:02d}-{dd:02d}"
 
     raw_stem = os.path.splitext(filename)[0]
-    if raw_stem.lower() in GENERIC_FILE_STEMS and combined_text != filename:
-        raw_stem = combined_text
+    if (raw_stem.lower() in GENERIC_FILE_STEMS or re.fullmatch(r"\d{1,3}", raw_stem)) and combined_text != filename:
+        raw_stem = parent_name or combined_text
 
     cleaned = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", raw_stem)
     if matched_brand:
@@ -329,7 +395,7 @@ def _detect_english_adult_details(combined_text: str, filename: str) -> Optional
     cleaned = re.sub(r"\b\d{2}\.\d{2}\.\d{2}\b", " ", cleaned)
     cleaned = re.sub(r"[._]+", " ", cleaned)
     cleaned = re.split(
-        r"(?i)(?:^|\s)(?:XXX|1080p|720p|2160p|480p|4K|MP4|WMV|MKV|x264|x265|HEVC|WEBRip|WEB-DL)(?:$|\s)",
+        r"(?i)(?:^|[\s._-])(?:XXX|1080p|720p|2160p|480p|4K|HD|MP4|WMV|MKV|x264|x265|HEVC|WEBRip|WEB-DL|DVDRip|BluRay)(?:$|[\s._-])",
         cleaned,
     )[0]
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_")
@@ -457,7 +523,7 @@ def parse_release_structure(filename: str, parent_name: str = "") -> Dict[str, A
             "pre_category": "jav",
         }
 
-    adult_info = _detect_english_adult_details(combined, filename)
+    adult_info = _detect_english_adult_details(combined, filename, parent_name)
     if adult_info:
         return {
             "clean_series_title": adult_info["title"],
@@ -943,12 +1009,12 @@ def _fetch_tpdb_jav_metadata(
             continue
         seen.add(parse_query)
         try:
-            resp = HTTP_SESSION.get(
-                "https://api.theporndb.net/jav",
-                params={"parse": parse_query, "limit": 10},
-                headers=headers,
-                timeout=12,
+            resp = _tpdb_rate_gate.get(
+                "https://api.theporndb.net/jav", diagnostics if diagnostics is not None else [], "theporndb_jav",
+                params={"parse": parse_query, "limit": 10}, headers=headers, timeout=12,
             )
+            if resp is None:
+                return None
             if resp.status_code != 200:
                 if diagnostics is not None:
                     diagnostics.append({"provider": "theporndb_jav", "status": "http_error", "http_status": resp.status_code})
@@ -981,12 +1047,11 @@ def _fetch_tpdb_jav_metadata(
             detail = match
             identifier = match.get("_id") or match.get("id") or match.get("uuid") or match.get("slug")
             if identifier and not (match.get("poster") or match.get("image")):
-                detail_resp = HTTP_SESSION.get(
+                detail_resp = _tpdb_rate_gate.get(
                     f"https://api.theporndb.net/jav/{quote_plus(str(identifier))}",
-                    headers=headers,
-                    timeout=10,
+                    diagnostics if diagnostics is not None else [], "theporndb_jav", headers=headers, timeout=10,
                 )
-                if detail_resp.status_code == 200:
+                if detail_resp is not None and detail_resp.status_code == 200:
                     detail_payload = detail_resp.json() or {}
                     detail = detail_payload.get("data") or detail
 
@@ -1032,6 +1097,7 @@ def _fetch_tpdb_jav_metadata(
 
 
 def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dict[str, Any]] = None, diagnostics: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    diagnostics = diagnostics if diagnostics is not None else []
     code_upper = code_id.upper().strip()
     code_slug = code_upper.lower()
 
@@ -1118,6 +1184,8 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
     tpdb_meta = _fetch_tpdb_jav_metadata(code_upper, tpdb_api_key, item=item, diagnostics=diagnostics)
     if tpdb_meta:
         return tpdb_meta
+    unavailable = any(d.get("provider") == "theporndb_jav" and d.get("status") in
+                      ("rate_limited", "http_error", "request_error") for d in diagnostics)
     return {
         "code_id": code_upper,
         "title": code_upper,
@@ -1127,8 +1195,10 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
         "has_metadata": 0,
         "metadata_source": "jav_code_parser",
         "genres": ["JAV"],
-        "_lookup": {"provider": "javdatabase+theporndb_jav", "status": "not_found",
-                    "message": "No matching JAV metadata record was returned by configured providers."},
+        "_lookup": {"provider": "javdatabase+theporndb_jav",
+                    "status": "provider_unavailable" if unavailable else "not_found",
+                    "message": "A JAV metadata provider could not complete the search." if unavailable else
+                               "No matching JAV metadata record was returned by configured providers."},
     }
 
 
@@ -1156,12 +1226,12 @@ def _fetch_tpdb_metadata(
     for sq in search_queries:
         for endpoint in ("scenes", "movies"):
             try:
-                resp = HTTP_SESSION.get(
-                    f"https://api.theporndb.net/{endpoint}",
-                    params={"q": sq, "per_page": 3},
-                    headers=headers,
-                    timeout=10,
+                resp = _tpdb_rate_gate.get(
+                    f"https://api.theporndb.net/{endpoint}", diag, "theporndb",
+                    params={"q": sq, "per_page": 3}, headers=headers, timeout=10,
                 )
+                if resp is None:
+                    return None
                 if resp.status_code != 200:
                     diag.append({
                         "provider": "theporndb",
@@ -1436,7 +1506,7 @@ def _fetch_tmdb_metadata(
         for query_index, query in enumerate(candidates):
             params: Dict[str, Any] = {"api_key": api_key, "query": query, "include_adult": "false"}
             year_param = "first_air_date_year" if ep == "tv" else "year"
-            if year:
+            if year and ep != "tv":
                 params[year_param] = year
             try:
                 resp = HTTP_SESSION.get(f"https://api.themoviedb.org/3/search/{ep}", params=params, timeout=10)
@@ -1448,7 +1518,7 @@ def _fetch_tmdb_metadata(
                 results = (resp.json() or {}).get("results") or []
                 # If a year-filtered search is empty, retry the same query without
                 # year, but rank exact-year results decisively above other releases.
-                if not results and year:
+                if not results and year and ep != "tv":
                     retry_params = {"api_key": api_key, "query": query, "include_adult": "false"}
                     resp = HTTP_SESSION.get(f"https://api.themoviedb.org/3/search/{ep}", params=retry_params, timeout=10)
                     if resp.status_code == 200:
@@ -1460,12 +1530,19 @@ def _fetch_tmdb_metadata(
                     c_name = cand.get("name") if ep == "tv" else cand.get("title")
                     c_orig = cand.get("original_name") if ep == "tv" else cand.get("original_title")
                     sim = max(_title_similarity(query, c_name or ""), _title_similarity(query, c_orig or ""))
+                    if ep == "tv":
+                        sim = max(_series_identity_score(title_query, c_name or ""),
+                                  _series_identity_score(title_query, c_orig or ""))
+                        if sim < 0.80:
+                            continue
                     c_rel = (cand.get("first_air_date") if ep == "tv" else cand.get("release_date")) or ""
                     cand_year = int(c_rel[:4]) if len(c_rel) >= 4 and c_rel[:4].isdigit() else None
                     year_diff = abs(cand_year - int(year)) if (year and cand_year) else None
                     year_match = year_diff == 0
                     near_year_match = year_diff == 1
-                    if year_match:
+                    if ep == "tv":
+                        pass  # A season's release year is not the show's first-air year.
+                    elif year_match:
                         sim += 0.18
                     elif near_year_match:
                         sim += 0.08
@@ -2103,14 +2180,22 @@ def enrich_media_item(
     clean_title = confirmed_title or parsed["clean_series_title"]
     # Search the parsed title first, then the parent folder and stored aliases.
     # A confirmed/manual title stays authoritative and is used alone.
+    # Broad parent folders such as "Movies" or "Sports" describe a collection,
+    # not the individual file. Only use folder/series aliases for episodic media;
+    # confirmed manual search titles remain authoritative for all media.
+    episodic_evidence = bool(parsed.get("is_episodic") or item.get("season_num") is not None
+                             or item.get("episode_num") is not None
+                             or item.get("content_category") in ("tv_show", "anime", "donghua"))
     search_titles = _search_title_candidates(
         clean_title,
-        () if title_is_confirmed else (
-            parent_name,
-            str(item.get("series_title") or ""),
-            str(item.get("title") or ""),
-        ),
+        (parent_name, str(item.get("series_title") or ""), str(item.get("title") or ""))
+        if episodic_evidence and not title_is_confirmed else (),
     )
+    # Generic collection labels do not identify an individual video. This also
+    # handles generic file stems whose parser fell back to a broad folder name.
+    generic_queries = GENERIC_FILE_STEMS | {"movies", "films", "videos", "sports", "downloads", "media", "library"}
+    if not title_is_confirmed and not episodic_evidence and clean_title.strip().casefold() in generic_queries:
+        search_titles = []
     provider_diagnostics: List[Dict[str, Any]] = []
     season_num = item.get("season_num") if item.get("season_num") is not None else parsed["season_num"]
     episode_num = item.get("episode_num") if item.get("episode_num") is not None else parsed["episode_num"]
@@ -2359,17 +2444,12 @@ def enrich_media_item(
             failed_attempts = [
                 d for d in provider_diagnostics
                 if d.get("provider") == "theporndb"
-                and d.get("status") in ("http_error", "request_error")
-            ]
-            successful_attempts = [
-                d for d in provider_diagnostics
-                if d.get("provider") == "theporndb"
-                and d.get("status") == "no_results"
+                and d.get("status") in ("http_error", "request_error", "rate_limited")
             ]
             if not tpdb_key:
                 lookup_status = "provider_unavailable"
                 lookup_message = "ThePornDB API key is not set."
-            elif failed_attempts and not successful_attempts:
+            elif failed_attempts:
                 lookup_status = "provider_unavailable"
                 lookup_message = "ThePornDB could not complete the search; check the provider status in the log."
             else:
@@ -2537,33 +2617,25 @@ def enrich_media_item(
             }
             return _finalize(meta)
 
-        # A movie-shaped release that neither TMDb nor a JAV/Indo signal knows is
-        # kept as English Adult: the General Movie bucket only ever held pirated
-        # adult scenes in this library, and no provider will ever supply a poster
-        # for them. This runs only after the provider lookup actually failed, so a
-        # real film that TMDb can match is never re-filed here.
-        unmatched_adult = (
-            bool(tmdb_key)
-            and not is_episodic
-            and not manually_locked
-            and pre_cat in ("general_movie", "uncategorized", "")
-        )
+        # No provider match is not evidence of adult content. Preserve a
+        # previously stored category and leave unknown items for review.
+        # Legacy adult fallback rows retain their prior category until an
+        # explicit classifier or a reliable match supplies contrary evidence.
+        fallback_category = ("tv_show" if is_episodic else
+                             (confirmed_category if confirmed_category else "uncategorized"))
+        fallback_adult = int(item.get("is_adult") or 0)
         meta = {
             "title": clean_title,
             "series_title": clean_title,
             "year": year_hint,
-            "content_category": "english_adult" if unmatched_adult else ("tv_show" if is_episodic else "general_movie"),
-            "is_adult": 1 if unmatched_adult else 0,
+            "content_category": fallback_category,
+            "is_adult": fallback_adult,
             "has_metadata": 0,
-            "metadata_source": "unmatched_adult_fallback" if unmatched_adult else "filename_parser",
-            "_lookup": {"provider": "tmdb" if tmdb_key else "tmdb", "status": "not_found",
+            "metadata_source": "unmatched_adult_fallback" if repair_adult_fallback else "filename_parser",
+            "_lookup": {"provider": "tmdb", "status": "not_found",
                         "query": search_titles[0] if search_titles else "",
-                        "message": (
-                            "No TMDb record matched and no Indo/JAV signal was found; filed as English Adult."
-                            if unmatched_adult else
-                            "No matching TMDb record was found. Check the search title, year, and TMDb API key."
-                        )},
-            "genres": ["Adult"] if unmatched_adult else [],
+                        "message": "No matching TMDb record was found; review the title and category."},
+            "genres": [],
         }
 
     return _finalize(meta)

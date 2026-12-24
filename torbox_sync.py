@@ -2,6 +2,8 @@
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
+import builtin_inspection as builtin
 from typing import Any, Dict, List, Optional
 
 import database_manager as db
@@ -214,7 +216,16 @@ def _collect_parent_entries(
             "series_hint": series_hint,
             "parent_name": parent_title,
             "file_name": raw_name,
+            "relative_path": str(fobj.get("name") or fobj.get("filename") or raw_name),
             "file_size": fsize,
+            "supplied_files": [
+                {"name": str(f.get("short_name") or f.get("name") or f.get("filename") or ""),
+                 "relative_path": str(f.get("name") or f.get("filename") or f.get("short_name") or ""),
+                 "file_id": str(f.get("id") if f.get("id") is not None else "0")}
+                for f in files_list if isinstance(f, dict)
+                and os.path.splitext(str(f.get("short_name") or f.get("name") or f.get("filename") or ""))[1].lower()
+                in builtin.SUBTITLE_EXTENSIONS | builtin.ART_EXTENSIONS | builtin.METADATA_EXTENSIONS
+            ],
         })
         source_counts[kind] += 1
     return True
@@ -265,7 +276,8 @@ def _resolve_import_posters(discovered: List[Dict[str, Any]]) -> None:
     if not pending:
         return
     settings = db.get_settings()
-    for entry in pending:
+    for done, entry in enumerate(pending):
+        TASK_MGR.update(stage="Covers", current=done, total=len(pending), message="Looking up promised covers...")
         promise = entry.get("poster_promise") or {}
         try:
             result = meta_eng.resolve_cover_url(_import_poster_item(entry), settings)
@@ -287,16 +299,66 @@ def _resolve_import_posters(discovered: List[Dict[str, Any]]) -> None:
             entry["poster_url"] = result.get("url") or ""
 
 
+def _cache_import_hint_posters(discovered: List[Dict[str, Any]]) -> None:
+    """Download supplied HTTPS cover URLs into the local poster cache for new imports."""
+    targets = [
+        entry for entry in discovered
+        if entry.get("is_new_import")
+        and not entry.get("poster_state")
+        and str(entry.get("poster_url") or "").startswith(("http://", "https://"))
+    ]
+    if not targets:
+        return
+    for done, entry in enumerate(targets, start=1):
+        TASK_MGR.update(stage="Covers", current=done - 1, total=len(targets), message="Caching supplied covers...")
+        ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
+        source_name = str(entry.get("metadata_source") or "discovery")[:40]
+        try:
+            result = meta_eng.download_poster_image_result(entry["poster_url"], ukey)
+        except Exception as exc:
+            result = {"poster_status": "missing", "poster_error": type(exc).__name__}
+        found = str(result.get("poster_status") or "") == "found" and bool(result.get("local_poster_path"))
+        entry["poster_state"] = {
+            "status": "found" if found else "missing",
+            "source": source_name,
+            "error": None if found else str(result.get("poster_error") or "Cover download failed.")[:240],
+            "local_poster_path": result.get("local_poster_path") if found else None,
+        }
+
+
 def _sync_torbox_cloud_worker(
     auto_enrich: bool = False,
     incremental_entries: Optional[List[Dict[str, Any]]] = None,
-    _run_id: Optional[int] = None,
+    check_subtitles: bool = True,
+    preserve_missing: bool = False,
+) -> Dict[str, Any]:
+    run_id = None
+    try:
+        run_id = db.sync_run_start(incremental=bool(incremental_entries))
+        return _run_cloud_sync(run_id, auto_enrich, incremental_entries, check_subtitles, preserve_missing)
+    except Exception as exc:
+        message = f"Cloud sync failed ({type(exc).__name__}). Check the sync report before retrying."
+        try:
+            if run_id:
+                db.sync_run_finish(run_id, "failed", errors=[message], summary=message)
+        finally:
+            # The monitor owns error cleanup for automatic imports.
+            if not incremental_entries:
+                TASK_MGR.finish(message)
+        raise
+
+
+def _run_cloud_sync(
+    run_id: int,
+    auto_enrich: bool,
+    incremental_entries: Optional[List[Dict[str, Any]]],
+    check_subtitles: bool,
+    preserve_missing: bool,
 ) -> Dict[str, Any]:
     """Import completed video files from TorBox Torrents, Usenet and Web Downloads."""
     settings = db.get_settings()
     api_key = (settings.get("torbox_api_key") or "").strip()
     if not api_key:
-        run_id = db.sync_run_start(incremental=bool(incremental_entries))
         db.sync_run_finish(
             run_id, "failed",
             errors=["TorBox API Key is not configured in Settings."],
@@ -305,7 +367,7 @@ def _sync_torbox_cloud_worker(
         TASK_MGR.finish("Failed: TorBox API Key is not configured in Settings.")
         return {"skipped": {}}
 
-    run_id = _run_id or db.sync_run_start(incremental=bool(incremental_entries))
+    TASK_MGR.update(stage="Inventory", message="Reading TorBox inventory...")
 
     headers = {"Authorization": f"Bearer {api_key}"}
     discovered: List[Dict[str, Any]] = []
@@ -497,7 +559,7 @@ def _sync_torbox_cloud_worker(
             TASK_MGR.update(
                 log_line="Incremental auto-add snapshot incomplete; falling back to full sync."
             )
-            return _sync_torbox_cloud_worker(auto_enrich=auto_enrich, _run_id=run_id)
+            return _run_cloud_sync(run_id, auto_enrich, None, check_subtitles, preserve_missing)
         else:
             TASK_MGR.update(
                 message=f"Incremental auto-add: {len(discovered)} completed video file(s)..."
@@ -514,9 +576,8 @@ def _sync_torbox_cloud_worker(
         )
 
     TASK_MGR.update(
-        total=len(discovered),
-        current=0,
-        message=f"Saving {len(discovered)} completed video files to database..."
+        stage="Preparing", total=0, current=0,
+        message=f"Checking {len(discovered)} videos against the library..."
     )
     tracked_keys = {f"{entry['kind']}:{entry['item_id']}" for entry in discovered}
     if tracked_keys:
@@ -534,8 +595,9 @@ def _sync_torbox_cloud_worker(
                     (ukey,),
                 ).fetchone()
                 entry["is_new_import"] = existing is None
-        # Network work happens before the write transaction is opened.
-        _resolve_import_posters(discovered)
+        _cache_import_hint_posters(discovered)
+        # External provider cover lookups are reserved for explicit enrichment.
+    TASK_MGR.update(stage="Import", current=0, total=len(discovered), message="Saving videos to the library...")
     with db.get_connection() as conn:
         for idx, entry in enumerate(discovered, start=1):
             ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
@@ -556,14 +618,26 @@ def _sync_torbox_cloud_worker(
             if hint_fields:
                 media_payload.update(hint_fields)
             _apply_series_hint(media_payload, entry.get("series_hint"))
+            # A scan inventories sources; it must not replace a previously
+            # normalized title with the raw filename on existing items.
+            if not entry["is_new_import"]:
+                media_payload.pop("title", None)
             mid = db.upsert_media_item(media_payload, conn=conn)
+            # Backfill only when TorBox supplies a path, without altering the
+            # local file path or existing identity.
+            relative_path = entry.get("relative_path") or ""
+            if "/" in relative_path or chr(92) in relative_path:
+                conn.execute("UPDATE media_items SET cloud_relative_path=? WHERE id=?", (relative_path, mid))
             if entry.get("poster_state"):
                 poster_updates.append((mid, dict(entry["poster_state"]), entry.get("poster_url") or ""))
             new_or_updated_ids.append(mid)
             if idx % 25 == 0 or idx == len(discovered):
-                TASK_MGR.update(current=idx, message=f"Syncing Cloud ({idx}/{len(discovered)})...")
+                TASK_MGR.update(current=idx, message="Saving videos to the library...")
+        # Re-evaluate grouping after all paths have been recorded.
+        db.consolidate_series_groups(conn)
         conn.commit()
 
+    TASK_MGR.update(stage="Reconcile", message="Checking covers and cloud availability...")
     # Poster state lives in its own transaction: the row above must be committed
     # before the poster writer can see it.
     for mid, poster_state, poster_url in poster_updates:
@@ -609,9 +683,10 @@ def _sync_torbox_cloud_worker(
                 missing_cloud_ids.append(int(row["id"]))
 
     TASK_MGR.update(
-        message=f"Archiving {len(missing_cloud_ids)} cloud Library item(s) missing from TorBox..."
+        message=("Preserving missing cloud library items..." if preserve_missing else
+                 f"Archiving {len(missing_cloud_ids)} cloud Library item(s) missing from TorBox...")
     )
-    archived_missing_cloud = db.archive_media_items(
+    archived_missing_cloud = 0 if preserve_missing else db.archive_media_items(
         missing_cloud_ids, reason="missing_cloud_file"
     )
     if archived_missing_cloud:
@@ -620,7 +695,9 @@ def _sync_torbox_cloud_worker(
     # Re-classify imported items with the file name and parent folder available.
     # The add-time hint only sees the provider title, so this second pass can
     # recover regional evidence that is stored on the TorBox entry itself.
-    for mid, entry in zip(new_or_updated_ids, discovered):
+    TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(discovered))
+    for done, (mid, entry) in enumerate(zip(new_or_updated_ids, discovered)):
+        TASK_MGR.update(current=done)
         hint_metadata = entry.get("hint_metadata") or {}
         declared_category = source_category(hint_metadata.get("_roxxySource") or "")
         if declared_category:
@@ -629,6 +706,30 @@ def _sync_torbox_cloud_worker(
             entry["content_category"] = saved_item.get("content_category") or declared_category
             continue
         if not hint_metadata:
+            continue
+        source_cat = str(entry.get("content_category") or "").strip().lower()
+        if source_cat in ("general_movie", "tv_show", "anime", "donghua", "indo_movie", "jav"):
+            # Source category from Discovery/addon is authoritative; preserve it
+            # instead of letting filename heuristics re-file Donghua/Anime/Movies.
+            try:
+                norm = str(hint_metadata.get("name") or "").strip()[:300]
+                verdict = {
+                    "classification_status": "classified",
+                    "detected_category": source_cat,
+                    "normalized_title": norm or (entry.get("file_name") or ""),
+                    "classification_method": f"discovery_source_{source_cat}",
+                    "category_confidence": 100,
+                    "signals": [f"discovery_source:{source_cat}"],
+                    "classifier_version": class_eng.CLASSIFIER_VERSION,
+                }
+                db.save_classification_result(
+                    mid,
+                    verdict,
+                    changed_by="discovery_source",
+                    note=f"Discovery source category ({source_cat}) is authoritative.",
+                )
+            except Exception:
+                pass
             continue
         verdict = _classify_import_hint(
             hint_metadata,
@@ -654,25 +755,56 @@ def _sync_torbox_cloud_worker(
         if saved_item and saved_item.get("content_category"):
             entry["content_category"] = saved_item["content_category"]
 
-    if auto_enrich and new_or_updated_ids:
-        non_indo_ids = [mid for mid, entry in zip(new_or_updated_ids, discovered)
-                        if (entry.get("content_category") or "") != "indo"]
-        if non_indo_ids:
-            _enrich_ids_internal(non_indo_ids, force=False)
 
     # Apply provided covers/subtitles and perform the per-item subtitle check for
     # newly imported videos. The bulk Enrich and Fetch Subtitles buttons remain
     # explicit user actions; this path never re-enriches the existing library.
     provided_targets = [
         (mid, entry) for mid, entry in zip(new_or_updated_ids, discovered)
-        if entry.get("is_new_import")
     ]
     if provided_targets:
         finalized: Dict[str, str] = {}
         settings = db.get_settings()
         subtitle_prefs = db.get_subtitle_preferences()
-        torbox_sub_index: Optional[Dict[str, Any]] = None
-        for mid, entry in provided_targets:
+        torbox_sub_index = {}
+        for _, entry in provided_targets:
+            files = entry.get("supplied_files") or []
+            torbox_sub_index[(entry["kind"], str(entry["item_id"]))] = [
+                {"file_name": file["name"], "file_id": file["file_id"]}
+                for file in files if os.path.splitext(file["name"])[1].lower() in builtin.SUBTITLE_EXTENSIONS
+            ]
+        stage = "Inspecting cloud files"
+        TASK_MGR.update(stage=stage, current=0, total=len(provided_targets),
+                        message="Checking built-in metadata, artwork and subtitles...")
+        TASK_MGR.begin_builtin_progress(len(provided_targets))
+        def inspect_cloud(pair):
+            mid, entry = pair
+            item = db.get_media_item(mid) or {}
+            target = sub_eng._get_torbox_temp_stream_url(item, settings.get("torbox_api_key", ""))
+            result = builtin.inspect_target(target) if target else {"status": "unavailable", "reason": "Stream unavailable"}
+            if result.get("status") != "complete" and result.get("reason") != "ffprobe unavailable":
+                result, target = builtin.inspect_cloud(item, settings.get("torbox_api_key", ""))
+            supplied = builtin.supplied_files(entry.get("file_name") or "", entry.get("supplied_files") or [], entry.get("relative_path"))
+            result["metadata_sidecars"] = []
+            for row in supplied["metadata"]:
+                content = builtin.fetch_torbox_file(item, row["file_id"], settings.get("torbox_api_key", ""))
+                parsed = builtin.parse_nfo_bytes(content) if content is not None else {"status": "unavailable"}
+                result["metadata_sidecars"].append(dict(row, source="torbox_sidecar", **parsed))
+            result.setdefault("subtitles", []).extend(dict(row, source="torbox_sidecar") for row in supplied["subtitles"])
+            result.setdefault("artwork", []).extend(dict(row, source="torbox_sidecar") for row in supplied["artwork"])
+            if not item.get("has_poster"):
+                builtin.cache_supplied_artwork(mid, item, result, target, settings.get("torbox_api_key", ""))
+            return result
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            inspections = []
+            for done, result in enumerate(pool.map(inspect_cloud, provided_targets), start=1):
+                inspections.append(result)
+                TASK_MGR.record_builtin_inspection(result)
+                TASK_MGR.update(current=done)
+        TASK_MGR.update(stage="Saving inspection results", current=0, total=len(provided_targets),
+                        message="Saving built-in inspection results...")
+        for done, ((mid, entry), inspection) in enumerate(zip(provided_targets, inspections)):
+            TASK_MGR.update(current=done)
             key = f"{entry['kind']}:{entry['item_id']}"
             source_label = entry.get("origin") or "Import TorBox"
             item = None
@@ -680,13 +812,19 @@ def _sync_torbox_cloud_worker(
                 item = db.get_media_item(mid) or {}
             except Exception:
                 item = {}
+            builtin.save_result(mid, inspection)
+            if inspection.get("status") != "complete":
+                errors.append("Some cloud media could not be inspected.")
+            if any(row.get("status") != "complete" for row in inspection.get("metadata_sidecars", [])):
+                errors.append("Some supplied metadata files could not be read.")
             metadata_source = str(item.get("metadata_source") or entry.get("metadata_source") or "")
             category = str(item.get("content_category") or entry.get("content_category") or "")
             _report_library_stage(
                 mid, key,
                 "metadata",
-                f"Metadata {metadata_source.upper()} saved." if metadata_source else "Metadata not available; Enrich Meta can be run manually.",
-                "ok" if metadata_source else "warn",
+                ("Metadata from supplied file inspected." if inspection.get("metadata") else
+                 (f"Metadata {metadata_source.upper()} saved." if metadata_source else "No supplied metadata found. Use Enrich metadata for provider details.")),
+                "ok" if metadata_source or inspection.get("metadata") else "warn",
             )
             logger.info(
                 "Auto-import metadata: media_id=%s origin=%s category=%s metadata_source=%s hints=%s",
@@ -699,17 +837,9 @@ def _sync_torbox_cloud_worker(
                     f"Category: {category or 'not determined'}.",
                     "ok" if category else "warn",
                 )
-            if item.get("poster_url"):
-                _report_library_stage(
-                    mid, key, "cover",
-                    f"Saving cover {metadata_source.upper() or source_label}…",
-                    "run",
-                )
-                try:
-                    cache_library_poster(mid, item)
-                except Exception as poster_exc:
-                    logger.warning("Auto-import poster failed: media_id=%s error=%s", mid, type(poster_exc).__name__)
-            cover_ok = bool((db.get_media_item(mid) or {}).get("local_poster_path"))
+            cover_ok = bool((db.get_media_item(mid) or {}).get("has_poster"))
+            if inspection.get("artwork") and not cover_ok:
+                errors.append("Some supplied covers could not be displayed.")
             promise = entry.get("poster_promise") if isinstance(entry.get("poster_promise"), dict) else {}
             if not cover_ok and promise.get("url"):
                 # The promise named a cover that could not be stored: keep the
@@ -728,48 +858,50 @@ def _sync_torbox_cloud_worker(
                     )
             _report_library_stage(
                 mid, key, "cover",
-                "Cover saved." if cover_ok else "Cover not available.",
+                "Cover found." if cover_ok else "No supplied cover found.",
                 "ok" if cover_ok else "warn",
             )
             subtitle_note = ""
-            if entry.get("hint_subtitles"):
-                if category == "indo":
-                    subtitle_note = "Indonesian subtitles skipped"
-                else:
-                    try:
-                        langs = attach_provided_subtitles(mid, item or {}, entry["hint_subtitles"])
-                        subtitle_note = (
-                            "Roxxy subtitles: " + "+".join(sorted(set(langs)))
-                            if langs else "Roxxy subtitles not available"
-                        )
-                    except Exception as sub_exc:
-                        logger.warning("Auto-import Roxxy subtitles failed: media_id=%s error=%s", mid, type(sub_exc).__name__)
-                        subtitle_note = "subtitles failed to process"
-            if category not in ("indo", "indo_movie"):
+            if check_subtitles:
+                TASK_MGR.update(message="Library saved. Checking embedded and supplied subtitles...")
                 _report_library_stage(
                     mid, key, "subtitle",
-                    "Checking embedded subtitles and filling in missing EN/ID…",
+                    "Checking embedded and supplied subtitles…",
                     "run",
                 )
                 try:
                     item = db.get_media_item(mid) or item or {}
-                    if item.get("source_type") == "cloud" and settings.get("torbox_api_key") and torbox_sub_index is None:
-                        torbox_sub_index = sub_eng.build_torbox_subtitle_index(settings["torbox_api_key"])
-                    sub_result = _process_import_subtitles(
-                        mid,
-                        item,
-                        settings,
-                        indonesian_enabled=subtitle_prefs.get("indonesian_enabled", True),
-                        torbox_sub_index=torbox_sub_index,
-                    )
-                    subtitle_note = sub_result.get("message") or subtitle_note or "subtitles not found yet"
+                    existing_tracks = [row for row in db.get_media_subtitles(mid) if row.get("verified")]
+                    existing_languages = {row["language"] for row in existing_tracks}
+                    existing_kinds = {(row["language"], row.get("track_kind") or "full", row.get("subtitle_path")) for row in existing_tracks}
+                    for track in builtin.compatible_tracks(inspection):
+                        identity = (track["language"], track.get("track_kind") or "full", track.get("subtitle_path"))
+                        if identity in existing_kinds:
+                            continue
+                        db.upsert_media_subtitle(mid, track["language"], track["subtitle_path"], track["subtitle_source"],
+                                                 is_embedded=track.get("is_embedded", False),
+                                                 stream_index=track.get("stream_index"), verified=True,
+                                                 track_kind=track.get("track_kind", "full"), preserve_existing=True)
+                        existing_languages.add(track["language"])
+                        existing_kinds.add(identity)
+                    for language in ("en", "id"):
+                        if language in existing_languages:
+                            continue
+                        found = sub_eng.download_torbox_cloud_subtitle_from_index(item, settings.get("torbox_api_key", ""), torbox_sub_index, language)
+                        if found:
+                            db.upsert_media_subtitle(mid, language, found[0], "torbox_sidecar",
+                                                     verified=True, preserve_existing=True)
+                    subtitle_note = "Supplied subtitles checked."
                 except Exception as sub_exc:
                     logger.warning("Auto-import subtitle processing failed: media_id=%s error=%s", mid, type(sub_exc).__name__)
-                    subtitle_note = "subtitle check failed; try Fetch Subtitles"
+                    subtitle_note = "Supplied subtitle check failed."
+                    errors.append("Some supplied subtitles could not be inspected.")
             elif category == "indo":
                 subtitle_note = "subtitles skipped (Indo content)"
-            elif category == "indo_movie" and not subtitle_note:
-                subtitle_note = "subtitles follow the Roxxy manifest"
+            elif category == "indo_movie":
+                subtitle_note = subtitle_note or "subtitles follow the Roxxy manifest"
+            elif not subtitle_note:
+                subtitle_note = "Automatic search skipped. Use Search subtitles in Download monitor."
             item = db.get_media_item(mid) or item or {}
             subtitle_rows = db.get_media_subtitles(mid)
             subtitle_languages = sorted({str(row.get("language") or "") for row in subtitle_rows if row.get("language")})
@@ -781,7 +913,7 @@ def _sync_torbox_cloud_worker(
                 mid, key, "subtitle",
                 "Subtitle " + "+".join(language.upper() for language in subtitle_languages) + " available."
                 if subtitle_languages else subtitle_note,
-                "ok" if subtitle_languages else "warn",
+                "ok" if subtitle_languages else ("warn" if check_subtitles else "skipped"),
             )
             import_notes = [
                 f"source: {source_label}",
@@ -809,12 +941,16 @@ def _sync_torbox_cloud_worker(
                     "ok",
                 )
 
+    TASK_MGR.update(stage="Finalizing", message="Saving the sync report...")
     summary = (
         f"TorBox sync completed: {len(discovered)} video files processed "
         f"(Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
         f"WebDL {source_counts['webdl']}); "
-        f"{archived_missing_cloud} missing Library item(s) archived to history."
+        f"{archived_missing_cloud} missing Library item(s) archived to history. "
+        "Use Enrich metadata and Search subtitles in Download monitor to find additional information."
     )
+    if provided_targets and not check_subtitles:
+        summary += " Automatic subtitle search skipped. Run Search subtitles in Download monitor when ready."
     if resumed_from_checkpoint:
         summary += " Resumed from a previous sync checkpoint."
     if errors:
