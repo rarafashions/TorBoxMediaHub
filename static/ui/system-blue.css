@@ -311,3 +311,97 @@
   .tmh-overview-card:hover,.tmh-player-card:hover{transform:none}
   .tmh-settings-section{animation:none}
 }
+
+/* Dashboard / Download Monitor redesign: unified Cinematic Blue telemetry, luminous task hero, clean inspection cards & structured queues. */
+.tmh-system-content--downloads .v6-activity-flow{max-width:1140px;margin-inline:auto;gap:20px}
+.tmh-system-content--downloads .v6-dash__head{padding:0 0 14px;margin-bottom:2px;align-items:flex-end}
+.tmh-system-content--downloads .v6-dash__title{text-wrap:balance}
+.tmh-system-content--downloads .v6-dash__sub{text-wrap:pretty}
+.tmh-dash-alert{padding:12px 16px;border-radius:12px;border:1px solid rgba(251,191,36,.35);background:rgba(217,119,6,.13);color:#fde68a;font-size:.84rem}
+
+/* Top 4-card KPI telemetry strip */
+.tmh-system-content--downloads .tmh-dash-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:0}
+.tmh-system-content--downloads .tmh-dash-kpis .v6-mini-stat{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-height:96px;padding:15px 18px;border-radius:16px;background:linear-gradient(145deg,rgba(47,82,126,.34),rgba(15,31,56,.74));border:1px solid rgba(164,206,252,.17);box-shadow:inset 0 1px 0 rgba(232,245,255,.10),0 10px 26px rgba(0,4,14,.16);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%)}
+.tmh-system-content--downloads .tmh-dash-kpis .v6-mini-stat__label{order:-1;font-size:.73rem;font-weight:600;color:#9eb9d6;text-transform:none;letter-spacing:.01em}
+.tmh-system-content--downloads .tmh-dash-kpis .v6-mini-stat__value{font-size:1.45rem;font-weight:750;letter-spacing:-.03em;color:#f3f8ff;font-variant-numeric:tabular-nums;line-height:1.15}
+.tmh-system-content--downloads .tmh-dash-kpis .v6-mini-stat__note{font-size:.73rem;color:#9bb3ce;margin-top:auto}
+
+/* Elevated Task Hero */
+.tmh-system-content--downloads .tmh-task-hero{background:linear-gradient(115deg,rgba(54,104,168,.46),rgba(18,38,68,.80) 64%,rgba(28,70,132,.56));border:1px solid rgba(145,202,255,.30);border-radius:22px;box-shadow:inset 0 1px 0 rgba(232,246,255,.15),0 22px 54px rgba(0,5,18,.28)}
+.tmh-system-content--downloads .tmh-task-hero.is-running{border-color:rgba(114,195,255,.52);box-shadow:inset 0 1px 0 rgba(232,246,255,.18),0 22px 54px rgba(14,72,162,.28)}
+.tmh-system-content--downloads .tmh-task-hero .v6-panel__head{padding:18px 26px 0;border:0}
+.tmh-system-content--downloads .tmh-task-hero .v6-panel__title{color:#8acaff;font-size:.78rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.tmh-system-content--downloads .tmh-task-hero .v6-panel__body{padding:14px 26px 24px;display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,260px);gap:24px;align-items:stretch}
+.tmh-system-content--downloads .tmh-task-headline{display:flex;align-items:baseline;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:8px;color:#f3f8ff;font-size:clamp(1.25rem,2vw,1.55rem);font-weight:750;letter-spacing:-.025em;line-height:1.2;text-wrap:balance}
+.tmh-system-content--downloads .tmh-task-headline span{font-size:1.55rem;color:#8acaff;font-variant-numeric:tabular-nums}
+.tmh-system-content--downloads .tmh-task-main .v6-panel__note{max-width:64ch;text-wrap:pretty;margin:6px 0}
+.tmh-system-content--downloads .tmh-task-stage{border-left:0;padding:16px 18px;border-radius:16px;background:rgba(7,17,33,.48);border:1px solid rgba(154,198,244,.18);box-shadow:inset 0 1px 0 rgba(226,244,255,.07);display:flex;flex-direction:column;justify-content:center;gap:6px}
+.tmh-system-content--downloads .tmh-task-stage__status{display:inline-flex;align-items:center;gap:7px;color:#8acaff;font-size:.74rem;font-weight:650;margin-bottom:2px}
+.tmh-system-content--downloads .tmh-task-stage__status::before{content:"";width:7px;height:7px;border-radius:999px;background:#647c99;flex:none}
+.tmh-system-content--downloads .tmh-task-stage.is-running .tmh-task-stage__status::before{background:#34d399;box-shadow:0 0 8px rgba(52,211,153,.7)}
+.tmh-system-content--downloads .tmh-task-stage__label{color:#9ab4cf;font-size:.72rem;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.tmh-system-content--downloads .tmh-task-stage strong{font-size:1.05rem;color:#f3f8ff;letter-spacing:-.015em}
+.tmh-system-content--downloads .tmh-task-stage p{margin:4px 0 0;color:#abc2db;font-size:.76rem;line-height:1.45;text-wrap:pretty}
+
+/* Inspection section ("What we are checking") */
+.tmh-system-content--downloads .tmh-inspection-section .v6-panel__head{padding:2px 0 4px}
+.tmh-system-content--downloads .tmh-inspection-section .v6-panel__title{font-size:1.04rem;font-weight:700;letter-spacing:-.02em}
+.tmh-inspection-bar{display:flex;align-items:flex-start;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;margin-bottom:12px}
+.tmh-inspection-bar .tmh-inspection__intro{margin:0;font-size:.82rem;color:#9eb7d2}
+.tmh-inspection-bar .tmh-inspection-details{position:static;color:#82c7ff;font-size:.78rem;text-align:right}
+.tmh-inspection-bar .tmh-inspection-details summary{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid rgba(128,196,255,.26);background:rgba(44,104,176,.16);color:#9bd3ff;font-weight:600;cursor:pointer;list-style:none;transition:background-color .16s ease,border-color .16s ease}
+.tmh-inspection-bar .tmh-inspection-details summary:hover{background:rgba(62,142,240,.24);border-color:rgba(138,202,255,.46)}
+.tmh-inspection-bar .tmh-inspection-details summary:focus-visible{outline:2px solid #8acaff;outline-offset:2px}
+.tmh-inspection-bar .tmh-inspection-details p{margin:8px 0 0;text-align:left;max-width:42ch;padding:12px 14px;border-radius:12px;background:rgba(10,22,42,.92);border:1px solid rgba(145,198,248,.24);color:#c8dcf2;font-size:.76rem;line-height:1.5}
+.tmh-system-content--downloads .tmh-inspection{gap:14px}
+.tmh-system-content--downloads .tmh-inspection__row{display:flex;flex-direction:column;padding:18px;border-radius:18px;background:linear-gradient(145deg,rgba(54,94,146,.34),rgba(15,33,58,.78));border:1px solid rgba(154,202,250,.18);box-shadow:inset 0 1px 0 rgba(232,245,255,.10),0 12px 30px rgba(0,5,16,.18);transition:border-color .16s ease,transform .16s ease}
+.tmh-system-content--downloads .tmh-inspection__row:hover{border-color:rgba(135,198,255,.38);transform:translateY(-1px)}
+.tmh-system-content--downloads .tmh-dashboard-icon{width:40px;height:40px;border-radius:12px;border:1px solid rgba(138,198,255,.22);background:linear-gradient(145deg,rgba(61,133,212,.34),rgba(28,70,126,.48));color:#93d0ff}
+.tmh-system-content--downloads .tmh-inspection__count strong{font-size:1.02rem;color:#f3f8ff;font-variant-numeric:tabular-nums}
+.tmh-system-content--downloads .tmh-inspection__meter{height:5px;border-radius:999px;background:rgba(164,205,245,.14);margin-top:auto}
+.tmh-system-content--downloads .tmh-inspection__detail{font-size:.73rem;color:#9eb6d1;margin:10px 0 0;font-variant-numeric:tabular-nums}
+
+/* Recent Activity & Make the Wait Yours */
+.tmh-system-content--downloads .tmh-dashboard-activity{display:grid;grid-template-columns:1.5fr 1fr;gap:16px}
+.tmh-system-content--downloads .tmh-activity-list{margin-top:12px;display:flex;flex-direction:column;gap:6px}
+.tmh-system-content--downloads .tmh-activity-row{display:flex;align-items:baseline;gap:12px;border-top:0;padding:9px 12px;border-radius:10px;background:rgba(7,17,33,.44);border:1px solid rgba(154,198,244,.10);font-size:.78rem;color:#e4effd;line-height:1.45}
+.tmh-system-content--downloads .tmh-activity-row time{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.72rem;color:#82c4ff;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:6px;background:rgba(57,123,230,.16)}
+.tmh-system-content--downloads .tmh-watch-card{display:flex;gap:16px;align-items:center;padding:4px 0}
+.tmh-system-content--downloads .tmh-watch-icon{width:64px;height:64px;border-radius:16px;font-size:1.4rem;color:#9cd4ff;border:1px solid rgba(138,198,255,.26);background:linear-gradient(145deg,rgba(62,142,240,.34),rgba(20,46,84,.68));box-shadow:inset 0 1px 0 rgba(230,245,255,.16),0 10px 24px rgba(10,36,82,.26)}
+.tmh-watch-card__body{display:flex;flex-direction:column;gap:6px;min-width:0}
+.tmh-watch-card__title{font-size:.94rem;font-weight:700;color:#f2f7ff}
+.tmh-watch-card__body .v6-panel__note{margin:0;font-size:.8rem;line-height:1.45;text-wrap:pretty}
+.tmh-watch-card__actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+
+/* Library Tasks & Queues */
+.tmh-system-content--downloads .v6-activity-flow>.v6-dash__grid{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;align-items:start}
+.tmh-system-content--downloads .tmh-monitor-actions{display:flex;flex-direction:column;gap:14px}
+.tmh-system-content--downloads .tmh-monitor-actions>.v6-panel__note{margin:0;font-size:.82rem}
+.tmh-task-group{display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid rgba(164,205,245,.12)}
+.tmh-task-group:first-of-type{padding-top:0;border-top:0}
+.tmh-task-group h4{margin:0;font-size:.74rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#8fb0d3}
+.tmh-system-content--downloads .tmh-task-log-panel .v6-task-log{margin:0;padding:14px 16px;border-radius:12px;background:rgba(4,12,24,.72);border:1px solid rgba(145,192,240,.14);color:#cde0f6;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.75rem;line-height:1.55;max-height:280px;overflow:auto}
+.tmh-system-content--downloads .v6-rowlist{display:flex;flex-direction:column;gap:8px}
+.tmh-system-content--downloads .v6-row{padding:11px 14px;border-radius:12px;background:rgba(7,17,33,.44);border:1px solid rgba(154,198,244,.12)}
+
+@media(max-width:960px){
+  .tmh-system-content--downloads .tmh-dash-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tmh-system-content--downloads .tmh-task-hero .v6-panel__body{grid-template-columns:1fr;gap:16px}
+  .tmh-system-content--downloads .v6-activity-flow>.v6-dash__grid{grid-template-columns:1fr}
+}
+@media(max-width:760px){
+  .tmh-system-nav{scrollbar-width:none}
+  .tmh-system-nav::-webkit-scrollbar{display:none}
+  .tmh-system-content--downloads .tmh-dashboard-activity{grid-template-columns:1fr}
+  .tmh-system-content--downloads .tmh-task-hero .v6-panel__head{padding:16px 18px 0}
+  .tmh-system-content--downloads .tmh-task-hero .v6-panel__body{padding:12px 18px 18px}
+}
+@media(max-width:480px){
+  .tmh-system-content--downloads .tmh-dash-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .tmh-system-content--downloads .tmh-dash-kpis .v6-mini-stat{padding:13px 14px;min-height:84px}
+  .tmh-system-content--downloads .tmh-watch-card{flex-direction:column;align-items:flex-start}
+}
+@media(prefers-reduced-motion:reduce){
+  .tmh-system-content--downloads .tmh-inspection__row,.tmh-inspection-bar .tmh-inspection-details summary{transition:none}
+  .tmh-system-content--downloads .tmh-inspection__row:hover{transform:none}
+}

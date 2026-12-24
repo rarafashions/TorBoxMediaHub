@@ -328,8 +328,10 @@ function builtinInspectionPanel(ctx, task) {
     el("summary", { text: "View details" }),
     el("p", { text: "The checks run together for each video. A completed check does not mean an item was found. Found counts include embedded details and supplied files; failed checks remain unknown." }));
   return panel("What we are checking", [], el("div", { class: "tmh-inspection-wrap" },
-    el("p", { class: "tmh-inspection__intro", text: "Progress for details included with your videos" }),
-    details,
+    el("div", { class: "tmh-inspection-bar" },
+      el("p", { class: "tmh-inspection__intro", text: "Progress for details included with your videos" }),
+      details
+    ),
     el("div", { class: "tmh-inspection" }, ...rows),
     !progress ? el("p", { class: "tmh-inspection__footnote", text: task && task.task_type === "batch_subtitle" ? "These cards describe built-in checks during Scan local or Sync cloud, not external subtitle search." : task && task.running ? "Inspection results appear after videos are discovered." : "Run Scan local or Sync cloud to see inspection results." }) : null));
 }
@@ -337,17 +339,17 @@ function builtinInspectionPanel(ctx, task) {
 function recentActivityPanel(ctx, task) {
   const { el, panel } = ctx;
   const logs = Array.isArray(task && task.logs) ? task.logs : [];
-  const rows = logs.slice(-3).map(line => {
+  const rows = logs.slice(-4).map(line => {
     const match = String(line).match(/^\[([^\]]+)\]\s*(.*)$/);
     return el("div", { class: "tmh-activity-row" },
-      el("time", { text: match ? match[1] : "" }),
+      el("time", { text: match ? match[1] : "—" }),
       el("span", { text: match ? match[2] : String(line) }));
   });
   return panel("Recent activity", [el("button", {
     class: "tmh-text-action", type: "button", text: "View task log",
     onclick: () => document.getElementById("tmh-full-task-log")?.scrollIntoView({ behavior: "smooth", block: "start" }),
   })], el("div", null,
-    el("p", { class: "v6-panel__note", text: "A record of the current task" }),
+    el("p", { class: "v6-panel__note", text: "Latest events from the current or most recent task" }),
     rows.length ? el("div", { class: "tmh-activity-list" }, ...rows) : el("p", { class: "v6-panel__empty", text: "No task activity yet." })));
 }
 
@@ -355,9 +357,15 @@ function watchWhileWaitingPanel(ctx) {
   const { el, panel, showView } = ctx;
   return panel("Make the wait yours", [], el("div", { class: "tmh-watch-card" },
     el("span", { class: "tmh-watch-icon", "aria-hidden": "true", text: "▶" }),
-    el("div", null,
-      el("p", { class: "v6-panel__note", text: "Your library is still available while tasks run." }),
-      el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "▶  Browse catalog", onclick: () => showView("library") }))));
+    el("div", { class: "tmh-watch-card__body" },
+      el("strong", { class: "tmh-watch-card__title", text: "Keep watching while tasks run" }),
+      el("p", { class: "v6-panel__note", text: "Your library stays ready to browse and play even during scans or syncs." }),
+      el("div", { class: "tmh-watch-card__actions" },
+        el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "▶  Browse catalog", onclick: () => showView("library") }),
+        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Series", onclick: () => showView("series") })
+      )
+    )
+  ));
 }
 
 export function renderDownloadsView(host, ctx) {
@@ -395,6 +403,14 @@ export function renderDownloadsView(host, ctx) {
   const localFailed = queue.filter((job) => String(job.status || "").toLowerCase() === "failed").length;
   const running = Boolean(task && task.running);
 
+  const summaryStats = miniStats(
+    miniStat(numberLabel(activeCount), "TorBox active", "Cloud queue"),
+    miniStat(numberLabel(localActive), "Local active", `${numberLabel(queue.length)} ${queue.length === 1 ? "job" : "jobs"}`),
+    miniStat(numberLabel(localFailed), "Local failed", `${numberLabel(library.length)} Library`),
+    miniStat(running ? "Running" : "Idle", "Background task", task.task_type || "none")
+  );
+  summaryStats.classList.add("tmh-dash-kpis");
+
   const layout = dashWrap(
     dashHead(
       "Dashboard",
@@ -403,10 +419,11 @@ export function renderDownloadsView(host, ctx) {
       // The header used to repeat Enrich and Fetch Subtitles under different
       // labels, so the same job had two entry points with two names.
       [
-        el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Refresh", onclick: () => loadDownloads() }),
+        el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "Refresh", onclick: () => loadDownloads() }),
       ]
     ),
-    d.error ? el("p", { class: "v6-panel__note", text: d.error }) : null,
+    d.error ? el("p", { class: "v6-panel__note tmh-dash-alert", role: "alert", text: d.error }) : null,
+    summaryStats,
     dashGrid(
       dashCol(
         panel("Background tasks", [running
@@ -425,7 +442,7 @@ export function renderDownloadsView(host, ctx) {
               el("span", { class: "v6-meterline__val", text: `${numberLabel(task.current || 0)}/${numberLabel(task.total)}` }))
             : null,
           running && task.task_type === "batch_enrich" ? el("button", {
-            class: "v6-btn v6-btn--sm", type: "button", text: task.cancel_requested ? "Stopping..." : "Cancel task",
+            class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: task.cancel_requested ? "Stopping..." : "Cancel task",
             disabled: Boolean(task.cancel_requested),
             onclick: async (event) => {
               event.currentTarget.disabled = true;
@@ -444,25 +461,31 @@ export function renderDownloadsView(host, ctx) {
           el("section", { class: "tmh-monitor-actions", "aria-label": "Library tasks" },
             el("h3", { text: "Library tasks" }),
             el("p", { class: "v6-panel__note", text: "After scanning, enrich metadata first, then find subtitles." }),
-            el("div", { class: "v6-chips v6-chips--tasks" },
-              ...[["enrich", "Enrich metadata"], ["subtitle", "Find subtitles"]].map(([key, label]) => el("button", {
-                class: "v6-btn v6-btn--sm " + (key === "enrich" ? "tmh-action-primary" : "tmh-action-secondary"), type: "button", text: label,
-                disabled: running, title: running ? "Wait for the current task to finish" : null, onclick: () => runTask(key),
-              }))
+            el("div", { class: "tmh-task-group" },
+              el("div", { class: "v6-chips v6-chips--tasks" },
+                ...[["enrich", "Enrich metadata"], ["subtitle", "Find subtitles"]].map(([key, label]) => el("button", {
+                  class: "v6-btn v6-btn--sm " + (key === "enrich" ? "tmh-action-primary" : "tmh-action-secondary"), type: "button", text: label,
+                  disabled: running, title: running ? "Wait for the current task to finish" : null, onclick: () => runTask(key),
+                }))
+              )
             ),
-            el("h4", { text: "Advanced metadata" }),
-            el("div", { class: "v6-chips v6-chips--tasks" },
-              ...["classify", "enrichFilmAdult", "dsCatalog", "selectedKeywords"].map((key) => el("button", {
-                class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
-                disabled: running, onclick: () => runTask(key),
-              }))
+            el("div", { class: "tmh-task-group" },
+              el("h4", { text: "Scan and sync" }),
+              el("div", { class: "v6-chips v6-chips--tasks" },
+                ...["sync", "scan", "retryCloud"].map((key) => el("button", {
+                  class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
+                  disabled: running, onclick: () => runTask(key),
+                }))
+              )
             ),
-            el("h4", { text: "Scan and sync" }),
-            el("div", { class: "v6-chips v6-chips--tasks" },
-              ...["sync", "scan", "retryCloud"].map((key) => el("button", {
-                class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
-                disabled: running, onclick: () => runTask(key),
-              }))
+            el("div", { class: "tmh-task-group" },
+              el("h4", { text: "Advanced metadata" }),
+              el("div", { class: "v6-chips v6-chips--tasks" },
+                ...["classify", "enrichFilmAdult", "dsCatalog", "selectedKeywords"].map((key) => el("button", {
+                  class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
+                  disabled: running, onclick: () => runTask(key),
+                }))
+              )
             )
           )
         ), running ? "active" : ""),
@@ -476,12 +499,6 @@ export function renderDownloadsView(host, ctx) {
         buildLibraryQueuePanel(ctx),
         buildLocalQueuePanel(ctx)
       )
-    ),
-    miniStats(
-      miniStat(numberLabel(activeCount), "TorBox active", "Cloud queue"),
-      miniStat(numberLabel(localActive), "Local active", `${numberLabel(queue.length)} ${queue.length === 1 ? "job" : "jobs"}`),
-      miniStat(numberLabel(localFailed), "Local failed", `${numberLabel(library.length)} Library`),
-      miniStat(running ? "Running" : "Idle", "Background task", task.task_type || "none")
     )
   );
   layout.classList.add("v6-activity-flow");
@@ -497,6 +514,7 @@ export function renderDownloadsView(host, ctx) {
     const inspection = taskColumn.children[1];
     if (hero && inspection && grid) {
       hero.classList.add("tmh-task-hero");
+      if (running) hero.classList.add("is-running");
       const heroBody = hero.querySelector(".v6-panel__body");
       const main = heroBody && heroBody.firstElementChild;
       if (heroBody && main) {
@@ -506,11 +524,11 @@ export function renderDownloadsView(host, ctx) {
           ? (seconds < 60 ? "Less than 1 minute estimated for this stage" : `About ${Math.ceil(seconds / 60)} min estimated for this stage`)
           : running ? "Estimating time for this stage" : "Start a task to see its progress.";
         const status = running ? (Number(task.idle_seconds || 0) >= 30 ? "Waiting for an update" : "Task in progress") : "No task running";
-        heroBody.append(el("aside", {class: "tmh-task-stage", "aria-label": "Current task stage"},
-          el("span", {class: "tmh-task-stage__status", text: status}),
-          el("span", {class: "tmh-task-stage__label", text: "Current stage"}),
-          el("strong", {text: running ? (task.stage || display.label) : "Ready"}),
-          el("p", {text: estimate})));
+        heroBody.append(el("aside", { class: "tmh-task-stage" + (running ? " is-running" : ""), "aria-label": "Current task stage" },
+          el("span", { class: "tmh-task-stage__status", text: status }),
+          el("span", { class: "tmh-task-stage__label", text: "Current stage" }),
+          el("strong", { text: running ? (task.stage || display.label) : "Ready" }),
+          el("p", { text: estimate })));
       }
       inspection.classList.add("tmh-inspection-section");
       layout.insertBefore(hero, grid);
@@ -518,7 +536,10 @@ export function renderDownloadsView(host, ctx) {
       const activity = el("div", { class: "tmh-dashboard-activity" }, recentActivityPanel(ctx, task), watchWhileWaitingPanel(ctx));
       layout.insertBefore(activity, grid);
       const taskLog = Array.from(taskColumn.querySelectorAll(":scope > .v6-panel")).find(node => node.querySelector(".v6-panel__title")?.textContent === "Task log");
-      if (taskLog) taskLog.id = "tmh-full-task-log";
+      if (taskLog) {
+        taskLog.id = "tmh-full-task-log";
+        taskLog.classList.add("tmh-task-log-panel");
+      }
     }
   }
   host.append(layout);
