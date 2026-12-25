@@ -307,6 +307,10 @@ class DsGuiSheetE2ETests(unittest.TestCase):
                         f"http://127.0.0.1:{port}/discover/drunkenslug",
                         wait_until="domcontentloaded",
                     )
+                    page.locator(
+                        "nav[aria-label='DrunkenSlug sub-channels'] button",
+                        has_text="New Release DSG",
+                    ).click()
                     page.wait_for_selector(".v6-grid--discovery .v6-card")
 
                     # The grid stays a monogram tile and only marks the card
@@ -647,7 +651,7 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                         wait_until="domcontentloaded",
                     )
                     page.locator(
-                        ".tmh-settings-nav [role='tab']", has_text="Diagnostics"
+                        ".tmh-settings-nav button[data-section='diagnostics']"
                     ).click()
                     panel = page.locator("fieldset.v6-panel").filter(
                         has=page.locator("legend", has_text="Cover health")
