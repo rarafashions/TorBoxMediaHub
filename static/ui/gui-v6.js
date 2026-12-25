@@ -2308,7 +2308,10 @@ import {
 
     const classificationTool = el("section", { class: "v6-tool" },
       el("h3", { class: "v6-tool__title", text: "Manual classification" }),
-      el("div", { class: "v6-inline" }, classNormalized, classCategory),
+      el("div", { class: "v6-curate" },
+        settingsField("Normalized title", classNormalized),
+        settingsField("Category", classCategory)
+      ),
       el("label", { class: "v6-toggle-row" },
         classLock,
         el("span", { text: "Lock classification (do not overwrite automatically)" })
@@ -12893,7 +12896,7 @@ function selectCuratedSub(subId) {
     closeHeaderMenu();
     document.body.classList.toggle("viewing-home",state.view==="home");
     const headerQuery=document.getElementById("v6-search-input");
-    if(headerQuery) headerQuery.placeholder=state.view==="home"?"Search titles, directors, cast…":"Search movies, series, JAV codes, genres...";
+    if(headerQuery) headerQuery.placeholder=state.view==="home"?"Search titles, directors, cast…":"Search...";
     const host = document.getElementById("v6-main");
     if (!host) return;
     if (state.view !== "yourvideos" && window.TorBoxYourVideos?.cancelPendingRequests) {

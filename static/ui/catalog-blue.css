@@ -13,18 +13,21 @@
 .film-filters .v6-filters-head .v6-btn{width:auto}
 .film-filters .v6-filters-head .tmh-reset{padding-inline:8px}
 .film-filters #v6-library-filters{grid-column:1/-1;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin:0;gap:14px}
+.film-filters #v6-library-filters .v6-input{height:42px;min-height:42px;padding:8px 11px;font-size:.875rem;background-color:#111823;color:#eff5ff;border-color:#ffffff26;box-sizing:border-box}
+.film-filters #v6-library-filters .v6-input::placeholder{color:#8fa3bc;opacity:1}
+.film-filters #v6-library-filters .v6-input:hover{border-color:var(--v6-accent)}
 .film-filters select{text-overflow:ellipsis;cursor:pointer}
 .film-filters .v6-filter__label{font-size:.8125rem;font-weight:550;color:#b4c2d4}
 /* Poster presentation */
-/* Fixed column widths keep short rows centered without stretching the posters. */
+/* Fixed column widths keep short rows left-aligned without stretching the posters. */
 .v6-body .film-grid{
   --columns:7;
   --space:clamp(12px,1.05vw,22px);
   display:flex;
   flex-wrap:wrap;
-  justify-content:center;
+  justify-content:flex-start;
   gap:26px var(--space);
-  align-items:flex-start;
+  align-items:stretch;
 }
 @media(max-width:1649px){.v6-body .film-grid{--columns:6}}
 @media(max-width:1399px){.v6-body .film-grid{--columns:5}}
@@ -32,6 +35,8 @@
 @media(max-width:879px){.v6-body .film-grid{--columns:3}}
 @media(max-width:629px){.v6-body .film-grid{--columns:2;row-gap:20px}}
 .film-grid .film-card{
+  display:flex;
+  flex-direction:column;
   flex:0 0 calc((100% + var(--space)) / var(--columns) - var(--space));
   min-width:0;background:none;box-shadow:none;border:none;border-radius:12px;overflow:visible;transition:transform .18s}
 .film-grid .film-card:hover{transform:translateY(-3px)}
@@ -52,7 +57,7 @@
 .film-watched{color:#79e2ff}
 .film-card .v6-card__progress{height:4px;z-index:3;inset:auto 0 0}
 .film-card .v6-card__progress>span{background:var(--v6-accent-strong)}
-.film-grid .film-card .v6-card__body{padding:13px 1px 0;gap:6px;min-width:0;overflow:hidden}
+.film-grid .film-card .v6-card__body{flex:1;padding:13px 1px 0;gap:6px;min-width:0;overflow:hidden}
 .film-grid .film-card .v6-card__title{font-size:1.02rem;letter-spacing:-.024em;font-weight:620;line-height:1.3;white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;overflow-wrap:anywhere;-webkit-line-clamp:2}
 .film-caption,.film-facts{min-width:0}
 .film-facts,.film-line{display:flex;align-items:center;flex-wrap:wrap;color:#aebdd0;font-size:.8125rem;gap:4px 0}
@@ -95,6 +100,8 @@
 .film-danger{margin-top:22px;border-top:1px solid #ff72724a;padding-top:18px;color:#ffa1a1}
 .film-danger summary{cursor:pointer;font-size:.92rem}
 .film-danger .v6-tool{margin-top:12px}
+.film-modal .v6-tool .v6-input:not(textarea){height:38px;min-height:38px;padding:7px 11px;font-size:.875rem;line-height:1.3;box-sizing:border-box}
+.film-modal .v6-tool .v6-inline .v6-btn--sm{min-height:38px;padding:0 14px}
 @media(max-width:1000px){
  .film-filters{grid-template-columns:1fr}.film-filters .v6-filters-head{justify-content:flex-start}
  .v6-body .film-header .v6-section-title{flex-basis:100%;margin-bottom:6px}

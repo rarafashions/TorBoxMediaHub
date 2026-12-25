@@ -179,7 +179,6 @@ export function detailTabs(tabs, { ariaLabel = "Download sources", active = "", 
       role: "tabpanel",
       id: panelId,
       "aria-labelledby": tabId,
-      tabindex: "0",
       hidden: true,
     }, scroll ? el("div", { class: "tmh-source-scroll" }, tab.node) : tab.node);
     buttons.push(button);

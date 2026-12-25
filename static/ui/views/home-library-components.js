@@ -309,7 +309,7 @@ export function renderLibraryFilters(ctx) {
     primary.append(panel.querySelector('[aria-label="'+selector+'"]').closest("label"));
   }
   if (typeof state.library.filtersOpen !== "boolean") {
-    state.library.filtersOpen = Object.entries(f).some(([key,value]) => !["source","watched"].includes(key) && value !== "all");
+    state.library.filtersOpen = Object.entries(f).some(([key, value]) => !["source", "watched"].includes(key) && Boolean(value) && value !== "all");
   }
   const activeCount = Number(state.cat !== "all") + Number(state.library.sort !== "newest") + Object.values(f).filter((v) => v && v !== "all").length;
 
