@@ -12792,8 +12792,8 @@ function selectCuratedSub(subId) {
 
   function intelligenceContext() {
     return {
-      state, api, el, render, toast, panel, row, pill, emptyState,
-      numberLabel, confirmDialog, openMediaDetail, loadTasteProfile, goLibrary, refreshBootstrap,
+      state, api, jsonBody, el, render, toast, panel, row, pill, emptyState,
+      numberLabel, formatBytes, confirmDialog, openMediaDetail, loadTasteProfile, goLibrary, refreshBootstrap,
       discoveryDateLabel, discoveryRemovalReason, recordSearch, showView, runAsyncAction,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };
