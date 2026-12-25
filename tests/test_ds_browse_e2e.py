@@ -310,7 +310,7 @@ class DsGuiSheetE2ETests(unittest.TestCase):
                     page.locator(
                         "nav[aria-label='DrunkenSlug sub-channels'] button",
                         has_text="New Release DSG",
-                    ).click()
+                    ).first.click()
                     page.wait_for_selector(".v6-grid--discovery .v6-card")
 
                     # The grid stays a monogram tile and only marks the card
