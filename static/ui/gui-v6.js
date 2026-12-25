@@ -578,7 +578,7 @@ import {
   }
 
   function initials(text) {
-    return String(text || "TM").trim().split(/\s+/).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "TM";
+    return String(text || "TM").replace(/[^\p{L}\p{N}\s]/gu, " ").trim().split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0] || "").join("").toUpperCase() || "TM";
   }
 
   function posterUrl(item) {
@@ -4502,6 +4502,7 @@ import {
   function adultGateExitButton() {
     return el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: "Hide 18+",
+      "aria-pressed": "true",
       title: "Remove the 18+ confirmation in this browser and hide adult content.",
       onclick: revokeAdultGate,
     });

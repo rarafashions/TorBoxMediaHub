@@ -1871,4 +1871,37 @@
   color:#ddd6fe;
 }
 
+/* Tahap 4.1 Discovery, Trakt & Roxxy desktop polish */
+.v6-main .v6-discover-toolbar :is(.v6-btn,.v6-input,.v6-sort__select,.v6-filter-toggle,.v6-select,.v6-discover-search){
+  min-height:36px;
+  box-sizing:border-box;
+}
+.v6-main .v6-discover-search input{
+  min-height:34px;
+}
+.v6-main .v6-trakt-search__row :is(.v6-input,.v6-select,.v6-btn){
+  min-height:38px;
+  height:38px;
+  box-sizing:border-box;
+}
+.v6-main input[type="search"]:placeholder-shown::-webkit-search-cancel-button{
+  display:none;
+}
+.v6-main .v6-trakt-status--off{
+  color:#fde68a;
+  background:rgba(245, 158, 11, 0.14);
+  border-color:rgba(251, 191, 36, 0.34);
+}
+.v6-grid--trakt .v6-card__facts span,.v6-grid--trakt .v6-card__sub span{
+  flex:0 0 auto;
+  white-space:nowrap;
+}
+.v6-main .v6-card__badges .v6-badge{
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  background:rgba(6, 12, 22, 0.88);
+}
+
 

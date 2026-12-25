@@ -260,7 +260,7 @@ def _classify_pending_worker() -> None:
         review_count = 0
         skipped_count = 0
         for idx, item in enumerate(candidates, start=1):
-            if TASK_MGR.cancellation_requested():
+            if TASK_MGR.cancellation_requested() is True:
                 break
             try:
                 # media_items stores provider evidence separately; feed it back so

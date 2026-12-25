@@ -138,7 +138,7 @@ export function renderTraktView(host, ctx) {
       });
   };
   const listCard = (list) => el("article", {
-    class: "v6-card v6-card--list", tabindex: "0",
+    class: "v6-card v6-card--list", tabindex: "0", role: "button",
     onclick: () => loadList(list.user, list.slug),
     onkeydown: (e) => { if (e.key === "Enter") loadList(list.user, list.slug); },
   }, el("div", { class: "v6-card__body" },
@@ -195,7 +195,7 @@ export function renderTraktView(host, ctx) {
       el("p", { class: "v6-trakt-hero__note", text: "Find your next watch, manage your watchlist, and bring your watch history into the Library." })
     ),
     el("div", { class: "v6-trakt-hero__side" },
-      el("span", { class: "v6-trakt-status", text: t.status.username ? `● @${t.status.username}` : "● Not connected" }),
+      el("span", { class: "v6-trakt-status" + (t.status.connected ? "" : " v6-trakt-status--off"), text: t.status.username ? `● @${t.status.username}` : "● Not connected" }),
       t.status.connected ? el("div", { class: "v6-trakt-hero__actions" },
         el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync watched", title: "Send items marked watched in the Library to Trakt history.", onclick: (e) => syncWatched(e.currentTarget) }),
         el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Two-way sync", title: "Send Library watched items to Trakt and pull Trakt history into the Library.", onclick: (e) => syncWatchedTwoWay(e.currentTarget) }),
@@ -245,11 +245,44 @@ export function renderTraktView(host, ctx) {
       el("div", { class: "v6-grid v6-grid--trakt v6-grid--discovery v6-trakt-search__results" }, ...t.searchItems.map((item) => card({ el, openDiscoverDetail, initials, discoveryStatusNode: ctx.discoveryStatusNode }, item)))
     );
   }
-  host.append(el("div", { class: "v6-trakt-summary" },
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "recommended" ? "true" : "false", onclick: () => { if (t.tab !== "recommended") { t.tab = "recommended"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Recommendations" }), el("strong", { class: "tmh-tabular", text: String(feedCount("recommended")) })),
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "watchlist" ? "true" : "false", onclick: () => { if (t.tab !== "watchlist") { t.tab = "watchlist"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Watchlist" }), el("strong", { class: "tmh-tabular", text: String(feedCount("watchlist")) })),
-    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", role: "tab", "aria-selected": t.tab === "liked" ? "true" : "false", onclick: () => { if (t.tab !== "liked") { t.tab = "liked"; t.listItems = []; t.listSlug = ""; load(false); } } }, el("span", { text: "Liked lists" }), el("strong", { class: "tmh-tabular", text: String(feedCount("liked")) }))
-  ));
+  const switchTraktTab = (nextKey, focusTab = false) => {
+    if (t.tab !== nextKey) {
+      t.tab = nextKey;
+      t.listItems = [];
+      t.listSlug = "";
+      load(false);
+    }
+    if (focusTab) {
+      requestAnimationFrame(() => {
+        const activeBtn = summaryTabs.querySelector(`[data-trakt-tab="${nextKey}"]`);
+        if (activeBtn) activeBtn.focus();
+      });
+    }
+  };
+  const summaryTabs = el("div", {
+    class: "v6-trakt-summary",
+    role: "tablist",
+    "aria-label": "Trakt feeds",
+    onkeydown: (event) => {
+      const buttons = Array.from(summaryTabs.querySelectorAll('[role="tab"]'));
+      const index = buttons.indexOf(document.activeElement);
+      if (index < 0 || !buttons.length) return;
+      let next = null;
+      if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+      else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = buttons.length - 1;
+      if (next == null) return;
+      event.preventDefault();
+      const targetKey = buttons[next].dataset.traktTab;
+      if (targetKey) switchTraktTab(targetKey, true);
+    },
+  },
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "recommended" ? " is-active" : ""), type: "button", role: "tab", tabindex: t.tab === "recommended" ? "0" : "-1", dataset: { traktTab: "recommended" }, "aria-selected": t.tab === "recommended" ? "true" : "false", onclick: () => switchTraktTab("recommended") }, el("span", { text: "Recommendations" }), el("strong", { class: "tmh-tabular", text: String(feedCount("recommended")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "watchlist" ? " is-active" : ""), type: "button", role: "tab", tabindex: t.tab === "watchlist" ? "0" : "-1", dataset: { traktTab: "watchlist" }, "aria-selected": t.tab === "watchlist" ? "true" : "false", onclick: () => switchTraktTab("watchlist") }, el("span", { text: "Watchlist" }), el("strong", { class: "tmh-tabular", text: String(feedCount("watchlist")) })),
+    el("button", { class: "v6-trakt-summary__item" + (t.tab === "liked" ? " is-active" : ""), type: "button", role: "tab", tabindex: t.tab === "liked" ? "0" : "-1", dataset: { traktTab: "liked" }, "aria-selected": t.tab === "liked" ? "true" : "false", onclick: () => switchTraktTab("liked") }, el("span", { text: "Liked lists" }), el("strong", { class: "tmh-tabular", text: String(feedCount("liked")) }))
+  );
+  host.append(summaryTabs);
   if (t.error) {
     host.append(emptyState("Could not load the Trakt feed", t.error, [
       el("button", {
