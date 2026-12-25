@@ -4055,6 +4055,19 @@ import {
     const tabs = el("nav", {
       class: "v6-channel-tabs", id: "v6-channel-tabs",
       "aria-label": "Discovery channels",
+      onkeydown: (event) => {
+        const buttons = Array.from(tabs.querySelectorAll("button.v6-channel-tab"));
+        const index = buttons.indexOf(document.activeElement);
+        if (index < 0 || !buttons.length) return;
+        let next = null;
+        if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = buttons.length - 1;
+        if (next == null) return;
+        event.preventDefault();
+        buttons[next].focus();
+      },
     });
     [["mainstream", "Movies & series"], ["movies", "Curated films"], ["adult", "English adult 18+"], ["feeds", "Discovery feeds 18+"], ["drunkenslug", "DrunkenSlug"], ["indo", "Smart Indo Finder"], ["manual", "Manual finder"]].forEach(([key, label]) => {
       const active = d.tab === key || (key === "drunkenslug" && (d.tab === "finder" || d.tab === "selected"));
@@ -4952,7 +4965,7 @@ import {
     const providerLabel = (providerOptions.find(([key]) => key === a.provider) || ["", "All sources"])[1];
     const modeLabel = modes.find((mode) => mode.id === a.mode);
     const metaParts = [];
-    if (a.items.length) metaParts.push(`${numberLabel(a.items.length)} item`);
+    if (a.items.length) metaParts.push(`${numberLabel(a.items.length)} ${a.items.length === 1 ? "item" : "items"}`);
     metaParts.push(providerLabel);
     if (modeLabel) metaParts.push(modeLabel.label);
     if (a.provider === "free_torrent") metaParts.push("sorted by seeds");
@@ -5465,6 +5478,19 @@ import {
     const subTabs = el("nav", {
       class: "v6-channel-tabs v6-channel-tabs--sub",
       "aria-label": "DrunkenSlug sub-channels",
+      onkeydown: (event) => {
+        const buttons = Array.from(subTabs.querySelectorAll("button.v6-channel-tab"));
+        const index = buttons.indexOf(document.activeElement);
+        if (index < 0 || !buttons.length) return;
+        let next = null;
+        if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = buttons.length - 1;
+        if (next == null) return;
+        event.preventDefault();
+        buttons[next].focus();
+      },
     });
     DRUNKENSLUG_SUBTABS.forEach(([key, label]) => {
       const active = activeSub === key;
@@ -6440,7 +6466,15 @@ import {
         ...coverAttrs(cover), alt: "", loading: "lazy", decoding: "async",
         referrerpolicy: "no-referrer",
       });
-      img.addEventListener("load", () => { initialSpan.hidden = true; });
+      img.addEventListener("load", () => {
+        if (!img.naturalWidth || img.naturalWidth <= 2) {
+          img.remove();
+          initialSpan.hidden = false;
+          media.classList.remove("is-logo", "is-favicon");
+          return;
+        }
+        initialSpan.hidden = true;
+      });
       img.addEventListener("error", () => {
         img.remove();
         initialSpan.hidden = false;
@@ -9350,11 +9384,11 @@ import {
       if (f.feedId !== MOVIE_FEED_ID) { f.feedId = MOVIE_FEED_ID; f.loadedKey = ""; }
       if (!f.defsLoaded && !f.defsLoading && !f.defsError) loadFeedDefinitions(false);
       if (!f.loading && !f.error && f.loadedKey !== MOVIE_FEED_ID) {
-        loadFeedItems(MOVIE_FEED_ID, false);
+        queueMicrotask(() => loadFeedItems(MOVIE_FEED_ID, false));
       }
     } else {
       if (isMovieFeedId(f.feedId)) { f.feedId = "best_all_time"; f.loadedKey = ""; }
-      ensureFeeds(false);
+      queueMicrotask(() => ensureFeeds(false));
     }
 
     const feedBar = el("div", { class: "v6-segmented", role: "group", "aria-label": "Discovery feeds" });
@@ -9383,7 +9417,7 @@ import {
     const active = feedDefinition(f.feedId);
     const visibleItems = f.needsPreferences ? [] : f.items;
     const metaParts = [];
-    if (visibleItems.length) metaParts.push(`${numberLabel(visibleItems.length)} item`);
+    if (visibleItems.length) metaParts.push(`${numberLabel(visibleItems.length)} ${visibleItems.length === 1 ? "item" : "items"}`);
     if (active && active.title) metaParts.push(active.title);
     const infoLines = [
       active && active.subtitle ? String(active.subtitle) : "",
@@ -12470,10 +12504,10 @@ function selectCuratedSub(subId) {
 
   function renderRoxxy(host) {
     const r = state.roxxy;
-    if (!r.loaded && !r.loading) loadRoxxyManifest();
+    if (!r.loaded && !r.loading) queueMicrotask(() => loadRoxxyManifest());
     host.append(el("div", { class: "v6-section-head v6-page-header" },
       el("div", null,
-        el("h2", { class: "v6-section-title", text: "Roxxy" }),
+        el("h1", { class: "v6-section-title", text: "Roxxy" }),
         el("p", { class: "v6-panel__note", text: "Feed Video, catalogs, and download sources in one native view." })
       ),
       el("span", { style: "flex:1 1 auto" }),

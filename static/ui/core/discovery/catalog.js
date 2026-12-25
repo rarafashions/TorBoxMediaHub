@@ -25,10 +25,16 @@ export function foldableInfo(label, content, options = {}) {
     .map((entry) => (typeof entry === "string" ? el("p", { text: entry }) : entry));
   if (!nodes.length) return null;
   const alignClass = options.align === "start" ? " tmh-info-fold--start" : "";
+  const summary = el("summary", { class: "tmh-info-fold__trigger", "aria-expanded": String(Boolean(options.open)) },
+    el("span", { class: "tmh-info-fold__icon", "aria-hidden": "true", text: "i" }),
+    el("span", { text: label || "Info" }),
+    el("span", { class: "tmh-info-fold__chev", "aria-hidden": "true", text: "\u25BE" })
+  );
   const details = el("details", {
     class: `tmh-info-fold${alignClass}`,
     open: Boolean(options.open),
     ontoggle: () => {
+      summary.setAttribute("aria-expanded", String(details.open));
       if (!details.open) return;
       const scope = details.closest(".v6-tool, .v6-modal, .tmh-discover-metabar");
       if (!scope) return;
@@ -37,11 +43,7 @@ export function foldableInfo(label, content, options = {}) {
       });
     },
   },
-    el("summary", { class: "tmh-info-fold__trigger" },
-      el("span", { class: "tmh-info-fold__icon", "aria-hidden": "true", text: "i" }),
-      el("span", { text: label || "Info" }),
-      el("span", { class: "tmh-info-fold__chev", "aria-hidden": "true", text: "\u25BE" })
-    ),
+    summary,
     el("div", { class: "tmh-info-fold__body" }, ...nodes)
   );
   return details;
