@@ -272,21 +272,55 @@ export function renderHomeContent(host, ctx) {
   };
   const heroDestroy=renderHomeHero(host,{...ctx,jump});
   if (!state.items.length) {
+    const setup = state.setup || {};
+    const hasSource = Boolean(setup.has_torbox_api_key || (setup.local_folders_count || 0) > 0);
+    const hasTmdb = Boolean(setup.has_tmdb_api_key);
+    const stepRow = (done, num, label, actionText, onAction) => el("div", {
+      class: "v6-inline",
+      style: "justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.08)",
+    },
+      el("span", { text: `${done ? "✓" : `${num}.`} ${label}` }),
+      actionText
+        ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: actionText, onclick: onAction })
+        : null
+    );
+    const checklist = el("div", { style: "width:100%;max-width:620px;margin:12px auto 4px;text-align:left" },
+      stepRow(hasSource, 1, "Choose your media source (TorBox Cloud or local folders)", "Configure", () => {
+        if (typeof ctx.openSettingsSection === "function") ctx.openSettingsSection(setup.has_torbox_api_key ? "folders" : "connections");
+        else ctx.showView("settings");
+      }),
+      stepRow(hasTmdb, 2, "Add TMDb API key for posters, synopses, and Discovery", hasTmdb ? "Configured" : "Add key", () => {
+        if (typeof ctx.openSettingsSection === "function") ctx.openSettingsSection("connections");
+        else ctx.showView("settings");
+      }),
+      stepRow(false, 3, "Scan local folders or Sync TorBox Cloud to build your catalog", null, null)
+    );
     host.append(emptyState(
       "The catalog is empty",
-      "Start in Settings to add local folders or a TorBox API key. Save your settings, then scan or sync to find your videos and their included details.",
+      "Follow these three steps to set up your media sources and unlock your catalog.",
       [
-        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Open settings", onclick: () => ctx.showView("settings") }),
+        el("button", {
+          class: "v6-btn v6-btn--primary", type: "button", text: "Open settings",
+          onclick: () => (typeof ctx.openSettingsSection === "function" ? ctx.openSettingsSection("connections") : ctx.showView("settings")),
+        }),
         el("button", { class: "v6-btn", type: "button", text: "Sync cloud", onclick: () => runTask("sync") }),
         el("button", { class: "v6-btn", type: "button", text: "Scan local", onclick: () => runTask("scan") }),
       ]
     ));
+    const emptyCard = host.lastElementChild;
+    if (emptyCard) {
+      const actionsEl = emptyCard.querySelector(".v6-empty__actions");
+      if (actionsEl) actionsEl.before(checklist);
+      else emptyCard.append(checklist);
+    }
   }
   renderViewing({...ctx,observer},host);
-  if (!state.taste.loaded && !state.taste.loading) loadTasteProfile();
-  appendAll(host, renderTasteProfile(ctx));
+  if (state.items.length) {
+    if (!state.taste.loaded && !state.taste.loading) loadTasteProfile();
+    appendAll(host, renderTasteProfile(ctx));
+  }
   appendAll(host, renderSmartHome(ctx), renderHomeExplore(ctx));
-  if(!state.homeTop.loaded && !state.homeTop.loading) loadHomeTop10();
+  if((!state.setup || state.setup.has_tmdb_api_key) && !state.homeTop.loaded && !state.homeTop.loading) loadHomeTop10();
   if(!home.loaded && !home.loading) loadSmartHome();
   return ()=>{observer.disconnect();home.updateSaved=null;heroDestroy();};
 }

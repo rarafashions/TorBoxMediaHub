@@ -53,8 +53,17 @@ function heroSlides() {
 }
 
 export function renderHomeHero(host, ctx) {
-  const { el, showView, getSlideIndex, setSlideIndex } = ctx;
+  const { el, showView, getSlideIndex, setSlideIndex, openSettingsSection } = ctx;
   const slides = heroSlides();
+  const hasItems = Boolean(ctx.state && Array.isArray(ctx.state.items) && ctx.state.items.length);
+  if (!hasItems) {
+    slides[0].copy = "Connect TorBox Cloud or add your local media folders to build your personal cinema catalog.";
+    slides[0].actions = [
+      { label: "Start setup", primary: true, settingsSection: "connections" },
+      { label: "Browse curated films", view: "discover" },
+    ];
+    if (slides.length > 2) slides.pop();
+  }
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const root = el("section", {
     class: "v6-hcar",
@@ -91,7 +100,13 @@ export function renderHomeHero(host, ctx) {
         })
         : el("button", {
           class: "v6-hcar__cta" + (action.primary ? " v6-hcar__cta--primary" : ""),
-          type: "button", text: action.label, onclick: () => action.jump ? ctx.jump(action.jump) : showView(action.view),
+          type: "button",
+          text: action.label,
+          onclick: () => {
+            if (action.jump) ctx.jump(action.jump);
+            else if (action.settingsSection && typeof openSettingsSection === "function") openSettingsSection(action.settingsSection);
+            else showView(action.view);
+          },
         }));
     });
     return el("article", {

@@ -77,11 +77,24 @@ def api_bootstrap():
     _attach_subtitle_track_summaries(items)
     total = db.count_media_items(**filters) if limit is not None else len(items)
     has_more = (offset + len(items)) < total
+    masked = db.get_masked_settings()
+    try:
+        scan_paths = json.loads(masked.get("local_scan_paths") or "[]")
+    except Exception:
+        scan_paths = []
+    if not isinstance(scan_paths, list):
+        scan_paths = []
     return jsonify(
         {
             "ok": True,
             "version": APP_VERSION,
             "env": _get_environment_info(),
+            "setup": {
+                "has_torbox_api_key": bool(masked.get("has_torbox_api_key")),
+                "has_tmdb_api_key": bool(masked.get("has_tmdb_api_key")),
+                "has_tpdb_api_key": bool(masked.get("has_tpdb_api_key")),
+                "local_folders_count": len([p for p in scan_paths if str(p or "").strip()]),
+            },
             "stats": db.get_telemetry_stats(),
             "items": _public_items(items),
             "playlists": _public_playlists(db.get_all_playlists()),

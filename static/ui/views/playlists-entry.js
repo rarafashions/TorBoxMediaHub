@@ -283,6 +283,8 @@ export function renderPlaylistsView(host, ctx) {
   host.append(el("div", { class: "v6-section-head v6-page-header film-header" },
     el("h1", {class:"v6-section-title"}, "Playlists",el("span",{text:numberLabel(state.playlists.length)})),
     el("button",{class:"v6-btn v6-btn--primary",type:"button",text:"+ Create from Catalog",
+      disabled: !state.items.length,
+      title: !state.items.length ? "Add items to your catalog first" : null,
       onclick:()=>{state.library.selectMode=true;ctx.showView("library");}})
   ));
   if (!state.playlists.length) {

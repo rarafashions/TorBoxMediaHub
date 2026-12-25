@@ -265,9 +265,13 @@ export function renderLibraryContent(host, ctx) {
   if (!state.items.length) {
     host.append(emptyState(
       "The catalog is empty",
-      "Sync TorBox Cloud or scan a local folder to start building your catalog.",
+      "Configure local folders or a TorBox API key in Settings, then sync or scan to build your catalog.",
       [
-        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Sync Cloud", onclick: () => runTask("sync") }),
+        el("button", {
+          class: "v6-btn v6-btn--primary", type: "button", text: "Open settings",
+          onclick: () => (typeof ctx.openSettingsSection === "function" ? ctx.openSettingsSection("connections") : ctx.showView("settings")),
+        }),
+        el("button", { class: "v6-btn", type: "button", text: "Sync Cloud", onclick: () => runTask("sync") }),
         el("button", { class: "v6-btn", type: "button", text: "Scan local", onclick: () => runTask("scan") }),
       ]
     ));

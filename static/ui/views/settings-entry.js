@@ -1355,8 +1355,8 @@ export function renderSettingsView(host, ctx) {
 
   const apiPanel = settingsPanel(
     ctx,
-    "Required connections",
-    "Add TorBox, TMDb and ThePornDB keys for the complete experience. Saved keys remain hidden; leave a field empty to keep its current value.",
+    "Core & metadata connections",
+    "TorBox and TMDb keys power cloud sync, posters, and Discovery. ThePornDB is optional for adult/JAV metadata. Saved keys remain hidden; leave a field empty to keep its current value.",
     requiredKeys
   );
 
@@ -1479,6 +1479,10 @@ export function renderSettingsView(host, ctx) {
     ["maintenance", "Maintenance", "M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z", maintenancePanels],
   ];
 
+  if (state.settingsSection && sections.some(([key]) => key === state.settingsSection)) {
+    activeSettingsSection = state.settingsSection;
+    state.settingsSection = "";
+  }
   if (!sections.some(([key]) => key === activeSettingsSection)) {
     activeSettingsSection = "folders";
   }
@@ -1533,14 +1537,14 @@ export function renderSettingsView(host, ctx) {
     content.append(section);
   });
 
-  const requiredCount = [cfg.has_torbox_api_key, cfg.has_tmdb_api_key, cfg.has_tpdb_api_key].filter(Boolean).length;
+  const requiredCount = [cfg.has_torbox_api_key, cfg.has_tmdb_api_key].filter(Boolean).length;
   const overviewCards = [
     {
       section: "connections",
-      label: "Required API keys",
-      value: `${requiredCount} / 3 saved`,
-      tone: requiredCount === 3 ? "ok" : requiredCount > 0 ? "warn" : "muted",
-      note: requiredCount === 3 ? "TorBox, TMDb and ThePornDB ready" : "Add missing keys to unlock full sync",
+      label: "Core API keys",
+      value: `${requiredCount} / 2 saved`,
+      tone: requiredCount === 2 ? "ok" : requiredCount > 0 ? "warn" : "muted",
+      note: requiredCount === 2 ? "TorBox & TMDb ready" : "Add TorBox & TMDb keys for sync & Discovery",
     },
     {
       section: "folders",
@@ -1592,6 +1596,21 @@ export function renderSettingsView(host, ctx) {
     )
   );
 
+  const readyNextBanner = !state.items.length && (cfg.has_torbox_api_key || parsedFolders.length > 0)
+    ? el("div", { class: "v6-panel v6-panel--cta", style: "margin-bottom:14px" },
+      el("h2", { class: "v6-panel__title", text: "Ready to build your catalog" }),
+      el("p", { class: "v6-panel__note", text: "Your media source is configured. Run your first scan or cloud sync now." }),
+      el("div", { class: "v6-inline" },
+        cfg.has_torbox_api_key
+          ? el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Run Sync Cloud", onclick: () => ctx.runTask("sync") })
+          : null,
+        parsedFolders.length > 0
+          ? el("button", { class: "v6-btn" + (cfg.has_torbox_api_key ? "" : " v6-btn--primary"), type: "button", text: "Run Scan local", onclick: () => ctx.runTask("scan") })
+          : null
+      )
+    )
+    : null;
+
   const layout = dashWrap(
     dashHead(
       "Settings",
@@ -1599,6 +1618,7 @@ export function renderSettingsView(host, ctx) {
       [el("div", { class: "tmh-settings-head-actions" }, dirtyBadge, makeSaveBtn())]
     ),
     overviewRibbon,
+    readyNextBanner,
     dashGrid(el("div", { class: "tmh-settings-layout" }, nav, content)),
     stickySaveBar
   );

@@ -432,7 +432,17 @@ export function renderDownloadsView(host, ctx) {
             pill("running"))
           : pill("idle")], el("div", null,
           el("div", { class: "tmh-task-headline" },
-            el("strong", { text: running ? display.label : task.task_type === "batch_subtitle" ? "Subtitle search finished" : "Your library is ready" }),
+            el("strong", {
+              text: running
+                ? display.label
+                : /fail|error|gagal/i.test(String(task.message || ""))
+                  ? "Last task failed"
+                  : task.task_type === "batch_subtitle"
+                    ? "Subtitle search finished"
+                    : task.task_type && !["idle", "none"].includes(String(task.task_type).toLowerCase()) && state.items.length > 0
+                      ? "Your library is ready"
+                      : "No background task has run yet",
+            }),
             display.total > 0 ? el("span", { text: `${Math.round(pct(display.current, display.total))}%` }) : null),
           el("p", { class: "v6-panel__note", text: display.detail }),
           running ? el("p", { class: "v6-panel__note", text: "Please wait until this task finishes before starting another. You can browse your catalog and watch available videos while it runs." }) : el("p", { class: "v6-panel__note", text: "Scan and sync read your videos and included details. Afterward, use Enrich metadata or Search subtitles to find additional information from configured providers." }),

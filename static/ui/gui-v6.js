@@ -209,8 +209,8 @@ import {
     { draft: "nzbfinder", setting: "nzbfinder_api_key", flag: "has_nzbfinder_api_key", label: "NZBFinder API Key", hint: "Optional. Only works with a premium NZBFinder account; free-account keys are rejected.", docs: "https://nzbfinder.ws", docsLabel: "NZBFinder" },
     { draft: "newznab", setting: "newznab_api_key", flag: "has_newznab_api_key", label: "Newznab API Key", hint: "Optional. Paired with the Newznab/Jackett URL in the Indexer panel; Test connection also reports XXX categories.", urlDraft: "newznabUrl", docs: "https://github.com/Jackett/Jackett", docsLabel: "Jackett" },
     { draft: "prowlarr", setting: "prowlarr_api_key", flag: "has_prowlarr_api_key", label: "Prowlarr API Key", hint: "Optional. Prowlarr bridges torrents and NZB; Test connection reads the indexer list and XXX categories.", urlDraft: "prowlarrUrl", docs: "https://prowlarr.com", docsLabel: "Prowlarr" },
-    { draft: "opensubtitles", setting: "opensubtitles_api_key", flag: "has_opensubtitles_api_key", label: "OpenSubtitles API Key", hint: "Optional fallback for EN/ID subtitles." },
-    { draft: "trakt", setting: "trakt_client_id", flag: "has_trakt_client_id", label: "Trakt Client ID", hint: "Created at app.trakt.tv/settings/apps. Register the Redirect URI http://127.0.0.1:5050/api/trakt/callback. No Client Secret (PKCE).", docs: "https://app.trakt.tv/settings/apps", docsLabel: "Trakt Apps" },
+    { draft: "opensubtitles", setting: "opensubtitles_api_key", flag: "has_opensubtitles_api_key", label: "OpenSubtitles API Key", hint: "Optional fallback for EN/ID subtitles.", docs: "https://www.opensubtitles.com/consumers", docsLabel: "OpenSubtitles" },
+    { draft: "trakt", setting: "trakt_client_id", flag: "has_trakt_client_id", label: "Trakt Client ID", hint: `Created at app.trakt.tv/settings/apps. Register the Redirect URI ${window.location.origin}/api/trakt/callback. No Client Secret (PKCE).`, docs: "https://app.trakt.tv/settings/apps", docsLabel: "Trakt Apps" },
   ];
 
   // Tautan dokumentasi tempat pengguna membuat API key masing-masing provider.
@@ -234,6 +234,8 @@ import {
     playlists: [],
     stats: null,
     env: null,
+    setup: null,
+    settingsSection: "",
     task: null,
     taskTimer: null,
     taskLabel: "",
@@ -1349,6 +1351,7 @@ import {
       state.playlists = Array.isArray(data.playlists) ? data.playlists : [];
       state.stats = data.stats || null;
       state.env = data.env || null;
+      state.setup = data.setup || null;
       if (data.task) state.task = data.task;
       updateActivityTitle();
       syncTaskChip();
@@ -1449,12 +1452,29 @@ import {
     chip.setAttribute("aria-label", progress + detail + ". Open Download monitor.");
   }
 
+  function openSettingsSection(section) {
+    state.settingsSection = section || "";
+    showView("settings");
+  }
+
   async function runTask(kind) {
     const task = TASKS[kind];
     if (!task || taskStarting) return;
     if (state.task && state.task.running) {
       toast("Another task is still running. Wait for it to finish.", "warn");
       return;
+    }
+    if (state.setup) {
+      if (kind === "sync" && !state.setup.has_torbox_api_key) {
+        toast("Add your TorBox API key in Settings first.", "warn");
+        openSettingsSection("connections");
+        return;
+      }
+      if (kind === "scan" && !(state.setup.local_folders_count > 0)) {
+        toast("Add at least one local folder in Settings first.", "warn");
+        openSettingsSection("folders");
+        return;
+      }
     }
     taskStarting = true;
     syncTaskChip();
@@ -4364,6 +4384,7 @@ import {
       error: d.error,
       errorTitle: "Discovery could not load",
       errorActions: [
+        el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Open settings", onclick: () => openSettingsSection("connections") }),
         el("button", { class: "v6-btn", type: "button", text: "Try again", onclick: () => loadDiscover(true) }),
       ],
       loading: d.loading,
@@ -12730,7 +12751,7 @@ function selectCuratedSub(subId) {
   function traktContext() {
     return {
       state, api, el, jsonBody, render, toast, emptyState, numberLabel,
-      confirmDialog, openDiscoverDetail, showView, initials, runAsyncAction,
+      confirmDialog, openDiscoverDetail, showView, openSettingsSection, initials, runAsyncAction,
       discoveryStatusNode,
     };
   }
@@ -12740,7 +12761,7 @@ function selectCuratedSub(subId) {
       state, el, renderHome, appendAll, render, skeletonGrid, emptyState,
       refreshBootstrap, loadHomeTop10, loadSmartHome, loadTasteProfile, runAsyncAction,
       catalogTotals, catalogCategoryCounts, CAT_LABELS, numberLabel, pct, posterUrl,
-      entryUpdated, entryStar, truthyFlag, goLibrary, showView, runTask,
+      entryUpdated, entryStar, truthyFlag, goLibrary, showView, openSettingsSection, runTask,
       mediaCard, initials, discoveryBadgeNode, openDiscoverDetail,
       HOVER_REVEAL_CATEGORIES, openBrowserPlayer, openMediaDetail,
       openSeriesDetail: (group) => openSeriesDetailView(seriesContext(), group),
@@ -12755,7 +12776,7 @@ function selectCuratedSub(subId) {
       state, el, appendAll, renderLibrary, render, skeletonGrid, emptyState,
       bulkBar, subtitleAuditPanel, startSubtitleAudit, filterField, selectInput,
       filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
-      statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters,
+      statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, renderLibraryFilters, showView, openSettingsSection,
       posterUrl, initials, api, openMediaDetail,
       openSeriesDetail: (group) => openSeriesDetailView(seriesContext(), group),
       refreshBootstrap, loadMoreCatalog, qualityLabel, truthyFlag,
