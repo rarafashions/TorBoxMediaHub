@@ -11,6 +11,7 @@ export const REQUEST_TIMEOUT_RULES = Object.freeze([
   [/^\/api\/media\/[^/]+\/(enrich|subtitle|classification|poster\/retry)/, 90000],
   [/^\/api\/media\/[^/]+\/poster(?:\?|$)/, 25000],
   [/^\/api\/(subtitle-quality|tasks\/classify-pending)/, 120000],
+  [/^\/api\/(packs|intelligence)/, 90000],
   [/^\/api\/curated\/feeds/, 120000],
   [/^\/api\/(adult|roxxy)/, 60000],
   [/^\/api\/(discover|movies|trakt)/, 25000],
@@ -50,6 +51,8 @@ export function apiTimeoutLabel(url) {
   if (/curated/.test(path)) return "Catalog curation";
   if (/adult|roxxy/.test(path)) return "Media source";
   if (/enrich|subtitle/.test(path)) return "Metadata/subtitle processing";
+  if (/packs/.test(path)) return "Series pack consolidation";
+  if (/intelligence/.test(path)) return "Intelligence scan";
   if (/torbox|webdl/.test(path)) return "TorBox";
   return "Server";
 }
