@@ -12,6 +12,7 @@ VIEW_PATHS = (
     "yourvideos",
     "series",
     "discover",
+    "news",
     "trakt",
     "feed-video",
     "playlists",
@@ -63,5 +64,13 @@ def view_shell(view):
 def discover_shell(tab):
     """Serve the SPA shell for a deep-linked Discovery tab."""
     if tab not in DISCOVER_TABS:
+        abort(404)
+    return _shell()
+
+
+@bp.route("/news/<category>")
+def news_shell(category):
+    """Serve the SPA shell for /news/general and /news/adult."""
+    if category not in ("general", "adult"):
         abort(404)
     return _shell()

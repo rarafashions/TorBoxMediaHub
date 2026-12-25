@@ -26,6 +26,7 @@ EXPECTED_VIEWS = {
     "library",
     "yourvideos",
     "discover",
+    "news",
     "trakt",
     "series",
     "roxxy",
@@ -46,6 +47,7 @@ VIEW_RENDERERS = {
     "library": "renderLibrary",
     "yourvideos": "renderYourVideos",
     "discover": "renderDiscover",
+    "news": "renderNews",
     "trakt": "renderTrakt",
     "series": "renderSeries",
     "roxxy": "renderRoxxy",
@@ -982,13 +984,14 @@ class GuiV6ContractTests(unittest.TestCase):
                 "home",
                 "library", "yourvideos", "series", "playlists",
                 "discover", "roxxy", "trakt",
+                "news",
                 "downloads", "intelligence", "stats",
                 "settings",
             ],
         )
         self.assertEqual(set(views), NAV_VIEWS)
         self.assertEqual(len(re.findall(r'data-v6-view="([^"]+)"', header)), len(NAV_VIEWS))
-        for group, panel in (("catalog", "catalog"), ("discover", "discovery"), ("system", "system")):
+        for group, panel in (("catalog", "catalog"), ("discover", "discovery"), ("news", "news"), ("system", "system")):
             with self.subTest(group=group):
                 self.assertIn(f'data-nav-group="{group}"', nav)
                 self.assertIn(f'id="v6-menu-{panel}" hidden', nav)
@@ -1038,6 +1041,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "yourvideos": "/yourvideos",
             "series": "/series",
             "discover": "/discover",
+            "news": "/news",
             "trakt": "/trakt",
             "roxxy": "/feed-video",
             "playlists": "/playlists",
@@ -1070,6 +1074,7 @@ class GuiV6ContractTests(unittest.TestCase):
         for path in (
             "/", "/gui-v6", "/library", "/yourvideos", "/series", "/discover",
             "/discover/mainstream", "/discover/selected", "/discover/drunkenslug",
+            "/news", "/news/general", "/news/adult",
             "/trakt", "/feed-video", "/playlists", "/downloads", "/intelligence",
             "/stats", "/settings",
         ):
@@ -1231,6 +1236,7 @@ class GuiV6ContractTests(unittest.TestCase):
         view_files = {
             "home": "home-entry.js", "library": "library-entry.js",
             "yourvideos": None, "discover": "discover-entry.js",
+            "news": "news-entry.js",
             "trakt": "trakt-entry.js", "series": "series-entry.js",
             "roxxy": "roxxy-native-entry.js", "playlists": "playlists-entry.js",
             "downloads": "downloads-entry.js", "intelligence": "intelligence-entry.js",

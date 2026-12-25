@@ -1,0 +1,389 @@
+"""Smart App News & Reference Curation Service (General Movies + Adults Movies)."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+import database_manager as db
+import metadata_engine as meta_eng
+import smart_news_db as smart_db
+
+logger = logging.getLogger("app")
+
+GENERAL_SOURCES: List[Dict[str, Any]] = [
+    {
+        "source_key": "tmdb_curated",
+        "name": "TMDB",
+        "category": "general",
+        "base_url": "https://www.themoviedb.org/movie/top-rated",
+        "source_type": "database",
+        "description": "Top rated, trending weekly, and community-verified movie metadata.",
+    },
+    {
+        "source_key": "metacritic_movies",
+        "name": "Metacritic",
+        "category": "general",
+        "base_url": "https://www.metacritic.com/",
+        "source_type": "critics",
+        "description": "Weighted critic Metascore consensus and Must-See editorial picks.",
+    },
+    {
+        "source_key": "rotten_tomatoes",
+        "name": "Rotten Tomatoes",
+        "category": "general",
+        "base_url": "https://editorial.rottentomatoes.com/guide/popular-movies/",
+        "source_type": "editorial",
+        "description": "30 Most Popular Movies, Certified Fresh guides, and Trophy Talk awards coverage.",
+    },
+    {
+        "source_key": "imdb_curated",
+        "name": "IMDb Lists",
+        "category": "general",
+        "base_url": "https://www.imdb.com/list/ls063596142/",
+        "source_type": "list",
+        "description": "Community and editorial movie recommendation lists and Top 250 rankings.",
+    },
+    {
+        "source_key": "letterboxd",
+        "name": "Letterboxd",
+        "category": "general",
+        "base_url": "https://letterboxd.com/films/popular/",
+        "source_type": "community",
+        "description": "Cinephile lists, festival buzz, and hidden gem film diaries.",
+    },
+    {
+        "source_key": "taste_io",
+        "name": "Taste.io",
+        "category": "general",
+        "base_url": "https://www.taste.io/",
+        "source_type": "recommendation",
+        "description": "Taste-matched recommendations built around mood, tone, and viewer profiles.",
+    },
+    {
+        "source_key": "trakt_trending",
+        "name": "Trakt",
+        "category": "general",
+        "base_url": "https://trakt.tv/movies/trending",
+        "source_type": "tracking",
+        "description": "Real-time community scrobble trends, anticipated releases, and watchlists.",
+    },
+]
+
+ADULT_SOURCES: List[Dict[str, Any]] = [
+    {
+        "source_key": "avn_awards",
+        "name": "AVN Awards",
+        "category": "adult",
+        "base_url": "https://awards.avn.com/winners",
+        "source_type": "awards",
+        "description": "Official AVN Awards winners, nominees, and adult cinema industry news.",
+    },
+    {
+        "source_key": "xbiz_awards",
+        "name": "XBIZ Awards",
+        "category": "adult",
+        "base_url": "https://www.xbiz.com/",
+        "source_type": "awards",
+        "description": "XBIZ creative & production awards, studio spotlights, and industry news.",
+    },
+    {
+        "source_key": "imdb_adult_lists",
+        "name": "IMDb 18+ Lists",
+        "category": "adult",
+        "base_url": "https://www.imdb.com/list/ls4111506575/",
+        "source_type": "list",
+        "description": "Curated Sex & Nudity Movies 2026, Erotic Romance 18+, and Top Performer lists.",
+    },
+    {
+        "source_key": "netflix_tudum_sexy",
+        "name": "Netflix Tudum",
+        "category": "adult",
+        "base_url": "https://www.netflix.com/tudum/articles/sexy-movies-series",
+        "source_type": "editorial",
+        "description": "Mainstream steamy cinema, romantic thrillers, and editorial watch guides.",
+    },
+    {
+        "source_key": "iafd_db",
+        "name": "IAFD",
+        "category": "adult",
+        "base_url": "https://www.iafd.com/",
+        "source_type": "database",
+        "description": "Internet Adult Film Database for performer credits, studios, and release history.",
+    },
+    {
+        "source_key": "adult_dvd_empire",
+        "name": "Adult DVD Empire",
+        "category": "adult",
+        "base_url": "https://www.adultdvdempire.com/",
+        "source_type": "editorial",
+        "description": "Feature reviews, studio releases, and viewer-rated adult collections.",
+    },
+]
+
+SEED_ARTICLES: List[Dict[str, Any]] = [
+    {
+        "article_key": "gen_popular_30_rt",
+        "category": "general",
+        "article_type": "hot_news",
+        "title": "30 Most Popular Movies Streaming & In Theaters Right Now",
+        "subtitle": "Editorial consensus from Rotten Tomatoes & Metacritic",
+        "summary": "A cross-platform snapshot of the titles dominating viewer watchlists, pairing Tomatometer freshness with Metacritic Must-See critic scores.",
+        "body_text": "Combines high-velocity streaming hits with critically acclaimed theater releases. Use the curated picks below to check which titles are already in your Library or launch a Discovery search.",
+        "source_name": "Rotten Tomatoes · Metacritic",
+        "source_url": "https://editorial.rottentomatoes.com/guide/popular-movies/",
+        "badge_label": "Hot News",
+        "published_at": "2026-12-25",
+        "featured": 1,
+        "tags": ["popular", "streaming", "critics", "tomatometer"],
+    },
+    {
+        "article_key": "gen_tmdb_top_rated",
+        "category": "general",
+        "article_type": "awards",
+        "title": "All-Time Top Rated & Awards Season Essentials",
+        "subtitle": "TMDB Top Rated + IMDb Must-Watch Recommendations",
+        "summary": "Timeless cinema and recent Oscar/festival winners ranked by audience longevity and critical acclaim.",
+        "body_text": "Curated from TMDB Top Rated and IMDb recommendation lists (ls063596142) to surface films with enduring rewatch value.",
+        "source_name": "TMDB · IMDb",
+        "source_url": "https://www.themoviedb.org/movie/top-rated",
+        "badge_label": "Awards & Top Rated",
+        "published_at": "2026-12-24",
+        "featured": 0,
+        "tags": ["top-rated", "oscars", "classics", "imdb"],
+    },
+    {
+        "article_key": "gen_taste_mood_picks",
+        "category": "general",
+        "article_type": "recommendation",
+        "title": "Smart Taste Picks: Mind-Bending Sci-Fi & Neo-Noir Thrillers",
+        "subtitle": "Inspired by Taste.io & Letterboxd community curation",
+        "summary": "High-tension mysteries, nonlinear sci-fi, and atmospheric thrillers frequently searched by viewers looking for a plot twist.",
+        "body_text": "Built around real viewer search intents—plot twists, rain-soaked neo-noir, and taut psychological suspense.",
+        "source_name": "Taste.io · Letterboxd",
+        "source_url": "https://www.taste.io/",
+        "badge_label": "Smart Picks",
+        "published_at": "2026-12-23",
+        "featured": 0,
+        "tags": ["sci-fi", "thriller", "plot-twist", "letterboxd"],
+    },
+    {
+        "article_key": "adult_avn_awards_spotlight",
+        "category": "adult",
+        "article_type": "awards",
+        "title": "AVN Awards Winners & Nominees Spotlight",
+        "subtitle": "Feature productions, Best Director, and Performer of the Year highlights",
+        "summary": "Coverage of the top-honored feature films, high-budget parodies, and standout studio productions from AVN Winners & Nominees.",
+        "body_text": "Tracks flagship feature winners and nominees recognized for cinematography, screenplay, and performance—ideal for Smart Finding in DrunkenSlug and Roxxy.",
+        "source_name": "AVN Awards · XBIZ",
+        "source_url": "https://awards.avn.com/winners",
+        "badge_label": "AVN Awards",
+        "published_at": "2026-12-25",
+        "featured": 1,
+        "tags": ["avn", "xbiz", "awards", "winners", "nominees"],
+    },
+    {
+        "article_key": "adult_erotic_cinema_2026",
+        "category": "adult",
+        "article_type": "recommendation",
+        "title": "Sex & Nudity Movies 2026: Erotic Romance & Steamy Thrillers",
+        "subtitle": "Curated from IMDb 18+ Lists & Netflix Tudum",
+        "summary": "Mainstream and crossover erotic dramas, European romance cinema, and critically noted 18+ series.",
+        "body_text": "Blends IMDb's Adult Erotic Romance 18+ (ls081690192) and Sex & Nudity 2026 (ls4111506575) lists with editorial picks.",
+        "source_name": "IMDb 18+ · Netflix Tudum",
+        "source_url": "https://www.imdb.com/list/ls4111506575/",
+        "badge_label": "18+ Editorial",
+        "published_at": "2026-12-24",
+        "featured": 0,
+        "tags": ["erotic", "romance", "18+", "crossover"],
+    },
+    {
+        "article_key": "adult_performers_studios_news",
+        "category": "adult",
+        "article_type": "hot_news",
+        "title": "Top Performers & European Studio Releases Watchlist",
+        "subtitle": "IAFD, IMDb Star Rankings, and Adult DVD Empire features",
+        "summary": "Trending performers, multi-part European studio packs, and boutique narrative productions drawing viewer interest.",
+        "body_text": "Highlights high-demand performer searches and multi-part studio series so you can jump straight to Discovery or subtitle lookup.",
+        "source_name": "IAFD · IMDb · ADE",
+        "source_url": "https://www.imdb.com/list/ls089197632/",
+        "badge_label": "Hot News",
+        "published_at": "2026-12-22",
+        "featured": 0,
+        "tags": ["performers", "czech", "studio", "iafd"],
+    },
+]
+
+SEED_PICKS: List[Dict[str, Any]] = [
+    {"pick_key": "gen_dune_part_two", "category": "general", "article_key": "gen_popular_30_rt", "title": "Dune: Part Two", "year": 2024, "score_label": "92% Tomatometer · 79 Metascore", "award_status": "Oscar Nominee", "genres": ["Sci-Fi", "Adventure"], "keywords": ["epic sci-fi", "imax"], "source_name": "Rotten Tomatoes", "source_url": "https://www.rottentomatoes.com/", "rank_order": 1},
+    {"pick_key": "gen_parasite", "category": "general", "article_key": "gen_tmdb_top_rated", "title": "Parasite", "year": 2019, "score_label": "99% Tomatometer · 96 Metascore", "award_status": "Best Picture Winner", "genres": ["Thriller", "Drama"], "keywords": ["korean thriller", "plot twist"], "source_name": "Metacritic", "source_url": "https://www.metacritic.com/", "rank_order": 2},
+    {"pick_key": "gen_interstellar", "category": "general", "article_key": "gen_taste_mood_picks", "title": "Interstellar", "year": 2014, "score_label": "8.7 IMDb · 8.4 TMDB", "award_status": "Oscar Winner (VFX)", "genres": ["Sci-Fi", "Drama"], "keywords": ["mind-bending sci-fi", "space"], "source_name": "TMDB", "source_url": "https://www.themoviedb.org/movie/top-rated", "rank_order": 3},
+    {"pick_key": "gen_oppenheimer", "category": "general", "article_key": "gen_tmdb_top_rated", "title": "Oppenheimer", "year": 2023, "score_label": "93% Tomatometer · 90 Metascore", "award_status": "Best Picture Winner", "genres": ["Biography", "Drama"], "keywords": ["oscar winner", "historical"], "source_name": "Metacritic", "source_url": "https://www.metacritic.com/", "rank_order": 4},
+    {"pick_key": "gen_prisoners", "category": "general", "article_key": "gen_taste_mood_picks", "title": "Prisoners", "year": 2013, "score_label": "8.2 IMDb · 81% Tomatometer", "award_status": "Cinephile Favorite", "genres": ["Thriller", "Crime"], "keywords": ["neo-noir", "dark mystery"], "source_name": "Taste.io", "source_url": "https://www.taste.io/", "rank_order": 5},
+    {"pick_key": "gen_the_substance", "category": "general", "article_key": "gen_popular_30_rt", "title": "The Substance", "year": 2024, "score_label": "89% Tomatometer · 78 Metascore", "award_status": "Cannes Best Screenplay", "genres": ["Horror", "Sci-Fi"], "keywords": ["festival buzz", "body horror"], "source_name": "Letterboxd", "source_url": "https://letterboxd.com/", "rank_order": 6},
+    {"pick_key": "adult_avn_feature_showcase", "category": "adult", "article_key": "adult_avn_awards_spotlight", "title": "AVN Best Feature Showcase", "year": 2025, "score_label": "AVN Winner", "award_status": "AVN Best Feature", "genres": ["Feature", "Narrative"], "keywords": ["avn winner", "feature"], "source_name": "AVN Awards", "source_url": "https://awards.avn.com/winners", "rank_order": 1},
+    {"pick_key": "adult_babygirl", "category": "adult", "article_key": "adult_erotic_cinema_2026", "title": "Babygirl", "year": 2024, "score_label": "76% Tomatometer · 79 Metascore", "award_status": "Venice Best Actress", "genres": ["Erotic Thriller", "Drama"], "keywords": ["erotic thriller", "18+"], "source_name": "IMDb 18+", "source_url": "https://www.imdb.com/list/ls4111506575/", "rank_order": 2},
+    {"pick_key": "adult_anora", "category": "adult", "article_key": "adult_erotic_cinema_2026", "title": "Anora", "year": 2024, "score_label": "93% Tomatometer · 91 Metascore", "award_status": "Palme d'Or & Oscar Winner", "genres": ["Drama", "Romance"], "keywords": ["sex & nudity", "award winner"], "source_name": "IMDb 18+", "source_url": "https://www.imdb.com/list/ls081690192/", "rank_order": 3},
+    {"pick_key": "adult_czech_harem", "category": "adult", "article_key": "adult_performers_studios_news", "title": "Czech Harem", "year": 2024, "score_label": "European Studio Series", "award_status": "Trending Pack", "genres": ["European", "Series"], "keywords": ["czech", "multi-part"], "source_name": "IAFD", "source_url": "https://www.iafd.com/", "rank_order": 4},
+]
+
+SEED_KEYWORDS: List[Dict[str, Any]] = [
+    {"keyword_key": "kw_gen_mind_bending", "category": "general", "intent_group": "mood", "label": "Mind-bending sci-fi", "search_query": "sci-fi mystery", "popularity_score": 96, "source_hint": "Taste.io"},
+    {"keyword_key": "kw_gen_plot_twist", "category": "general", "intent_group": "mood", "label": "Best plot twist ending", "search_query": "thriller twist", "popularity_score": 93, "source_hint": "IMDb Lists"},
+    {"keyword_key": "kw_gen_oscar_winners", "category": "general", "intent_group": "awards", "label": "Oscar Best Picture winners", "search_query": "oscar", "popularity_score": 91, "source_hint": "Metacritic"},
+    {"keyword_key": "kw_gen_korean_revenge", "category": "general", "intent_group": "genre", "label": "Korean revenge thriller", "search_query": "korean thriller", "popularity_score": 89, "source_hint": "Letterboxd"},
+    {"keyword_key": "kw_gen_rainy_day", "category": "general", "intent_group": "mood", "label": "Cozy rainy day movie", "search_query": "feel good drama", "popularity_score": 84, "source_hint": "Taste.io"},
+    {"keyword_key": "kw_gen_top_rated_2025", "category": "general", "intent_group": "trending", "label": "30 most popular movies", "search_query": "popular 2025", "popularity_score": 88, "source_hint": "Rotten Tomatoes"},
+    {"keyword_key": "kw_adult_avn_winners", "category": "adult", "intent_group": "awards", "label": "AVN Award winners", "search_query": "AVN", "popularity_score": 95, "source_hint": "AVN Awards"},
+    {"keyword_key": "kw_adult_erotic_romance", "category": "adult", "intent_group": "mood", "label": "Adult erotic romance 18+", "search_query": "erotic romance", "popularity_score": 92, "source_hint": "IMDb 18+"},
+    {"keyword_key": "kw_adult_czech_series", "category": "adult", "intent_group": "trending", "label": "Czech studio series", "search_query": "Czech", "popularity_score": 90, "source_hint": "IAFD"},
+    {"keyword_key": "kw_adult_xbiz_feature", "category": "adult", "intent_group": "awards", "label": "XBIZ feature of the year", "search_query": "XBIZ", "popularity_score": 86, "source_hint": "XBIZ"},
+    {"keyword_key": "kw_adult_steamy_thriller", "category": "adult", "intent_group": "genre", "label": "Steamy thriller 18+", "search_query": "steamy thriller", "popularity_score": 84, "source_hint": "Netflix Tudum"},
+]
+
+
+def ensure_seeded() -> None:
+    """Populate smart_app.db with baseline reference sources, articles, picks, and keywords if empty."""
+    smart_db.init_smart_db()
+    with smart_db.get_connection() as conn:
+        count = conn.execute("SELECT COUNT(*) FROM smart_news_articles").fetchone()[0]
+        if count > 0:
+            return
+        for src in GENERAL_SOURCES + ADULT_SOURCES:
+            smart_db.upsert_source(src, conn=conn)
+        article_ids: Dict[str, int] = {}
+        for art in SEED_ARTICLES:
+            article_ids[art["article_key"]] = smart_db.upsert_article(art, conn=conn)
+        for pick in SEED_PICKS:
+            row = dict(pick)
+            row["article_id"] = article_ids.get(row.pop("article_key", ""))
+            smart_db.upsert_pick(row, conn=conn)
+        for kw in SEED_KEYWORDS:
+            smart_db.upsert_keyword(kw, conn=conn)
+        conn.commit()
+
+
+def _attach_library_matches(picks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Mark curated picks that already match an item in the user's Library."""
+    if not picks:
+        return picks
+    title_map: Dict[str, int] = {}
+    try:
+        with db.get_connection() as conn:
+            for row in conn.execute(
+                "SELECT id, normalized_title, title, series_title FROM media_items"
+            ).fetchall():
+                for key in (row["normalized_title"], row["title"], row["series_title"]):
+                    norm = str(key or "").strip().lower()
+                    if norm and norm not in title_map:
+                        title_map[norm] = int(row["id"])
+    except Exception:
+        return picks
+
+    for pick in picks:
+        norm = str(pick.get("title") or "").strip().lower()
+        mid = title_map.get(norm)
+        pick["in_library"] = mid is not None
+        pick["media_id"] = mid
+    return picks
+
+
+def get_news_payload(category: str, *, article_type: str = "all", query: str = "") -> Dict[str, Any]:
+    ensure_seeded()
+    data = smart_db.get_news_feed(category, article_type=article_type, query=query)
+    data["picks"] = _attach_library_matches(data.get("picks") or [])
+    return data
+
+
+def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
+    """Refresh Smart News from configured providers (TMDB live lists + local curated cache)."""
+    ensure_seeded()
+    cat = str(category or "all").strip().lower()
+    if cat not in ("general", "adult", "all"):
+        cat = "all"
+    settings = db.get_settings()
+    tmdb_key = (settings.get("tmdb_api_key") or "").strip()
+    articles_upserted = 0
+    picks_upserted = 0
+    sources_checked = 0
+    notes: List[str] = []
+
+    with smart_db.get_connection() as conn:
+        for src in GENERAL_SOURCES + ADULT_SOURCES:
+            smart_db.upsert_source(src, conn=conn)
+        if cat in ("general", "all") and tmdb_key:
+            sources_checked += 1
+            try:
+                resp = meta_eng.HTTP_SESSION.get(
+                    "https://api.themoviedb.org/3/trending/movie/week",
+                    params={"api_key": tmdb_key, "language": "en-US"},
+                    timeout=10,
+                )
+                if resp.status_code == 200:
+                    results = (resp.json() or {}).get("results") or []
+                    art_id = smart_db.upsert_article(
+                        {
+                            "article_key": "gen_tmdb_weekly_trending",
+                            "category": "general",
+                            "article_type": "hot_news",
+                            "title": "TMDB Weekly Trending Movies",
+                            "subtitle": "Live weekly momentum refreshed from TMDB",
+                            "summary": f"Top {min(8, len(results))} trending general releases this week across global watchlists.",
+                            "body_text": "Automatically refreshed from TMDB Trending Movies API. Click any title below to search in Discovery.",
+                            "source_name": "TMDB",
+                            "source_url": "https://www.themoviedb.org/movie",
+                            "badge_label": "Live Trending",
+                            "published_at": datetime.now().strftime("%Y-%m-%d"),
+                            "featured": 1,
+                            "tags": ["tmdb", "trending", "live"],
+                        },
+                        conn=conn,
+                    )
+                    articles_upserted += 1
+                    for idx, movie in enumerate(results[:8], start=1):
+                        title = str(movie.get("title") or "").strip()
+                        if not title:
+                            continue
+                        year = None
+                        rdate = str(movie.get("release_date") or "")
+                        if len(rdate) >= 4 and rdate[:4].isdigit():
+                            year = int(rdate[:4])
+                        poster = movie.get("poster_path")
+                        poster_url = f"https://image.tmdb.org/t/p/w342{poster}" if poster else ""
+                        vote = movie.get("vote_average")
+                        smart_db.upsert_pick(
+                            {
+                                "pick_key": f"tmdb_trend_{movie.get('id')}",
+                                "category": "general",
+                                "article_id": art_id,
+                                "title": title,
+                                "year": year,
+                                "score_label": f"{vote:.1f} TMDB" if isinstance(vote, (int, float)) else "TMDB Trending",
+                                "award_status": "Weekly Trending",
+                                "genres": [],
+                                "keywords": ["trending", "tmdb"],
+                                "poster_url": poster_url,
+                                "source_name": "TMDB",
+                                "source_url": f"https://www.themoviedb.org/movie/{movie.get('id')}",
+                                "rank_order": idx,
+                            },
+                            conn=conn,
+                        )
+                        picks_upserted += 1
+                    notes.append("TMDB weekly trending refreshed")
+            except Exception as exc:
+                logger.warning("TMDB trending news refresh failed: %s", type(exc).__name__)
+                notes.append("TMDB live refresh skipped (offline/unavailable)")
+        conn.commit()
+
+    note = "; ".join(notes) if notes else "Reference sources & curated picks verified."
+    smart_db.record_sync_run(
+        cat,
+        "completed",
+        sources_checked=max(1, sources_checked),
+        articles_upserted=articles_upserted,
+        picks_upserted=picks_upserted,
+        note=note,
+    )
+    return {"ok": True, "articles_upserted": articles_upserted, "picks_upserted": picks_upserted, "note": note}

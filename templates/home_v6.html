@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='ui/catalog-blue.css') }}?v={{ asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='ui/system-blue.css') }}?v={{ asset_version }}-14">
   <link rel="stylesheet" href="{{ url_for('static', filename='ui/discovery-blue.css') }}?v={{ asset_version }}-11">
+  <link rel="stylesheet" href="{{ url_for('static', filename='ui/styles/news.css') }}?v={{ asset_version }}">
 </head>
 <body class="v6-body">
   <a class="v6-skip" href="#v6-main">Skip to main content</a>
@@ -52,6 +53,19 @@
             <div class="v6-menu-panel" id="v6-menu-discovery" hidden>
               <a class="v6-menu-link" href="/feed-video" data-v6-view="roxxy">Video feeds</a>
               <a class="v6-menu-link" href="/trakt" data-v6-view="trakt">Trakt</a>
+            </div>
+          </div>
+
+          <div class="v6-nav__group" data-nav-group="news">
+            <div class="v6-nav__split">
+              <a class="v6-nav__btn" href="/news" data-v6-view="news">News</a>
+              <button type="button" class="v6-nav__caret" aria-expanded="false" aria-controls="v6-menu-news" aria-label="News menu" data-nav-toggle>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+            <div class="v6-menu-panel" id="v6-menu-news" hidden>
+              <a class="v6-menu-link" href="/news/general" data-news-cat="general">General Movies</a>
+              <a class="v6-menu-link" href="/news/adult" data-news-cat="adult">Adults Movies (18+)</a>
             </div>
           </div>
 

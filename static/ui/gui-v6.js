@@ -18,6 +18,7 @@ import { durationText, renderLibraryCard, renderLibraryContent } from "./views/l
 import { renderLibraryFilters } from "./views/home-library-components.js";
 import { cancelHomeRequests } from "./views/home-rails.js";
 import { renderRoxxyView } from "./views/roxxy-native-entry.js";
+import { loadNewsFeed, renderNewsView } from "./views/news-entry.js";
 import {
   finderManualNode as renderFinderManual,
   finderAvailabilityPanel as renderFinderAvailabilityPanel,
@@ -90,7 +91,7 @@ import {
   const HOVER_REVEAL_CATEGORIES = new Set(["jav", "english_adult", "indo"]);
   const HOVER_REVEAL_ROXXY_SOURCES = new Set(["jav", "english_adult", "onlyfans"]);
   const VIEWS = new Set([
-    "home", "library", "yourvideos", "discover", "trakt", "series", "roxxy", "playlists",
+    "home", "library", "yourvideos", "discover", "news", "trakt", "series", "roxxy", "playlists",
     "downloads", "intelligence", "stats", "settings",
   ]);
   // Views that render discovery candidates with an IN/WAS/NOT IN LIBRARY badge.
@@ -106,6 +107,7 @@ import {
     yourvideos: "/yourvideos",
     series: "/series",
     discover: "/discover",
+    news: "/news",
     trakt: "/trakt",
     roxxy: "/feed-video",
     playlists: "/playlists",
@@ -124,6 +126,7 @@ import {
     yourvideos: "Your videos",
     series: "Series",
     discover: "Discovery",
+    news: "News",
     trakt: "Trakt",
     roxxy: "Video feeds",
     playlists: "Playlists",
@@ -341,6 +344,20 @@ import {
     seriesCat: "all",
     seriesQuery: "",
     seriesGaps: false,
+    news: {
+      category: "general",
+      type: "all",
+      q: "",
+      articles: [],
+      picks: [],
+      keywords: [],
+      sources: [],
+      lastSync: null,
+      loading: false,
+      loaded: false,
+      loadedKey: "",
+      error: "",
+    },
     trakt: {
       status: { configured: false, connected: false, username: "", expires_at: 0 },
       tab: "recommended",
@@ -1099,6 +1116,10 @@ import {
     if (view === "discover" && tab && tab !== "mainstream" && DISCOVER_TABS.has(tab)) {
       return `${VIEW_ROUTES.discover}/${tab}`;
     }
+    if (view === "news") {
+      const cat = state.news && state.news.category === "adult" ? "adult" : "general";
+      return `${VIEW_ROUTES.news}/${cat}`;
+    }
     return VIEW_ROUTES[view] || "/";
   }
 
@@ -1235,6 +1256,9 @@ import {
     if (view === "discover") {
       tab = segments[1] && DISCOVER_TABS.has(segments[1]) ? segments[1] : "mainstream";
     }
+    if (view === "news") {
+      tab = segments[1] === "adult" ? "adult" : "general";
+    }
     // Legacy bookmarks used #/view paths; honour them when no path is present.
     const hashParts = String(location.hash || "").replace(/^#\/?/, "").split("/");
     if (!segments.length && location.hash) {
@@ -1332,6 +1356,9 @@ import {
         if (traktConnected()) loadTraktFeed(false);
         else if (state.view === "trakt") render();
       });
+    }
+    if (view === "news") {
+      loadNewsFeed(newsContext(), false);
     }
   }
 
@@ -12939,6 +12966,45 @@ function selectCuratedSub(subId) {
     return { shell: el("div", { class: "tmh-system-shell" }, nav, content), content };
   }
 
+  function newsContext() {
+    return {
+      state,
+      el,
+      api,
+      jsonBody,
+      toast,
+      render,
+      runAsyncAction,
+      openModal,
+      adultGateApproved,
+      renderAdultGatePanel: (message) => adultGatePanel(message || "Unlock 18+ content."),
+      syncNewsRoute: (cat) => syncRoute("news", cat, "push"),
+      openCatalogSearch: (query) => {
+        state.q = String(query || "").trim();
+        const input = document.getElementById("v6-search-input");
+        if (input) input.value = state.q;
+        showView("library");
+      },
+      runDiscoveryQuery: (query, category) => {
+        const q = String(query || "").trim();
+        if (category === "adult") {
+          state.discover.tab = "drunkenslug";
+          state.discover.dsSub = "finder";
+          state.discover.finder.q = q;
+          showView("discover");
+          if (q) loadFinderSearch(false);
+        } else {
+          state.discover.tab = "mainstream";
+          state.discover.mainstream.q = q;
+          showView("discover");
+          if (q) loadMainstreamSearch();
+        }
+      },
+    };
+  }
+
+  function renderNews(host) { return renderNewsView(host, newsContext()); }
+
   function render() {
     // Every Library filter mutation funnels through render(), so the hash stays
     // in sync without each control having to remember the URL contract.
@@ -12982,6 +13048,7 @@ function selectCuratedSub(subId) {
     else if (state.view === "library") renderLibraryView(host, libraryContext());
     else if (state.view === "yourvideos") renderYourVideos(host);
     else if (state.view === "discover") renderDiscover(host);
+    else if (state.view === "news") renderNews(host);
     else if (state.view === "trakt") renderTrakt(host);
     else if (state.view === "series") renderSeries(host);
     else if (state.view === "roxxy") renderRoxxyView(host, roxxyContext());
@@ -13282,12 +13349,18 @@ function selectCuratedSub(subId) {
       if (event.defaultPrevented || event.button !== 0) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const target = event.target instanceof Element
-        ? event.target.closest("a[data-v6-view], a[data-v6-home]")
+        ? event.target.closest("a[data-v6-view], a[data-v6-home], a[data-news-cat]")
         : null;
       if (!target || target.hasAttribute("download") || target.target === "_blank") return;
       if (target.origin && target.origin !== location.origin) return;
       event.preventDefault();
-      showView(target.getAttribute("data-v6-view") || "home");
+      const newsCat = target.getAttribute("data-news-cat");
+      const targetView = newsCat ? "news" : (target.getAttribute("data-v6-view") || "home");
+      if (targetView === "news") {
+        state.news.category = newsCat === "adult" ? "adult" : "general";
+        state.news.loaded = false;
+      }
+      showView(targetView);
     });
     const taskChip = document.getElementById("v6-task-chip");
     if (taskChip) taskChip.addEventListener("click", () => showView("downloads"));
@@ -13402,6 +13475,9 @@ function selectCuratedSub(subId) {
       state.discover.tab = initialRoute.tab || "mainstream";
       if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(initialRoute.ds);
     }
+    if (state.view === "news") {
+      state.news.category = initialRoute.tab === "adult" ? "adult" : "general";
+    }
     if (!location.search && !initialRoute.alias) {
       syncRoute(state.view, state.discover.tab, "replace");
     }
@@ -13425,6 +13501,7 @@ function selectCuratedSub(subId) {
     await loadTraktStatus();
     render();
     if (state.view === "discover") primeDiscoverTab(state.discover.tab);
+    if (state.view === "news") loadNewsFeed(newsContext(), false);
     handleTraktReturn();
     if (state.view === "downloads" && hasActiveDownloadsWork(state.downloads, state.task)) startDownloadsPoll();
     if (state.view === "trakt" && traktConnected()) loadTraktFeed(true);

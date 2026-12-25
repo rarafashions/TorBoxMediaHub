@@ -686,6 +686,7 @@ import routes_subtitle_quality
 import routes_movies
 import routes_trakt
 import routes_curated
+import routes_news
 import routes_downloads
 
 _ROUTE_DEPENDENCIES = (
@@ -781,6 +782,7 @@ for _route_blueprint in (
     routes_movies.bp,
     routes_trakt.bp,
     routes_curated.bp,
+    routes_news.bp,
     routes_downloads.bp,
 ):
     app.register_blueprint(_route_blueprint)

@@ -1,0 +1,366 @@
+"""Dedicated Smart App SQLite database (smart_app.db) for News, Curated Picks, and Keywords."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import sqlite3
+from datetime import datetime
+from typing import Any, Dict, Iterator, List, Optional
+
+import database_manager as db
+
+
+def get_smart_db_path() -> str:
+    """Resolve smart_app.db inside the active database directory (supports TBH_DATA_DIR & tests)."""
+    os.makedirs(db.DB_DIR, exist_ok=True)
+    return os.path.join(db.DB_DIR, "smart_app.db")
+
+
+@contextlib.contextmanager
+def get_connection() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(get_smart_db_path(), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        yield conn
+    finally:
+        conn.close()
+
+
+def _safe_json_loads(raw: Any, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except Exception:
+        return default
+
+
+def init_smart_db() -> None:
+    """Create Smart App tables if they do not exist."""
+    with get_connection() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS smart_sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_key TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('general', 'adult')),
+                base_url TEXT NOT NULL,
+                source_type TEXT NOT NULL DEFAULT 'editorial',
+                description TEXT DEFAULT '',
+                enabled INTEGER DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS smart_news_articles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                article_key TEXT UNIQUE NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('general', 'adult')),
+                article_type TEXT NOT NULL DEFAULT 'recommendation',
+                title TEXT NOT NULL,
+                subtitle TEXT DEFAULT '',
+                summary TEXT DEFAULT '',
+                body_text TEXT DEFAULT '',
+                source_name TEXT DEFAULT '',
+                source_url TEXT DEFAULT '',
+                cover_url TEXT DEFAULT '',
+                badge_label TEXT DEFAULT '',
+                published_at TEXT DEFAULT '',
+                featured INTEGER DEFAULT 0,
+                tags_json TEXT DEFAULT '[]',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS smart_curated_picks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                pick_key TEXT UNIQUE NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('general', 'adult')),
+                article_id INTEGER REFERENCES smart_news_articles(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                year INTEGER,
+                score_label TEXT DEFAULT '',
+                award_status TEXT DEFAULT '',
+                genres_json TEXT DEFAULT '[]',
+                keywords_json TEXT DEFAULT '[]',
+                poster_url TEXT DEFAULT '',
+                source_name TEXT DEFAULT '',
+                source_url TEXT DEFAULT '',
+                rank_order INTEGER DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS smart_keywords (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                keyword_key TEXT UNIQUE NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('general', 'adult')),
+                intent_group TEXT NOT NULL DEFAULT 'mood',
+                label TEXT NOT NULL,
+                search_query TEXT NOT NULL,
+                popularity_score INTEGER DEFAULT 50,
+                source_hint TEXT DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS smart_sync_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                status TEXT NOT NULL,
+                sources_checked INTEGER DEFAULT 0,
+                articles_upserted INTEGER DEFAULT 0,
+                picks_upserted INTEGER DEFAULT 0,
+                note TEXT DEFAULT '',
+                started_at TEXT NOT NULL,
+                finished_at TEXT DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_smart_articles_cat ON smart_news_articles(category, featured DESC, published_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_smart_picks_cat ON smart_curated_picks(category, rank_order ASC);
+            CREATE INDEX IF NOT EXISTS idx_smart_keywords_cat ON smart_keywords(category, popularity_score DESC);
+            """
+        )
+        conn.commit()
+
+
+def upsert_source(source: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    own = conn is None
+    active = get_connection() if own else conn
+    try:
+        active.execute(
+            """INSERT INTO smart_sources (source_key, name, category, base_url, source_type, description, enabled, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(source_key) DO UPDATE SET
+                 name=excluded.name, category=excluded.category, base_url=excluded.base_url,
+                 source_type=excluded.source_type, description=excluded.description,
+                 enabled=excluded.enabled""",
+            (
+                source["source_key"],
+                source["name"],
+                source["category"],
+                source["base_url"],
+                source.get("source_type", "editorial"),
+                source.get("description", ""),
+                int(source.get("enabled", 1)),
+                now,
+            ),
+        )
+        if own:
+            active.commit()
+    finally:
+        if own:
+            active.close()
+
+
+def upsert_article(article: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> int:
+    now = datetime.now().isoformat(timespec="seconds")
+    own = conn is None
+    active = get_connection() if own else conn
+    try:
+        active.execute(
+            """INSERT INTO smart_news_articles (
+                 article_key, category, article_type, title, subtitle, summary, body_text,
+                 source_name, source_url, cover_url, badge_label, published_at, featured, tags_json, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(article_key) DO UPDATE SET
+                 category=excluded.category, article_type=excluded.article_type,
+                 title=excluded.title, subtitle=excluded.subtitle, summary=excluded.summary,
+                 body_text=excluded.body_text, source_name=excluded.source_name,
+                 source_url=excluded.source_url,
+                 cover_url=COALESCE(NULLIF(excluded.cover_url, ''), smart_news_articles.cover_url),
+                 badge_label=excluded.badge_label, published_at=excluded.published_at,
+                 featured=excluded.featured, tags_json=excluded.tags_json, updated_at=excluded.updated_at""",
+            (
+                article["article_key"],
+                article["category"],
+                article.get("article_type", "recommendation"),
+                article["title"],
+                article.get("subtitle", ""),
+                article.get("summary", ""),
+                article.get("body_text", ""),
+                article.get("source_name", ""),
+                article.get("source_url", ""),
+                article.get("cover_url", ""),
+                article.get("badge_label", ""),
+                article.get("published_at", now[:10]),
+                int(article.get("featured", 0)),
+                json.dumps(article.get("tags") or []),
+                now,
+            ),
+        )
+        row = active.execute(
+            "SELECT id FROM smart_news_articles WHERE article_key = ?",
+            (article["article_key"],),
+        ).fetchone()
+        if own:
+            active.commit()
+        return int(row["id"]) if row else 0
+    finally:
+        if own:
+            active.close()
+
+
+def upsert_pick(pick: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    own = conn is None
+    active = get_connection() if own else conn
+    try:
+        active.execute(
+            """INSERT INTO smart_curated_picks (
+                 pick_key, category, article_id, title, year, score_label, award_status,
+                 genres_json, keywords_json, poster_url, source_name, source_url, rank_order, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(pick_key) DO UPDATE SET
+                 category=excluded.category,
+                 article_id=COALESCE(excluded.article_id, smart_curated_picks.article_id),
+                 title=excluded.title, year=COALESCE(excluded.year, smart_curated_picks.year),
+                 score_label=excluded.score_label, award_status=excluded.award_status,
+                 genres_json=excluded.genres_json, keywords_json=excluded.keywords_json,
+                 poster_url=COALESCE(NULLIF(excluded.poster_url, ''), smart_curated_picks.poster_url),
+                 source_name=excluded.source_name, source_url=excluded.source_url,
+                 rank_order=excluded.rank_order, updated_at=excluded.updated_at""",
+            (
+                pick["pick_key"],
+                pick["category"],
+                pick.get("article_id"),
+                pick["title"],
+                pick.get("year"),
+                pick.get("score_label", ""),
+                pick.get("award_status", ""),
+                json.dumps(pick.get("genres") or []),
+                json.dumps(pick.get("keywords") or []),
+                pick.get("poster_url", ""),
+                pick.get("source_name", ""),
+                pick.get("source_url", ""),
+                int(pick.get("rank_order", 0)),
+                now,
+            ),
+        )
+        if own:
+            active.commit()
+    finally:
+        if own:
+            active.close()
+
+
+def upsert_keyword(kw: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    own = conn is None
+    active = get_connection() if own else conn
+    try:
+        active.execute(
+            """INSERT INTO smart_keywords (
+                 keyword_key, category, intent_group, label, search_query, popularity_score, source_hint, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(keyword_key) DO UPDATE SET
+                 category=excluded.category, intent_group=excluded.intent_group,
+                 label=excluded.label, search_query=excluded.search_query,
+                 popularity_score=excluded.popularity_score, source_hint=excluded.source_hint,
+                 updated_at=excluded.updated_at""",
+            (
+                kw["keyword_key"],
+                kw["category"],
+                kw.get("intent_group", "mood"),
+                kw["label"],
+                kw["search_query"],
+                int(kw.get("popularity_score", 50)),
+                kw.get("source_hint", ""),
+                now,
+            ),
+        )
+        if own:
+            active.commit()
+    finally:
+        if own:
+            active.close()
+
+
+def record_sync_run(
+    category: str,
+    status: str,
+    *,
+    sources_checked: int = 0,
+    articles_upserted: int = 0,
+    picks_upserted: int = 0,
+    note: str = "",
+) -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT INTO smart_sync_runs
+               (category, status, sources_checked, articles_upserted, picks_upserted, note, started_at, finished_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (category, status, sources_checked, articles_upserted, picks_upserted, note, now, now),
+        )
+        conn.commit()
+
+
+def get_news_feed(category: str, *, article_type: str = "all", query: str = "") -> Dict[str, Any]:
+    """Return editorial articles, curated picks, keywords, and sources for general or adult."""
+    cat = "adult" if str(category or "").strip().lower() == "adult" else "general"
+    atype = str(article_type or "all").strip().lower()
+    q = str(query or "").strip().lower()
+
+    init_smart_db()
+    with get_connection() as conn:
+        art_sql = "SELECT * FROM smart_news_articles WHERE category = ?"
+        params: List[Any] = [cat]
+        if atype and atype != "all":
+            art_sql += " AND article_type = ?"
+            params.append(atype)
+        if q:
+            art_sql += " AND (LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(source_name) LIKE ? OR LOWER(tags_json) LIKE ?)"
+            like = f"%{q}%"
+            params.extend([like, like, like, like])
+        art_sql += " ORDER BY featured DESC, published_at DESC, id DESC"
+        articles = []
+        for row in conn.execute(art_sql, params).fetchall():
+            d = dict(row)
+            d["tags"] = _safe_json_loads(d.pop("tags_json", "[]"), [])
+            articles.append(d)
+
+        pick_sql = "SELECT * FROM smart_curated_picks WHERE category = ?"
+        pick_params: List[Any] = [cat]
+        if q:
+            pick_sql += " AND (LOWER(title) LIKE ? OR LOWER(genres_json) LIKE ? OR LOWER(keywords_json) LIKE ? OR LOWER(source_name) LIKE ?)"
+            like = f"%{q}%"
+            pick_params.extend([like, like, like, like])
+        pick_sql += " ORDER BY rank_order ASC, id DESC LIMIT 60"
+        picks = []
+        for row in conn.execute(pick_sql, pick_params).fetchall():
+            d = dict(row)
+            d["genres"] = _safe_json_loads(d.pop("genres_json", "[]"), [])
+            d["keywords"] = _safe_json_loads(d.pop("keywords_json", "[]"), [])
+            picks.append(d)
+
+        keywords = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM smart_keywords WHERE category = ? ORDER BY popularity_score DESC, id ASC",
+                (cat,),
+            ).fetchall()
+        ]
+        sources = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM smart_sources WHERE category = ? AND enabled = 1 ORDER BY id ASC",
+                (cat,),
+            ).fetchall()
+        ]
+        last_sync_row = conn.execute(
+            "SELECT * FROM smart_sync_runs WHERE category IN (?, 'all') ORDER BY id DESC LIMIT 1",
+            (cat,),
+        ).fetchone()
+
+    return {
+        "category": cat,
+        "articles": articles,
+        "picks": picks,
+        "keywords": keywords,
+        "sources": sources,
+        "last_sync": dict(last_sync_row) if last_sync_row else None,
+    }

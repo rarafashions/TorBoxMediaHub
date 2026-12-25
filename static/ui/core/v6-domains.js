@@ -1,6 +1,6 @@
 /* GUI v6 domain registry. Native ES modules, no bundler. */
 export const V6_DOMAINS = Object.freeze([
-  "state", "api", "modal", "task", "playback", "library", "discovery", "settings", "downloads", "intelligence", "stats", "playlists", "series", "trakt", "home", "roxxy",
+  "state", "api", "modal", "task", "playback", "library", "discovery", "news", "settings", "downloads", "intelligence", "stats", "playlists", "series", "trakt", "home", "roxxy",
 ]);
 
 /*
@@ -16,6 +16,7 @@ export const V6_MIGRATION = Object.freeze({
     home: "views/home-entry.js",
     intelligence: "views/intelligence-entry.js",
     library: "views/library-entry.js",
+    news: "views/news-entry.js",
     playlists: "views/playlists-entry.js",
     roxxy: "views/roxxy-native-entry.js",
     series: "views/series-entry.js",
@@ -26,6 +27,6 @@ export const V6_MIGRATION = Object.freeze({
   // Home and Library now own the render boundary through explicit contexts.
   // Their domain helpers remain in the controller during this incremental
   // extraction; moving those helpers is the next safe slice.
-  migrated: ["downloads", "intelligence", "playlists", "series", "settings", "stats", "trakt", "home", "library"],
-  native: ["downloads", "discovery", "intelligence", "playlists", "series", "settings", "stats", "trakt", "home", "library", "roxxy"],
+  migrated: ["downloads", "intelligence", "news", "playlists", "series", "settings", "stats", "trakt", "home", "library"],
+  native: ["downloads", "discovery", "intelligence", "news", "playlists", "series", "settings", "stats", "trakt", "home", "library", "roxxy"],
 });
