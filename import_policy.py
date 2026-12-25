@@ -377,6 +377,52 @@ def _apply_series_hint(payload: Dict[str, Any], series_hint: Any) -> Dict[str, A
     return payload
 
 
+def normalize_media_entry_payload(
+    payload: Dict[str, Any],
+    *,
+    hint_metadata: Optional[Dict[str, Any]] = None,
+    series_hint: Any = None,
+    is_new: bool = True,
+) -> Dict[str, Any]:
+    """Single canonical standard for preparing a Library upsert payload across
+    Scan local, Sync Cloud, Discovery auto-add, and Roxxy imports."""
+    import metadata_engine as meta_eng
+
+    out = dict(payload or {})
+    fname = str(out.get("file_name") or "").strip()
+    parent_name = str(out.get("parent_name") or "").strip()
+    hint_fields = _import_hint_media_payload(hint_metadata or {})
+    if hint_fields:
+        out.update(hint_fields)
+    else:
+        parsed = meta_eng.parse_release_structure(fname, parent_name)
+        clean_initial = (
+            parsed.get("clean_series_title")
+            or class_eng.normalize_media_title(fname, parent_name)
+            or os.path.splitext(fname)[0]
+        ).strip()
+        if clean_initial:
+            out.setdefault("title", clean_initial[:300])
+            if is_new or out.get("title") == fname:
+                out["title"] = clean_initial[:300]
+            out.setdefault("normalized_title", clean_initial[:300])
+            if not str(out.get("normalized_title") or "").strip():
+                out["normalized_title"] = clean_initial[:300]
+        if parsed.get("year") and not out.get("year"):
+            out["year"] = parsed["year"]
+        if parsed.get("pre_category") != "jav":
+            if parsed.get("season_num") is not None and out.get("season_num") is None:
+                out["season_num"] = parsed["season_num"]
+            if parsed.get("episode_num") is not None and out.get("episode_num") is None:
+                out["episode_num"] = parsed["episode_num"]
+            if parsed.get("is_episodic") and clean_initial and not out.get("series_title"):
+                out["series_title"] = clean_initial[:300]
+    _apply_series_hint(out, series_hint)
+    if not is_new:
+        out.pop("title", None)
+    return out
+
+
 def _classify_import_hint(
     metadata: Dict[str, Any],
     expected_filename: str,

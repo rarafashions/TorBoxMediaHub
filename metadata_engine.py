@@ -2403,6 +2403,12 @@ def enrich_media_item(
             or fname
         ).strip()
         meta_dict["series_title"] = canonical_series
+        if int(meta_dict.get("has_metadata") or 0) == 1 and not manual_title_confirmed:
+            canonical_norm = (
+                canonical_series if is_episodic else (meta_dict.get("title") or canonical_series)
+            ).strip()[:300]
+            if canonical_norm:
+                meta_dict["normalized_title"] = canonical_norm
 
         if not int(meta_dict.get("runtime") or 0):
             existing_rt = int(item.get("runtime") or 0)

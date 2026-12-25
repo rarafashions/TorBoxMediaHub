@@ -625,7 +625,7 @@ def _subtitle_title_aliases(item: Dict[str, Any], primary_title: str = "") -> Li
     """Collect provider-safe title variants without sending release noise."""
     values: List[str] = []
     for key in (
-        "title", "series_title", "original_title", "original_name",
+        "title", "series_title", "normalized_title", "original_title", "original_name",
         "name", "alternative_title", "aka",
     ):
         value = item.get(key)

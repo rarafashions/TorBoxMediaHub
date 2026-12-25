@@ -17,6 +17,7 @@ from import_policy import (
     _import_hint_media_payload,
     _import_origin_label,
     _process_import_subtitles,
+    normalize_media_entry_payload,
 )
 from library_workers import _enrich_ids_internal, _is_video_file
 from roxxy_download_engine import attach_provided_subtitles, cache_library_poster
@@ -614,32 +615,12 @@ def _run_cloud_sync(
                 "content_category": entry.get("content_category") or "uncategorized",
                 "poster_url": entry.get("poster_url") or None,
             }
-            hint_fields = _import_hint_media_payload(entry.get("hint_metadata") or {})
-            if hint_fields:
-                media_payload.update(hint_fields)
-            else:
-                parsed = meta_eng.parse_release_structure(
-                    entry.get("file_name") or "",
-                    entry.get("parent_name") or "",
-                )
-                clean_initial = (
-                    parsed.get("clean_series_title")
-                    or os.path.splitext(entry.get("file_name") or "")[0]
-                ).strip()
-                if clean_initial:
-                    media_payload["title"] = clean_initial[:300]
-                    media_payload["normalized_title"] = clean_initial[:300]
-                if parsed.get("year"):
-                    media_payload["year"] = parsed["year"]
-                if parsed.get("season_num") is not None:
-                    media_payload["season_num"] = parsed["season_num"]
-                if parsed.get("episode_num") is not None:
-                    media_payload["episode_num"] = parsed["episode_num"]
-            _apply_series_hint(media_payload, entry.get("series_hint"))
-            # A scan inventories sources; it must not replace a previously
-            # normalized title with the raw filename on existing items.
-            if not entry["is_new_import"]:
-                media_payload.pop("title", None)
+            media_payload = normalize_media_entry_payload(
+                media_payload,
+                hint_metadata=entry.get("hint_metadata") or {},
+                series_hint=entry.get("series_hint"),
+                is_new=bool(entry["is_new_import"]),
+            )
             mid = db.upsert_media_item(media_payload, conn=conn)
             # Backfill only when TorBox supplies a path, without altering the
             # local file path or existing identity.

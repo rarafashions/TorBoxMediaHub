@@ -18,6 +18,7 @@ from import_policy import (
     _preserve_evidence_backed_category,
     _reclassification_category_change_allowed,
     _unmatched_movie_should_be_adult,
+    normalize_media_entry_payload,
 )
 from roxxy_module import invalidate_library_index
 from task_state import TASK_MGR
@@ -137,29 +138,19 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
 
             probed_runtime = int((probe.get("duration_seconds") or 0) / 60)
             sidecar = sub_eng.find_local_sidecar_subtitle(norm_p)
-            parsed = meta_eng.parse_release_structure(fn, parent_dir)
-            clean_initial = (
-                parsed.get("clean_series_title")
-                or class_eng.normalize_media_title(fn, parent_dir)
-                or os.path.splitext(fn)[0]
-            ).strip()
-            payload: Dict[str, Any] = {
-                "unique_key": f"local:{norm_p.lower()}",
-                "source_type": "local",
-                "parent_name": parent_dir,
-                "file_name": fn,
-                "file_path": norm_p,
-                "file_size": fsize,
-                "runtime": probed_runtime,
-                "title": clean_initial[:300] or fn,
-                "normalized_title": clean_initial[:300] or None,
-            }
-            if parsed.get("year"):
-                payload["year"] = parsed["year"]
-            if parsed.get("season_num") is not None:
-                payload["season_num"] = parsed["season_num"]
-            if parsed.get("episode_num") is not None:
-                payload["episode_num"] = parsed["episode_num"]
+            payload = normalize_media_entry_payload(
+                {
+                    "unique_key": f"local:{norm_p.lower()}",
+                    "source_type": "local",
+                    "parent_name": parent_dir,
+                    "file_name": fn,
+                    "file_path": norm_p,
+                    "file_size": fsize,
+                    "runtime": probed_runtime,
+                    "title": fn,
+                },
+                is_new=True,
+            )
             existing = conn.execute("SELECT subtitle_path FROM media_items WHERE unique_key = ?", (payload["unique_key"],)).fetchone()
             if sidecar and not (existing and existing["subtitle_path"]):
                 payload["has_subtitle"] = 1
@@ -373,6 +364,10 @@ def _classify_pending_worker() -> None:
                 current=idx,
                 message=f"Classifying ({idx}/{total}) — classified {classified_count}, review {review_count}...",
             )
+        try:
+            db.consolidate_series_groups()
+        except Exception:
+            pass
         TASK_MGR.finish(
             f"Classification completed: {classified_count} classified, {review_count} needs review, {skipped_count} skipped."
         )

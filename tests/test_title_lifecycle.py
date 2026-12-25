@@ -165,6 +165,61 @@ class TitleLifecycleTests(unittest.TestCase):
                 self.assertEqual(hints, ["Harakiri", "Seppuku"])
                 self.assertEqual(year, 1962)
 
+    def test_unified_entry_standard_and_jav_series_guard(self):
+        import import_policy
+
+        # 1. Unified entry payload for Discovery/Roxxy hint
+        hinted = import_policy.normalize_media_entry_payload(
+            {"file_name": "Raw.Release.2025.1080p.mkv", "parent_name": "Downloads"},
+            hint_metadata={"name": "Canonical Film", "year": 2025, "tmdb_id": 12345},
+            is_new=True,
+        )
+        self.assertEqual(hinted["title"], "Canonical Film")
+        self.assertEqual(hinted["normalized_title"], "Canonical Film")
+        self.assertEqual(hinted["tmdb_id"], 12345)
+
+        # 2. Existing item (is_new=False) never overwrites title
+        existing = import_policy.normalize_media_entry_payload(
+            {"file_name": "Raw.Release.2025.1080p.mkv", "title": "Raw.Release.2025.1080p.mkv"},
+            is_new=False,
+        )
+        self.assertNotIn("title", existing)
+        self.assertEqual(existing["normalized_title"], "Raw Release")
+
+        # 3. consolidate_series_groups never turns JAV into a Series and keeps Anime episodic
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(db, "DATA_DIR", tmpdir), patch.object(
+                db, "DB_PATH", os.path.join(tmpdir, "test.db")
+            ):
+                db.init_db()
+                jav_id = db.upsert_media_item(
+                    {
+                        "unique_key": "torbox:torrent:99:0",
+                        "source_type": "cloud",
+                        "file_name": "www.javsite.com@SSIS-001.mp4",
+                        "title": "SSIS-001",
+                        "code_id": "SSIS-001",
+                        "content_category": "jav",
+                    }
+                )
+                anime_id = db.upsert_media_item(
+                    {
+                        "unique_key": "torbox:torrent:100:0",
+                        "source_type": "cloud",
+                        "file_name": "[SubsPlease] Solo Leveling - 05 [1080p].mkv",
+                        "title": "Solo Leveling",
+                        "content_category": "uncategorized",
+                    }
+                )
+                db.consolidate_series_groups()
+                jav_row = db.get_media_item(jav_id)
+                anime_row = db.get_media_item(anime_id)
+                self.assertIsNone(jav_row["season_num"])
+                self.assertIsNone(jav_row["episode_num"])
+                self.assertEqual(jav_row["content_category"], "jav")
+                self.assertEqual(anime_row["content_category"], "anime")
+                self.assertEqual(anime_row["episode_num"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -153,25 +153,12 @@ DEFAULT_SETTINGS: Dict[str, str] = {
 
 def derive_series_title(raw_title: str) -> str:
     """Normalizes a title into its base series title without episode/season suffixes."""
-    t = os.path.splitext(raw_title or "")[0]
-    t = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", t)
-    t = re.sub(r"[._]+", " ", t)
-    t = re.split(
-        r"(?i)(?:^|\s)(?:"
-        r"S\d{1,2}\s*E\d{1,3}|"
-        r"\d{1,2}x\d{1,3}|"
-        r"S\d{1,2}|"
-        r"Season\s*\d+|"
-        r"Episode\s*\d+|"
-        r"Ep\.?\s*\d+|"
-        r"Part\s*\d+|"
-        r"1080p|720p|2160p|480p|4K|WEB-?DL|WEBRip|BluRay|BDRip|DVDRip|HDRip|"
-        r"x264|x265|H264|H265|HEVC|10bit|AAC|AC3|DTS|FLAC|MULTI|DUAL|ITA|ENG|SUB"
-        r")(?:$|\s)",
-        t,
-    )[0]
-    t = re.sub(r"(?:^|\s)(19[5-9]\d|20[0-3]\d)(?:$|\s).*$", "", t)
-    t = re.sub(r"\s*-\s*\d{1,3}\s*$", "", t)
+    try:
+        import metadata_engine as meta_eng
+        cleaned = meta_eng.clean_search_title(raw_title or "")
+    except Exception:
+        cleaned = os.path.splitext(raw_title or "")[0]
+    t = re.sub(r"(?i)\s+\bPart\s*\d+\b.*$", "", cleaned or "")
     t = re.sub(r"\s+", " ", t).strip(" -_")
     return t or (raw_title or "Untitled Series")
 
@@ -1057,6 +1044,7 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
         pack_ids.update(local_ids)
 
         # Langkah A: Perbaiki item episodik yang salah kategori atau belum punya season/episode/series_title bersih
+        import metadata_engine as meta_eng
         for it in items:
             raw_name = f"{it.get('parent_name') or ''} {it.get('file_name') or ''}".strip()
             m_sxe = re.search(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*E(\d{1,3})(?:$|[\s._\-\]\)])", raw_name)
@@ -1081,6 +1069,11 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
             elif m_ep:
                 new_s = new_s if new_s is not None else 1
                 new_e = new_e if new_e is not None else int(m_ep.group(1))
+            elif meta_eng._is_strong_anime_signal(raw_name) or meta_eng._is_strong_donghua_signal(raw_name):
+                ext_s, ext_e = meta_eng._extract_season_episode(it.get("file_name") or "")
+                if ext_e is not None:
+                    new_s = new_s if new_s is not None else (ext_s or 1)
+                    new_e = new_e if new_e is not None else ext_e
 
             cur_st = (it.get("series_title") or "").strip()
             if it["id"] in pack_ids:
@@ -1093,7 +1086,12 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
 
             new_cat = it.get("content_category")
             if (new_s is not None or new_e is not None) and new_cat in ("general_movie", "uncategorized"):
-                new_cat = "tv_show"
+                if meta_eng._is_strong_donghua_signal(raw_name):
+                    new_cat = "donghua"
+                elif meta_eng._is_strong_anime_signal(raw_name):
+                    new_cat = "anime"
+                else:
+                    new_cat = "tv_show"
 
             if (
                 new_s != it.get("season_num")
