@@ -73,9 +73,7 @@ def normalize_media_title(filename: str, parent_name: str = "") -> str:
     # Use the same release-token cleaner as provider lookup after handling
     # meaningful bracketed title text.
     cleaned = meta.clean_search_title(bracket_cleaned)
-    # Remove the year token itself, not everything after it. Meaningful suffixes
-    # such as HQ may legitimately follow the year in a release filename.
-    cleaned = re.sub(r"(?<!\d)\b(?:19[5-9]\d|20[0-3]\d)\b(?!\d)", " ", cleaned)
+    cleaned = meta._strip_release_year(cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-")
     return cleaned or meta.clean_search_title(filename or "")
 

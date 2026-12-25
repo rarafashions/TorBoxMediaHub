@@ -617,6 +617,24 @@ def _run_cloud_sync(
             hint_fields = _import_hint_media_payload(entry.get("hint_metadata") or {})
             if hint_fields:
                 media_payload.update(hint_fields)
+            else:
+                parsed = meta_eng.parse_release_structure(
+                    entry.get("file_name") or "",
+                    entry.get("parent_name") or "",
+                )
+                clean_initial = (
+                    parsed.get("clean_series_title")
+                    or os.path.splitext(entry.get("file_name") or "")[0]
+                ).strip()
+                if clean_initial:
+                    media_payload["title"] = clean_initial[:300]
+                    media_payload["normalized_title"] = clean_initial[:300]
+                if parsed.get("year"):
+                    media_payload["year"] = parsed["year"]
+                if parsed.get("season_num") is not None:
+                    media_payload["season_num"] = parsed["season_num"]
+                if parsed.get("episode_num") is not None:
+                    media_payload["episode_num"] = parsed["episode_num"]
             _apply_series_hint(media_payload, entry.get("series_hint"))
             # A scan inventories sources; it must not replace a previously
             # normalized title with the raw filename on existing items.

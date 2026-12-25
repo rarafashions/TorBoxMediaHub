@@ -278,8 +278,17 @@ def _extract_season_episode(name: str) -> Tuple[Optional[int], Optional[int]]:
     return s_num, e_num
 
 
+_MEDIA_FILE_EXT_RE = re.compile(
+    r"(?i)\.(?:mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts|iso|mpg|mpeg|srt|ass|ssa|vtt|sub)$"
+)
+
+
+def _strip_media_ext(text: str) -> str:
+    return _MEDIA_FILE_EXT_RE.sub("", text or "")
+
+
 def extract_jav_code(text: str, allow_generic_fallback: bool = True) -> Optional[str]:
-    base = os.path.splitext(text)[0]
+    base = _strip_media_ext(text)
     cleaned = re.sub(r"\[[^\]]*\]", " ", base)
     cleaned = re.sub(r"\([^\)]*\)", " ", cleaned)
     upper = cleaned.upper()
@@ -433,22 +442,38 @@ def _is_strong_anime_signal(combined_text: str) -> bool:
     return False
 
 
+def _strip_release_year(text: str) -> str:
+    """Remove leading/trailing release years while keeping years that are the title itself (e.g. 2012, 2049)."""
+    cleaned = re.sub(r"\s+", " ", text or "").strip()
+    # Strip a trailing year only when at least one non-empty title token precedes it.
+    cleaned = re.sub(r"^(.+?)\s+(?:19[5-9]\d|20[0-3]\d)$", r"\1", cleaned)
+    # Strip a leading year only when followed by title words (e.g. "2024 Title ...").
+    cleaned = re.sub(r"^(?:19[5-9]\d|20[0-3]\d)\s+(.+)$", r"\1", cleaned)
+    return cleaned.strip(" -_") or cleaned
+
+
 def clean_search_title(filename: str) -> str:
     """Remove release/container noise while retaining meaningful title words."""
-    base = os.path.splitext(filename or "")[0]
+    base = _strip_media_ext(filename or "")
     # Preserve opaque product-like identifiers intact; classification decides
     # whether a code is a verified JAV code or requires manual review.
     if re.fullmatch(r"(?i)[A-Z]{2,8}[-_]\d{2,6}", base.strip()):
         return re.sub(r"_", "-", base.strip()).upper()
-    cleaned = re.sub(r"\[[^\]]*\]", " ", base)
+    # Strip leading site/domain watermarks (e.g. "www.Site.org - Movie.2025...")
+    cleaned = re.sub(
+        r"(?i)^\s*(?:www\.[a-z0-9.-]+\.[a-z]{2,6}|[a-z0-9-]+\.(?:org|com|net|io|cc|tv|me|xyz|club|site|top))\s*(?:[-–—:@|]+|\s+)",
+        " ",
+        base,
+    )
+    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
     cleaned = re.sub(r"\([^\)]*\)", " ", cleaned)
     cleaned = re.sub(r"[._]+", " ", cleaned)
 
     # Split at common technical/release tags. Include regional audio labels and
-    # modern UHD/HDR release labels which were previously leaking into TMDb queries.
+    # modern UHD/HDR/streaming release labels which were previously leaking into TMDb queries.
     cleaned = re.split(
-        r"(?i)(?:^|\s)(?:"
-        r"S\d{1,2}\s*E\d{1,3}|"
+        r"(?:^|\s)(?:"
+        r"(?i:S\d{1,2}\s*E\d{1,3}|"
         r"\d{1,2}x\d{1,3}|"
         r"S\d{1,2}|"
         r"Season\s*\d+|"
@@ -456,18 +481,22 @@ def clean_search_title(filename: str) -> str:
         r"Ep\.?\s*\d+|"
         r"1080p|720p|2160p|480p|4K|8K|"
         r"UHDRDV|UHDHDRDV|UHDHDR|UHDDV|UHD|HDR10\+?|HDR|DV|DoVi|DolbyVision|"
-        r"WEB-?DL|WEBRip|BluRay|BDRip|DVDRip|HDRip|REMUX|"
-        r"x264|x265|H264|H265|HEVC|AV1|10bit|8bit|AAC|AC3|EAC3|DTS(?:HD)?|FLAC|ATMOS|"
+        r"WEB-?DL|WEBRip|BluRay|BDRip|DVDRip|HDRip|REMUX|CAM|HDTS|TELESYNC|WORKPRINT|REMASTERED|READNFO|NUKED|"
+        r"AMZN|NF|NETFLIX|DSNP|HMAX|ATVP|BCORE|PCOK|HULU|"
+        r"x264|x265|H\s*264|H\s*265|HEVC|AV1|10bit|8bit|AAC(?:\d+(?:\s+\d+)?)?|AC3|EAC3|DDP(?:\d+(?:\s+\d+)?)?|DD(?:\d+(?:\s+\d+)?)?|TrueHD|DTS(?:HD)?|FLAC|ATMOS|"
         r"(?:ITA|ENG|SPA|FRE|GER|RUS|HIN|IND|LAT|JPN|KOR)(?:[-+._ ](?:ITA|ENG|SPA|FRE|GER|RUS|HIN|IND|LAT|JPN|KOR))+|"
-        r"XXX|MULTI|DUAL|DUBBED|SUBBED|PROPER|REPACK|EXTENDED|THEATRICAL|UNRATED|"
+        r"XXX|MULTI|DUAL|DUBBED|SUBBED|PROPER|REPACK|EXTENDED|THEATRICAL|UNRATED)|"
         r"CZ|CZE|SK|SLO|EN|ENG|ITA|JPN|KOR|SPA|FRE|GER|RUS|HIN|IND|LAT"
         r")(?:$|\s)",
         cleaned,
     )[0]
-    cleaned = re.sub(r"(?<!\d)\b(?:19[5-9]\d|20[0-3]\d)\b(?!\d)", " ", cleaned)
     cleaned = re.sub(r"\s*-\s*\d{1,3}\s*$", "", cleaned)
+    # Strip trailing uppercase release-group tags (e.g. "-FLUX", "-YTS") without
+    # breaking hyphenated titles like "Spider-Man" or "X-Men".
+    cleaned = re.sub(r"-[A-Z0-9]{2,12}$", "", cleaned)
     # Short release-group suffixes are removed only as a standalone final token.
     cleaned = re.sub(r"(?i)(?:\s+|[-_.])rq$", "", cleaned)
+    cleaned = _strip_release_year(cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_")
     return cleaned or base
 
@@ -2018,6 +2047,42 @@ def fetch_official_series_seasons(
     return None, []
 
 
+def _builtin_title_hints(item: Dict[str, Any]) -> Tuple[List[str], Optional[int]]:
+    """Extract non-manual NFO or embedded container title/year hints if available."""
+    media_id = item.get("id")
+    if not media_id:
+        return [], None
+    try:
+        import builtin_inspection as builtin
+        inv = builtin.read_inventory(int(media_id))
+    except Exception:
+        return [], None
+    if not isinstance(inv, dict):
+        return [], None
+    hints: List[str] = []
+    year_val: Optional[int] = None
+    for sidecar in inv.get("metadata_sidecars") or []:
+        if not isinstance(sidecar, dict):
+            continue
+        parsed = sidecar.get("parsed") if isinstance(sidecar.get("parsed"), dict) else sidecar
+        t = str(parsed.get("title") or parsed.get("originaltitle") or "").strip()
+        if t and t not in hints:
+            hints.append(t)
+        if not year_val:
+            try:
+                y = int(parsed.get("year") or 0)
+                if 1900 <= y <= 2100:
+                    year_val = y
+            except (TypeError, ValueError):
+                pass
+    intrinsic = inv.get("intrinsic") or {}
+    tags = intrinsic.get("tags") if isinstance(intrinsic.get("tags"), dict) else intrinsic
+    emb_title = str(tags.get("title") or "").strip()
+    if emb_title and emb_title.casefold() not in GENERIC_FILE_STEMS and emb_title not in hints:
+        hints.append(emb_title)
+    return hints, year_val
+
+
 def _search_title_candidates(primary: str, extras: Tuple[str, ...] = ()) -> List[str]:
     """Ordered provider search titles: the confirmed/parsed title first, then
     parent folder and stored series/title aliases as fallback queries.
@@ -2186,10 +2251,13 @@ def enrich_media_item(
     episodic_evidence = bool(parsed.get("is_episodic") or item.get("season_num") is not None
                              or item.get("episode_num") is not None
                              or item.get("content_category") in ("tv_show", "anime", "donghua"))
+    builtin_hints, builtin_year = ([], None) if title_is_confirmed else _builtin_title_hints(item)
+    extra_candidates: List[str] = list(builtin_hints)
+    if episodic_evidence and not title_is_confirmed:
+        extra_candidates.extend([parent_name, str(item.get("series_title") or ""), str(item.get("title") or "")])
     search_titles = _search_title_candidates(
         clean_title,
-        (parent_name, str(item.get("series_title") or ""), str(item.get("title") or ""))
-        if episodic_evidence and not title_is_confirmed else (),
+        tuple(extra_candidates),
     )
     # Generic collection labels do not identify an individual video. This also
     # handles generic file stems whose parser fell back to a broad folder name.
@@ -2200,7 +2268,7 @@ def enrich_media_item(
     season_num = item.get("season_num") if item.get("season_num") is not None else parsed["season_num"]
     episode_num = item.get("episode_num") if item.get("episode_num") is not None else parsed["episode_num"]
     is_episodic = bool(parsed["is_episodic"] or item.get("content_category") == "tv_show")
-    year_hint = item.get("year") or parsed["year"]
+    year_hint = item.get("year") or parsed["year"] or builtin_year
     confirmed_category = item.get("content_category")
     classification_status = str(item.get("classification_status") or "").strip().lower()
     classification_method = str(item.get("classification_method") or "").strip().lower()

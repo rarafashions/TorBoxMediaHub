@@ -1020,6 +1020,27 @@ def _search_subtitledb(
     return None
 
 
+def _preferred_subtitle_title(item: Dict[str, Any], is_episodic: bool) -> str:
+    """Choose the cleanest title query for external subtitle providers."""
+    has_canonical = bool(int(item.get("has_metadata") or 0) or int(item.get("title_is_manual") or 0))
+    if is_episodic:
+        candidates = (
+            item.get("series_title"),
+            item.get("title") if has_canonical else item.get("normalized_title"),
+            item.get("normalized_title") if has_canonical else item.get("title"),
+        )
+    else:
+        candidates = (
+            item.get("title") if has_canonical else item.get("normalized_title"),
+            item.get("normalized_title") if has_canonical else item.get("title"),
+        )
+    for cand in candidates:
+        text = str(cand or "").strip()
+        if text:
+            return text
+    return meta_eng.clean_search_title(item.get("file_name") or "") or str(item.get("file_name") or "")
+
+
 def _search_external_subtitle(
     query_title: str,
     dest_base_name: str,
@@ -1151,10 +1172,7 @@ def fetch_subtitle_for_language(
                 diagnostics.append("jav_code_missing")
             title_q = item.get("title") or item.get("file_name") or ""
     else:
-        if season is not None or episode is not None:
-            title_q = item.get("series_title") or item.get("title") or item.get("file_name") or ""
-        else:
-            title_q = item.get("title") or item.get("file_name") or ""
+        title_q = _preferred_subtitle_title(item, season is not None or episode is not None)
 
     try:
         external_result = _search_external_subtitle(
@@ -1389,10 +1407,7 @@ def fetch_subtitle_for_item(
             title_q = item.get("title") or item.get("file_name") or ""
     else:
         # 6. Movie / TV Show / Anime / Donghua
-        if season is not None or episode is not None:
-            title_q = item.get("series_title") or item.get("title") or item.get("file_name") or ""
-        else:
-            title_q = item.get("title") or item.get("file_name") or ""
+        title_q = _preferred_subtitle_title(item, season is not None or episode is not None)
 
     external = None
     for target_language in ("en", "id"):

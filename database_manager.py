@@ -3077,6 +3077,11 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
             if preserve_existing:
                 code_id = ex["code_id"]
                 title = ex["title"]
+                normalized_title_val = (
+                    ex.get("normalized_title")
+                    if int(ex.get("title_is_manual") or 0) or (ex.get("normalized_title") or "").strip()
+                    else ((data.get("normalized_title") or "").strip() or None)
+                )
                 series_title = ex.get("series_title") or derive_series_title(ex["title"])
                 original_title = ex["original_title"]
                 year = ex["year"]
@@ -3109,9 +3114,16 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 # Provider fields (plot, poster, runtime, IDs, etc.) may still be refreshed.
                 if force_meta and int(ex.get("title_is_manual") or 0):
                     title = ex["title"]
+                    normalized_title_val = ex.get("normalized_title")
                     series_title = ex.get("series_title") or derive_series_title(title)
                 else:
                     title = data.get("title") or ex["title"]
+                    incoming_norm = (data.get("normalized_title") or "").strip()
+                    normalized_title_val = (
+                        ex.get("normalized_title")
+                        if int(ex.get("title_is_manual") or 0)
+                        else (incoming_norm or ex.get("normalized_title"))
+                    )
                     series_title = (
                         data.get("series_title")
                         or ex.get("series_title")
@@ -3175,6 +3187,7 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                     file_size = CASE WHEN ? > 0 THEN ? ELSE file_size END,
                     code_id = ?,
                     title = ?,
+                    normalized_title = ?,
                     series_title = ?,
                     original_title = ?,
                     year = ?,
@@ -3221,6 +3234,7 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                     int(data.get("file_size") or 0),
                     code_id,
                     title,
+                    normalized_title_val,
                     series_title,
                     original_title,
                     year,
@@ -3278,20 +3292,21 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
             cat_insert = "uncategorized"
 
         title_ins = data.get("title") or data["file_name"]
+        norm_title_ins = (data.get("normalized_title") or "").strip() or None
         series_title_ins = data.get("series_title") or derive_series_title(title_ins)
 
         cur = conn.execute(
             """
             INSERT INTO media_items (
                 unique_key, source_type, torbox_kind, torbox_item_id, torbox_file_id,
-                parent_name, file_name, file_path, stream_url, file_size, code_id, title, series_title, original_title,
+                parent_name, file_name, file_path, stream_url, file_size, code_id, title, normalized_title, series_title, original_title,
                 year, release_date, runtime, studio, director, plot, content_category,
                 season_num, episode_num, tmdb_id, anilist_id, is_adult, has_metadata, metadata_source,
                 poster_url, local_poster_path, samples_json, actresses_json, genres_json,
                 cast_json, age_rating, trailer_key, trailer_name,
                 rating, rating_star, is_watched, has_subtitle, subtitle_path, subtitle_lang,
                 subtitle_source, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
             """,
             (
                 unique_key,
@@ -3306,6 +3321,7 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 int(data.get("file_size") or 0),
                 data.get("code_id"),
                 title_ins,
+                norm_title_ins,
                 series_title_ins,
                 data.get("original_title"),
                 data.get("year"),
