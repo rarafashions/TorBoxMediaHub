@@ -685,8 +685,8 @@ def tmdb_search_person_credits(person_name: str, tmdb_key: str, *, limit: int = 
         return []
 
 
-def _tmdb_discover_for_topic(query: str, tmdb_key: str) -> List[Dict[str, Any]]:
-    """Fetch topic-specific movies/TV from TMDB Discover/Search API."""
+def _tmdb_discover_for_topic(query: str, tmdb_key: str, *, limit: int = 60) -> List[Dict[str, Any]]:
+    """Fetch topic-specific movies/TV from TMDB Discover/Search API (multi-page up to limit)."""
     if not tmdb_key:
         return []
     q = str(query or "").lower()
@@ -712,17 +712,27 @@ def _tmdb_discover_for_topic(query: str, tmdb_key: str) -> List[Dict[str, Any]]:
     else:
         endpoint = "https://api.themoviedb.org/3/search/multi"
         params = {"api_key": tmdb_key, "language": "en-US", "query": query}
+    collected: List[Dict[str, Any]] = []
+    max_pages = max(1, min(4, (max(1, int(limit)) + 19) // 20))
     try:
-        resp = meta_eng.HTTP_SESSION.get(endpoint, params=params, timeout=8)
-        if resp.status_code != 200:
-            return []
-        results = [
-            r for r in ((resp.json() or {}).get("results") or [])
-            if isinstance(r, dict) and r.get("media_type") != "person"
-        ]
-        return results[:12]
+        for page in range(1, max_pages + 1):
+            page_params = {**params, "page": page}
+            resp = meta_eng.HTTP_SESSION.get(endpoint, params=page_params, timeout=8)
+            if resp.status_code != 200:
+                break
+            payload = resp.json() or {}
+            results = [
+                r for r in (payload.get("results") or [])
+                if isinstance(r, dict) and r.get("media_type") != "person"
+            ]
+            if not results:
+                break
+            collected.extend(results)
+            if len(collected) >= limit or page >= int(payload.get("total_pages") or 1):
+                break
     except Exception:
-        return []
+        pass
+    return collected[:limit]
 
 
 def explore_topic(
@@ -732,6 +742,7 @@ def explore_topic(
     label: str = "",
     keyword_key: str = "",
     refresh: bool = False,
+    limit: int = 100,
 ) -> Dict[str, Any]:
     """Scrape/fetch curated titles + covers for a News keyword/portal into smart_app.db."""
     ensure_seeded()
@@ -746,11 +757,11 @@ def explore_topic(
             for r in conn.execute(
                 "SELECT * FROM smart_curated_picks WHERE category = ? "
                 "AND (LOWER(keywords_json) LIKE ? OR LOWER(title) LIKE ? OR LOWER(source_name) LIKE ?) "
-                "ORDER BY rank_order ASC, id DESC LIMIT 18",
-                (cat, f"%{tag}%", f"%{q.lower()}%", f"%{q.lower()}%"),
+                "ORDER BY rank_order ASC, id DESC LIMIT ?",
+                (cat, f"%{tag}%", f"%{q.lower()}%", f"%{q.lower()}%", max(20, int(limit))),
             ).fetchall()
         ]
-        if refresh or len(existing_rows) < 4:
+        if refresh or len(existing_rows) < 12:
             settings = db.get_settings()
             tmdb_key = (settings.get("tmdb_api_key") or "").strip()
             if cat == "general" and tmdb_key and q:

@@ -166,7 +166,7 @@ def ask_news_agent(
     _jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
     rec_titles = plan.get("recommended_titles") or []
     if isinstance(rec_titles, list):
-        for idx, rec in enumerate(rec_titles[:12]):
+        for idx, rec in enumerate(rec_titles[:20]):
             if not isinstance(rec, dict) or not rec.get("title"):
                 continue
             rec_title = str(rec["title"]).strip()
@@ -256,10 +256,10 @@ def ask_news_agent(
         try:
             import adult_catalog
             if adult_catalog.configured():
-                for q_idx, aq in enumerate(adult_queries[:3]):
-                    if len(combined) >= 12:
+                for q_idx, aq in enumerate(adult_queries[:4]):
+                    if len(combined) >= 100:
                         break
-                    cat_res = adult_catalog.search(query=aq, content=content_hint, per_page=6)
+                    cat_res = adult_catalog.search(query=aq, content=content_hint, per_page=25)
                     for r_idx, item in enumerate(cat_res.get("items") or []):
                         v_title = str(item.get("title") or "").strip()
                         v_code = str(item.get("code_id") or "").strip()
@@ -289,7 +289,7 @@ def ask_news_agent(
     # 2. Person / Actor / Director credits on TMDB (e.g. "starring Agnez Mo").
     person_name = str(plan.get("person_name") or "").strip()
     if person_name and cat == "general" and tmdb_key:
-        for idx, cred in enumerate(news_svc.tmdb_search_person_credits(person_name, tmdb_key, limit=12)):
+        for idx, cred in enumerate(news_svc.tmdb_search_person_credits(person_name, tmdb_key, limit=40)):
             pick_key = "person_" + hashlib.sha1(f"{cat}|{person_name.lower()}|{cred['title'].lower()}".encode("utf-8")).hexdigest()[:14]
             pick_row = {
                 "pick_key": pick_key,
@@ -309,12 +309,13 @@ def ask_news_agent(
             _push_pick(pick_row)
 
     # 3. Topic / Discover / Local catalog fallback when more picks are needed.
-    if len(combined) < 6:
+    if len(combined) < 40:
         topic_res = news_svc.explore_topic(
             cat,
             search_query,
             label=clean_prompt,
             refresh=refresh,
+            limit=80,
         )
         is_jav_prompt = cat == "adult" and "jav" in clean_prompt.lower()
         for p in topic_res.get("picks") or []:
@@ -340,7 +341,7 @@ def ask_news_agent(
                 category=cat,
                 use_playwright=use_playwright,
                 force=refresh,
-                limit=10,
+                limit=30,
             )
             items = scraped.get("items") or []
             if items:
@@ -427,7 +428,8 @@ def ask_news_agent(
         "taste_summary": taste_record.get("summary_text") or "",
         "scraper_capabilities": scraper.get_scraper_capabilities(),
         "scrape_notes": scrape_notes,
-        "picks": combined[:24],
+        "total": len(combined[:100]),
+        "picks": combined[:100],
     }
 
 
