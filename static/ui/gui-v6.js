@@ -1312,6 +1312,11 @@ import {
     syncRoute(view, view === "discover" ? state.discover.tab : "", opts.history || "push");
     syncDocumentTitle(view);
     render();
+    if (view === "library") {
+      refreshBootstrap(false).then((ok) => {
+        if (ok && state.view === "library") render();
+      });
+    }
     if (view === "downloads" && !state.downloads.loading) loadDownloads();
     if (view === "series" || BADGE_VIEWS.has(view)) {
       // Series grouping needs every episode, and discovery badges match a
