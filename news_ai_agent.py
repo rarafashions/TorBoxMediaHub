@@ -70,8 +70,8 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
     }
 
 
-def _llm_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[str, Any]:
-    taste_summary = str((taste_record or {}).get("summary_text") or "")
+def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    taste_summary = str((taste_record or {}).get("summary_text") or "") if taste_record else ""
     allowed_sources = (
         ["avn_awards", "xbiz_awards", "imdb_adult_lists"]
         if category == "adult"
@@ -110,8 +110,8 @@ def _llm_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[
     user_prompt = (
         f"Category: {category}\n"
         f"User prompt: {prompt}\n"
-        f"Learned user taste: {taste_summary}\n"
-        "Output JSON only."
+        + (f"Learned user taste: {taste_summary}\n" if taste_summary else "")
+        + "Output JSON only."
     )
     res = llm_client.generate_json(
         sys_prompt,
@@ -181,6 +181,7 @@ def chat_narrow_down(
     prompt: str,
     *,
     messages: Optional[List[Dict[str, str]]] = None,
+    use_taste: bool = False,
 ) -> Dict[str, Any]:
     """Interactive Q&A turn to clarify and narrow down search intent before executing."""
     cat = "adult" if str(category or "").lower() == "adult" else "general"
@@ -196,8 +197,8 @@ def chat_narrow_down(
         return {"ok": False, "error": "Enter a prompt first."}
 
     smart_db.init_smart_db()
-    taste_record = taste_svc.build_taste_profile(cat)
-    taste_summary = str(taste_record.get("summary_text") or "")
+    taste_record = taste_svc.build_taste_profile(cat) if use_taste else {}
+    taste_summary = str(taste_record.get("summary_text") or "") if use_taste else ""
 
     convo_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-8:])
     if cat == "adult":
@@ -227,7 +228,11 @@ def chat_narrow_down(
             "person_name (string), search_query (string), year_min (int|null), year_max (int|null), target_sources (array), agent_note (string))."
         )
 
-    user_prompt = f"Category: {cat}\nLearned taste: {taste_summary}\nConversation:\n{convo_text}\nOutput JSON only."
+    user_prompt = (
+        f"Category: {cat}\n"
+        + (f"Learned taste: {taste_summary}\n" if taste_summary else "")
+        + f"Conversation:\n{convo_text}\nOutput JSON only."
+    )
     res = llm_client.generate_json(
         sys_prompt,
         user_prompt,
@@ -260,6 +265,7 @@ def ask_news_agent(
     exclude_in_library: bool = False,
     refresh: bool = False,
     approved_plan: Optional[Dict[str, Any]] = None,
+    use_taste: bool = False,
 ) -> Dict[str, Any]:
     """Run the full AI Agent loop: Taste Profile -> LLM Plan -> Live Scrape -> DB Persist -> Score."""
     cat = "adult" if str(category or "").lower() == "adult" else "general"
@@ -269,7 +275,7 @@ def ask_news_agent(
 
     smart_db.init_smart_db()
     taste_svc.record_event(cat, "ai_prompt", clean_prompt, label=clean_prompt, weight=1.5)
-    taste_record = taste_svc.build_taste_profile(cat)
+    taste_record = taste_svc.build_taste_profile(cat) if use_taste else {}
 
     if isinstance(approved_plan, dict) and approved_plan:
         cfg = llm_client.get_llm_config()
@@ -281,7 +287,7 @@ def ask_news_agent(
             "llm_error": "",
         }
     else:
-        planned = _llm_plan(cat, clean_prompt, taste_record)
+        planned = _llm_plan(cat, clean_prompt, taste_record if use_taste else None)
     plan = planned["plan"]
     search_query = str(plan.get("search_query") or clean_prompt).strip()
     tmdb_key = str(db.get_settings().get("tmdb_api_key") or "").strip()
@@ -537,10 +543,13 @@ def ask_news_agent(
         combined = [p for p in combined if not p.get("in_library")]
 
     for p in combined:
-        scored = taste_svc.score_pick_for_taste(p, taste_record)
-        p["taste_score"] = scored["taste_score"]
-        if not p.get("taste_reason"):
-            p["taste_reason"] = scored["taste_reason"]
+        if use_taste:
+            scored = taste_svc.score_pick_for_taste(p, taste_record)
+            p["taste_score"] = scored["taste_score"]
+            if not p.get("taste_reason"):
+                p["taste_reason"] = scored["taste_reason"]
+        else:
+            p["taste_score"] = None
 
     deduped_map: Dict[str, Dict[str, Any]] = {}
     for p in combined:
@@ -557,7 +566,7 @@ def ask_news_agent(
     combined.sort(
         key=lambda p: (
             1 if p.get("in_library") else 0,
-            -(int(p.get("taste_score") or 0)),
+            -(int(p.get("taste_score") or 0)) if use_taste else 0,
             int(p.get("rank_order") or 999),
         )
     )

@@ -364,9 +364,9 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
   };
 
   const executePlan = async (refresh = false) => {
-    showcase.statusNote.textContent = refresh
-      ? "Running fresh live scrape & AI ranking (up to 100 titles)..."
-      : "Executing approved plan and fetching up to 100 titles...";
+      showcase.statusNote.textContent = refresh
+      ? "Running fresh live scrape & context ranking (up to 100 titles)..."
+      : "Executing approved plan based on your prompt context (up to 100 titles)...";
     try {
       const res = await api("/api/news/agent/ask", jsonBody({
         category,
@@ -391,7 +391,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       }
       const parts = [res.agent_note, ...(res.scrape_notes || [])].filter(Boolean);
       showcase.statusNote.textContent = parts.join(" · ") || (picks.length
-        ? `${picks.length} curated picks ranked for your taste.`
+        ? `${picks.length} context-matched picks ready.`
         : "No matching picks found yet.");
       if (!picks.length) {
         showcase.gridHost.replaceChildren();

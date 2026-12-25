@@ -50,7 +50,8 @@ def api_news_agent_chat():
     category = str(data.get("category") or "general").strip().lower()
     prompt = str(data.get("prompt") or "").strip()
     messages = data.get("messages") if isinstance(data.get("messages"), list) else []
-    result = agent.chat_narrow_down(category, prompt, messages=messages)
+    use_taste = bool(data.get("use_taste", False))
+    result = agent.chat_narrow_down(category, prompt, messages=messages, use_taste=use_taste)
     return jsonify(result)
 
 
@@ -64,6 +65,7 @@ def api_news_agent_ask():
     use_playwright = bool(data.get("use_playwright", True))
     exclude_in_library = bool(data.get("exclude_in_library", False))
     refresh = bool(data.get("refresh", False))
+    use_taste = bool(data.get("use_taste", False))
     approved_plan = data.get("approved_plan") if isinstance(data.get("approved_plan"), dict) else None
     result = agent.ask_news_agent(
         category,
@@ -72,6 +74,7 @@ def api_news_agent_ask():
         exclude_in_library=exclude_in_library,
         refresh=refresh,
         approved_plan=approved_plan,
+        use_taste=use_taste,
     )
     return jsonify(result)
 
