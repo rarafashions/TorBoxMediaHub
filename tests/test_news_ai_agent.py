@@ -105,6 +105,48 @@ class NewsAiAgentTests(unittest.TestCase):
             self.assertIn("Pernikahan Dini", titles)
             self.assertEqual(res["scrape_notes"], [])
 
+    def test_adult_agent_rejects_unverified_llm_titles_and_uses_tpdb_jav(self):
+        with patch.object(
+            agent,
+            "_llm_plan",
+            return_value={
+                "provider": "gemini",
+                "model": "gemini-3.5-flash-lite",
+                "fallback": False,
+                "llm_error": "",
+                "plan": {
+                    "content_hint": "jav",
+                    "adult_search_queries": ["Magic Mirror"],
+                    "recommended_titles": [
+                        {"title": "Street Scouting Survival", "year": 2022, "reason": "Made up concept"},
+                    ],
+                    "search_query": "JAV reality show",
+                    "target_sources": [],
+                    "agent_note": "Searching JAV reality releases.",
+                },
+            },
+        ), patch("adult_catalog.configured", return_value=True), \
+             patch(
+                 "adult_catalog.search",
+                 return_value={
+                     "items": [
+                         {
+                             "id": "tpdb-1",
+                             "code_id": "SDMM-123",
+                             "title": "Magic Mirror Reality Special",
+                             "year": 2024,
+                             "site": "SOD",
+                             "poster_url": "https://img.example.com/sdmm123.jpg",
+                         }
+                     ]
+                 },
+             ), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}):
+            res = agent.ask_news_agent("adult", "temukan judul JAV dengan tema reality show")
+            titles = [p["title"] for p in res["picks"]]
+            self.assertNotIn("Street Scouting Survival", titles)
+            self.assertIn("SDMM-123 Magic Mirror Reality Special", titles)
+
 
 if __name__ == "__main__":
     unittest.main()

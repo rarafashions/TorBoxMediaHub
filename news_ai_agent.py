@@ -77,17 +77,34 @@ def _llm_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[
         if category == "adult"
         else ["rotten_tomatoes", "imdb_curated", "letterboxd", "metacritic_movies", "trakt_trending"]
     )
-    sys_prompt = (
-        "You are an expert film, TV, and media curator for TorBoxMediaHub. "
-        "Given the user's request and their taste profile, directly recommend real, accurate titles AND provide a structured search plan. "
-        "Return a compact JSON object with keys: "
-        "recommended_titles (array of 6-10 objects: {\"title\": string, \"year\": integer|null, \"media_type\": \"movie\"|\"tv\", \"reason\": string}), "
-        "person_name (string or empty if not asking about a specific actor/actress/director), "
-        "search_query (concise English search keywords), "
-        "year_min (integer or null), year_max (integer or null), "
-        f"target_sources (array of 0-2 keys from {allowed_sources}; only include if the user asks for awards/editorial lists, otherwise []), "
-        "agent_note (1 short English sentence explaining the curation)."
-    )
+    if category == "adult":
+        sys_prompt = (
+            "You are an adult/JAV media curation planner for TorBoxMediaHub. "
+            "CRITICAL: NEVER invent, translate, or fabricate English movie titles (such as 'Street Scouting Survival' or 'Audition Trap'). "
+            "Only include an entry in recommended_titles if it is a real, exact JAV product code (e.g. 'SDMM-123', 'RCTD-400', 'STARS-804') or an exact verified studio release title. "
+            "If you are not 100% certain of an exact release title, leave recommended_titles as [] and instead provide real search terms in adult_search_queries (e.g. studio prefixes like 'SDMM', 'RCTD', performer names, or English search tags like 'Magic Mirror', 'game show'). "
+            "Return JSON only with keys: "
+            "content_hint ('jav'|'english_adult'|'all'), "
+            "adult_search_queries (array of 2-4 concise search queries/codes for ThePornDB & indexers), "
+            "recommended_titles (array of verified exact releases only: {\"title\": string, \"year\": integer|null, \"media_type\": \"movie\", \"reason\": string}), "
+            "person_name (performer name or empty string), "
+            "search_query (concise search keywords), "
+            "year_min (integer or null), year_max (integer or null), "
+            f"target_sources (array of 0-2 keys from {allowed_sources}), "
+            "agent_note (1 short English sentence)."
+        )
+    else:
+        sys_prompt = (
+            "You are an expert film, TV, and media curator for TorBoxMediaHub. "
+            "Given the user's request and their taste profile, directly recommend real, accurate titles AND provide a structured search plan. "
+            "Return a compact JSON object with keys: "
+            "recommended_titles (array of 6-10 objects: {\"title\": string, \"year\": integer|null, \"media_type\": \"movie\"|\"tv\", \"reason\": string}), "
+            "person_name (string or empty if not asking about a specific actor/actress/director), "
+            "search_query (concise English search keywords), "
+            "year_min (integer or null), year_max (integer or null), "
+            f"target_sources (array of 0-2 keys from {allowed_sources}; only include if the user asks for awards/editorial lists, otherwise []), "
+            "agent_note (1 short English sentence explaining the curation)."
+        )
     user_prompt = (
         f"Category: {category}\n"
         f"User prompt: {prompt}\n"
@@ -145,7 +162,8 @@ def ask_news_agent(
         seen_titles.add(title.lower())
         combined.append(row)
 
-    # 1. Direct LLM-curated titles (enriched with real TMDB posters & scores when possible).
+    # 1. Direct LLM-curated titles (grounded against TMDB for general, or JAV code/ThePornDB for adult).
+    _jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
     rec_titles = plan.get("recommended_titles") or []
     if isinstance(rec_titles, list):
         for idx, rec in enumerate(rec_titles[:12]):
@@ -155,6 +173,49 @@ def ask_news_agent(
             rec_year = rec.get("year") if isinstance(rec.get("year"), int) else None
             rec_type = str(rec.get("media_type") or "multi").strip().lower()
             rec_reason = str(rec.get("reason") or "").strip()
+            if cat == "adult":
+                # Never surface unverified invented English phrases as clickable Adult/JAV titles.
+                has_jav_code = bool(_jav_code_re.search(rec_title.upper()))
+                verified_adult: Optional[Dict[str, Any]] = None
+                try:
+                    import adult_catalog
+                    if adult_catalog.configured():
+                        cat_res = adult_catalog.search(
+                            query=rec_title,
+                            content=str(plan.get("content_hint") or "all"),
+                            per_page=3,
+                        )
+                        hits = cat_res.get("items") or []
+                        if hits:
+                            verified_adult = hits[0]
+                except Exception:
+                    verified_adult = None
+                if not verified_adult and not has_jav_code:
+                    continue
+                if verified_adult:
+                    v_title = str(verified_adult.get("title") or rec_title).strip()
+                    v_code = str(verified_adult.get("code_id") or "").strip()
+                    display_title = f"{v_code} {v_title}".strip() if (v_code and v_code.lower() not in v_title.lower()) else v_title
+                    pick_key = "tpdb_" + hashlib.sha1(display_title.lower().encode("utf-8")).hexdigest()[:14]
+                    pick_row = {
+                        "pick_key": pick_key,
+                        "category": "adult",
+                        "title": display_title,
+                        "year": verified_adult.get("year") or rec_year,
+                        "score_label": verified_adult.get("site") or "ThePornDB",
+                        "award_status": rec_reason[:60] if rec_reason else "Verified",
+                        "genres": [],
+                        "keywords": [clean_prompt],
+                        "poster_url": verified_adult.get("poster_url") or "",
+                        "source_name": "ThePornDB",
+                        "source_url": "",
+                        "rank_order": idx + 1,
+                        "taste_reason": rec_reason,
+                    }
+                    smart_db.upsert_pick(pick_row)
+                    _push_pick(pick_row)
+                    continue
+
             resolved = (
                 news_svc.tmdb_lookup_title(rec_title, tmdb_key, year=rec_year, media_type=rec_type)
                 if (cat == "general" and tmdb_key)
@@ -182,6 +243,48 @@ def ask_news_agent(
             }
             smart_db.upsert_pick(pick_row)
             _push_pick(pick_row)
+
+    # 1b. Adult real-time lookup via ThePornDB (JAV / English Adult) using LLM-planned search queries.
+    if cat == "adult":
+        low_prompt = clean_prompt.lower()
+        content_hint = str(plan.get("content_hint") or ("jav" if "jav" in low_prompt else "all")).strip().lower()
+        if content_hint not in ("jav", "english_adult", "all"):
+            content_hint = "jav" if "jav" in low_prompt else "all"
+        adult_queries = [str(x).strip() for x in (plan.get("adult_search_queries") or []) if str(x).strip()]
+        if search_query and search_query not in adult_queries:
+            adult_queries.append(search_query)
+        try:
+            import adult_catalog
+            if adult_catalog.configured():
+                for q_idx, aq in enumerate(adult_queries[:3]):
+                    if len(combined) >= 12:
+                        break
+                    cat_res = adult_catalog.search(query=aq, content=content_hint, per_page=6)
+                    for r_idx, item in enumerate(cat_res.get("items") or []):
+                        v_title = str(item.get("title") or "").strip()
+                        v_code = str(item.get("code_id") or "").strip()
+                        display_title = f"{v_code} {v_title}".strip() if (v_code and v_code.lower() not in v_title.lower()) else v_title
+                        if not display_title:
+                            continue
+                        pick_key = "tpdb_" + hashlib.sha1(display_title.lower().encode("utf-8")).hexdigest()[:14]
+                        pick_row = {
+                            "pick_key": pick_key,
+                            "category": "adult",
+                            "title": display_title,
+                            "year": item.get("year"),
+                            "score_label": item.get("site") or ("JAV" if content_hint == "jav" else "ThePornDB"),
+                            "award_status": "Verified Release",
+                            "genres": [],
+                            "keywords": [clean_prompt, aq],
+                            "poster_url": item.get("poster_url") or "",
+                            "source_name": "ThePornDB",
+                            "source_url": "",
+                            "rank_order": 15 + q_idx * 6 + r_idx,
+                        }
+                        smart_db.upsert_pick(pick_row)
+                        _push_pick(pick_row)
+        except Exception:
+            pass
 
     # 2. Person / Actor / Director credits on TMDB (e.g. "starring Agnez Mo").
     person_name = str(plan.get("person_name") or "").strip()
@@ -213,7 +316,12 @@ def ask_news_agent(
             label=clean_prompt,
             refresh=refresh,
         )
+        is_jav_prompt = cat == "adult" and "jav" in clean_prompt.lower()
         for p in topic_res.get("picks") or []:
+            if is_jav_prompt:
+                t_up = str(p.get("title") or "").upper()
+                if not _jav_code_re.search(t_up) and "jav" not in str(p.get("score_label") or "").lower():
+                    continue
             _push_pick(p)
 
     # 4. External editorial scraping (only when target_sources requested).
