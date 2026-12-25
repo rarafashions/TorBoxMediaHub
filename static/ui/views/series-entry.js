@@ -274,7 +274,7 @@ export async function openSeriesDetailView(ctx, group) {
     if (modalCtx.pollTimer) clearInterval(modalCtx.pollTimer);
   });
 
-  async function load(season) {
+  async function load(season, focusTab = false) {
     const token = ++modalCtx.loadToken;
     if (modalCtx.pollTimer) {
       clearInterval(modalCtx.pollTimer);
@@ -299,14 +299,17 @@ export async function openSeriesDetailView(ctx, group) {
       const seasonBar = el("div", {
         class: "v6-sd-seasons", role: "tablist", "aria-label": "Select season",
       });
+      const seasonButtons = [];
       seasonList.forEach((s) => {
         const sn = Number(s.season_number || 1);
         const isActive = sn === activeSeasonNum;
         const official = Number(s.episode_count) || 0;
         const presentHere = (data.items || []).length;
-        seasonBar.append(el("button", {
+        const tabBtn = el("button", {
           class: "v6-sd-season" + (isActive ? " is-active" : ""),
           type: "button", role: "tab", "aria-selected": isActive ? "true" : "false",
+          tabindex: isActive ? "0" : "-1",
+          dataset: { season: String(sn) },
           onclick: () => load(sn),
         },
           el("span", { class: "v6-sd-season__name", text: s.name || `Season ${sn}` }),
@@ -314,7 +317,21 @@ export async function openSeriesDetailView(ctx, group) {
             class: "v6-sd-season__count",
             text: official ? `${numberLabel(official)} ep` : isActive ? `${numberLabel(presentHere)} ep` : "",
           })
-        ));
+        );
+        seasonButtons.push({ sn, btn: tabBtn });
+        seasonBar.append(tabBtn);
+      });
+      seasonBar.addEventListener("keydown", (event) => {
+        const idx = seasonButtons.findIndex((entry) => entry.btn === document.activeElement);
+        if (idx < 0 || !seasonButtons.length) return;
+        let next = null;
+        if (event.key === "ArrowRight") next = (idx + 1) % seasonButtons.length;
+        else if (event.key === "ArrowLeft") next = (idx - 1 + seasonButtons.length) % seasonButtons.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = seasonButtons.length - 1;
+        if (next == null) return;
+        event.preventDefault();
+        load(seasonButtons[next].sn, true);
       });
 
       const completeness = el("div", { class: "v6-sd-hero" },
@@ -564,6 +581,10 @@ export async function openSeriesDetailView(ctx, group) {
           : el("p", { class: "v6-panel__empty", text: "No episodes in this season." }),
         downloadTool
       );
+      if (focusTab) {
+        const activeBtn = seasonBar.querySelector(".v6-sd-season.is-active");
+        if (activeBtn) activeBtn.focus();
+      }
       refreshDownloads();
       startDownloadPoll();
     } catch (err) {
@@ -702,7 +723,7 @@ export function renderSeriesView(host, ctx) {
       el("h1", { class: "v6-serie-head__title", text: "Series" }),
       el("p", {
         class: "v6-serie-head__note",
-        text: `${numberLabel(scoped.length)} series \u00B7 ${numberLabel(totalSeasons)} seasons \u00B7 ${numberLabel(availableEpisodes)} of ${numberLabel(totalEpisodes)} episodes available`,
+        text: `${numberLabel(scoped.length)} series \u00B7 ${numberLabel(totalSeasons)} ${totalSeasons === 1 ? "season" : "seasons"} \u00B7 ${numberLabel(availableEpisodes)} of ${numberLabel(totalEpisodes)} episodes available`,
       })
     ),
     el("div", { class: "v6-serie-head__stats" },

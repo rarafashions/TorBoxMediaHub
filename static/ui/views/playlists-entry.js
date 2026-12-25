@@ -281,7 +281,7 @@ export function renderPlaylistsView(host, ctx) {
   } = ctx;
 
   host.append(el("div", { class: "v6-section-head v6-page-header film-header" },
-    el("h2", {class:"v6-section-title"}, "Playlists",el("span",{text:numberLabel(state.playlists.length)})),
+    el("h1", {class:"v6-section-title"}, "Playlists",el("span",{text:numberLabel(state.playlists.length)})),
     el("button",{class:"v6-btn v6-btn--primary",type:"button",text:"+ Create from Catalog",
       onclick:()=>{state.library.selectMode=true;ctx.showView("library");}})
   ));
@@ -295,6 +295,7 @@ export function renderPlaylistsView(host, ctx) {
     el("div",{},el("strong",{text:"Choose a playlist"}),el("p",{text:"Open the cover to manage videos. Play starts the playlist. Use ⋯ to download an M3U file or delete the playlist."})),
     el("div",{},search,status)));
   const list = el("div", { class: "collection-playlists" });
+  const searchEmpty = el("p", { class: "v6-panel__empty", text: "No playlists match your search.", hidden: true, style: "flex-basis:100%" });
   const entries=[];
   search.addEventListener("input",()=>{
     const query=search.value.trim().toLowerCase();
@@ -303,6 +304,7 @@ export function renderPlaylistsView(host, ctx) {
       card.hidden=!words.includes(query);
       if(!card.hidden) count++;
     }
+    searchEmpty.hidden = !query || count > 0;
     status.textContent=query ? (count ? count+" of "+entries.length+" playlists" : "No matches. Try a different name.") : "";
   });
   state.playlists.forEach((pl) => {
@@ -318,6 +320,47 @@ export function renderPlaylistsView(host, ctx) {
     // #28: four stacked buttons made a phone row ~190px tall and the technical
     // file name filled the subtitle. Keep the two frequent actions inline, fold
     // the rest into a menu, and move the file name into the subtitle tooltip.
+    const moreMenu = el("details", {
+      class: "v6-row__more",
+      onkeydown: (e) => {
+        if (e.key !== "Escape" || !e.currentTarget.open) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.open = false;
+        const summaryEl = e.currentTarget.querySelector("summary");
+        if (summaryEl) summaryEl.focus();
+      },
+    },
+      el("summary", {
+        title: `More actions for ${name}`,
+        "aria-label": `More actions for ${name}`,
+        text: "\u22EF",
+      }),
+      el("div", { class: "v6-row__more-menu" },
+        el("a", {
+          class: "v6-btn v6-btn--sm",
+          href: `/api/playlists/${pl.id}/download`,
+          text: "Download M3U",
+          title: fileLabel,
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Delete playlist",
+          onclick: async () => {
+            if (!await confirmDialog({
+              title: "Delete playlist",
+              message: `Delete playlist "${name}"?`,
+              confirmLabel: "Delete playlist",
+            })) return;
+            try {
+              await api(`/api/playlists/${pl.id}`, { method: "DELETE" });
+              toast("Playlist deleted");
+              await refreshBootstrap(false);
+              render();
+            } catch (err) { toast(err.message); }
+          },
+        })
+      )
+    );
     const node = row(name, subText, [
       el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Manage",
@@ -335,37 +378,7 @@ export function renderPlaylistsView(host, ctx) {
           } catch (err) { toast(err.message); }
         },
       }),
-      el("details", { class: "v6-row__more" },
-        el("summary", {
-          title: `More actions for ${name}`,
-          "aria-label": `More actions for ${name}`,
-          text: "\u22EF",
-        }),
-        el("div", { class: "v6-row__more-menu" },
-          el("a", {
-            class: "v6-btn v6-btn--sm",
-            href: `/api/playlists/${pl.id}/download`,
-            text: "Download M3U",
-            title: fileLabel,
-          }),
-          el("button", {
-            class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Delete playlist",
-            onclick: async () => {
-              if (!await confirmDialog({
-                title: "Delete playlist",
-                message: `Delete playlist "${name}"?`,
-                confirmLabel: "Delete playlist",
-              })) return;
-              try {
-                await api(`/api/playlists/${pl.id}`, { method: "DELETE" });
-                toast("Playlist deleted");
-                await refreshBootstrap(false);
-                render();
-              } catch (err) { toast(err.message); }
-            },
-          })
-        )
-      ),
+      moreMenu,
     ]);
     const sub = node.querySelector(".v6-row__sub");
     if (sub) sub.title = fileLabel;
@@ -377,5 +390,6 @@ export function renderPlaylistsView(host, ctx) {
     if(timed.length<count && duration) sub.title=fileLabel+" · Some durations are unknown";
     list.append(node);
   });
+  list.append(searchEmpty);
   host.append(list);
 }
