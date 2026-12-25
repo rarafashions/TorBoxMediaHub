@@ -197,6 +197,18 @@ def ask_news_agent(
         p["taste_score"] = scored["taste_score"]
         p["taste_reason"] = scored["taste_reason"]
 
+    deduped_map: Dict[str, Dict[str, Any]] = {}
+    for p in combined:
+        key = str(p.get("title") or "").strip().lower()
+        if not key:
+            continue
+        existing = deduped_map.get(key)
+        if not existing:
+            deduped_map[key] = p
+        elif not existing.get("poster_url") and p.get("poster_url"):
+            deduped_map[key] = p
+    combined = list(deduped_map.values())
+
     combined.sort(
         key=lambda p: (
             1 if p.get("in_library") else 0,
@@ -238,6 +250,18 @@ def get_personalized_picks(
         scored = taste_svc.score_pick_for_taste(p, taste_record)
         p["taste_score"] = scored["taste_score"]
         p["taste_reason"] = scored["taste_reason"]
+
+    deduped_picks: Dict[str, Dict[str, Any]] = {}
+    for p in picks:
+        key = str(p.get("title") or "").strip().lower()
+        if not key:
+            continue
+        existing = deduped_picks.get(key)
+        if not existing:
+            deduped_picks[key] = p
+        elif not existing.get("poster_url") and p.get("poster_url"):
+            deduped_picks[key] = p
+    picks = list(deduped_picks.values())
 
     picks.sort(
         key=lambda p: (

@@ -18,17 +18,23 @@ _STOPWORDS = {
 
 
 def _safe_list(raw: Any) -> List[str]:
-    if isinstance(raw, list):
-        return [str(x).strip() for x in raw if str(x).strip()]
-    if not raw:
+    items: Any = raw
+    if isinstance(raw, str):
+        try:
+            items = json.loads(raw)
+        except Exception:
+            return []
+    if not isinstance(items, list):
         return []
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, list):
-            return [str(x).strip() for x in parsed if str(x).strip()]
-    except Exception:
-        pass
-    return []
+    out: List[str] = []
+    for x in items:
+        if isinstance(x, dict):
+            val = str(x.get("name") or x.get("title") or "").strip()
+        else:
+            val = str(x).strip()
+        if val:
+            out.append(val)
+    return out
 
 
 def _extract_tokens(text: str) -> List[str]:
