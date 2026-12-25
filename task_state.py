@@ -71,12 +71,13 @@ class BackgroundTaskManager:
 
     def request_cancel(self) -> bool:
         """Request cooperative cancellation for supported background tasks."""
+        cancellable = {"batch_enrich", "batch_subtitle", "batch_reclassify"}
         with self._lock:
-            if not self.running or self.task_type != "batch_enrich":
+            if not self.running or self.task_type not in cancellable:
                 return False
             if not self._cancel_requested:
                 self._cancel_requested = True
-                self.message = "Stopping metadata enrichment; waiting for active requests..."
+                self.message = "Stopping background task; waiting for active step..."
                 self.logs.append(f"[{datetime.now().strftime('%H:%M:%S')}] {self.message}")
                 self.logs = self.logs[-80:]
             return True

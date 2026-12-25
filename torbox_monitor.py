@@ -320,13 +320,30 @@ class TorboxDownloadMonitor:
 
                     prog = float(remote.get("progress") or 0.0)
                     state_txt = str(remote.get("download_state") or "downloading")
-                    is_done = bool(remote.get("download_finished")) and (
+                    low_state = state_txt.strip().lower()
+                    is_failed = low_state in ("error", "failed", "deleted") or (
+                        bool(remote.get("download_finished")) and remote.get("download_present") is False
+                    )
+                    is_done = (not is_failed) and bool(remote.get("download_finished")) and (
                         remote.get("download_present") is not False
                     )
 
                     entry["progress"] = round(prog * 100, 1) if prog <= 1.0 else round(prog, 1)
                     entry["download_state"] = state_txt
                     entry["finished"] = is_done
+
+                    if is_failed:
+                        entry["library_stage"] = "failed"
+                        entry["library_message"] = (
+                            "TorBox download finished with no files present."
+                            if bool(remote.get("download_finished"))
+                            else f"TorBox download {low_state}."
+                        )
+                        entry["imported_at"] = time.time()
+                        self.recently_imported.append(dict(entry))
+                        del self.watched_items[key]
+                        _forget_import_hints(key)
+                        continue
 
                     if is_done:
                         entry["library_stage"] = "queued"

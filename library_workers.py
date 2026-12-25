@@ -260,6 +260,8 @@ def _classify_pending_worker() -> None:
         review_count = 0
         skipped_count = 0
         for idx, item in enumerate(candidates, start=1):
+            if TASK_MGR.cancellation_requested():
+                break
             try:
                 # media_items stores provider evidence separately; feed it back so
                 # a reclassification does not lose studio/genre signals that the
@@ -560,6 +562,8 @@ def _batch_subtitle_worker() -> None:
     torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key and cloud_targets else None
 
     for item in targets:
+        if TASK_MGR.cancellation_requested():
+            break
         media_id = int(item["id"])
         try:
             known = db.get_media_subtitles(media_id)
