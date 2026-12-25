@@ -365,3 +365,90 @@ def _launch_items_in_player(
         return True, f"Playing '{label_title}' ({len(items)} episodes) in {player_label}.", 200
     except Exception as exc:
         return False, f"Failed to launch {player_label}: {exc}", 500
+
+
+def delete_promo_ad_candidate_physical(candidate_id: int) -> Dict[str, Any]:
+    """Delete a quarantined promo/ad file from Local Disk or TorBox Cloud."""
+    cand = db.get_promo_ad_candidate(candidate_id)
+    if not cand:
+        return {"ok": False, "candidate_id": candidate_id, "error": "Candidate not found."}
+
+    source_type = str(cand.get("source_type") or "").strip().lower()
+    report: Dict[str, Any] = {
+        "ok": False,
+        "candidate_id": candidate_id,
+        "file_name": cand.get("file_name") or "",
+        "source_type": source_type,
+        "local_deleted": False,
+        "remote_deleted": False,
+        "note": "",
+    }
+
+    if source_type == "local":
+        fp = str(cand.get("file_path") or "").strip()
+        if fp and os.path.isfile(fp):
+            try:
+                os.remove(fp)
+                report["local_deleted"] = True
+            except Exception as exc:
+                report["error"] = f"Failed to delete local file: {exc}"
+                return report
+        else:
+            report["note"] = "Local file already missing on disk."
+        db.delete_promo_ad_candidate_row(candidate_id)
+        report["ok"] = True
+        return report
+
+    if source_type == "cloud":
+        torbox_item_id = str(cand.get("torbox_item_id") or "").strip()
+        torbox_kind = str(cand.get("torbox_kind") or "torrent").strip().lower()
+        if torbox_item_id and torbox_kind in {"torrent", "usenet", "webdl"}:
+            with db.get_connection() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM media_items WHERE torbox_item_id = ? AND torbox_kind = ?",
+                    (torbox_item_id, torbox_kind),
+                ).fetchone()
+                sibling_count = int(row["cnt"]) if row else 0
+            if sibling_count > 0:
+                report["note"] = (
+                    f"Removed from hub; TorBox pack #{torbox_item_id} has {sibling_count} "
+                    "main video(s) and was retained on TorBox."
+                )
+                db.delete_promo_ad_candidate_row(candidate_id)
+                report["ok"] = True
+                return report
+
+            api_key = (db.get_settings().get("torbox_api_key") or "").strip()
+            if api_key:
+                headers = {"Authorization": f"Bearer {api_key}"}
+                endpoint_by_kind = {
+                    "usenet": ("usenet/controlusenetdownload", "usenet_id"),
+                    "webdl": ("webdl/controlwebdownload", "webdl_id"),
+                    "torrent": ("torrents/controltorrent", "torrent_id"),
+                }
+                endpoint, id_field = endpoint_by_kind[torbox_kind]
+                try:
+                    resp = meta_eng.HTTP_SESSION.post(
+                        f"{TORBOX_API_BASE}/{endpoint}",
+                        headers=headers,
+                        json={
+                            id_field: int(torbox_item_id) if torbox_item_id.isdigit() else torbox_item_id,
+                            "operation": "delete",
+                        },
+                        timeout=15,
+                    )
+                    if resp.status_code in (200, 201, 204, 404):
+                        report["remote_deleted"] = resp.status_code != 404
+                    else:
+                        report["error"] = f"TorBox delete failed (HTTP {resp.status_code})."
+                        return report
+                except Exception as exc:
+                    report["error"] = f"TorBox delete request failed: {exc}"
+                    return report
+        db.delete_promo_ad_candidate_row(candidate_id)
+        report["ok"] = True
+        return report
+
+    db.delete_promo_ad_candidate_row(candidate_id)
+    report["ok"] = True
+    return report

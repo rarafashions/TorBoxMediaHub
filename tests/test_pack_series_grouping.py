@@ -245,6 +245,23 @@ class PackGroupingTests(unittest.TestCase):
         self.assertIsNone(rows[1]["episode_num"])
         self.assertIsNone(rows[1]["season_num"])
 
+    def test_czech_harem_multi_movies_pack_with_part_suffixes_is_grouped(self):
+        self._insert([
+            {"id": 1, "file_name": "czech-harem-7-part-1-1280x720-2000kbps.wmv", "content_category": "english_adult"},
+            {"id": 2, "file_name": "czech-harem-5-part-2-1280x720-2000kbps.wmv", "content_category": "english_adult"},
+            {"id": 3, "file_name": "czech-harem-6-part-1-1280x720-2000kbps.wmv", "content_category": "english_adult"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Czech-Harem 12 Movies 2",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual(rows[2]["series_title"], "Czech-Harem 2")
+        self.assertEqual(rows[2]["season_num"], 1)
+        self.assertEqual(rows[2]["episode_num"], 1)
+        self.assertEqual(rows[3]["episode_num"], 2)
+        self.assertEqual(rows[1]["episode_num"], 3)
+
     def test_hash_parent_is_not_used_as_a_series_title(self):
         self._insert([
             {"id": 1, "file_name": "a.mp4"},
@@ -584,6 +601,23 @@ class PackGroupingTests(unittest.TestCase):
         rows = self._rows()
         self.assertIsNone(rows[1]["episode_num"])
         self.assertIsNone(rows[1]["season_num"])
+
+    def test_czech_harem_multi_movies_pack_with_part_suffixes_is_grouped(self):
+        self._insert([
+            {"id": 1, "file_name": "czech-harem-7-part-1-1280x720-2000kbps.wmv", "content_category": "english_adult"},
+            {"id": 2, "file_name": "czech-harem-5-part-2-1280x720-2000kbps.wmv", "content_category": "english_adult"},
+            {"id": 3, "file_name": "czech-harem-6-part-1-1280x720-2000kbps.wmv", "content_category": "english_adult"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Czech-Harem 12 Movies 2",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual(rows[2]["series_title"], "Czech-Harem 2")
+        self.assertEqual(rows[2]["season_num"], 1)
+        self.assertEqual(rows[2]["episode_num"], 1)
+        self.assertEqual(rows[3]["episode_num"], 2)
+        self.assertEqual(rows[1]["episode_num"], 3)
 
 
 class PackTitleTests(unittest.TestCase):

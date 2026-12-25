@@ -707,3 +707,70 @@ def api_packs_reset():
         "message": "Pack override removed; automatic detection is used again."
         if removed else "No override for this pack.",
     })
+
+
+@bp.route("/api/intelligence/promo-ads", methods=["GET"])
+def api_intelligence_promo_ads():
+    """List detected promo/ad video candidates excluded from the main catalog."""
+    items = db.list_promo_ad_candidates()
+    total_bytes = sum(int(row.get("file_size") or 0) for row in items)
+    return jsonify({"ok": True, "items": items, "total": len(items), "total_bytes": total_bytes})
+
+
+@bp.route("/api/intelligence/promo-ads/scan", methods=["POST"])
+def api_intelligence_promo_ads_scan():
+    """Scan existing catalog rows and quarantine bundled promo/ad videos."""
+    result = db.scan_existing_media_for_promo_ads()
+    items = result.get("candidates") or []
+    total_bytes = sum(int(row.get("file_size") or 0) for row in items)
+    return jsonify({
+        "ok": True,
+        "moved": int(result.get("moved") or 0),
+        "items": items,
+        "total": len(items),
+        "total_bytes": total_bytes,
+    })
+
+
+@bp.route("/api/intelligence/promo-ads/delete", methods=["POST"])
+def api_intelligence_promo_ads_delete():
+    """Delete selected (individual, partial, or all) promo/ad candidate files."""
+    from media_actions import delete_promo_ad_candidate_physical
+
+    data = request.get_json(silent=True) or {}
+    raw_ids = data.get("candidate_ids") or []
+    ids = []
+    for raw in raw_ids:
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return jsonify({"ok": False, "error": "Select at least one promo/ad item."}), 400
+
+    results = [delete_promo_ad_candidate_physical(cid) for cid in ids]
+    deleted = sum(1 for res in results if res.get("ok"))
+    failed = len(results) - deleted
+    items = db.list_promo_ad_candidates()
+    total_bytes = sum(int(row.get("file_size") or 0) for row in items)
+    return jsonify({
+        "ok": failed == 0,
+        "deleted": deleted,
+        "failed": failed,
+        "results": results,
+        "items": items,
+        "total": len(items),
+        "total_bytes": total_bytes,
+    })
+
+
+@bp.route("/api/intelligence/promo-ads/dismiss", methods=["POST"])
+def api_intelligence_promo_ads_dismiss():
+    """Dismiss a promo/ad recommendation without deleting the source file."""
+    data = request.get_json(silent=True) or {}
+    try:
+        cid = int(data.get("candidate_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "candidate_id is required."}), 400
+    ok = db.dismiss_promo_ad_candidate(cid)
+    return jsonify({"ok": ok, "items": db.list_promo_ad_candidates()})

@@ -16,9 +16,10 @@ export async function loadIntelligenceView(ctx, force) {
   intel.loading = true;
   intel.error = "";
   render();
-  const [main, deletions] = await Promise.allSettled([
+  const [main, deletions, promo] = await Promise.allSettled([
     api("/api/library-intelligence"),
     api("/api/library-intelligence/deletions?days=7&limit=30"),
+    api("/api/intelligence/promo-ads"),
   ]);
   if (main.status === "fulfilled") {
     intel.data = main.value;
@@ -30,6 +31,13 @@ export async function loadIntelligenceView(ctx, force) {
     intel.deletionsError = "";
   } else {
     intel.deletionsError = (deletions.reason && deletions.reason.message) || "Failed to load the deletion report.";
+  }
+  if (promo.status === "fulfilled" && promo.value) {
+    intel.promoAds = Array.isArray(promo.value.items) ? promo.value.items : [];
+    intel.promoBytes = Number(promo.value.total_bytes || 0);
+  } else if (!Array.isArray(intel.promoAds)) {
+    intel.promoAds = [];
+    intel.promoBytes = 0;
   }
   intel.loadedAt = Date.now();
   intel.loading = false;
@@ -154,6 +162,111 @@ function openLibrarySearch(ctx, keyword) {
   const input = document.getElementById("v6-search-input");
   if (input) input.value = state.q;
   showView("library");
+}
+
+function promoAdsPanel(ctx) {
+  const { state, el, row, panel, api, jsonBody, render, toast, confirmDialog, runAsyncAction, numberLabel, formatBytes, refreshBootstrap } = ctx;
+  const intel = state.intelligence;
+  const items = Array.isArray(intel.promoAds) ? intel.promoAds : [];
+  if (!(intel.promoSelection instanceof Set)) intel.promoSelection = new Set();
+  const validIds = new Set(items.map((x) => Number(x.id)));
+  for (const id of Array.from(intel.promoSelection)) {
+    if (!validIds.has(id)) intel.promoSelection.delete(id);
+  }
+
+  const deleteIds = async (ids, label) => {
+    if (!ids.length) return;
+    if (!await confirmDialog({
+      title: "Delete promo/ad files",
+      message: `Delete ${numberLabel(ids.length)} ${ids.length === 1 ? "promo/ad file" : "promo/ad files"} (${label}) from its source? Multi-file TorBox packs with main videos are kept on TorBox and removed from the hub.`,
+      confirmLabel: "Delete files",
+    })) return;
+    const res = await api("/api/intelligence/promo-ads/delete", jsonBody({ candidate_ids: ids }));
+    intel.promoAds = Array.isArray(res.items) ? res.items : [];
+    intel.promoBytes = Number(res.total_bytes || 0);
+    for (const id of ids) intel.promoSelection.delete(id);
+    toast(res.failed ? `${numberLabel(res.deleted)} deleted, ${numberLabel(res.failed)} failed.` : `${numberLabel(res.deleted)} promo/ad file(s) deleted.`);
+    render();
+  };
+
+  const scanBtn = el("button", {
+    class: "v6-btn v6-btn--sm",
+    type: "button",
+    text: "Scan catalog",
+    onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+      const res = await api("/api/intelligence/promo-ads/scan", jsonBody({}));
+      intel.promoAds = Array.isArray(res.items) ? res.items : [];
+      intel.promoBytes = Number(res.total_bytes || 0);
+      if (res.moved > 0 && typeof refreshBootstrap === "function") await refreshBootstrap(false);
+      toast(res.moved ? `Moved ${numberLabel(res.moved)} promo/ad item(s) out of Catalog.` : "No new promo/ad videos found in Catalog.");
+      render();
+    }, { busyText: "Scanning..." }).catch((err) => toast(err.message)),
+  });
+
+  if (!items.length) {
+    return panel(
+      "Promo & ad videos",
+      [scanBtn],
+      el("p", { class: "v6-panel__empty", text: "No bundled promo or ad videos queued. Scan catalog or sync to detect them automatically." }),
+      "0 detected"
+    );
+  }
+
+  const allSelected = items.length > 0 && intel.promoSelection.size === items.length;
+  const toolbar = el("div", { class: "v6-inline", style: "margin-bottom:10px" },
+    el("button", {
+      class: "v6-btn v6-btn--sm",
+      type: "button",
+      text: allSelected ? "Clear selection" : "Select all",
+      onclick: () => {
+        if (allSelected) intel.promoSelection.clear();
+        else items.forEach((x) => intel.promoSelection.add(Number(x.id)));
+        render();
+      },
+    }),
+    el("button", {
+      class: "v6-btn v6-btn--sm v6-btn--danger",
+      type: "button",
+      text: `Delete selected (${numberLabel(intel.promoSelection.size)})`,
+      disabled: intel.promoSelection.size === 0,
+      onclick: (e) => runAsyncAction(e.currentTarget, () => deleteIds(Array.from(intel.promoSelection), "selected"), { busyText: "Deleting..." }).catch((err) => toast(err.message)),
+    })
+  );
+
+  const list = el("div", { class: "v6-rowlist" }, ...items.map((item) => {
+    const cid = Number(item.id);
+    const check = el("input", {
+      type: "checkbox",
+      checked: intel.promoSelection.has(cid),
+      "aria-label": `Select ${item.file_name || "promo file"}`,
+      onchange: (e) => {
+        if (e.currentTarget.checked) intel.promoSelection.add(cid);
+        else intel.promoSelection.delete(cid);
+        render();
+      },
+    });
+    const sourceLabel = item.source_type === "local" ? "Local" : "TorBox";
+    const sub = [sourceLabel, formatBytes(item.file_size), item.reason, item.parent_name ? `Pack: ${item.parent_name}` : ""].filter(Boolean).join(" · ");
+    const r = row(
+      item.file_name || "promo.mp4",
+      sub,
+      el("button", {
+        class: "v6-btn v6-btn--sm v6-btn--danger",
+        type: "button",
+        text: "Delete",
+        onclick: (e) => runAsyncAction(e.currentTarget, () => deleteIds([cid], item.file_name || "1 item"), { busyText: "Deleting..." }).catch((err) => toast(err.message)),
+      })
+    );
+    r.prepend(check);
+    return r;
+  }));
+
+  return panel(
+    "Promo & ad videos",
+    [scanBtn],
+    el("div", null, toolbar, list),
+    `${numberLabel(items.length)} · ${formatBytes(intel.promoBytes || 0)}`
+  );
 }
 
 export function renderIntelligenceView(host, ctx) {
@@ -416,6 +529,7 @@ export function renderIntelligenceView(host, ctx) {
         tastePanel
       ),
       dashCol(
+        promoAdsPanel(ctx),
         maintenancePanel(ctx),
         panel("Tombstone failures", [], tombstoneFailures.length
           ? el("div", { class: "v6-rowlist" }, ...failureRows)

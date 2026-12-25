@@ -621,6 +621,17 @@ def _run_cloud_sync(
                 series_hint=entry.get("series_hint"),
                 is_new=bool(entry["is_new_import"]),
             )
+            from promo_ad_detector import detect_promo_ad_video
+
+            promo_reason = detect_promo_ad_video(
+                entry["file_name"],
+                file_size=int(entry.get("file_size") or 0),
+                parent_name=entry.get("parent_name") or "",
+            )
+            if promo_reason:
+                db.upsert_promo_ad_candidate(media_payload, promo_reason, conn=conn)
+                continue
+
             mid = db.upsert_media_item(media_payload, conn=conn)
             # Backfill only when TorBox supplies a path, without altering the
             # local file path or existing identity.

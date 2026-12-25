@@ -180,7 +180,12 @@ _PACK_EPISODE_PREFIX_RE = re.compile(r"^\s*(\d{1,4})(?:\D|$)")
 _PACK_SCENE_RE = re.compile(
     r"(?i)(?:^|[\s._\-\[\(])scene[\s._-]*(\d{1,4})(?=$|[\s._\-\]\)])"
 )
-_PACK_SITE_RIP_RE = re.compile(r"(?i)\b(?:sites?\s*[-_. ]?rip|videos?\s*[-_. ]?pack)\b")
+_PACK_SITE_RIP_RE = re.compile(
+    r"(?i)\b(?:sites?\s*[-_. ]?rip|videos?\s*[-_. ]?pack|\d+\s+(?:movies?|films?|videos?|parts?))\b"
+)
+_PACK_PART_RE = re.compile(
+    r"(?i)(?:^|[\s._-])(\d{1,3})[\s._-]+part[\s._-]+(\d{1,3})(?:$|[\s._-])"
+)
 _PACK_SPLIT_SCENES_RE = re.compile(r"(?i)\bsplit\s*[-_. ]*scenes?\b")
 _PACK_QUALITY_SPLIT_RE = re.compile(
     r"(?i)(?:^|\s)(?:"
@@ -249,11 +254,27 @@ def _pack_leading_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
     return numbers
 
 
+def _pack_part_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
+    """Assign sequential numbers when every file follows ``<name>-<N>-part-<M>``."""
+    parsed = []
+    for item in video_items:
+        stem = os.path.splitext(str(item.get("file_name") or ""))[0]
+        match = _PACK_PART_RE.search(stem)
+        if not match:
+            return {}
+        parsed.append((int(match.group(1)), int(match.group(2)), stem.lower(), item["id"]))
+    parsed.sort()
+    return {item_id: index for index, (_, _, _, item_id) in enumerate(parsed, start=1)}
+
+
 def _pack_episode_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
-    """Assign an episode number per row: leading filename number, else order."""
+    """Assign an episode number per row: leading filename number, part order, else order."""
     numbers = _pack_leading_numbers(video_items)
     if len(numbers) == len(video_items):
         return numbers
+    part_numbers = _pack_part_numbers(video_items)
+    if len(part_numbers) == len(video_items):
+        return part_numbers
     ordered = sorted(video_items, key=lambda it: str(it.get("file_name") or "").lower())
     return {item["id"]: index for index, item in enumerate(ordered, start=1)}
 
@@ -1641,6 +1662,22 @@ def init_db() -> None:
                 summary TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS promo_ad_candidates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                unique_key TEXT UNIQUE NOT NULL,
+                source_type TEXT NOT NULL,
+                torbox_kind TEXT,
+                torbox_item_id TEXT,
+                torbox_file_id TEXT,
+                parent_name TEXT,
+                file_name TEXT NOT NULL,
+                file_path TEXT,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT '',
+                dismissed INTEGER NOT NULL DEFAULT 0,
+                detected_at TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS roxxy_library_tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 task_key TEXT NOT NULL UNIQUE,
@@ -2467,6 +2504,7 @@ def get_learned_classification_rules(limit: int = 500) -> List[Dict[str, Any]]:
             (safe_limit,),
         ).fetchall()
     return [dict(r) for r in rows]
+
 
 
 def delete_learned_classification_rule(rule_id: int) -> bool:
@@ -5844,6 +5882,7 @@ def query_media_deletion_events(
     return [dict(r) for r in rows]
 
 
+
 def get_media_deletion_report(days: int = 7, limit: int = 30) -> Dict[str, Any]:
     """Aggregate deletion audit rows for the Intelligence report."""
     try:
@@ -6027,6 +6066,7 @@ def get_media_tombstone_marks(limit: Optional[int] = None) -> List[Dict[str, Any
     return [dict(r) for r in rows]
 
 
+
 def query_media_tombstones(
     search: str = "", category: str = "", limit: int = 20
 ) -> List[Dict[str, Any]]:
@@ -6058,3 +6098,133 @@ def query_media_tombstones(
     except sqlite3.OperationalError:
         return []
     return [dict(r) for r in rows]
+
+
+def upsert_promo_ad_candidate(
+    entry: Dict[str, Any],
+    reason: str,
+    conn: Optional[sqlite3.Connection] = None,
+) -> int:
+    """Record a detected promo/ad video without adding it to media_items."""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    now = datetime.now().isoformat(timespec="seconds")
+    uk = str(entry.get("unique_key") or "").strip()
+    if not uk:
+        uk = f"{entry.get('source_type') or 'unknown'}:{entry.get('file_path') or entry.get('file_name') or now}"
+    try:
+        conn.execute(
+            """
+            INSERT INTO promo_ad_candidates (
+                unique_key, source_type, torbox_kind, torbox_item_id, torbox_file_id,
+                parent_name, file_name, file_path, file_size, reason, dismissed, detected_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            ON CONFLICT(unique_key) DO UPDATE SET
+                file_size = excluded.file_size,
+                reason = excluded.reason,
+                parent_name = COALESCE(NULLIF(excluded.parent_name, ''), promo_ad_candidates.parent_name),
+                file_path = COALESCE(NULLIF(excluded.file_path, ''), promo_ad_candidates.file_path)
+            """,
+            (
+                uk,
+                str(entry.get("source_type") or "cloud"),
+                entry.get("torbox_kind"),
+                str(entry.get("torbox_item_id")) if entry.get("torbox_item_id") is not None else None,
+                str(entry.get("torbox_file_id")) if entry.get("torbox_file_id") is not None else None,
+                entry.get("parent_name") or "",
+                entry.get("file_name") or "promo.mp4",
+                entry.get("file_path") or "",
+                int(entry.get("file_size") or 0),
+                str(reason or "Bundled promo/ad video"),
+                now,
+            ),
+        )
+        row = conn.execute("SELECT id FROM promo_ad_candidates WHERE unique_key = ?", (uk,)).fetchone()
+        if own_conn:
+            conn.commit()
+        return int(row[0]) if row else 0
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def list_promo_ad_candidates(include_dismissed: bool = False) -> List[Dict[str, Any]]:
+    """Return promo/ad video candidates queued for Intelligence cleanup."""
+    clause = "" if include_dismissed else "WHERE dismissed = 0"
+    try:
+        with get_connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM promo_ad_candidates {clause} ORDER BY id DESC"
+            ).fetchall()
+        return [dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        return []
+
+
+def get_promo_ad_candidate(candidate_id: int) -> Optional[Dict[str, Any]]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM promo_ad_candidates WHERE id = ?", (int(candidate_id),)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_promo_ad_candidate_row(candidate_id: int) -> None:
+    with get_connection() as conn:
+        conn.execute("DELETE FROM promo_ad_candidates WHERE id = ?", (int(candidate_id),))
+        conn.commit()
+
+
+def dismiss_promo_ad_candidate(candidate_id: int) -> bool:
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE promo_ad_candidates SET dismissed = 1 WHERE id = ?", (int(candidate_id),)
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def scan_existing_media_for_promo_ads() -> Dict[str, Any]:
+    """Move any existing promo/ad rows from media_items into promo_ad_candidates."""
+    from promo_ad_detector import detect_promo_ad_video
+
+    moved = 0
+    with get_connection() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, unique_key, source_type, torbox_kind, torbox_item_id, torbox_file_id, "
+                "parent_name, file_name, file_path, file_size FROM media_items"
+            ).fetchall()
+        ]
+        max_by_group: Dict[str, int] = {}
+        for row in rows:
+            gkey = (
+                f"{row.get('torbox_kind')}:{row.get('torbox_item_id')}"
+                if row.get("torbox_item_id")
+                else f"local:{os.path.dirname(str(row.get('file_path') or ''))}"
+            )
+            sz = int(row.get("file_size") or 0)
+            if sz > max_by_group.get(gkey, 0):
+                max_by_group[gkey] = sz
+
+        for row in rows:
+            gkey = (
+                f"{row.get('torbox_kind')}:{row.get('torbox_item_id')}"
+                if row.get("torbox_item_id")
+                else f"local:{os.path.dirname(str(row.get('file_path') or ''))}"
+            )
+            reason = detect_promo_ad_video(
+                row.get("file_name") or "",
+                file_size=int(row.get("file_size") or 0),
+                parent_name=row.get("parent_name") or "",
+                sibling_max_size=max_by_group.get(gkey, 0),
+            )
+            if not reason:
+                continue
+            upsert_promo_ad_candidate(row, reason, conn=conn)
+            conn.execute("DELETE FROM media_items WHERE id = ?", (row["id"],))
+            moved += 1
+        conn.commit()
+    return {"moved": moved, "candidates": list_promo_ad_candidates()}

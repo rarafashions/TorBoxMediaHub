@@ -158,6 +158,24 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
                 payload["subtitle_lang"] = sidecar[1]
                 payload["subtitle_source"] = "local_sidecar"
 
+            from promo_ad_detector import detect_promo_ad_video
+
+            promo_reason = detect_promo_ad_video(fn, file_size=fsize, parent_name=parent_dir)
+            if promo_reason:
+                db.upsert_promo_ad_candidate(
+                    {
+                        "unique_key": f"local:{norm_p.lower()}",
+                        "source_type": "local",
+                        "parent_name": parent_dir,
+                        "file_name": fn,
+                        "file_path": norm_p,
+                        "file_size": fsize,
+                    },
+                    promo_reason,
+                    conn=conn,
+                )
+                continue
+
             mid = db.upsert_media_item(payload, conn=conn)
             ids.append(mid)
             inspections[mid] = probe
