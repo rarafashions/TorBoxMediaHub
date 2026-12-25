@@ -267,27 +267,42 @@ def ensure_seeded() -> None:
 
 
 def _attach_library_matches(picks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Mark curated picks that already match an item in the user's Library."""
+    """Mark curated picks that match Library items and backfill missing poster URLs from local cache."""
     if not picks:
         return picks
-    title_map: Dict[str, int] = {}
+    title_map: Dict[str, Dict[str, Any]] = {}
+    curated_posters: Dict[str, str] = {}
     try:
         with db.get_connection() as conn:
             for row in conn.execute(
-                "SELECT id, normalized_title, title, series_title FROM media_items"
+                "SELECT id, normalized_title, title, series_title, poster_url, local_poster_path FROM media_items"
             ).fetchall():
+                info = {
+                    "id": int(row["id"]),
+                    "poster": f"/api/media/{int(row['id'])}/poster"
+                    if row["local_poster_path"]
+                    else (row["poster_url"] or ""),
+                }
                 for key in (row["normalized_title"], row["title"], row["series_title"]):
                     norm = str(key or "").strip().lower()
                     if norm and norm not in title_map:
-                        title_map[norm] = int(row["id"])
+                        title_map[norm] = info
+            for row in conn.execute(
+                "SELECT title, poster_url FROM curated_films WHERE poster_url IS NOT NULL AND TRIM(poster_url) <> ''"
+            ).fetchall():
+                norm = str(row["title"] or "").strip().lower()
+                if norm and norm not in curated_posters:
+                    curated_posters[norm] = str(row["poster_url"])
     except Exception:
         return picks
 
     for pick in picks:
         norm = str(pick.get("title") or "").strip().lower()
-        mid = title_map.get(norm)
-        pick["in_library"] = mid is not None
-        pick["media_id"] = mid
+        info = title_map.get(norm)
+        pick["in_library"] = info is not None
+        pick["media_id"] = info["id"] if info else None
+        if not pick.get("poster_url"):
+            pick["poster_url"] = (info["poster"] if info else "") or curated_posters.get(norm, "")
     return picks
 
 
