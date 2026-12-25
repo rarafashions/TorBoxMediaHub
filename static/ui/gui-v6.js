@@ -12988,11 +12988,12 @@ function selectCuratedSub(subId) {
       runDiscoveryQuery: (query, category) => {
         const q = String(query || "").trim();
         if (category === "adult") {
-          state.discover.tab = "drunkenslug";
-          state.discover.dsSub = "finder";
-          state.discover.finder.q = q;
+          state.discover.tab = "manual";
+          state.discover.finder.manual.open = true;
+          state.discover.finder.manual.q = q;
+          state.discover.finder.manual.requestKey = "";
           showView("discover");
-          if (q) loadFinderSearch(false);
+          if (q.length >= 2) runManualAvailability(false);
         } else {
           state.discover.tab = "mainstream";
           state.discover.cat = "general_movie";

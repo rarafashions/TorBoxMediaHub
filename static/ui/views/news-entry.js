@@ -108,7 +108,7 @@ function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQue
     : el("button", {
       type: "button",
       class: "v6-btn v6-btn--sm v6-btn--primary",
-      text: "Find in Discovery",
+      text: category === "adult" ? "Find in Manual Finder" : "Find in Discovery",
       onclick: () => {
         if (onNavigate) onNavigate();
         runDiscoveryQuery(pick.title, category);
