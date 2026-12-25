@@ -470,7 +470,7 @@ export function renderDownloadsView(host, ctx) {
               )
             ),
             el("div", { class: "tmh-task-group" },
-              el("h4", { text: "Scan and sync" }),
+              el("h3", { text: "Scan and sync" }),
               el("div", { class: "v6-chips v6-chips--tasks" },
                 ...["sync", "scan", "retryCloud"].map((key) => el("button", {
                   class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
@@ -479,7 +479,7 @@ export function renderDownloadsView(host, ctx) {
               )
             ),
             el("div", { class: "tmh-task-group" },
-              el("h4", { text: "Advanced metadata" }),
+              el("h3", { text: "Advanced metadata" }),
               el("div", { class: "v6-chips v6-chips--tasks" },
                 ...["classify", "enrichFilmAdult", "dsCatalog", "selectedKeywords"].map((key) => el("button", {
                   class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,

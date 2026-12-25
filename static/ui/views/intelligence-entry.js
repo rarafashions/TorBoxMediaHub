@@ -353,7 +353,7 @@ export function renderIntelligenceView(host, ctx) {
   const tasteActions = taste.error
     ? [tasteActionButton(ctx, "Try again", "Loading...")]
     : tasteHasBasis
-      ? [tasteActionButton(ctx, "Refresh", "Refreshing...")]
+      ? [tasteActionButton(ctx, "Refresh taste", "Refreshing...")]
       : [];
   const tastePanel = panel(
     "Your taste",

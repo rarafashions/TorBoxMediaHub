@@ -1484,6 +1484,21 @@ export function renderSettingsView(host, ctx) {
   }
 
   const nav = el("nav", { class: "tmh-settings-nav", "aria-label": "Settings sections" });
+  nav.addEventListener("keydown", (event) => {
+    const buttons = Array.from(nav.querySelectorAll("button.tmh-settings-nav__item"));
+    const index = buttons.indexOf(document.activeElement);
+    if (index < 0 || !buttons.length) return;
+    let next = null;
+    if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = buttons.length - 1;
+    if (next == null) return;
+    event.preventDefault();
+    const target = buttons[next];
+    if (target && target.dataset.section) selectSection(target.dataset.section);
+    target.focus();
+  });
   const content = el("div", { class: "tmh-settings-sections" });
 
   const selectSection = (key) => {

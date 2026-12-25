@@ -77,7 +77,7 @@ export function renderStatsView(host, ctx) {
     el("div", { class: "tmh-stats-shell" },
       el("div", { class: "v6-section-head v6-page-header" },
         el("div", { class: "tmh-stats-head__copy" },
-          el("h2", { class: "v6-section-title", text: "Statistics" }),
+          el("h1", { class: "v6-section-title", text: "Statistics" }),
           el("p", { class: "v6-dash__sub", text: "Inventory totals, metadata readiness, and classification breakdown." })
         ),
         // #25: `space-between` spread the three actions across the full header,
