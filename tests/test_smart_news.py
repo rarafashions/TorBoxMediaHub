@@ -30,8 +30,9 @@ class TestSmartNewsApp(unittest.TestCase):
 
     def test_smart_db_created_and_seeded_with_general_and_adult(self):
         self.assertTrue(os.path.isfile(smart_db.get_smart_db_path()))
-        gen = smart_svc.get_news_payload("general")
-        adult = smart_svc.get_news_payload("adult")
+        with mock.patch("metadata_engine.HTTP_SESSION.get", side_effect=OSError("offline")):
+            gen = smart_svc.get_news_payload("general")
+            adult = smart_svc.get_news_payload("adult")
         self.assertGreaterEqual(len(gen["articles"]), 3)
         self.assertGreaterEqual(len(gen["picks"]), 5)
         self.assertGreaterEqual(len(gen["keywords"]), 5)
@@ -53,7 +54,8 @@ class TestSmartNewsApp(unittest.TestCase):
                 "content_category": "general_movie",
             }
         )
-        gen = smart_svc.get_news_payload("general")
+        with mock.patch("metadata_engine.HTTP_SESSION.get", side_effect=OSError("offline")):
+            gen = smart_svc.get_news_payload("general")
         parasite = next((p for p in gen["picks"] if p["title"] == "Parasite"), None)
         self.assertIsNotNone(parasite)
         self.assertTrue(parasite["in_library"])
@@ -64,19 +66,27 @@ class TestSmartNewsApp(unittest.TestCase):
             resp = self.client.get(route)
             self.assertEqual(resp.status_code, 200)
 
+        rss_xml = (
+            "<?xml version='1.0' encoding='UTF-8'?>"
+            "<rss version='2.0'><channel><title>RT</title>"
+            "<item><title>Live Critics Pick 2026</title>"
+            "<link>https://editorial.rottentomatoes.com/article/live</link>"
+            "<description>&lt;p&gt;Fresh editorial roundup.&lt;/p&gt;</description>"
+            "</item></channel></rss>"
+        )
+        rss_resp = mock.MagicMock(status_code=200, text=rss_xml)
+        with mock.patch("metadata_engine.HTTP_SESSION.get", return_value=rss_resp):
+            ref = self.client.post("/api/news/refresh", json={"category": "general"})
+            self.assertEqual(ref.status_code, 200)
+            self.assertTrue(ref.get_json()["ok"])
+            self.assertGreaterEqual(ref.get_json()["articles_upserted"], 1)
+
         api_gen = self.client.get("/api/news/feed?category=general&type=awards")
         self.assertEqual(api_gen.status_code, 200)
         data = api_gen.get_json()
         self.assertTrue(data["ok"])
         self.assertEqual(data["category"], "general")
         self.assertTrue(all(a["article_type"] == "awards" for a in data["articles"]))
-
-        with mock.patch("metadata_engine.HTTP_SESSION.get") as m_get:
-            m_get.return_value = mock.MagicMock(status_code=200)
-            m_get.return_value.json.return_value = {"results": []}
-            ref = self.client.post("/api/news/refresh", json={"category": "general"})
-            self.assertEqual(ref.status_code, 200)
-            self.assertTrue(ref.get_json()["ok"])
 
 
 if __name__ == "__main__":

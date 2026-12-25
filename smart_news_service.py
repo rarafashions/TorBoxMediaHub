@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -289,15 +291,158 @@ def _attach_library_matches(picks: List[Dict[str, Any]]) -> List[Dict[str, Any]]
     return picks
 
 
+def _clean_html_snippet(raw: str, limit: int = 240) -> str:
+    text = re.sub(r"<[^>]+>", " ", str(raw or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        return text[: limit - 1].rstrip() + "…"
+    return text
+
+
+def _fetch_rss_articles(
+    feed_url: str,
+    *,
+    category: str,
+    article_type: str,
+    source_name: str,
+    badge_label: str,
+    limit: int = 5,
+    conn: Any = None,
+) -> int:
+    """Fetch live editorial articles from an RSS/Atom feed with graceful fallback."""
+    try:
+        resp = meta_eng.HTTP_SESSION.get(feed_url, timeout=6)
+        if resp.status_code != 200 or not resp.text:
+            return 0
+        root = ET.fromstring(resp.text)
+    except Exception:
+        return 0
+
+    upserted = 0
+    items = root.findall(".//item")[:limit]
+    for idx, item in enumerate(items, start=1):
+        title = str(item.findtext("title") or "").strip()
+        link = str(item.findtext("link") or "").strip()
+        desc = _clean_html_snippet(item.findtext("description") or "")
+        pub_raw = str(item.findtext("pubDate") or "").strip()
+        pub_date = datetime.now().strftime("%Y-%m-%d")
+        if pub_raw:
+            try:
+                from email.utils import parsedate_to_datetime
+                pub_date = parsedate_to_datetime(pub_raw).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        if not title:
+            continue
+        key_slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:48]
+        smart_db.upsert_article(
+            {
+                "article_key": f"rss_{category}_{key_slug}",
+                "category": category,
+                "article_type": article_type,
+                "title": title,
+                "subtitle": f"Live from {source_name}",
+                "summary": desc or f"Latest editorial update from {source_name}.",
+                "body_text": desc or f"Read the full story at {source_name}.",
+                "source_name": source_name,
+                "source_url": link or feed_url,
+                "badge_label": badge_label,
+                "published_at": pub_date,
+                "featured": 1 if idx == 1 else 0,
+                "tags": [category, article_type, "live"],
+            },
+            conn=conn,
+        )
+        upserted += 1
+    return upserted
+
+
+def _sync_local_discovery_picks(category: str, conn: Any) -> int:
+    """Promote fresh local curated_films / ds_browse_items into smart_curated_picks."""
+    upserted = 0
+    try:
+        with db.get_connection() as main_conn:
+            if category in ("general", "all"):
+                rows = main_conn.execute(
+                    "SELECT film_key, title, year, rank, poster_url, source, source_url, sub_category "
+                    "FROM curated_films ORDER BY id DESC LIMIT 10"
+                ).fetchall()
+                for idx, row in enumerate(rows, start=1):
+                    title = str(row["title"] or "").strip()
+                    if not title:
+                        continue
+                    smart_db.upsert_pick(
+                        {
+                            "pick_key": f"curated_{row['film_key']}",
+                            "category": "general",
+                            "title": title,
+                            "year": row["year"],
+                            "score_label": f"Rank #{row['rank']}" if row["rank"] else "Curated Pick",
+                            "award_status": str(row["sub_category"] or "Curated").replace("_", " ").title(),
+                            "genres": [],
+                            "keywords": ["curated", str(row["sub_category"] or "")],
+                            "poster_url": row["poster_url"] or "",
+                            "source_name": row["source"] or "Curated Feed",
+                            "source_url": row["source_url"] or "",
+                            "rank_order": 20 + idx,
+                        },
+                        conn=conn,
+                    )
+                    upserted += 1
+            if category in ("adult", "all"):
+                rows = main_conn.execute(
+                    "SELECT guid, title, cover_url, release_url, category, grabs "
+                    "FROM ds_browse_items ORDER BY grabs DESC, id DESC LIMIT 10"
+                ).fetchall()
+                for idx, row in enumerate(rows, start=1):
+                    title = str(row["title"] or "").strip()
+                    if not title:
+                        continue
+                    grabs = int(row["grabs"] or 0)
+                    smart_db.upsert_pick(
+                        {
+                            "pick_key": f"ds_live_{row['guid']}",
+                            "category": "adult",
+                            "title": title,
+                            "year": None,
+                            "score_label": f"{grabs} grabs" if grabs else "Trending Release",
+                            "award_status": "Live Discovery",
+                            "genres": [str(row["category"] or "Adult")],
+                            "keywords": ["drunkenslug", "trending"],
+                            "poster_url": row["cover_url"] or "",
+                            "source_name": "DrunkenSlug",
+                            "source_url": row["release_url"] or "",
+                            "rank_order": 20 + idx,
+                        },
+                        conn=conn,
+                    )
+                    upserted += 1
+    except Exception:
+        pass
+    return upserted
+
+
 def get_news_payload(category: str, *, article_type: str = "all", query: str = "") -> Dict[str, Any]:
     ensure_seeded()
     data = smart_db.get_news_feed(category, article_type=article_type, query=query)
+    # Auto-refresh when no sync has run yet or the last sync is > 6 hours old.
+    last_sync = data.get("last_sync")
+    stale = last_sync is None
+    if last_sync and last_sync.get("finished_at"):
+        try:
+            age = (datetime.now() - datetime.fromisoformat(last_sync["finished_at"])).total_seconds()
+            stale = age > 6 * 3600
+        except Exception:
+            stale = False
+    if stale:
+        refresh_news_feed(category)
+        data = smart_db.get_news_feed(category, article_type=article_type, query=query)
     data["picks"] = _attach_library_matches(data.get("picks") or [])
     return data
 
 
 def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
-    """Refresh Smart News from configured providers (TMDB live lists + local curated cache)."""
+    """Refresh Smart News from live RSS feeds, TMDB lists, and local curated DB."""
     ensure_seeded()
     cat = str(category or "all").strip().lower()
     if cat not in ("general", "adult", "all"):
@@ -312,6 +457,39 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
     with smart_db.get_connection() as conn:
         for src in GENERAL_SOURCES + ADULT_SOURCES:
             smart_db.upsert_source(src, conn=conn)
+
+        picks_upserted += _sync_local_discovery_picks(cat, conn)
+
+        if cat in ("general", "all"):
+            sources_checked += 1
+            rt_count = _fetch_rss_articles(
+                "https://editorial.rottentomatoes.com/feed/",
+                category="general",
+                article_type="hot_news",
+                source_name="Rotten Tomatoes",
+                badge_label="Live Editorial",
+                limit=4,
+                conn=conn,
+            )
+            if rt_count:
+                articles_upserted += rt_count
+                notes.append(f"Rotten Tomatoes ({rt_count} stories)")
+
+        if cat in ("adult", "all"):
+            sources_checked += 1
+            avn_count = _fetch_rss_articles(
+                "https://avn.com/rss",
+                category="adult",
+                article_type="hot_news",
+                source_name="AVN News",
+                badge_label="Live AVN",
+                limit=4,
+                conn=conn,
+            )
+            if avn_count:
+                articles_upserted += avn_count
+                notes.append(f"AVN News ({avn_count} stories)")
+
         if cat in ("general", "all") and tmdb_key:
             sources_checked += 1
             try:
@@ -371,13 +549,13 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                             conn=conn,
                         )
                         picks_upserted += 1
-                    notes.append("TMDB weekly trending refreshed")
+                    notes.append("TMDB weekly trending")
             except Exception as exc:
                 logger.warning("TMDB trending news refresh failed: %s", type(exc).__name__)
                 notes.append("TMDB live refresh skipped (offline/unavailable)")
         conn.commit()
 
-    note = "; ".join(notes) if notes else "Reference sources & curated picks verified."
+    note = "Refreshed: " + ", ".join(notes) if notes else "Curated picks & local discovery cache synced."
     smart_db.record_sync_run(
         cat,
         "completed",

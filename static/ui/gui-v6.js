@@ -12995,9 +12995,10 @@ function selectCuratedSub(subId) {
           if (q) loadFinderSearch(false);
         } else {
           state.discover.tab = "mainstream";
-          state.discover.mainstream.q = q;
+          state.discover.cat = "general_movie";
+          state.discover.q = q;
           showView("discover");
-          if (q) loadMainstreamSearch();
+          if (q) loadDiscover(true);
         }
       },
     };

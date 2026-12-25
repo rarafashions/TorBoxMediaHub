@@ -323,14 +323,24 @@ export function renderNewsView(host, ctx) {
           el("p", { class: "tmh-news-section__note", text: "Trusted sources powering Smart App recommendations" })
         ),
         el("div", { class: "tmh-news-sources-grid" },
-          ...n.sources.map((src) => el("a", {
-            class: "tmh-news-source",
-            href: src.base_url,
-            target: "_blank",
-            rel: "noopener noreferrer",
-          },
+          ...n.sources.map((src) => el("div", { class: "tmh-news-source" },
             el("strong", { text: src.name }),
-            el("span", { text: src.description || src.source_type })
+            el("span", { text: src.description || src.source_type }),
+            el("div", { class: "v6-inline", style: "margin-top:8px" },
+              el("a", {
+                class: "v6-btn v6-btn--sm",
+                href: src.base_url,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                text: "Open site",
+              }),
+              el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm v6-btn--primary",
+                text: "Find in Discovery",
+                onclick: () => runDiscoveryQuery(src.name, n.category),
+              })
+            )
           ))
         )
       )
