@@ -307,20 +307,20 @@ class DsGuiSheetE2ETests(unittest.TestCase):
                         f"http://127.0.0.1:{port}/discover/drunkenslug",
                         wait_until="domcontentloaded",
                     )
-                    page.wait_for_selector(".v6-release-list .v6-card")
+                    page.wait_for_selector(".v6-grid--discovery .v6-card")
 
                     # The grid stays a monogram tile and only marks the card
                     # whose cover is borrowed from the matching upload.
-                    notes = page.locator(".v6-release-list .v6-ds-card-note")
+                    notes = page.locator(".v6-grid--discovery .v6-ds-card-note")
                     self.assertEqual(notes.count(), 1)
                     self.assertEqual(
                         notes.first.inner_text().strip(), "Cover from another upload"
                     )
 
                     card = page.locator(
-                        ".v6-release-list .v6-card", has_text="FNS-288"
+                        ".v6-grid--discovery .v6-card", has_text="FNS-288"
                     ).first
-                    card.get_by_role("button", name="Detail", exact=True).click()
+                    card.click()
                     page.wait_for_selector(".v6-modal")
                     self.assertTrue(page.evaluate(
                         """() => {
@@ -646,6 +646,9 @@ class DsSettingsSweepE2ETests(unittest.TestCase):
                         f"http://127.0.0.1:{port}/settings",
                         wait_until="domcontentloaded",
                     )
+                    page.locator(
+                        ".tmh-settings-nav [role='tab']", has_text="Diagnostics"
+                    ).click()
                     panel = page.locator("fieldset.v6-panel").filter(
                         has=page.locator("legend", has_text="Cover health")
                     )
