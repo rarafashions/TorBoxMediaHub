@@ -22,6 +22,7 @@ import discovery_indexers as disc_idx
 import discovery_sources
 import dns_pin
 import hashlib
+import json
 import logging
 import metadata_engine as meta_eng
 import os
@@ -80,7 +81,7 @@ def api_bootstrap():
     masked = db.get_masked_settings()
     try:
         scan_paths = json.loads(masked.get("local_scan_paths") or "[]")
-    except Exception:
+    except (ValueError, TypeError):
         scan_paths = []
     if not isinstance(scan_paths, list):
         scan_paths = []
