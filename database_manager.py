@@ -2058,16 +2058,19 @@ def update_media_poster_state(
     allow_manual_overwrite: bool = False,
     replace_url: bool = False,
     only_if_missing: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> bool:
     """Persist poster-only state. Manual selections are protected from automated updates."""
     status = str(status or "not_checked").strip().lower()
     if status not in VALID_POSTER_STATUSES:
         raise ValueError(f"Invalid poster status: {status}")
     now = datetime.now().isoformat(timespec="seconds")
-    with get_connection() as conn:
-        if only_if_missing:
-            conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
+    own_conn = conn is None
+    active_conn = get_connection() if own_conn else conn
+    try:
+        if only_if_missing and own_conn:
+            active_conn.execute("BEGIN IMMEDIATE")
+        row = active_conn.execute(
             "SELECT poster_is_manual, local_poster_path, poster_url, poster_status FROM media_items WHERE id = ?", (media_id,)
         ).fetchone()
         if not row:
@@ -2079,18 +2082,22 @@ def update_media_poster_state(
             # the chosen path, URL, manual choice, or a prior load error.
             if (not currently_manual and row["poster_status"] in ("not_checked", "missing")
                     and _is_valid_poster_file(row["local_poster_path"])):
-                conn.execute("UPDATE media_items SET poster_status='found', poster_error=NULL, "
+                active_conn.execute("UPDATE media_items SET poster_status='found', poster_error=NULL, "
                              "poster_source=COALESCE(poster_source,'existing_cache') WHERE id=?", (media_id,))
+            if own_conn:
+                active_conn.commit()
             return False
         if currently_manual and not allow_manual_overwrite and is_manual is not True:
             # A client-side load error may be recorded without changing the chosen image/source.
             if status == "load_error":
-                conn.execute(
+                active_conn.execute(
                     "UPDATE media_items SET poster_status = ?, poster_error = ?, poster_checked_at = ? WHERE id = ?",
                     (status, error, now, media_id),
                 )
+                if own_conn:
+                    active_conn.commit()
             return True
-        conn.execute(
+        active_conn.execute(
             """UPDATE media_items SET
                 poster_url = CASE WHEN ? = 1 THEN ? ELSE COALESCE(?, poster_url) END,
                 local_poster_path = COALESCE(?, local_poster_path),
@@ -2117,8 +2124,13 @@ def update_media_poster_state(
             media_id, "cover", poster_event_status,
             error or (f"Cover {status.replace('_', ' ')}."),
             source=source or "",
-            conn=conn,
+            conn=active_conn,
         )
+        if own_conn:
+            active_conn.commit()
+    finally:
+        if own_conn:
+            active_conn.close()
     return True
 
 

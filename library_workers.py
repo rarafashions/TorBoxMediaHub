@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -104,8 +105,52 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
     TASK_MGR.update(stage="Inspecting local files", current=0, total=len(found_files),
                     message="Checking built-in metadata, artwork and subtitles...")
     TASK_MGR.begin_builtin_progress(len(found_files))
+    existing_local_map: Dict[str, Dict[str, Any]] = {}
+    with db.get_connection() as conn:
+        for row in conn.execute(
+            "SELECT m.unique_key, m.id, m.file_size, m.runtime, m.subtitle_path, "
+            "bi.result_json AS builtin_result_json "
+            "FROM media_items m "
+            "LEFT JOIN media_builtin_inspection bi ON bi.media_id = m.id "
+            "WHERE m.source_type = 'local'"
+        ).fetchall():
+            existing_local_map[str(row["unique_key"] or "")] = dict(row)
+
+    def _has_complete_builtin(existing_row: Optional[Dict[str, Any]]) -> bool:
+        if not existing_row or not existing_row.get("builtin_result_json"):
+            return False
+        try:
+            parsed = json.loads(existing_row["builtin_result_json"])
+            return isinstance(parsed, dict) and parsed.get("status") == "complete"
+        except Exception:
+            return False
+
     def inspect_local(path):
-        probe = builtin.inspect_target(path)
+        norm_p = os.path.normpath(path)
+        ukey = f"local:{norm_p.lower()}"
+        existing_row = existing_local_map.get(ukey)
+        try:
+            fsize = os.path.getsize(norm_p)
+        except OSError:
+            fsize = 0
+        if (
+            existing_row
+            and fsize > 0
+            and int(existing_row.get("file_size") or 0) == fsize
+            and int(existing_row.get("runtime") or 0) > 0
+            and _has_complete_builtin(existing_row)
+        ):
+            probe = {
+                "status": "complete",
+                "duration_seconds": int(existing_row["runtime"]) * 60,
+                "streams": [],
+                "subtitles": [],
+                "artwork": [],
+                "metadata": {},
+                "skipped_unchanged": True,
+            }
+        else:
+            probe = builtin.inspect_target(path)
         supplied = builtin.supplied_files(os.path.basename(path), builtin.local_files(path))
         probe["metadata_sidecars"] = [
             {"source": "local_sidecar", "path": row["path"], "name": row["name"],
@@ -151,8 +196,8 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
                 },
                 is_new=True,
             )
-            existing = conn.execute("SELECT subtitle_path FROM media_items WHERE unique_key = ?", (payload["unique_key"],)).fetchone()
-            if sidecar and not (existing and existing["subtitle_path"]):
+            existing = existing_local_map.get(payload["unique_key"])
+            if sidecar and not (existing and existing.get("subtitle_path")):
                 payload["has_subtitle"] = 1
                 payload["subtitle_path"] = sidecar[0]
                 payload["subtitle_lang"] = sidecar[1]
@@ -216,9 +261,10 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
         item = db.get_media_item(mid) or {}
         try:
             probe = inspections.get(mid, {"status": "failed"})
-            builtin.save_result(mid, probe)
-            if probe.get("status") != "complete":
-                scan_warnings.append("Some media could not be inspected.")
+            if not probe.get("skipped_unchanged"):
+                builtin.save_result(mid, probe)
+                if probe.get("status") != "complete":
+                    scan_warnings.append("Some media could not be inspected.")
             existing_kinds = {(row["language"], dual_subs.track_kind(row), row.get("subtitle_path")) for row in db.get_media_subtitles(mid) if row.get("verified")}
             tracks = dual_subs.scan_local_sidecars(item.get("file_path") or "") + builtin.compatible_tracks(probe)
             for track in tracks:
@@ -578,11 +624,17 @@ def _batch_subtitle_worker() -> None:
     processed = found_count = downloaded_count = 0
     cloud_targets = any(item.get("source_type") == "cloud" for item in targets)
     torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key and cloud_targets else None
+    progress_lock = threading.Lock()
 
-    for item in targets:
+    def _process_subtitle_target(item: Dict[str, Any]) -> None:
+        nonlocal processed, found_count, downloaded_count
         if TASK_MGR.cancellation_requested():
-            break
+            return
         media_id = int(item["id"])
+        local_found = 0
+        local_downloaded = 0
+        msg = ""
+        log_msg = ""
         try:
             known = db.get_media_subtitles(media_id)
 
@@ -596,77 +648,88 @@ def _batch_subtitle_worker() -> None:
                 status = dual_subs.subtitle_status(
                     usable_known, indonesian_enabled=indonesian_enabled
                 )
-                TASK_MGR.update(
-                    current=processed + 1, total=total,
-                    message=f"Dual subtitles ({processed + 1}/{total}): {item['file_name']} [{status}]",
-                    log_line=f"SKIPPED: {item['file_name']} | required subtitles already available; no scan or fetch needed",
-                )
-                processed += 1
-                continue
+                msg = f"{item['file_name']} [{status}]"
+                log_msg = f"SKIPPED: {item['file_name']} | required subtitles already available; no scan or fetch needed"
+            else:
+                # Scan embedded/sidecar inventory only when at least one required
+                # language is missing. This preserves the Phase 6B.8 discovery path
+                # without repeatedly probing already-complete items.
+                for local_track in dual_subs.scan_item_subtitles(item, torbox_api_key=torbox_key):
+                    if not any(row.get("language") == local_track["language"] and row.get("subtitle_path") == local_track["subtitle_path"] and dual_subs.track_kind(row) == dual_subs.track_kind(local_track) for row in known):
+                        db.upsert_media_subtitle(media_id, local_track["language"], local_track["subtitle_path"],
+                            local_track.get("subtitle_source", "local"),
+                            is_embedded=bool(local_track.get("is_embedded")),
+                            stream_index=local_track.get("stream_index"), verified=True,
+                            track_kind=local_track.get("track_kind") or dual_subs.track_kind(local_track))
+                        known = db.get_media_subtitles(media_id)
 
-            # Scan embedded/sidecar inventory only when at least one required
-            # language is missing. This preserves the Phase 6B.8 discovery path
-            # without repeatedly probing already-complete items.
-            for local_track in dual_subs.scan_item_subtitles(item, torbox_api_key=torbox_key):
-                if not any(row.get("language") == local_track["language"] and row.get("subtitle_path") == local_track["subtitle_path"] and dual_subs.track_kind(row) == dual_subs.track_kind(local_track) for row in known):
-                    db.upsert_media_subtitle(media_id, local_track["language"], local_track["subtitle_path"],
-                        local_track.get("subtitle_source", "local"),
-                        is_embedded=bool(local_track.get("is_embedded")),
-                        stream_index=local_track.get("stream_index"), verified=True,
-                        track_kind=local_track.get("track_kind") or dual_subs.track_kind(local_track))
-                    known = db.get_media_subtitles(media_id)
-
-            known = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)
-            missing = dual_subs.plan_missing_languages(known, indonesian_enabled=indonesian_enabled)
-            failure_reasons = []
-            for language in missing:
-                diagnostics = []
-                result = sub_eng.fetch_subtitle_for_language(
-                    item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
-                    opensubtitles_api_key=opensubtitles_key,
-                    available_tracks=known,
-                    diagnostics=diagnostics,
-                )
-                if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
-                    db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
-                        result.get("subtitle_source") or "auto",
-                        is_embedded=bool(result.get("is_embedded", False)),
-                        stream_index=result.get("stream_index"), verified=True,
-                        track_kind=result.get("track_kind") or dual_subs.track_kind(result))
-                    known = dual_subs.filter_usable_subtitle_tracks(db.get_media_subtitles(media_id), db.CACHE_DIR)
-                    downloaded_count += 1
-                else:
-                    failure_reasons.extend(diagnostics)
-                    db.record_media_process_event(
-                        media_id, "subtitle", "missing",
-                        (
-                            f"Subtitle {language.upper()} not found. "
-                            f"Reason: {', '.join(sorted(set(diagnostics))) or 'provider_no_match'}."
-                        ),
-                        language=language,
+                known = dual_subs.filter_usable_subtitle_tracks(known, db.CACHE_DIR)
+                missing = dual_subs.plan_missing_languages(known, indonesian_enabled=indonesian_enabled)
+                failure_reasons = []
+                for language in missing:
+                    if TASK_MGR.cancellation_requested():
+                        break
+                    diagnostics = []
+                    result = sub_eng.fetch_subtitle_for_language(
+                        item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
+                        opensubtitles_api_key=opensubtitles_key,
+                        available_tracks=known,
+                        diagnostics=diagnostics,
                     )
-            status = dual_subs.subtitle_status(known, indonesian_enabled=indonesian_enabled)
-            if status in ("Ready", "Complete"):
-                found_count += 1
-            TASK_MGR.update(current=processed + 1, total=total,
-                message=f"Dual subtitles ({processed + 1}/{total}): {item['file_name']} [{status}]",
-                log_line=(
+                    if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
+                        db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
+                            result.get("subtitle_source") or "auto",
+                            is_embedded=bool(result.get("is_embedded", False)),
+                            stream_index=result.get("stream_index"), verified=True,
+                            track_kind=result.get("track_kind") or dual_subs.track_kind(result))
+                        known = dual_subs.filter_usable_subtitle_tracks(db.get_media_subtitles(media_id), db.CACHE_DIR)
+                        local_downloaded += 1
+                    else:
+                        failure_reasons.extend(diagnostics)
+                        db.record_media_process_event(
+                            media_id, "subtitle", "missing",
+                            (
+                                f"Subtitle {language.upper()} not found. "
+                                f"Reason: {', '.join(sorted(set(diagnostics))) or 'provider_no_match'}."
+                            ),
+                            language=language,
+                        )
+                status = dual_subs.subtitle_status(known, indonesian_enabled=indonesian_enabled)
+                if status in ("Ready", "Complete"):
+                    local_found = 1
+                msg = f"{item['file_name']} [{status}]"
+                log_msg = (
                     f"{status}: {item['file_name']} | missing searched: "
                     f"{','.join(missing) or 'none'}"
                     + (
                         f" | reasons: {','.join(sorted(set(failure_reasons)))}"
                         if failure_reasons else ""
                     )
-                ))
+                )
         except Exception as exc:
             db.record_media_process_event(
                 media_id, "subtitle", "failed",
                 f"Subtitle check failed ({type(exc).__name__}).",
             )
-            TASK_MGR.update(current=processed + 1, total=total,
-                message=f"Subtitle error: {item['file_name']}",
-                log_line=f"ERROR: {item['file_name']}: {exc}")
-        processed += 1
+            msg = f"Subtitle error: {item['file_name']}"
+            log_msg = f"ERROR: {item['file_name']}: {exc}"
+
+        with progress_lock:
+            processed += 1
+            found_count += local_found
+            downloaded_count += local_downloaded
+            prefix = f"Dual subtitles ({processed}/{total}): " if not msg.startswith("Subtitle error:") else ""
+            TASK_MGR.update(
+                current=processed,
+                total=total,
+                message=f"{prefix}{msg}",
+                log_line=log_msg,
+            )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(_process_subtitle_target, item) for item in targets]
+        for future in as_completed(futures):
+            future.result()
 
     stats = db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
     TASK_MGR.finish(

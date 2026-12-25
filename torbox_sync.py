@@ -649,23 +649,27 @@ def _run_cloud_sync(
 
     TASK_MGR.update(stage="Reconcile", message="Checking covers and cloud availability...")
     # Poster state lives in its own transaction: the row above must be committed
-    # before the poster writer can see it.
-    for mid, poster_state, poster_url in poster_updates:
-        try:
-            db.update_media_poster_state(
-                mid,
-                poster_url=poster_url or None,
-                local_poster_path=poster_state.get("local_poster_path"),
-                status=poster_state.get("status") or "missing",
-                error=poster_state.get("error"),
-                source=poster_state.get("source") or None,
-                replace_url=bool(poster_state.get("local_poster_path")),
-            )
-        except Exception as poster_exc:
-            logger.warning(
-                "Import poster promise failed: media_id=%s error=%s",
-                mid, type(poster_exc).__name__,
-            )
+    # before the poster writer can see it, but all updates share one commit.
+    if poster_updates:
+        with db.get_connection() as conn:
+            for mid, poster_state, poster_url in poster_updates:
+                try:
+                    db.update_media_poster_state(
+                        mid,
+                        poster_url=poster_url or None,
+                        local_poster_path=poster_state.get("local_poster_path"),
+                        status=poster_state.get("status") or "missing",
+                        error=poster_state.get("error"),
+                        source=poster_state.get("source") or None,
+                        replace_url=bool(poster_state.get("local_poster_path")),
+                        conn=conn,
+                    )
+                except Exception as poster_exc:
+                    logger.warning(
+                        "Import poster promise failed: media_id=%s error=%s",
+                        mid, type(poster_exc).__name__,
+                    )
+            conn.commit()
 
     # Reconcile only provider kinds whose complete paginated inventory was
     # fetched successfully. A parent download still in progress is preserved;
@@ -706,64 +710,68 @@ def _run_cloud_sync(
     # The add-time hint only sees the provider title, so this second pass can
     # recover regional evidence that is stored on the TorBox entry itself.
     TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(discovered))
-    for done, (mid, entry) in enumerate(zip(new_or_updated_ids, discovered)):
-        TASK_MGR.update(current=done)
-        hint_metadata = entry.get("hint_metadata") or {}
-        declared_category = source_category(hint_metadata.get("_roxxySource") or "")
-        if declared_category:
-            current_item = db.get_media_item(mid) or {"id": mid}
-            saved_item = _apply_roxxy_manifest_provenance(current_item, hint_metadata)
-            entry["content_category"] = saved_item.get("content_category") or declared_category
-            continue
-        if not hint_metadata:
-            continue
-        source_cat = str(entry.get("content_category") or "").strip().lower()
-        if source_cat in ("general_movie", "tv_show", "anime", "donghua", "indo_movie", "jav"):
-            # Source category from Discovery/addon is authoritative; preserve it
-            # instead of letting filename heuristics re-file Donghua/Anime/Movies.
+    with db.get_connection() as classify_conn:
+        for done, (mid, entry) in enumerate(zip(new_or_updated_ids, discovered)):
+            TASK_MGR.update(current=done)
+            hint_metadata = entry.get("hint_metadata") or {}
+            declared_category = source_category(hint_metadata.get("_roxxySource") or "")
+            if declared_category:
+                current_item = db.get_media_item(mid) or {"id": mid}
+                saved_item = _apply_roxxy_manifest_provenance(current_item, hint_metadata)
+                entry["content_category"] = saved_item.get("content_category") or declared_category
+                continue
+            if not hint_metadata:
+                continue
+            source_cat = str(entry.get("content_category") or "").strip().lower()
+            if source_cat in ("general_movie", "tv_show", "anime", "donghua", "indo_movie", "jav"):
+                # Source category from Discovery/addon is authoritative; preserve it
+                # instead of letting filename heuristics re-file Donghua/Anime/Movies.
+                try:
+                    norm = str(hint_metadata.get("name") or "").strip()[:300]
+                    verdict = {
+                        "classification_status": "classified",
+                        "detected_category": source_cat,
+                        "normalized_title": norm or (entry.get("file_name") or ""),
+                        "classification_method": f"discovery_source_{source_cat}",
+                        "category_confidence": 100,
+                        "signals": [f"discovery_source:{source_cat}"],
+                        "classifier_version": class_eng.CLASSIFIER_VERSION,
+                    }
+                    db.save_classification_result(
+                        mid,
+                        verdict,
+                        changed_by="discovery_source",
+                        note=f"Discovery source category ({source_cat}) is authoritative.",
+                        conn=classify_conn,
+                    )
+                except Exception:
+                    pass
+                continue
+            verdict = _classify_import_hint(
+                hint_metadata,
+                entry.get("file_name") or "",
+                entry.get("parent_name") or "",
+            )
+            if verdict.get("classification_status") not in ("classified", "needs_review"):
+                continue
+            verdict = _guard_adult_reclassification(
+                {"content_category": entry.get("content_category") or "uncategorized"},
+                verdict,
+                source=hint_metadata.get("_roxxySource") or "",
+            )
             try:
-                norm = str(hint_metadata.get("name") or "").strip()[:300]
-                verdict = {
-                    "classification_status": "classified",
-                    "detected_category": source_cat,
-                    "normalized_title": norm or (entry.get("file_name") or ""),
-                    "classification_method": f"discovery_source_{source_cat}",
-                    "category_confidence": 100,
-                    "signals": [f"discovery_source:{source_cat}"],
-                    "classifier_version": class_eng.CLASSIFIER_VERSION,
-                }
-                db.save_classification_result(
+                saved_item = db.save_classification_result(
                     mid,
                     verdict,
-                    changed_by="discovery_source",
-                    note=f"Discovery source category ({source_cat}) is authoritative.",
+                    changed_by="import_auto",
+                    note="TorBox import classification",
+                    conn=classify_conn,
                 )
-            except Exception:
-                pass
-            continue
-        verdict = _classify_import_hint(
-            hint_metadata,
-            entry.get("file_name") or "",
-            entry.get("parent_name") or "",
-        )
-        if verdict.get("classification_status") not in ("classified", "needs_review"):
-            continue
-        verdict = _guard_adult_reclassification(
-            {"content_category": entry.get("content_category") or "uncategorized"},
-            verdict,
-            source=hint_metadata.get("_roxxySource") or "",
-        )
-        try:
-            saved_item = db.save_classification_result(
-                mid,
-                verdict,
-                changed_by="import_auto",
-                note="TorBox import classification",
-            )
-        except PermissionError:
-            continue
-        if saved_item and saved_item.get("content_category"):
-            entry["content_category"] = saved_item["content_category"]
+            except PermissionError:
+                continue
+            if saved_item and saved_item.get("content_category"):
+                entry["content_category"] = saved_item["content_category"]
+        classify_conn.commit()
 
 
     # Apply provided covers/subtitles and perform the per-item subtitle check for

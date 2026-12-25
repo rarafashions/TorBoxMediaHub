@@ -1,5 +1,6 @@
 """Route handlers for the subtitle quality surface."""
 
+from concurrent.futures import ThreadPoolExecutor
 from flask import Blueprint, jsonify, request
 from task_state import TASK_MGR
 from typing import Any, Dict, List, Optional
@@ -80,22 +81,22 @@ def _subtitle_quality_audit_worker(media_ids: List[int]) -> None:
     total = len(media_ids)
     try:
         TASK_MGR.update(total=total, current=0, message=f"Subtitle Quality Audit (0/{total})...")
-        for index, media_id in enumerate(media_ids, start=1):
-            result = _audit_one_media_item(media_id)
-            if result is not None:
-                results.append(result)
-                counts[result["status"]] = counts.get(result["status"], 0) + 1
-                has_verified_tracks = result["verified_track_count"] > 0
-                db_flagged += int(result["db_has_subtitle"])
-                track_backed += int(has_verified_tracks)
-                db_flag_only += int(result["db_has_subtitle"] and not has_verified_tracks)
-                track_only += int(has_verified_tracks and not result["db_has_subtitle"])
-            TASK_MGR.update(
-                current=index,
-                total=total,
-                message=f"Subtitle Quality Audit ({index}/{total}): {result['title'] if result else 'Media unavailable'}",
-                log_line=f"{index}/{total} | {result['status'] if result else 'SKIPPED'} | {result['title'] if result else media_id}",
-            )
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for index, (media_id, result) in enumerate(zip(media_ids, pool.map(_audit_one_media_item, media_ids)), start=1):
+                if result is not None:
+                    results.append(result)
+                    counts[result["status"]] = counts.get(result["status"], 0) + 1
+                    has_verified_tracks = result["verified_track_count"] > 0
+                    db_flagged += int(result["db_has_subtitle"])
+                    track_backed += int(has_verified_tracks)
+                    db_flag_only += int(result["db_has_subtitle"] and not has_verified_tracks)
+                    track_only += int(has_verified_tracks and not result["db_has_subtitle"])
+                TASK_MGR.update(
+                    current=index,
+                    total=total,
+                    message=f"Subtitle Quality Audit ({index}/{total}): {result['title'] if result else 'Media unavailable'}",
+                    log_line=f"{index}/{total} | {result['status'] if result else 'SKIPPED'} | {result['title'] if result else media_id}",
+                )
         summary = {
             "counts": counts,
             "audited": len(results),
