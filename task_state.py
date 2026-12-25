@@ -91,7 +91,7 @@ class BackgroundTaskManager:
         with self._lock:
             self.builtin_progress = {
                 key: {"total": max(0, int((totals or {}).get(key, total))), "checked": 0,
-                      "found": 0, "not_found": 0, "failed": 0, "skipped": 0}
+                      "found": 0, "not_found": 0, "failed": 0}
                 for key in ("cover", "metadata", "subtitles")
             }
 
@@ -117,12 +117,12 @@ class BackgroundTaskManager:
                     continue
                 item["checked"] += 1
                 if skipped_unchanged:
-                    outcome = "skipped"
+                    item["skipped"] = int(item.get("skipped", 0)) + 1
                 elif not probe_ok or (key == "metadata" and nfo_failed):
-                    outcome = "failed"
+                    item["failed"] += 1
                 else:
                     outcome = "found" if found[key] else "not_found"
-                item[outcome] += 1
+                    item[outcome] += 1
 
     def finish(self, message: str) -> None:
         with self._lock:
