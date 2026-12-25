@@ -1,0 +1,59 @@
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import app as app_module
+import database_manager as db
+import news_ai_agent as agent
+import smart_news_db as smart_db
+
+
+class NewsAiAgentTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_db_dir = db.DB_DIR
+        self._old_db_path = db.DB_PATH
+        db.DB_DIR = self._tmp.name
+        db.DB_PATH = os.path.join(self._tmp.name, "media.db")
+        db.init_db()
+        smart_db.init_smart_db()
+        self.client = app_module.app.test_client()
+
+    def tearDown(self):
+        db.DB_DIR = self._old_db_dir
+        db.DB_PATH = self._old_db_path
+        self._tmp.cleanup()
+
+    def test_agent_ask_and_for_you_routes(self):
+        with patch("smart_news_service._tmdb_discover_for_topic", return_value=[]), \
+             patch(
+                 "news_scraper_engine.scrape_source_live",
+                 return_value={
+                     "ok": True,
+                     "status": "ok",
+                     "tier": "tier1_http",
+                     "items": [{"title": "Dark City", "year": 1998, "poster_url": "", "score_label": "IMDb"}],
+                     "note": "Scraped 1 item",
+                 },
+             ):
+            resp = self.client.post(
+                "/api/news/agent/ask",
+                json={"category": "general", "prompt": "mind-bending sci-fi 1990s", "use_playwright": True},
+            )
+            self.assertEqual(resp.status_code, 200)
+            data = resp.get_json()
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["provider"], "local_heuristic")
+            titles = [p["title"] for p in data["picks"]]
+            self.assertIn("Dark City", titles)
+
+            fy = self.client.get("/api/news/agent/for-you?category=general")
+            self.assertEqual(fy.status_code, 200)
+            fy_data = fy.get_json()
+            self.assertTrue(fy_data["ok"])
+            self.assertIn("scraper_capabilities", fy_data)
+
+
+if __name__ == "__main__":
+    unittest.main()

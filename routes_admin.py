@@ -124,6 +124,24 @@ def api_settings_test_key():
     return jsonify(body)
 
 
+@bp.route("/api/settings/test-ai", methods=["POST"])
+def api_settings_test_ai():
+    import ai_llm_client as llm_client
+
+    payload = request.get_json(silent=True) or {}
+    provider = str(payload.get("provider") or "disabled").strip().lower()
+    raw_key = str(payload.get("api_key") or "").strip()
+    if "•" in raw_key:
+        raw_key = ""
+    result = llm_client.test_llm_connection(
+        provider,
+        api_key=raw_key,
+        model=str(payload.get("model") or "").strip(),
+        base_url=str(payload.get("base_url") or "").strip(),
+    )
+    return jsonify(result)
+
+
 @bp.route("/api/settings", methods=["GET", "POST"])
 def api_settings():
     if request.method == "GET":

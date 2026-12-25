@@ -118,9 +118,40 @@ def init_smart_db() -> None:
                 finished_at TEXT DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS user_behavior_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL CHECK(category IN ('general', 'adult')),
+                event_type TEXT NOT NULL,
+                target_key TEXT NOT NULL DEFAULT '',
+                label TEXT DEFAULT '',
+                metadata_json TEXT DEFAULT '{}',
+                weight REAL DEFAULT 1.0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_taste_profile (
+                category TEXT PRIMARY KEY CHECK(category IN ('general', 'adult')),
+                profile_json TEXT NOT NULL DEFAULT '{}',
+                summary_text TEXT DEFAULT '',
+                signals_count INTEGER DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS smart_scrape_cache (
+                cache_key TEXT PRIMARY KEY,
+                category TEXT NOT NULL CHECK(category IN ('general', 'adult')),
+                source_name TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                scraper_tier TEXT NOT NULL DEFAULT 'tier1',
+                status TEXT NOT NULL DEFAULT 'ok',
+                expires_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_smart_articles_cat ON smart_news_articles(category, featured DESC, published_at DESC);
             CREATE INDEX IF NOT EXISTS idx_smart_picks_cat ON smart_curated_picks(category, rank_order ASC);
             CREATE INDEX IF NOT EXISTS idx_smart_keywords_cat ON smart_keywords(category, popularity_score DESC);
+            CREATE INDEX IF NOT EXISTS idx_behavior_cat_time ON user_behavior_events(category, created_at DESC);
             """
         )
         conn.commit()
@@ -207,8 +238,8 @@ def upsert_article(article: Dict[str, Any], *, conn: Optional[sqlite3.Connection
 def upsert_pick(pick: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     own = conn is None
-    active = get_connection() if own else conn
-    try:
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
         active.execute(
             """INSERT INTO smart_curated_picks (
                  pick_key, category, article_id, title, year, score_label, award_status,
@@ -242,9 +273,6 @@ def upsert_pick(pick: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = No
         )
         if own:
             active.commit()
-    finally:
-        if own:
-            active.close()
 
 
 def upsert_keyword(kw: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
@@ -364,3 +392,174 @@ def get_news_feed(category: str, *, article_type: str = "all", query: str = "") 
         "sources": sources,
         "last_sync": dict(last_sync_row) if last_sync_row else None,
     }
+
+
+def record_behavior_event(
+    category: str,
+    event_type: str,
+    target_key: str,
+    *,
+    label: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+    weight: float = 1.0,
+) -> None:
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_behavior_events (
+                category, event_type, target_key, label, metadata_json, weight, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                cat,
+                str(event_type or "").strip()[:80],
+                str(target_key or "").strip()[:240],
+                str(label or "").strip()[:240],
+                json.dumps(metadata or {}),
+                float(weight),
+                now,
+            ),
+        )
+        conn.commit()
+
+
+def list_behavior_events(category: str, *, limit: int = 150) -> List[Dict[str, Any]]:
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM user_behavior_events
+            WHERE category = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (cat, max(1, int(limit))),
+        ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["metadata"] = _safe_json_loads(item.pop("metadata_json", "{}"), {})
+        out.append(item)
+    return out
+
+
+def upsert_taste_profile(
+    category: str,
+    profile: Dict[str, Any],
+    summary_text: str,
+    signals_count: int,
+) -> None:
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_taste_profile (
+                category, profile_json, summary_text, signals_count, updated_at
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(category) DO UPDATE SET
+                profile_json = excluded.profile_json,
+                summary_text = excluded.summary_text,
+                signals_count = excluded.signals_count,
+                updated_at = excluded.updated_at
+            """,
+            (cat, json.dumps(profile or {}), str(summary_text or ""), int(signals_count), now),
+        )
+        conn.commit()
+
+
+def get_taste_profile(category: str) -> Optional[Dict[str, Any]]:
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM user_taste_profile WHERE category = ?",
+            (cat,),
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["profile"] = _safe_json_loads(item.pop("profile_json", "{}"), {})
+    return item
+
+
+def reset_taste_data(category: Optional[str] = None) -> None:
+    init_smart_db()
+    with get_connection() as conn:
+        if category in ("general", "adult"):
+            conn.execute("DELETE FROM user_behavior_events WHERE category = ?", (category,))
+            conn.execute("DELETE FROM user_taste_profile WHERE category = ?", (category,))
+        else:
+            conn.execute("DELETE FROM user_behavior_events")
+            conn.execute("DELETE FROM user_taste_profile")
+        conn.commit()
+
+
+def get_scrape_cache(cache_key: str) -> Optional[Dict[str, Any]]:
+    init_smart_db()
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM smart_scrape_cache WHERE cache_key = ?",
+            (str(cache_key),),
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    try:
+        if datetime.fromisoformat(str(item["expires_at"])) < datetime.now():
+            return None
+    except Exception:
+        return None
+    item["payload"] = _safe_json_loads(item.pop("payload_json", "{}"), {})
+    return item
+
+
+def set_scrape_cache(
+    cache_key: str,
+    category: str,
+    source_name: str,
+    payload: Dict[str, Any],
+    *,
+    scraper_tier: str = "tier1",
+    status: str = "ok",
+    ttl_minutes: int = 180,
+) -> None:
+    from datetime import timedelta
+
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    now_dt = datetime.now()
+    now = now_dt.isoformat(timespec="seconds")
+    expires = (now_dt + timedelta(minutes=max(1, int(ttl_minutes)))).isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO smart_scrape_cache (
+                cache_key, category, source_name, payload_json, scraper_tier, status, expires_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                category = excluded.category,
+                source_name = excluded.source_name,
+                payload_json = excluded.payload_json,
+                scraper_tier = excluded.scraper_tier,
+                status = excluded.status,
+                expires_at = excluded.expires_at,
+                updated_at = excluded.updated_at
+            """,
+            (
+                str(cache_key),
+                cat,
+                str(source_name or ""),
+                json.dumps(payload or {}),
+                str(scraper_tier or "tier1"),
+                str(status or "ok"),
+                expires,
+                now,
+            ),
+        )
+        conn.commit()

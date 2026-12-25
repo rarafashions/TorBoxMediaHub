@@ -52,6 +52,7 @@ export async function loadNewsFeed(ctx, force = false) {
     n.lastSync = data.last_sync || null;
     n.loaded = true;
     n.loadedKey = key;
+    loadForYouTaste(ctx, false);
   } catch (err) {
     n.error = err.message || "Failed to load news feed.";
   } finally {
@@ -68,12 +69,171 @@ export async function loadNewsFeed(ctx, force = false) {
   }
 }
 
+export async function loadForYouTaste(ctx, force = false) {
+  const { state, api } = ctx;
+  const n = state.news;
+  const cat = n.category || "general";
+  if (!force && n.forYou && n.forYouCategory === cat) return;
+  try {
+    const res = await api(`/api/news/agent/for-you?category=${encodeURIComponent(cat)}&limit=10`);
+    n.forYou = res;
+    n.forYouCategory = cat;
+    if (state.view === "news") {
+      const host = document.querySelector(".tmh-news-foryou-slot");
+      if (host) {
+        host.replaceChildren();
+        const section = buildForYouSection(ctx);
+        if (section) host.append(section);
+      }
+    }
+  } catch (_) {
+    /* Non-blocking enhancement */
+  }
+}
+
 export async function refreshNewsFeed(ctx) {
   const { state, api, jsonBody, toast } = ctx;
   const n = state.news;
   const res = await api("/api/news/refresh", jsonBody({ category: n.category || "general" }));
   toast(res.note || "News feed refreshed.");
   await loadNewsFeed(ctx, true);
+}
+
+function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false } = {}) {
+  const { state, el, api, jsonBody, openModal, runDiscoveryQuery, openCatalogSearch, runAsyncAction } = ctx;
+  const category = (state.news && state.news.category) || "general";
+  let activeModal = null;
+  const closeCurrent = () => {
+    if (activeModal && typeof activeModal.close === "function") activeModal.close();
+  };
+  const gridHost = el("div", { class: "tmh-news-brief__picks" });
+  const statusNote = el("p", { class: "v6-panel__note", style: "margin:0", text: "AI Agent is analyzing your taste profile and scraping curated sources..." });
+  const metaRow = el("div", { class: "tmh-news-hero__meta" });
+
+  const runAgent = async (refresh = false) => {
+    statusNote.textContent = refresh
+      ? "Running fresh live scrape & AI ranking..."
+      : "AI Agent is analyzing your taste profile and scraping curated sources...";
+    try {
+      const res = await api("/api/news/agent/ask", jsonBody({
+        category,
+        prompt: initialPrompt,
+        use_playwright: usePlaywright,
+        exclude_in_library: excludeInLibrary,
+        refresh,
+      }));
+      metaRow.replaceChildren();
+      if (res.provider) {
+        metaRow.append(el("span", { class: "tmh-news-badge", text: `AI: ${res.provider}${res.model ? ` (${res.model})` : ""}` }));
+      }
+      if (res.scraper_capabilities) {
+        const pw = res.scraper_capabilities.playwright_available ? "Playwright + HTTP" : "HTTP / TMDB";
+        metaRow.append(el("span", { class: "tmh-news-badge", text: `Scraper: ${pw}` }));
+      }
+      const picks = Array.isArray(res.picks) ? res.picks : [];
+      gridHost.replaceChildren();
+      const parts = [res.agent_note, ...(res.scrape_notes || [])].filter(Boolean);
+      statusNote.textContent = parts.join(" · ") || (picks.length
+        ? `${picks.length} curated picks ranked for your taste.`
+        : "No matching picks found yet.");
+      if (!picks.length) return;
+      picks.forEach((pick) => {
+        gridHost.append(
+          el("div", { class: "tmh-news-pick" },
+            el("div", { class: "tmh-news-pick__poster" },
+              posterVisual(el, pick),
+              (pick.in_library || pick.taste_score)
+                ? el("div", { class: "tmh-news-pick__overlay" },
+                  pick.in_library ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "In Library" }) : null,
+                  pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` }) : null
+                )
+                : null
+            ),
+            el("div", { class: "tmh-news-pick__body" },
+              el("div", {},
+                el("h4", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
+                el("div", { class: "tmh-news-pick__meta", text: [pick.score_label, pick.source_name].filter(Boolean).join(" · ") }),
+                pick.taste_reason ? el("div", { class: "tmh-news-pick__reason", text: pick.taste_reason }) : null
+              ),
+              pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQuery, closeCurrent)
+            )
+          )
+        );
+      });
+    } catch (err) {
+      statusNote.textContent = err.message || "AI Curator failed.";
+    }
+  };
+
+  const body = el("div", { class: "tmh-news-brief" },
+    metaRow,
+    el("div", { class: "v6-inline", style: "justify-content:space-between;align-items:center" },
+      statusNote,
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Re-scrape live",
+        onclick: (e) => runAsyncAction(e.currentTarget, () => runAgent(true), { busyText: "Scraping..." }),
+      })
+    ),
+    gridHost
+  );
+  activeModal = openModal(`AI Curator: ${initialPrompt}`, body);
+  runAgent(false);
+}
+
+function buildForYouSection(ctx) {
+  const { state, el, api, jsonBody, toast, openCatalogSearch, runDiscoveryQuery, runAsyncAction } = ctx;
+  const n = state.news;
+  const fy = n.forYou;
+  if (!fy || !Array.isArray(fy.picks) || !fy.picks.length) return null;
+  const isAdult = n.category === "adult";
+  return el("section", { class: "tmh-news-section tmh-news-taste-section" },
+    el("div", { class: "tmh-news-section__head" },
+      el("div", {},
+        el("h2", { class: "tmh-news-section__title", text: isAdult ? "Picked for your 18+ taste" : "Picked for your library" }),
+        el("p", { class: "tmh-news-section__note", text: fy.taste_summary || "Learned from your library, ratings, and recent searches." })
+      ),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Refresh taste",
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const res = await api("/api/news/agent/taste/refresh", jsonBody({ category: n.category || "general" }));
+          n.forYou = res;
+          n.forYouCategory = n.category || "general";
+          toast("Taste profile updated from your library.");
+          const host = document.querySelector(".tmh-news-foryou-slot");
+          if (host) {
+            host.replaceChildren();
+            const updated = buildForYouSection(ctx);
+            if (updated) host.append(updated);
+          }
+        }, { busyText: "Learning..." }),
+      })
+    ),
+    el("div", { class: "tmh-news-rail" },
+      ...fy.picks.slice(0, 10).map((pick) => el("article", { class: "tmh-news-pick" },
+        el("div", { class: "tmh-news-pick__poster" },
+          posterVisual(el, pick),
+          (pick.in_library || pick.taste_score)
+            ? el("div", { class: "tmh-news-pick__overlay" },
+              pick.in_library ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "In Library" }) : null,
+              pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` }) : null
+            )
+            : null
+        ),
+        el("div", { class: "tmh-news-pick__body" },
+          el("div", {},
+            el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
+            el("div", { class: "tmh-news-pick__meta", text: [pick.score_label, pick.source_name].filter(Boolean).join(" · ") }),
+            pick.taste_reason ? el("div", { class: "tmh-news-pick__reason", text: pick.taste_reason }) : null
+          ),
+          pickActionButton(el, pick, n.category, openCatalogSearch, runDiscoveryQuery)
+        )
+      ))
+    )
+  );
 }
 
 function posterVisual(el, pick, { showSource = true } = {}) {
@@ -255,6 +415,73 @@ function renderNewsResults(container, ctx) {
     ["hot_news", "Hot news"],
   ];
 
+  const promptExamples = isAdult
+    ? [
+      "Top AVN award winners & trending performers",
+      "High-rated romantic 18+ films 2024-2026",
+    ]
+    : [
+      "Mind-bending sci-fi 2020-2026 not in my library",
+      "Rotten Tomatoes & Letterboxd acclaimed thrillers",
+    ];
+  const aiInput = el("input", {
+    type: "search",
+    class: "v6-input tmh-news-curator__input",
+    placeholder: isAdult
+      ? "Ask AI Curator (e.g. 'AVN winners 2025-2026' or 'top trending performers')..."
+      : "Ask AI Curator (e.g. 'Mind-bending sci-fi 2020-2026 not in my library')...",
+    "aria-label": "Ask AI Curator",
+  });
+  let usePlaywright = true;
+  let hideLibrary = false;
+  const submitAiPrompt = (textOverride) => {
+    const q = String(textOverride != null ? textOverride : aiInput.value).trim();
+    if (!q) return;
+    aiInput.value = q;
+    openAiCuratorModal(ctx, q, { usePlaywright, excludeInLibrary: hideLibrary });
+  };
+  container.append(
+    el("form", {
+      class: "tmh-news-curator",
+      onsubmit: (e) => {
+        e.preventDefault();
+        submitAiPrompt();
+      },
+    },
+      el("div", { class: "tmh-news-curator__row" },
+        el("span", { class: "tmh-news-badge", text: "AI Curator" }),
+        aiInput,
+        el("button", { type: "submit", class: "v6-btn v6-btn--primary", text: "Ask AI Agent" })
+      ),
+      el("div", { class: "tmh-news-curator__opts" },
+        el("label", { class: "tmh-news-curator__check" },
+          el("input", {
+            type: "checkbox",
+            checked: true,
+            onchange: (e) => { usePlaywright = e.target.checked; },
+          }),
+          el("span", { text: "Use live web / Playwright scrape" })
+        ),
+        el("label", { class: "tmh-news-curator__check" },
+          el("input", {
+            type: "checkbox",
+            checked: false,
+            onchange: (e) => { hideLibrary = e.target.checked; },
+          }),
+          el("span", { text: "Hide titles already in library" })
+        ),
+        el("div", { class: "tmh-news-curator__chips" },
+          ...promptExamples.map((ex) => el("button", {
+            type: "button",
+            class: "tmh-news-kw",
+            text: ex,
+            onclick: () => submitAiPrompt(ex),
+          }))
+        )
+      )
+    )
+  );
+
   container.append(
     el("div", { class: "tmh-news-pills", role: "group", "aria-label": "Editorial filter" },
       ...filterTypes.map(([key, label]) => {
@@ -361,6 +588,11 @@ function renderNewsResults(container, ctx) {
       )
     );
   }
+
+  const forYouSlot = el("div", { class: "tmh-news-foryou-slot" });
+  const initialForYou = buildForYouSection(ctx);
+  if (initialForYou) forYouSlot.append(initialForYou);
+  container.append(forYouSlot);
 
   if (n.keywords.length) {
     container.append(

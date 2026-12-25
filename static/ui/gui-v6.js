@@ -12987,6 +12987,14 @@ function selectCuratedSub(subId) {
       },
       runDiscoveryQuery: (query, category) => {
         const q = String(query || "").trim();
+        if (q) {
+          api("/api/news/agent/signal", jsonBody({
+            category: category === "adult" ? "adult" : "general",
+            event_type: "send_to_finder",
+            target_key: q,
+            label: q,
+          })).catch(() => {});
+        }
         if (category === "adult") {
           state.discover.tab = "manual";
           state.discover.finder.manual.open = true;

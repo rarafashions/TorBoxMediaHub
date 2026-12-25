@@ -149,6 +149,15 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     # never persist a token from a browser payload.
     "trakt_client_id": "",
     "trakt_redirect_uri": "",
+    # Smart News AI Agent LLM configuration.
+    "ai_provider": "disabled",
+    "ai_gemini_api_key": "",
+    "ai_gemini_model": "gemini-2.5-flash",
+    "ai_openai_api_key": "",
+    "ai_openai_model": "gpt-4o-mini",
+    "ai_openai_base_url": "https://api.openai.com/v1",
+    "ai_ollama_url": "http://127.0.0.1:11434",
+    "ai_ollama_model": "llama3.2",
 }
 
 
@@ -2756,6 +2765,8 @@ SECRET_SETTING_KEYS = (
     "opensubtitles_api_key",
     "subdl_api_key",
     "trakt_client_id",
+    "ai_gemini_api_key",
+    "ai_openai_api_key",
 )
 
 # Manifest URLs carry the addon token in the path. They stay in the database and

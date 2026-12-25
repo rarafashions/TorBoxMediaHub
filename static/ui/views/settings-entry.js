@@ -41,6 +41,17 @@ function applySettingsData(ctx, data) {
     prowlarrUrl: cfg.prowlarr_url || "",
   };
   s.tmdbDraft = "";
+  s.ai = {
+    provider: ["disabled", "gemini", "openai", "ollama"].includes(cfg.ai_provider) ? cfg.ai_provider : "disabled",
+    geminiKey: "",
+    geminiModel: cfg.ai_gemini_model || "gemini-2.5-flash",
+    openaiKey: "",
+    openaiModel: cfg.ai_openai_model || "gpt-4o-mini",
+    openaiBaseUrl: cfg.ai_openai_base_url || "https://api.openai.com/v1",
+    ollamaUrl: cfg.ai_ollama_url || "http://127.0.0.1:11434",
+    ollamaModel: cfg.ai_ollama_model || "llama3.2",
+    testResult: null,
+  };
   s.error = "";
 }
 
@@ -84,6 +95,16 @@ export async function saveSettingsView(ctx) {
   }
   const tmdbDraft = String(s.tmdbDraft || "").trim();
   if (tmdbDraft) payload.tmdb_api_key = tmdbDraft;
+  if (s.ai) {
+    payload.ai_provider = s.ai.provider || "disabled";
+    payload.ai_gemini_model = (s.ai.geminiModel || "gemini-2.5-flash").trim();
+    payload.ai_openai_model = (s.ai.openaiModel || "gpt-4o-mini").trim();
+    payload.ai_openai_base_url = (s.ai.openaiBaseUrl || "https://api.openai.com/v1").trim();
+    payload.ai_ollama_url = (s.ai.ollamaUrl || "http://127.0.0.1:11434").trim();
+    payload.ai_ollama_model = (s.ai.ollamaModel || "llama3.2").trim();
+    if ((s.ai.geminiKey || "").trim()) payload.ai_gemini_api_key = s.ai.geminiKey.trim();
+    if ((s.ai.openaiKey || "").trim()) payload.ai_openai_api_key = s.ai.openaiKey.trim();
+  }
 
   s.saving = true;
   render();
@@ -1123,6 +1144,15 @@ function hasUnsavedSettings(s) {
   for (const val of Object.values(s.keyDrafts || {})) {
     if (String(val || "").trim()) return true;
   }
+  const ai = s.ai || {};
+  const savedAiProvider = ["disabled", "gemini", "openai", "ollama"].includes(cfg.ai_provider) ? cfg.ai_provider : "disabled";
+  if ((ai.provider || "disabled") !== savedAiProvider) return true;
+  if (String(ai.geminiKey || "").trim() || String(ai.openaiKey || "").trim()) return true;
+  if (String(ai.geminiModel || "gemini-2.5-flash").trim() !== String(cfg.ai_gemini_model || "gemini-2.5-flash").trim()) return true;
+  if (String(ai.openaiModel || "gpt-4o-mini").trim() !== String(cfg.ai_openai_model || "gpt-4o-mini").trim()) return true;
+  if (String(ai.openaiBaseUrl || "https://api.openai.com/v1").trim() !== String(cfg.ai_openai_base_url || "https://api.openai.com/v1").trim()) return true;
+  if (String(ai.ollamaUrl || "http://127.0.0.1:11434").trim() !== String(cfg.ai_ollama_url || "http://127.0.0.1:11434").trim()) return true;
+  if (String(ai.ollamaModel || "llama3.2").trim() !== String(cfg.ai_ollama_model || "llama3.2").trim()) return true;
   return false;
 }
 
@@ -1477,9 +1507,164 @@ export function renderSettingsView(host, ctx) {
     runtimeEnvPanel(ctx, env),
   ];
 
+  const ai = s.ai || {};
+  const aiProvider = ai.provider || "disabled";
+  const aiProviderSelect = el("select", {
+    class: "v6-select",
+    "aria-label": "Smart News AI provider",
+    onchange: (e) => {
+      s.ai.provider = e.target.value;
+      s.ai.testResult = null;
+      syncDirtyUi();
+      render();
+    },
+  },
+    el("option", { value: "disabled", text: "Local heuristic (no external LLM)", selected: aiProvider === "disabled" }),
+    el("option", { value: "gemini", text: "Google Gemini", selected: aiProvider === "gemini" }),
+    el("option", { value: "openai", text: "OpenAI / OpenAI-compatible", selected: aiProvider === "openai" }),
+    el("option", { value: "ollama", text: "Ollama (local & private)", selected: aiProvider === "ollama" })
+  );
+
+  const aiFields = [
+    settingsField(
+      "AI provider",
+      aiProviderSelect,
+      "Powers Smart News query planning, taste profiling, and live scraping orchestration. Ollama runs 100% locally for maximum privacy."
+    ),
+  ];
+
+  if (aiProvider === "gemini") {
+    aiFields.push(
+      settingsField(
+        "Gemini API key",
+        el("input", {
+          class: "v6-input",
+          type: "password",
+          autocomplete: "off",
+          placeholder: cfg.has_ai_gemini_api_key ? "Saved — enter a value to replace" : "Enter Gemini API key",
+          value: ai.geminiKey || "",
+          oninput: (e) => { s.ai.geminiKey = e.target.value; syncDirtyUi(); },
+        }),
+        "Used for Gemini REST API requests."
+      ),
+      settingsField(
+        "Gemini model",
+        el("input", {
+          class: "v6-input",
+          type: "text",
+          placeholder: "gemini-2.5-flash",
+          value: ai.geminiModel || "gemini-2.5-flash",
+          oninput: (e) => { s.ai.geminiModel = e.target.value; syncDirtyUi(); },
+        }),
+        "Recommended: gemini-2.5-flash or gemini-2.5-pro."
+      )
+    );
+  } else if (aiProvider === "openai") {
+    aiFields.push(
+      settingsField(
+        "OpenAI API key",
+        el("input", {
+          class: "v6-input",
+          type: "password",
+          autocomplete: "off",
+          placeholder: cfg.has_ai_openai_api_key ? "Saved — enter a value to replace" : "Enter OpenAI API key",
+          value: ai.openaiKey || "",
+          oninput: (e) => { s.ai.openaiKey = e.target.value; syncDirtyUi(); },
+        }),
+        "Stored locally on the server."
+      ),
+      settingsField(
+        "OpenAI base URL",
+        el("input", {
+          class: "v6-input",
+          type: "text",
+          placeholder: "https://api.openai.com/v1",
+          value: ai.openaiBaseUrl || "https://api.openai.com/v1",
+          oninput: (e) => { s.ai.openaiBaseUrl = e.target.value; syncDirtyUi(); },
+        }),
+        "Override for OpenAI-compatible endpoints (e.g. OpenRouter, Groq, LM Studio)."
+      ),
+      settingsField(
+        "Model name",
+        el("input", {
+          class: "v6-input",
+          type: "text",
+          placeholder: "gpt-4o-mini",
+          value: ai.openaiModel || "gpt-4o-mini",
+          oninput: (e) => { s.ai.openaiModel = e.target.value; syncDirtyUi(); },
+        })
+      )
+    );
+  } else if (aiProvider === "ollama") {
+    aiFields.push(
+      settingsField(
+        "Ollama server URL",
+        el("input", {
+          class: "v6-input",
+          type: "text",
+          placeholder: "http://127.0.0.1:11434",
+          value: ai.ollamaUrl || "http://127.0.0.1:11434",
+          oninput: (e) => { s.ai.ollamaUrl = e.target.value; syncDirtyUi(); },
+        }),
+        "Local Ollama daemon URL."
+      ),
+      settingsField(
+        "Ollama model",
+        el("input", {
+          class: "v6-input",
+          type: "text",
+          placeholder: "llama3.2",
+          value: ai.ollamaModel || "llama3.2",
+          oninput: (e) => { s.ai.ollamaModel = e.target.value; syncDirtyUi(); },
+        }),
+        "Examples: llama3.2, qwen2.5, mistral."
+      )
+    );
+  }
+
+  aiFields.push(
+    el("div", { class: "v6-inline", style: "margin-top:8px" },
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Test AI connection",
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const cur = s.ai || {};
+          const payload = {
+            provider: cur.provider || "disabled",
+            api_key: cur.provider === "gemini" ? cur.geminiKey : (cur.provider === "openai" ? cur.openaiKey : ""),
+            model: cur.provider === "gemini"
+              ? cur.geminiModel
+              : (cur.provider === "openai" ? cur.openaiModel : cur.ollamaModel),
+            base_url: cur.provider === "openai"
+              ? cur.openaiBaseUrl
+              : (cur.provider === "ollama" ? cur.ollamaUrl : ""),
+          };
+          const res = await api("/api/settings/test-ai", ctx.jsonBody(payload));
+          s.ai.testResult = res;
+          toast(res.message || "AI connection tested.");
+          render();
+        }, { busyText: "Testing..." }),
+      }),
+      ai.testResult
+        ? el("span", {
+          class: ai.testResult.valid ? "v6-tag v6-tag--ok" : "v6-tag v6-tag--warn",
+          text: ai.testResult.message || (ai.testResult.valid ? "Connected" : "Failed"),
+        })
+        : null
+    )
+  );
+
+  const aiAgentPanel = settingsPanel(
+    ctx,
+    "Smart News AI Agent",
+    "Choose an optional LLM provider (Gemini, OpenAI, or local Ollama) for News curation and user taste learning. Falls back to local rules when disabled.",
+    aiFields
+  );
+
   const sections = [
     ["folders", "Library folders", "M3 6h7l2 2h9v10H3z", [folderPanel, downloadPanel]],
-    ["connections", "API connections", "M8 12h8M8 8h2m4 8h2M5 4h14v16H5z", [apiPanel, optionalPanel, indexersPanel]],
+    ["connections", "API connections", "M8 12h8M8 8h2m4 8h2M5 4h14v16H5z", [apiPanel, optionalPanel, indexersPanel, aiAgentPanel]],
     ["playback", "Playback", "M8 5l11 7-11 7z", [playerPanel]],
     ["subtitles", "Subtitles", "M4 6h16v12H4zM7 12h3m3 0h4m-10 3h7m2 0h1", [subtitlePanel]],
     ["diagnostics", "Diagnostics", "M3 12h4l3-7 4 14 3-7h4", diagnosticsPanels],

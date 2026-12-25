@@ -569,3 +569,66 @@
     transition: none;
   }
 }
+
+
+/* AI Curator Prompt Bar & Taste Matching */
+.tmh-news-curator {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.12), var(--news-surface));
+  border: 1px solid var(--news-border);
+}
+
+.tmh-news-portal.is-adult .tmh-news-curator {
+  background: linear-gradient(135deg, rgba(225, 29, 72, 0.14), var(--news-surface));
+}
+
+.tmh-news-curator__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tmh-news-curator__input {
+  flex: 1 1 280px;
+}
+
+.tmh-news-curator__opts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  font-size: 12.5px;
+  color: var(--news-muted);
+}
+
+.tmh-news-curator__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.tmh-news-curator__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.tmh-news-badge--match {
+  background: rgba(245, 183, 49, 0.18);
+  color: var(--news-gold);
+  border: 1px solid rgba(245, 183, 49, 0.4);
+}
+
+.tmh-news-pick__reason {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--news-gold);
+  margin-top: 3px;
+}
