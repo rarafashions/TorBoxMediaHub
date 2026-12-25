@@ -170,6 +170,65 @@ class TestTahap62Performance(unittest.TestCase):
         self.assertEqual(summary["audited"], len(mids))
         self.assertEqual(summary["counts"]["healthy"], len(mids))
 
+    def test_sync_cloud_skips_existing_items_and_avoids_stream_ffprobe(self):
+        import torbox_sync as sync
+
+        db.save_settings({"torbox_api_key": "synthetic"})
+        # Pre-seed an existing cloud item.
+        db.upsert_media_item(
+            {
+                "unique_key": "torbox:torrent:101:1",
+                "source_type": "cloud",
+                "torbox_kind": "torrent",
+                "torbox_item_id": "101",
+                "torbox_file_id": "1",
+                "file_name": "Existing.Movie.2024.mkv",
+                "title": "Existing Movie",
+                "content_category": "general_movie",
+            }
+        )
+        entries = [
+            {
+                "kind": "torrent",
+                "item_id": "101",
+                "_remote": {
+                    "id": 101,
+                    "name": "Existing.Movie.2024",
+                    "download_finished": True,
+                    "download_present": True,
+                    "files": [
+                        {"id": 1, "short_name": "Existing.Movie.2024.mkv", "name": "Existing.Movie.2024/Existing.Movie.2024.mkv", "size": 1000}
+                    ],
+                },
+            },
+            {
+                "kind": "torrent",
+                "item_id": "102",
+                "_remote": {
+                    "id": 102,
+                    "name": "New.Movie.2025",
+                    "download_finished": True,
+                    "download_present": True,
+                    "files": [
+                        {"id": 2, "short_name": "New.Movie.2025.mkv", "name": "New.Movie.2025/New.Movie.2025.mkv", "size": 2000}
+                    ],
+                },
+            },
+        ]
+        TASK_MGR.start("sync_torbox", "Sync test")
+        try:
+            with mock.patch("builtin_inspection.inspect_target") as m_target, mock.patch(
+                "builtin_inspection.inspect_cloud"
+            ) as m_cloud:
+                sync._sync_torbox_cloud_worker(False, entries, False, True)
+            m_target.assert_not_called()
+            m_cloud.assert_not_called()
+            status = TASK_MGR.status()
+            self.assertIn("1 new, 1 existing skipped", status.get("message", ""))
+        finally:
+            if TASK_MGR.status().get("running"):
+                TASK_MGR.finish("done")
+
 
 if __name__ == "__main__":
     unittest.main()

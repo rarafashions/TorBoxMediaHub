@@ -706,12 +706,17 @@ def _run_cloud_sync(
     if archived_missing_cloud:
         invalidate_library_index()
 
-    # Re-classify imported items with the file name and parent folder available.
-    # The add-time hint only sees the provider title, so this second pass can
-    # recover regional evidence that is stored on the TorBox entry itself.
-    TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(discovered))
+    # Re-classify only newly imported items with the file name and parent folder
+    # available. Existing Library rows are skipped so Sync Cloud stays an
+    # inventory operation and never re-processes the whole catalog.
+    new_import_targets = [
+        (mid, entry)
+        for mid, entry in zip(new_or_updated_ids, discovered)
+        if entry.get("is_new_import")
+    ]
+    TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(new_import_targets))
     with db.get_connection() as classify_conn:
-        for done, (mid, entry) in enumerate(zip(new_or_updated_ids, discovered)):
+        for done, (mid, entry) in enumerate(new_import_targets):
             TASK_MGR.update(current=done)
             hint_metadata = entry.get("hint_metadata") or {}
             declared_category = source_category(hint_metadata.get("_roxxySource") or "")
@@ -774,12 +779,11 @@ def _run_cloud_sync(
         classify_conn.commit()
 
 
-    # Apply provided covers/subtitles and perform the per-item subtitle check for
-    # newly imported videos. The bulk Enrich and Fetch Subtitles buttons remain
-    # explicit user actions; this path never re-enriches the existing library.
-    provided_targets = [
-        (mid, entry) for mid, entry in zip(new_or_updated_ids, discovered)
-    ]
+    # Apply provided covers/subtitles and perform the per-item supplied check
+    # ONLY for newly imported videos. Existing Library items are skipped, and
+    # heavy HTTP stream ffprobe / provider enrichment / subtitle search belong
+    # to explicit Retry cloud inspection, Enrich metadata, and Search subtitles.
+    provided_targets = new_import_targets
     if provided_targets:
         finalized: Dict[str, str] = {}
         settings = db.get_settings()
@@ -793,15 +797,12 @@ def _run_cloud_sync(
             ]
         stage = "Inspecting cloud files"
         TASK_MGR.update(stage=stage, current=0, total=len(provided_targets),
-                        message="Checking built-in metadata, artwork and subtitles...")
+                        message="Checking supplied metadata, artwork and subtitles for new videos...")
         TASK_MGR.begin_builtin_progress(len(provided_targets))
         def inspect_cloud(pair):
             mid, entry = pair
             item = db.get_media_item(mid) or {}
-            target = sub_eng._get_torbox_temp_stream_url(item, settings.get("torbox_api_key", ""))
-            result = builtin.inspect_target(target) if target else {"status": "unavailable", "reason": "Stream unavailable"}
-            if result.get("status") != "complete" and result.get("reason") != "ffprobe unavailable":
-                result, target = builtin.inspect_cloud(item, settings.get("torbox_api_key", ""))
+            result = {"status": "complete", "streams": [], "subtitles": [], "artwork": [], "metadata": {}}
             supplied = builtin.supplied_files(entry.get("file_name") or "", entry.get("supplied_files") or [], entry.get("relative_path"))
             result["metadata_sidecars"] = []
             for row in supplied["metadata"]:
@@ -810,8 +811,8 @@ def _run_cloud_sync(
                 result["metadata_sidecars"].append(dict(row, source="torbox_sidecar", **parsed))
             result.setdefault("subtitles", []).extend(dict(row, source="torbox_sidecar") for row in supplied["subtitles"])
             result.setdefault("artwork", []).extend(dict(row, source="torbox_sidecar") for row in supplied["artwork"])
-            if not item.get("has_poster"):
-                builtin.cache_supplied_artwork(mid, item, result, target, settings.get("torbox_api_key", ""))
+            if not item.get("has_poster") and result["artwork"]:
+                builtin.cache_supplied_artwork(mid, item, result, None, settings.get("torbox_api_key", ""))
             return result
         with ThreadPoolExecutor(max_workers=4) as pool:
             inspections = []
@@ -960,9 +961,12 @@ def _run_cloud_sync(
                 )
 
     TASK_MGR.update(stage="Finalizing", message="Saving the sync report...")
+    new_count = len(new_import_targets)
+    existing_skipped = max(0, len(new_or_updated_ids) - new_count)
     summary = (
-        f"TorBox sync completed: {len(discovered)} video files processed "
-        f"(Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
+        f"TorBox sync completed: {len(discovered)} video files checked "
+        f"({new_count} new, {existing_skipped} existing skipped; "
+        f"Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
         f"WebDL {source_counts['webdl']}); "
         f"{archived_missing_cloud} missing Library item(s) archived to history. "
         "Use Enrich metadata and Search subtitles in Download monitor to find additional information."

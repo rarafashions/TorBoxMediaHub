@@ -137,20 +137,18 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
             existing_row
             and fsize > 0
             and int(existing_row.get("file_size") or 0) == fsize
-            and int(existing_row.get("runtime") or 0) > 0
-            and _has_complete_builtin(existing_row)
+            and (int(existing_row.get("runtime") or 0) > 0 or _has_complete_builtin(existing_row))
         ):
-            probe = {
+            return {
                 "status": "complete",
-                "duration_seconds": int(existing_row["runtime"]) * 60,
+                "duration_seconds": int(existing_row.get("runtime") or 0) * 60,
                 "streams": [],
                 "subtitles": [],
                 "artwork": [],
                 "metadata": {},
                 "skipped_unchanged": True,
             }
-        else:
-            probe = builtin.inspect_target(path)
+        probe = builtin.inspect_target(path)
         supplied = builtin.supplied_files(os.path.basename(path), builtin.local_files(path))
         probe["metadata_sidecars"] = [
             {"source": "local_sidecar", "path": row["path"], "name": row["name"],
@@ -253,11 +251,16 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
     if archived_missing_local:
         invalidate_library_index()
 
-    # Probe supplied media after committing the inventory so readers can use it.
-    # Keep provider lookups in the explicit enrichment actions.
-    TASK_MGR.update(stage="Saving inspection results", current=0, total=len(ids),
-                    message="Saving built-in inspection results...")
-    for done, mid in enumerate(ids, start=1):
+    # Probe supplied media ONLY for new or changed files after committing the
+    # inventory. Existing unchanged items are skipped so Scan local stays fast
+    # and does not duplicate Enrich metadata / Search subtitles.
+    inspect_ids = [
+        mid for mid in ids
+        if not (inspections.get(mid) or {}).get("skipped_unchanged")
+    ]
+    TASK_MGR.update(stage="Saving inspection results", current=0, total=len(inspect_ids),
+                    message="Saving built-in inspection results for new or changed files...")
+    for done, mid in enumerate(inspect_ids, start=1):
         item = db.get_media_item(mid) or {}
         try:
             probe = inspections.get(mid, {"status": "failed"})
