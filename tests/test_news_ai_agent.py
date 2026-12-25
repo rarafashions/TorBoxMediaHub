@@ -147,6 +147,44 @@ class NewsAiAgentTests(unittest.TestCase):
             self.assertNotIn("Street Scouting Survival", titles)
             self.assertIn("SDMM-123 Magic Mirror Reality Special", titles)
 
+    def test_chat_narrow_down_and_approved_plan_execution(self):
+        chat_resp = self.client.post(
+            "/api/news/agent/chat",
+            json={"category": "adult", "prompt": "temukan judul JAV dengan tema jebakan suami istri"},
+        )
+        self.assertEqual(chat_resp.status_code, 200)
+        chat_data = chat_resp.get_json()
+        self.assertTrue(chat_data["ok"])
+        self.assertTrue(chat_data["ready_to_execute"])
+        plan = chat_data["proposed_plan"]
+        self.assertIn("cheating wife", plan.get("adult_search_queries") or [])
+
+        with patch("adult_catalog.configured", return_value=True), \
+             patch(
+                 "adult_catalog.search",
+                 return_value={
+                     "items": [
+                         {
+                             "id": "tpdb-2",
+                             "code_id": "JUL-555",
+                             "title": "Cheating Wife Blackmail Trap",
+                             "year": 2024,
+                             "site": "Madonna",
+                             "poster_url": "https://img.example.com/jul555.jpg",
+                         }
+                     ]
+                 },
+             ), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}):
+            ask_resp = self.client.post(
+                "/api/news/agent/ask",
+                json={"category": "adult", "prompt": "temukan judul JAV dengan tema jebakan suami istri", "approved_plan": plan},
+            )
+            self.assertEqual(ask_resp.status_code, 200)
+            ask_data = ask_resp.get_json()
+            titles = [p["title"] for p in ask_data["picks"]]
+            self.assertIn("JUL-555 Cheating Wife Blackmail Trap", titles)
+
 
 if __name__ == "__main__":
     unittest.main()

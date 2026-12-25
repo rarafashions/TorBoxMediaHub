@@ -42,6 +42,18 @@ def api_news_explore():
     return jsonify(result)
 
 
+@bp.route("/api/news/agent/chat", methods=["POST"])
+def api_news_agent_chat():
+    import news_ai_agent as agent
+
+    data = request.get_json(silent=True) or {}
+    category = str(data.get("category") or "general").strip().lower()
+    prompt = str(data.get("prompt") or "").strip()
+    messages = data.get("messages") if isinstance(data.get("messages"), list) else []
+    result = agent.chat_narrow_down(category, prompt, messages=messages)
+    return jsonify(result)
+
+
 @bp.route("/api/news/agent/ask", methods=["POST"])
 def api_news_agent_ask():
     import news_ai_agent as agent
@@ -52,12 +64,14 @@ def api_news_agent_ask():
     use_playwright = bool(data.get("use_playwright", True))
     exclude_in_library = bool(data.get("exclude_in_library", False))
     refresh = bool(data.get("refresh", False))
+    approved_plan = data.get("approved_plan") if isinstance(data.get("approved_plan"), dict) else None
     result = agent.ask_news_agent(
         category,
         prompt,
         use_playwright=use_playwright,
         exclude_in_library=exclude_in_library,
         refresh=refresh,
+        approved_plan=approved_plan,
     )
     return jsonify(result)
 

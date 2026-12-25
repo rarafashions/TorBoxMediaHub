@@ -81,14 +81,16 @@ def _llm_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[
         sys_prompt = (
             "You are an adult/JAV media curation planner for TorBoxMediaHub. "
             "CRITICAL: NEVER invent, translate, or fabricate English movie titles (such as 'Street Scouting Survival' or 'Audition Trap'). "
-            "Only include an entry in recommended_titles if it is a real, exact JAV product code (e.g. 'SDMM-123', 'RCTD-400', 'STARS-804') or an exact verified studio release title. "
-            "If you are not 100% certain of an exact release title, leave recommended_titles as [] and instead provide real search terms in adult_search_queries (e.g. studio prefixes like 'SDMM', 'RCTD', performer names, or English search tags like 'Magic Mirror', 'game show'). "
+            "NEVER use generic studio prefixes (such as 'MIGD', 'SSIS', 'MIDV', 'IPZZ', 'STARS') for thematic/story requests because studio prefixes return unrelated movies. "
+            "Only use a series prefix if the series itself IS the requested theme (e.g. 'SDMM' for Magic Mirror). "
+            "For story/theme prompts (e.g. 'jebakan suami istri', 'cheating wife', 'office'), put 3-5 concise ENGLISH thematic keywords that appear in ThePornDB titles/descriptions in adult_search_queries (e.g. ['cheating wife', 'married woman', 'husband', 'blackmail', 'ntr']). "
+            "Only include an entry in recommended_titles if it is an exact verified JAV code (e.g. 'SDMM-123'). Otherwise leave recommended_titles as []. "
             "Return JSON only with keys: "
             "content_hint ('jav'|'english_adult'|'all'), "
-            "adult_search_queries (array of 2-4 concise search queries/codes for ThePornDB & indexers), "
+            "adult_search_queries (array of 3-5 concise English thematic keywords/performer names for ThePornDB), "
             "recommended_titles (array of verified exact releases only: {\"title\": string, \"year\": integer|null, \"media_type\": \"movie\", \"reason\": string}), "
             "person_name (performer name or empty string), "
-            "search_query (concise search keywords), "
+            "search_query (concise English thematic keywords), "
             "year_min (integer or null), year_max (integer or null), "
             f"target_sources (array of 0-2 keys from {allowed_sources}), "
             "agent_note (1 short English sentence)."
@@ -129,6 +131,127 @@ def _llm_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[
     }
 
 
+def _heuristic_chat_narrow(category: str, messages: List[Dict[str, str]], taste_record: Dict[str, Any]) -> Dict[str, Any]:
+    last_user = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            last_user = str(m.get("content") or "").strip()
+            break
+    plan = _heuristic_plan(category, last_user, taste_record)
+    low = last_user.lower()
+    if category == "adult":
+        is_jav = "jav" in low
+        plan["content_hint"] = "jav" if is_jav else "all"
+        if any(w in low for w in ("suami", "istri", "wife", "husband", "jebak", "trap", "ntr", "selingkuh")):
+            plan["adult_search_queries"] = ["cheating wife", "married woman", "husband", "blackmail"]
+            plan["search_query"] = "cheating wife married woman"
+            reply = (
+                "I detected a married-couple / trap theme. Would you like to narrow down to "
+                "NTR / Cheating Wife, Blackmail / Trap, or Magic Mirror / Prank? "
+                "Pick an option below, reply to refine, or click Approve & Execute Search."
+            )
+            refinements = [
+                "Focus on NTR & Cheating Wife",
+                "Focus on Blackmail & Trap",
+                "Focus on Magic Mirror / Prank",
+                "2022–2026 releases only",
+            ]
+        else:
+            reply = (
+                f"I prepared a search plan for '{last_user}'. "
+                "Reply to narrow down year, sub-genre, or performer, or click Approve & Execute Search."
+            )
+            refinements = ["2023–2026 releases only", "Exclude titles in Library"]
+    else:
+        reply = (
+            f"I prepared a curation plan for '{last_user}'. "
+            "Would you like to narrow down release years, mood, or sub-genre, or click Approve & Execute Search?"
+        )
+        refinements = ["2020–2026 releases only", "Focus on drama & mystery", "Exclude titles in Library"]
+    return {
+        "assistant_reply": reply,
+        "suggested_refinements": refinements,
+        "proposed_plan": plan,
+        "ready_to_execute": True,
+    }
+
+
+def chat_narrow_down(
+    category: str,
+    prompt: str,
+    *,
+    messages: Optional[List[Dict[str, str]]] = None,
+) -> Dict[str, Any]:
+    """Interactive Q&A turn to clarify and narrow down search intent before executing."""
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    history: List[Dict[str, str]] = []
+    for m in (messages or []):
+        if isinstance(m, dict) and m.get("content"):
+            role = "assistant" if m.get("role") == "assistant" else "user"
+            history.append({"role": role, "content": str(m["content"]).strip()})
+    clean_prompt = str(prompt or "").strip()
+    if clean_prompt and (not history or history[-1].get("content") != clean_prompt):
+        history.append({"role": "user", "content": clean_prompt})
+    if not history:
+        return {"ok": False, "error": "Enter a prompt first."}
+
+    smart_db.init_smart_db()
+    taste_record = taste_svc.build_taste_profile(cat)
+    taste_summary = str(taste_record.get("summary_text") or "")
+
+    convo_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history[-8:])
+    if cat == "adult":
+        sys_prompt = (
+            "You are an interactive media curation assistant for TorBoxMediaHub (18+ / JAV). "
+            "Your job is to have a brief narrow-down Q&A with the user BEFORE running the search, and propose an accurate search plan. "
+            "CRITICAL: NEVER invent fake English movie titles and NEVER use generic studio prefixes (like MIGD/SSIS/MIDV) for thematic requests. "
+            "Use concise ENGLISH thematic keywords that match ThePornDB titles/descriptions (e.g. 'cheating wife', 'married woman', 'blackmail', 'husband', 'ntr'). "
+            "Reply in the same language as the user (Indonesian if user writes Indonesian, English if English). "
+            "Return JSON only with keys: "
+            "assistant_reply (1-2 friendly sentences clarifying/narrowing down sub-themes or confirming the search plan), "
+            "suggested_refinements (array of 2-4 short clickable follow-up options to narrow down), "
+            "ready_to_execute (boolean, true when a clear search plan is ready), "
+            "proposed_plan (object with keys: content_hint ('jav'|'english_adult'|'all'), adult_search_queries (array of 3-5 English thematic keywords), "
+            "recommended_titles (array, [] unless exact verified JAV code), person_name (string), search_query (string), year_min (int|null), year_max (int|null), target_sources (array), agent_note (string))."
+        )
+    else:
+        sys_prompt = (
+            "You are an interactive film & TV curation assistant for TorBoxMediaHub. "
+            "Have a brief narrow-down Q&A with the user BEFORE running the search, and propose a structured curation plan. "
+            "Reply in the same language as the user (Indonesian if user writes Indonesian, English if English). "
+            "Return JSON only with keys: "
+            "assistant_reply (1-2 friendly sentences asking a helpful narrow-down question or confirming the plan), "
+            "suggested_refinements (array of 2-4 short clickable follow-up options to narrow down), "
+            "ready_to_execute (boolean, true when a clear search plan is ready), "
+            "proposed_plan (object with keys: recommended_titles (array of 6-15 {\"title\", \"year\", \"media_type\", \"reason\"}), "
+            "person_name (string), search_query (string), year_min (int|null), year_max (int|null), target_sources (array), agent_note (string))."
+        )
+
+    user_prompt = f"Category: {cat}\nLearned taste: {taste_summary}\nConversation:\n{convo_text}\nOutput JSON only."
+    res = llm_client.generate_json(
+        sys_prompt,
+        user_prompt,
+        fallback_fn=lambda: _heuristic_chat_narrow(cat, history, taste_record),
+        timeout_s=20.0,
+    )
+    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    if not data.get("assistant_reply") or not isinstance(data.get("proposed_plan"), dict):
+        data = _heuristic_chat_narrow(cat, history, taste_record)
+
+    return {
+        "ok": True,
+        "category": cat,
+        "provider": res.get("provider") or "local_heuristic",
+        "model": res.get("model") or "",
+        "fallback": bool(res.get("fallback", True)),
+        "assistant_reply": str(data.get("assistant_reply") or ""),
+        "suggested_refinements": list(data.get("suggested_refinements") or [])[:4],
+        "ready_to_execute": bool(data.get("ready_to_execute", True)),
+        "proposed_plan": data.get("proposed_plan") or {},
+        "scraper_capabilities": scraper.get_scraper_capabilities(),
+    }
+
+
 def ask_news_agent(
     category: str,
     prompt: str,
@@ -136,6 +259,7 @@ def ask_news_agent(
     use_playwright: bool = True,
     exclude_in_library: bool = False,
     refresh: bool = False,
+    approved_plan: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run the full AI Agent loop: Taste Profile -> LLM Plan -> Live Scrape -> DB Persist -> Score."""
     cat = "adult" if str(category or "").lower() == "adult" else "general"
@@ -147,7 +271,17 @@ def ask_news_agent(
     taste_svc.record_event(cat, "ai_prompt", clean_prompt, label=clean_prompt, weight=1.5)
     taste_record = taste_svc.build_taste_profile(cat)
 
-    planned = _llm_plan(cat, clean_prompt, taste_record)
+    if isinstance(approved_plan, dict) and approved_plan:
+        cfg = llm_client.get_llm_config()
+        planned = {
+            "plan": approved_plan,
+            "provider": cfg["provider"] if cfg["provider"] != "disabled" else "local_heuristic",
+            "model": cfg.get(f"{cfg['provider']}_model", ""),
+            "fallback": cfg["provider"] == "disabled",
+            "llm_error": "",
+        }
+    else:
+        planned = _llm_plan(cat, clean_prompt, taste_record)
     plan = planned["plan"]
     search_query = str(plan.get("search_query") or clean_prompt).strip()
     tmdb_key = str(db.get_settings().get("tmdb_api_key") or "").strip()
@@ -256,6 +390,12 @@ def ask_news_agent(
         try:
             import adult_catalog
             if adult_catalog.configured():
+                theme_tokens = {
+                    tok
+                    for q_item in adult_queries
+                    for tok in re.findall(r"[a-z0-9]{3,}", q_item.lower())
+                    if tok not in ("jav", "the", "and", "with", "for")
+                }
                 for q_idx, aq in enumerate(adult_queries[:4]):
                     if len(combined) >= 100:
                         break
@@ -266,6 +406,8 @@ def ask_news_agent(
                         display_title = f"{v_code} {v_title}".strip() if (v_code and v_code.lower() not in v_title.lower()) else v_title
                         if not display_title:
                             continue
+                        hay = f"{display_title} {item.get('description') or ''} {item.get('site') or ''}".lower()
+                        theme_hits = sum(1 for tok in theme_tokens if tok in hay)
                         pick_key = "tpdb_" + hashlib.sha1(display_title.lower().encode("utf-8")).hexdigest()[:14]
                         pick_row = {
                             "pick_key": pick_key,
@@ -279,10 +421,15 @@ def ask_news_agent(
                             "poster_url": item.get("poster_url") or "",
                             "source_name": "ThePornDB",
                             "source_url": "",
-                            "rank_order": 15 + q_idx * 6 + r_idx,
+                            "rank_order": max(1, 30 - theme_hits * 5) + q_idx * 6 + r_idx,
+                            "_theme_hits": theme_hits,
                         }
                         smart_db.upsert_pick(pick_row)
                         _push_pick(pick_row)
+                # Prefer items that actually match the thematic keywords when available.
+                matched_theme = [p for p in combined if int(p.get("_theme_hits") or 0) > 0]
+                if len(matched_theme) >= 4:
+                    combined[:] = matched_theme + [p for p in combined if int(p.get("_theme_hits") or 0) == 0][:10]
         except Exception:
             pass
 

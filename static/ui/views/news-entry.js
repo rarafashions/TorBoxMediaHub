@@ -227,18 +227,22 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     }
   };
 
-  return { close, metaRow, statusNote, gridHost, pagerHost, renderPage };
+  return { close, metaRow, statusNote, scrollBody, gridHost, pagerHost, renderPage };
 }
 
 function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false } = {}) {
   const { state, el, api, jsonBody, runAsyncAction } = ctx;
   const category = (state.news && state.news.category) || "general";
   let showcase = null;
+  let proposedPlan = null;
+  const chatHistory = [{ role: "user", content: initialPrompt }];
+
   const refreshBtn = el("button", {
     type: "button",
     class: "v6-btn v6-btn--sm",
     text: "Re-scrape live",
-    onclick: (e) => runAsyncAction(e.currentTarget, () => runAgent(true), { busyText: "Scraping..." }),
+    hidden: true,
+    onclick: (e) => runAsyncAction(e.currentTarget, () => executePlan(true), { busyText: "Scraping..." }),
   });
 
   showcase = openNewsShowcase(ctx, {
@@ -248,10 +252,121 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     actions: [refreshBtn],
   });
 
-  const runAgent = async (refresh = false) => {
+  const chatThread = el("div", { class: "tmh-news-chat__thread" });
+  const chipsRow = el("div", { class: "tmh-news-chat__chips" });
+  const planPreview = el("div", { class: "tmh-news-chat__plan" });
+  const replyInput = el("input", {
+    type: "text",
+    class: "v6-input tmh-news-chat__input",
+    placeholder: "Reply to narrow down (e.g. '2022-2026 only' or 'focus NTR / blackmail')...",
+    "aria-label": "Narrow down reply",
+  });
+  const executeBtn = el("button", {
+    type: "button",
+    class: "v6-btn v6-btn--primary",
+    text: "Approve & Execute Search",
+    disabled: true,
+    onclick: (e) => runAsyncAction(e.currentTarget, () => executePlan(false), { busyText: "Searching..." }),
+  });
+
+  const chatBox = el("section", { class: "tmh-news-chat" },
+    chatThread,
+    planPreview,
+    chipsRow,
+    el("form", {
+      class: "tmh-news-chat__form",
+      onsubmit: (e) => {
+        e.preventDefault();
+        const msg = replyInput.value.trim();
+        if (!msg) return;
+        replyInput.value = "";
+        sendChatTurn(msg);
+      },
+    },
+      replyInput,
+      el("button", { type: "submit", class: "v6-btn v6-btn--sm", text: "Refine" }),
+      executeBtn
+    )
+  );
+  showcase.scrollBody.insertBefore(chatBox, showcase.gridHost);
+
+  const renderThread = () => {
+    chatThread.replaceChildren(
+      ...chatHistory.map((m) => el("div", { class: `tmh-news-chat__msg is-${m.role}` },
+        el("span", { class: "tmh-news-chat__role", text: m.role === "assistant" ? "AI" : "You" }),
+        el("span", { class: "tmh-news-chat__text", text: m.content })
+      ))
+    );
+  };
+
+  const renderPlanSummary = (plan) => {
+    planPreview.replaceChildren();
+    if (!plan || typeof plan !== "object") return;
+    const tags = [];
+    const queries = Array.isArray(plan.adult_search_queries) && plan.adult_search_queries.length
+      ? plan.adult_search_queries
+      : (plan.search_query ? [plan.search_query] : []);
+    if (queries.length) tags.push(`Queries: ${queries.join(", ")}`);
+    if (plan.person_name) tags.push(`Person: ${plan.person_name}`);
+    if (Array.isArray(plan.recommended_titles) && plan.recommended_titles.length) {
+      tags.push(`${plan.recommended_titles.length} curated titles`);
+    }
+    if (plan.year_min || plan.year_max) {
+      tags.push(`Years: ${plan.year_min || "any"}–${plan.year_max || "now"}`);
+    }
+    if (tags.length) {
+      planPreview.append(
+        el("span", { class: "tmh-news-badge", text: "Proposed plan" }),
+        ...tags.map((t) => el("span", { class: "tmh-news-chat__tag", text: t }))
+      );
+    }
+  };
+
+  const sendChatTurn = async (userReply) => {
+    if (userReply) chatHistory.push({ role: "user", content: userReply });
+    renderThread();
+    showcase.statusNote.textContent = "AI Agent is analyzing your request and preparing a narrow-down plan...";
+    executeBtn.disabled = true;
+    try {
+      const res = await api("/api/news/agent/chat", jsonBody({
+        category,
+        prompt: initialPrompt,
+        messages: chatHistory,
+      }));
+      showcase.metaRow.replaceChildren();
+      if (res.provider) {
+        showcase.metaRow.append(el("span", { class: "tmh-news-badge", text: `AI: ${res.provider}${res.model ? ` (${res.model})` : ""}` }));
+      }
+      if (res.scraper_capabilities) {
+        const pw = res.scraper_capabilities.playwright_available ? "Playwright + HTTP" : "HTTP / TMDB";
+        showcase.metaRow.append(el("span", { class: "tmh-news-badge", text: `Scraper: ${pw}` }));
+      }
+      if (res.assistant_reply) {
+        chatHistory.push({ role: "assistant", content: res.assistant_reply });
+      }
+      renderThread();
+      proposedPlan = res.proposed_plan || null;
+      renderPlanSummary(proposedPlan);
+      chipsRow.replaceChildren(
+        ...(Array.isArray(res.suggested_refinements) ? res.suggested_refinements : []).map((chip) => el("button", {
+          type: "button",
+          class: "tmh-news-kw",
+          text: chip,
+          onclick: () => sendChatTurn(chip),
+        }))
+      );
+      executeBtn.disabled = false;
+      showcase.statusNote.textContent = "Review the plan above, narrow down via chat, or click Approve & Execute Search.";
+    } catch (err) {
+      showcase.statusNote.textContent = err.message || "Could not prepare AI plan.";
+      executeBtn.disabled = false;
+    }
+  };
+
+  const executePlan = async (refresh = false) => {
     showcase.statusNote.textContent = refresh
       ? "Running fresh live scrape & AI ranking (up to 100 titles)..."
-      : "AI Agent is analyzing your taste profile and curating up to 100 titles...";
+      : "Executing approved plan and fetching up to 100 titles...";
     try {
       const res = await api("/api/news/agent/ask", jsonBody({
         category,
@@ -259,7 +374,9 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         use_playwright: usePlaywright,
         exclude_in_library: excludeInLibrary,
         refresh,
+        approved_plan: proposedPlan,
       }));
+      refreshBtn.hidden = false;
       showcase.metaRow.replaceChildren();
       if (res.provider) {
         showcase.metaRow.append(el("span", { class: "tmh-news-badge", text: `AI: ${res.provider}${res.model ? ` (${res.model})` : ""}` }));
@@ -286,7 +403,9 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       showcase.statusNote.textContent = err.message || "AI Curator failed.";
     }
   };
-  runAgent(false);
+
+  renderThread();
+  sendChatTurn("");
 }
 
 function buildForYouSection(ctx) {

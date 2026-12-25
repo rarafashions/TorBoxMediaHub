@@ -820,3 +820,80 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+
+/* Interactive Narrow-Down Chat inside Editorial Showcase */
+.tmh-news-chat {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  background: var(--news-surface);
+  border: 1px solid var(--news-border);
+}
+
+.tmh-news-chat__thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.tmh-news-chat__msg {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.tmh-news-chat__role {
+  flex: 0 0 auto;
+  min-width: 34px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--news-muted);
+}
+
+.tmh-news-chat__msg.is-assistant .tmh-news-chat__role {
+  background: var(--news-accent);
+  color: #fff;
+}
+
+.tmh-news-chat__plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tmh-news-chat__tag {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--news-muted);
+}
+
+.tmh-news-chat__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tmh-news-chat__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.tmh-news-chat__input {
+  flex: 1 1 260px;
+}
