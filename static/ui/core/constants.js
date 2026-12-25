@@ -69,7 +69,7 @@ const QUALITY_LABEL = {
     360: "360p",
   };
 
-const SUBTITLE_EXEMPT_CATEGORIES = new Set(["indo", "indo_movie", "english_adult"]);
+const SUBTITLE_EXEMPT_CATEGORIES = new Set(["indo", "indo_movie"]);
 
 /* The download panel can hold dozens of history rows; show a subset so the
      page stays readable and note the remaining count. */
@@ -107,6 +107,13 @@ const SECRET_FIELDS = [
       flag: "has_opensubtitles_api_key",
       label: "OpenSubtitles API Key",
       hint: "Optional. Tried after SubtitleDB when EN/ID subtitles are not found.",
+    },
+    {
+      draft: "subdl",
+      setting: "subdl_api_key",
+      flag: "has_subdl_api_key",
+      label: "SubDL API Key",
+      hint: "Optional. Recommended for EN/ID subtitles, adult/alternative releases, and non-English titles (e.g. Czech).",
     },
   ];
 

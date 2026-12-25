@@ -41,6 +41,8 @@ HTTP_SESSION.mount("https://", _adapter)
 TORBOX_API_BASE = "https://api.torbox.app/v1/api"
 OPENSUBTITLES_API_BASE = "https://api.opensubtitles.com/api/v1"
 OPENSUBTITLES_USER_AGENT = "TorBoxMediaHub/1.3"
+SUBDL_API_BASE = "https://api.subdl.com/api/v1"
+SUBDL_DL_BASE = "https://dl.subdl.com"
 
 
 class SubtitleProviderError(RuntimeError):
@@ -551,23 +553,41 @@ def find_torbox_cloud_subtitle_for_item(
     return download_torbox_cloud_subtitle_from_index(item, torbox_api_key, idx, target_language)
 
 
-def _search_subtitlecat_jav(
-    code_id: str, dest_base_name: str, target_language: str
+def _search_subtitlecat(
+    query: str,
+    dest_base_name: str,
+    target_language: str,
+    *,
+    require_exact_code: bool = True,
 ) -> Optional[Tuple[str, str]]:
-    """Search SubtitleCat by JAV code and download only an explicitly tagged language."""
-    if not code_id or target_language not in ("en", "id"):
+    """Search SubtitleCat by JAV code or adult scene title and download matching language."""
+    if not query or target_language not in ("en", "id"):
         return None
     try:
-        url = f"https://www.subtitlecat.com/index.php?search={quote_plus(code_id)}"
+        url = f"https://www.subtitlecat.com/index.php?search={quote_plus(query)}"
         resp = HTTP_SESSION.get(url, timeout=10)
         if resp.status_code != 200:
             return None
         soup = BeautifulSoup(resp.text, "html.parser")
         target_href = None
-        for anchor in soup.select("table.sub-table tbody tr td a"):
-            if code_id.upper() in anchor.get_text(" ", strip=True).upper():
-                target_href = anchor.get("href")
-                break
+        if require_exact_code:
+            for anchor in soup.select("table.sub-table tbody tr td a"):
+                if query.upper() in anchor.get_text(" ", strip=True).upper():
+                    target_href = anchor.get("href")
+                    break
+        else:
+            from subtitle_match_validator import normalized_name_tokens
+            expected = normalized_name_tokens(query)
+            best_score = 0.0
+            for anchor in soup.select("table.sub-table tbody tr td a"):
+                actual = normalized_name_tokens(anchor.get_text(" ", strip=True))
+                if len(expected) < 2 or len(actual) < 2:
+                    continue
+                overlap = len(expected & actual)
+                ratio = overlap / len(expected)
+                if overlap >= 2 and ratio >= 0.5 and ratio > best_score:
+                    best_score = ratio
+                    target_href = anchor.get("href")
         if not target_href:
             return None
         detail_url = target_href if target_href.startswith("http") else f"https://www.subtitlecat.com/{target_href.lstrip('/')}"
@@ -593,6 +613,13 @@ def _search_subtitlecat_jav(
         return (saved, target_language) if saved else None
     except Exception:
         return None
+
+
+def _search_subtitlecat_jav(
+    code_id: str, dest_base_name: str, target_language: str
+) -> Optional[Tuple[str, str]]:
+    """Search SubtitleCat by JAV code and download only an explicitly tagged language."""
+    return _search_subtitlecat(code_id, dest_base_name, target_language, require_exact_code=True)
 
 
 def _downloaded_subtitle_passes_audit(path: str, expected_language: str) -> bool:
@@ -1041,6 +1068,95 @@ def _preferred_subtitle_title(item: Dict[str, Any], is_episodic: bool) -> str:
     return meta_eng.clean_search_title(item.get("file_name") or "") or str(item.get("file_name") or "")
 
 
+def _search_subdl_api(
+    query_title: str,
+    dest_base_name: str,
+    *,
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    target_language: str = "en",
+    subdl_api_key: str = "",
+    item: Optional[Dict[str, Any]] = None,
+    diagnostics: Optional[List[str]] = None,
+) -> Optional[Tuple[str, str]]:
+    """Search SubDL REST API for EN/ID subtitles (including adult and non-English releases)."""
+    api_key = str(subdl_api_key or "").strip()
+    if not api_key or _provider_cooldown_remaining("SubDL"):
+        return None
+    lang_code = "EN" if target_language == "en" else "ID"
+    media = dict(item or {})
+    if query_title and not media.get("title"):
+        media["title"] = query_title
+    params: Dict[str, Any] = {
+        "api_key": api_key,
+        "film_name": query_title,
+        "languages": lang_code,
+        "subs_per_page": 10,
+    }
+    if season is not None:
+        params["season_number"] = int(season)
+    if episode is not None:
+        params["episode_number"] = int(episode)
+    try:
+        resp = HTTP_SESSION.get(f"{SUBDL_API_BASE}/subtitles", params=params, timeout=12)
+        if resp.status_code == 429:
+            record_subtitle_provider_failure("SubDL", status=429, detail="Rate limited", cooldown=_retry_after_seconds(resp))
+            if diagnostics is not None:
+                diagnostics.append("subdl_rate_limited")
+            return None
+        if resp.status_code in (401, 403):
+            record_subtitle_provider_failure("SubDL", status=resp.status_code, detail="API key rejected", cooldown=300)
+            if diagnostics is not None:
+                diagnostics.append("subdl_auth_failed")
+            return None
+        if resp.status_code >= 500:
+            record_subtitle_provider_failure("SubDL", status=resp.status_code, detail=f"HTTP {resp.status_code}", cooldown=60)
+            return None
+        if resp.status_code != 200:
+            return None
+        payload = resp.json() if "json" in (resp.headers.get("content-type") or "").lower() else {}
+        if payload.get("status") is False:
+            return None
+        record_subtitle_provider_ok("SubDL")
+        subtitles = payload.get("subtitles") or []
+        if not isinstance(subtitles, list) or not subtitles:
+            return None
+        category = str(media.get("content_category") or "").lower()
+        for sub in subtitles[:8]:
+            if not isinstance(sub, dict):
+                continue
+            release_name = str(sub.get("release_name") or sub.get("name") or "").strip()
+            if category == "english_adult" and not _english_adult_release_matches(media, {"MovieReleaseName": release_name}):
+                continue
+            sub_url = str(sub.get("url") or "").strip()
+            if not sub_url:
+                continue
+            full_dl = sub_url if sub_url.startswith("http") else urljoin(SUBDL_DL_BASE, sub_url)
+            dl_resp = HTTP_SESSION.get(full_dl, timeout=15)
+            if dl_resp.status_code != 200 or not dl_resp.content:
+                continue
+            saved_path = None
+            if dl_resp.content[:2] == b"PK":
+                extracted = _extract_subtitle_from_zip(dl_resp.content, f"{dest_base_name}_{target_language}", target_language=target_language)
+                if extracted and extracted[1] == target_language:
+                    saved_path = extracted[0]
+            else:
+                saved_path = _save_subtitle_bytes(dl_resp.content, f"{dest_base_name}_{target_language}", ext=".srt")
+            if saved_path and _downloaded_subtitle_passes_audit(saved_path, target_language):
+                return saved_path, target_language
+            if saved_path and os.path.isfile(saved_path):
+                try:
+                    os.remove(saved_path)
+                except OSError:
+                    pass
+        return None
+    except Exception as exc:
+        LOGGER.warning("SubDL provider failed (%s)", type(exc).__name__)
+        if diagnostics is not None:
+            diagnostics.append("subdl_error")
+        return None
+
+
 def _search_external_subtitle(
     query_title: str,
     dest_base_name: str,
@@ -1050,9 +1166,10 @@ def _search_external_subtitle(
     target_language: str,
     item: Optional[Dict[str, Any]] = None,
     opensubtitles_api_key: str = "",
+    subdl_api_key: str = "",
     diagnostics: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str, str]]:
-    """Try SubtitleDB first, then OpenSubtitles only when a key is configured."""
+    """Try SubtitleDB, SubtitleCat (for adult), SubDL, then OpenSubtitles."""
     before_diagnostics = len(diagnostics) if diagnostics is not None else 0
     try:
         result = _search_subtitledb(
@@ -1068,6 +1185,23 @@ def _search_external_subtitle(
         return result[0], result[1], "subtitledb"
     if diagnostics is not None and len(diagnostics) == before_diagnostics:
         diagnostics.append("subtitledb_no_match")
+
+    category = str((item or {}).get("content_category") or "").lower()
+    if category == "english_adult":
+        sc_result = _search_subtitlecat(
+            query_title, dest_base_name, target_language=target_language, require_exact_code=False,
+        )
+        if sc_result and sc_result[1] == target_language:
+            return sc_result[0], sc_result[1], "subtitlecat"
+
+    if str(subdl_api_key or "").strip():
+        subdl_result = _search_subdl_api(
+            query_title, dest_base_name, season=season, episode=episode,
+            target_language=target_language, subdl_api_key=subdl_api_key,
+            item=item, diagnostics=diagnostics,
+        )
+        if subdl_result:
+            return subdl_result[0], subdl_result[1], "subdl"
 
     if not str(opensubtitles_api_key or "").strip():
         return None
@@ -1097,6 +1231,7 @@ def fetch_subtitle_for_language(
     torbox_api_key: str = "",
     torbox_sub_index: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
     opensubtitles_api_key: str = "",
+    subdl_api_key: str = "",
     available_tracks: Optional[List[Dict[str, Any]]] = None,
     diagnostics: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -1179,6 +1314,7 @@ def fetch_subtitle_for_language(
             title_q, dest_base, season=season, episode=episode,
             target_language=language, item=item,
             opensubtitles_api_key=opensubtitles_api_key,
+            subdl_api_key=subdl_api_key,
             diagnostics=diagnostics,
         )
     except SubtitleProviderError:
@@ -1347,6 +1483,7 @@ def fetch_subtitle_for_item(
     torbox_api_key: str = "",
     torbox_sub_index: Optional[Dict[Tuple[str, str], List[Dict[str, Any]]]] = None,
     opensubtitles_api_key: str = "",
+    subdl_api_key: str = "",
     diagnostics: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     from dual_subtitle_engine import track_kind_from_names
@@ -1416,6 +1553,7 @@ def fetch_subtitle_for_item(
                 title_q, dest_base, season=season, episode=episode,
                 target_language=target_language, item=item,
                 opensubtitles_api_key=opensubtitles_api_key,
+                subdl_api_key=subdl_api_key,
                 diagnostics=diagnostics,
             )
         except SubtitleProviderError:

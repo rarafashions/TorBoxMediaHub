@@ -237,6 +237,23 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
         if resp.status_code in (401, 403):
             return {"valid": False, "message": f"OpenSubtitles rejected the API key (HTTP {resp.status_code})."}
         return {"valid": None, "message": f"OpenSubtitles replied HTTP {resp.status_code}; the key could not be verified."}
+    if setting == "subdl_api_key":
+        try:
+            resp = meta_eng.HTTP_SESSION.get(
+                f"{sub_eng.SUBDL_API_BASE}/subtitles",
+                params={"api_key": key, "film_name": "the matrix", "languages": "EN", "subs_per_page": 1},
+                timeout=12,
+            )
+        except Exception:
+            return {"valid": None, "message": "Could not reach SubDL."}
+        if resp.status_code == 200:
+            payload = resp.json() if "json" in (resp.headers.get("content-type") or "").lower() else {}
+            if payload.get("status") is False:
+                return {"valid": False, "message": str(payload.get("error") or "SubDL rejected the API key.")}
+            return {"valid": True, "message": "SubDL key is valid."}
+        if resp.status_code in (401, 403):
+            return {"valid": False, "message": f"SubDL rejected the API key (HTTP {resp.status_code})."}
+        return {"valid": None, "message": f"SubDL replied HTTP {resp.status_code}; the key could not be verified."}
     if setting == "nzbfinder_api_key":
         base = (os.environ.get("TBH_NZBFINDER_BASE") or "https://nzbfinder.ws").rstrip("/")
         try:

@@ -626,6 +626,7 @@ def _batch_subtitle_worker() -> None:
     )
     torbox_key = (settings.get("torbox_api_key") or "").strip()
     opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    subdl_key = (settings.get("subdl_api_key") or "").strip()
     processed = found_count = downloaded_count = 0
     cloud_targets = any(item.get("source_type") == "cloud" for item in targets)
     torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key and cloud_targets else None
@@ -678,6 +679,7 @@ def _batch_subtitle_worker() -> None:
                     result = sub_eng.fetch_subtitle_for_language(
                         item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
                         opensubtitles_api_key=opensubtitles_key,
+                        subdl_api_key=subdl_key,
                         available_tracks=known,
                         diagnostics=diagnostics,
                     )

@@ -131,6 +131,7 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     "prowlarr_api_key": "",
     "nzbfinder_api_key": "",
     "opensubtitles_api_key": "",
+    "subdl_api_key": "",
     "local_scan_paths": "[]",
     "local_download_path": "",
     # Legacy Roxxy slot; kept writable so old pages and the shared setting stay aligned.
@@ -2250,7 +2251,7 @@ def get_media_process_history(media_id: int) -> List[Dict[str, Any]]:
                        "message": f"Subtitle {str(row.get('language') or '').upper()} available" + (" (embedded)." if row.get("is_embedded") else "."),
                        "source": row.get("subtitle_source") or "", "language": row.get("language"),
                        "created_at": row.get("updated_at") or row.get("created_at") or created})
-    if not subtitles and not any(e.get("stage") == "subtitle" for e in events) and not item.get("has_subtitle") and item.get("content_category") not in ("indo", "indo_movie", "english_adult"):
+    if not subtitles and not any(e.get("stage") == "subtitle" for e in events) and not item.get("has_subtitle") and item.get("content_category") not in ("indo", "indo_movie"):
         events.append({"stage": "subtitle", "status": "missing", "message": "No EN/ID subtitles recorded yet.", "source": "", "created_at": ""})
     return sorted(events, key=lambda e: (str(e.get("created_at") or ""), int(e.get("id") or 0)))
 
@@ -2717,6 +2718,8 @@ def get_settings() -> Dict[str, str]:
         result["nzbfinder_api_key"] = os.environ["NZBFINDER_API_KEY"].strip()
     if os.environ.get("OPENSUBTITLES_API_KEY") and not result.get("opensubtitles_api_key"):
         result["opensubtitles_api_key"] = os.environ["OPENSUBTITLES_API_KEY"].strip()
+    if os.environ.get("SUBDL_API_KEY") and not result.get("subdl_api_key"):
+        result["subdl_api_key"] = os.environ["SUBDL_API_KEY"].strip()
 
     if not (result.get("media_player") or "").strip():
         result["media_player"] = "vlc"
@@ -2751,6 +2754,7 @@ SECRET_SETTING_KEYS = (
     "prowlarr_api_key",
     "nzbfinder_api_key",
     "opensubtitles_api_key",
+    "subdl_api_key",
     "trakt_client_id",
 )
 

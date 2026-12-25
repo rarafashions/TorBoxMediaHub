@@ -859,10 +859,12 @@ def api_media_subtitle_language(media_id: int, language: str):
     settings = db.get_settings()
     torbox_key = (settings.get("torbox_api_key") or "").strip()
     opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    subdl_key = (settings.get("subdl_api_key") or "").strip()
     diagnostics = []
     try:
         result = sub_eng.fetch_subtitle_for_language(item, language, torbox_api_key=torbox_key,
                                                      opensubtitles_api_key=opensubtitles_key,
+                                                     subdl_api_key=subdl_key,
                                                      diagnostics=diagnostics)
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",
@@ -976,10 +978,12 @@ def api_media_subtitle_single(media_id: int):
     settings = db.get_settings()
     torbox_key = (settings.get("torbox_api_key") or "").strip()
     opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
+    subdl_key = (settings.get("subdl_api_key") or "").strip()
     diagnostics = []
     try:
         res = sub_eng.fetch_subtitle_for_item(item, torbox_api_key=torbox_key,
                                              opensubtitles_api_key=opensubtitles_key,
+                                             subdl_api_key=subdl_key,
                                              diagnostics=diagnostics)
     except sub_eng.SubtitleProviderError as exc:
         db.record_media_process_event(media_id, "subtitle", "failed",

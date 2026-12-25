@@ -35,7 +35,7 @@ function applySettingsData(ctx, data) {
   s.indonesian = Boolean((data.subtitle_preferences || {}).indonesian_enabled);
   s.downloadDefault = data.default_download_path || "";
   s.downloadPath = cfg.local_download_path || cfg.roxxy_download_path || "";
-  s.keyDrafts = { torbox: "", tpdb: "", drunkenslug: "", nzbgeek: "", nzbfinder: "", newznab: "", prowlarr: "", opensubtitles: "", trakt: "" };
+  s.keyDrafts = { torbox: "", tpdb: "", drunkenslug: "", nzbgeek: "", nzbfinder: "", newznab: "", prowlarr: "", opensubtitles: "", subdl: "", trakt: "" };
   s.indexerDrafts = {
     newznabUrl: cfg.newznab_url || "",
     prowlarrUrl: cfg.prowlarr_url || "",

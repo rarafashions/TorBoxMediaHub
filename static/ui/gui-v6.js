@@ -210,6 +210,7 @@ import {
     { draft: "newznab", setting: "newznab_api_key", flag: "has_newznab_api_key", label: "Newznab API Key", hint: "Optional. Paired with the Newznab/Jackett URL in the Indexer panel; Test connection also reports XXX categories.", urlDraft: "newznabUrl", docs: "https://github.com/Jackett/Jackett", docsLabel: "Jackett" },
     { draft: "prowlarr", setting: "prowlarr_api_key", flag: "has_prowlarr_api_key", label: "Prowlarr API Key", hint: "Optional. Prowlarr bridges torrents and NZB; Test connection reads the indexer list and XXX categories.", urlDraft: "prowlarrUrl", docs: "https://prowlarr.com", docsLabel: "Prowlarr" },
     { draft: "opensubtitles", setting: "opensubtitles_api_key", flag: "has_opensubtitles_api_key", label: "OpenSubtitles API Key", hint: "Optional fallback for EN/ID subtitles.", docs: "https://www.opensubtitles.com/consumers", docsLabel: "OpenSubtitles" },
+    { draft: "subdl", setting: "subdl_api_key", flag: "has_subdl_api_key", label: "SubDL API Key", hint: "Optional. Recommended for EN/ID subtitles, adult/alternative releases, and non-English titles (e.g. Czech).", docs: "https://subdl.com/panel/api", docsLabel: "SubDL" },
     { draft: "trakt", setting: "trakt_client_id", flag: "has_trakt_client_id", label: "Trakt Client ID", hint: `Created at app.trakt.tv/settings/apps. Register the Redirect URI ${window.location.origin}/api/trakt/callback. No Client Secret (PKCE).`, docs: "https://app.trakt.tv/settings/apps", docsLabel: "Trakt Apps" },
   ];
 
