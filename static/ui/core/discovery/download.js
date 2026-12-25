@@ -34,6 +34,29 @@ export function downloadablePoster(url) {
   return /^https:\/\//i.test(raw) ? raw : "";
 }
 
+function unwrapPosterUrl(url) {
+  const direct = downloadablePoster(url);
+  if (direct) return direct;
+  const raw = String(url || "").trim();
+  const qIdx = raw.indexOf("?");
+  if (raw.startsWith("/api/") && qIdx !== -1) {
+    try {
+      return downloadablePoster(new URLSearchParams(raw.slice(qIdx + 1)).get("url"));
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function resolvedPosterUrl(spec) {
+  return (
+    unwrapPosterUrl(spec.posterUrl)
+    || unwrapPosterUrl(spec.metadata && spec.metadata.poster)
+    || unwrapPosterUrl(spec.metadata && spec.metadata.background)
+  );
+}
+
 function appendCommon(body, spec) {
   if (spec.title != null) body.title = spec.title;
   if (spec.category) body.category = spec.category;
@@ -47,7 +70,8 @@ function appendCommon(body, spec) {
   if (spec.replaceMediaId) body.replace_media_id = spec.replaceMediaId;
   if (spec.deleteRemoteOnReplace) body.delete_remote_on_replace = true;
   const poster = downloadablePoster(spec.posterUrl);
-  if (poster) body.poster_url = poster;
+  const resolved = poster || resolvedPosterUrl(spec);
+  if (resolved) body.poster_url = resolved;
   return body;
 }
 
@@ -79,7 +103,8 @@ export function webdlPageRequest(spec = {}) {
   if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   if (spec.metadata) body.metadata = spec.metadata;
   const poster = downloadablePoster(spec.posterUrl);
-  if (poster) body.poster_url = poster;
+  const resolved = poster || resolvedPosterUrl(spec);
+  if (resolved) body.poster_url = resolved;
   return submitRequest(body);
 }
 
@@ -89,7 +114,8 @@ export function webdlLinkRequest(spec = {}) {
   if (spec.category) body.category = spec.category;
   if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
   const poster = downloadablePoster(spec.posterUrl);
-  if (poster) body.poster_url = poster;
+  const resolved = poster || resolvedPosterUrl(spec);
+  if (resolved) body.poster_url = resolved;
   return submitRequest(body);
 }
 
