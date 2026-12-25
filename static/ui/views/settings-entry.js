@@ -821,9 +821,10 @@ function packPanel(ctx) {
   };
 
   const rows = Array.isArray(p.rows) ? p.rows : [];
-  const grouped = rows.filter((r) => r.decision === "grouped").length;
-  const skipped = rows.length - grouped;
-  const list = rows.map((item) => {
+  const ungroupedRows = rows.filter((r) => r.decision !== "grouped");
+  const grouped = rows.length - ungroupedRows.length;
+  const skipped = ungroupedRows.length;
+  const list = ungroupedRows.map((item) => {
     const modeInput = el("select", { class: "v6-input" },
       ...["auto", "sequential", "manual", "off"].map((mode) =>
         el("option", { value: mode, selected: item.mode === mode, text: mode })
@@ -871,16 +872,18 @@ function packPanel(ctx) {
   const body = p.error
     ? el("p", { class: "v6-panel__empty", text: p.error })
     : !p.rows
-      ? el("p", { class: "v6-panel__note", text: p.busy ? "Loading packs..." : "Load the list to see the latest grouping decisions." })
-      : rows.length
+      ? el("p", { class: "v6-panel__note", text: p.busy ? "Loading packs..." : "Load the list to see ungrouped multi-file packs." })
+      : ungroupedRows.length
         ? el("div", { class: "v6-rowlist" }, ...list)
-        : el("p", { class: "v6-panel__empty", text: "No multi-file packs detected in adult categories yet." });
+        : rows.length
+          ? el("p", { class: "v6-panel__empty", text: "All detected multi-file packs are already grouped." })
+          : el("p", { class: "v6-panel__empty", text: "No multi-file packs detected in adult categories yet." });
 
   return settingsPanel(
     ctx,
     "Series packs (site rip)",
     rows.length
-      ? `${numberLabel(grouped)} grouped · ${numberLabel(skipped)} skipped. Sequential/manual modes use the filename order (or "Scene N"); split-scene packs are merged only when you choose that mode. Off separates them again.`
+      ? `${numberLabel(skipped)} ungrouped shown · ${numberLabel(grouped)} already grouped. Sequential/manual modes merge ungrouped packs using the filename order (or "Scene N").`
       : "Multi-file packs under one TorBox parent can be merged into a single series. The parent name is used as the title; adult stays behind the 18+ gate.",
     [body],
     [el("button", {
