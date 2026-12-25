@@ -26,7 +26,6 @@ _BLOCK_MARKERS = (
 )
 
 SOURCE_TARGET_URLS: Dict[str, str] = {
-    "tmdb_curated": "https://www.themoviedb.org/movie/top-rated",
     "metacritic_movies": "https://www.metacritic.com/browse/movie/",
     "rotten_tomatoes": "https://editorial.rottentomatoes.com/guide/popular-movies/",
     "imdb_curated": "https://www.imdb.com/list/ls063596142/",

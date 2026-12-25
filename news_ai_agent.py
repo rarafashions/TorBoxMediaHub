@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 import ai_llm_client as llm_client
+import database_manager as db
 import news_scraper_engine as scraper
 import smart_news_db as smart_db
 import smart_news_service as news_svc
@@ -29,22 +30,21 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
             target_sources.append("xbiz_awards")
         if any(w in low for w in ("imdb", "erotic", "nudity", "romance", "list")):
             target_sources.append("imdb_adult_lists")
-        if not target_sources:
-            target_sources = ["avn_awards", "imdb_adult_lists"]
     else:
-        if any(w in low for w in ("rotten", "tomatoes", "fresh", "popular")):
+        if any(w in low for w in ("rotten", "tomatoes", "fresh")):
             target_sources.append("rotten_tomatoes")
-        if any(w in low for w in ("imdb", "top", "best", "list")):
+        if any(w in low for w in ("imdb", "list")):
             target_sources.append("imdb_curated")
-        if "letterboxd" in low or "indie" in low or "hidden" in low:
+        if "letterboxd" in low:
             target_sources.append("letterboxd")
-        if "metacritic" in low or "critic" in low:
+        if "metacritic" in low:
             target_sources.append("metacritic_movies")
-        if not target_sources:
-            target_sources = ["rotten_tomatoes", "imdb_curated"]
+
+    person_match = re.search(r"(?:starring|featuring|with|by|actor|actress|director)\s+([A-Za-z0-9 .'-]{2,40})", q, flags=re.IGNORECASE)
+    person_name = person_match.group(1).strip(" .") if person_match else ""
 
     cleaned = re.sub(
-        r"\b(cari|carikan|buatkan|daftar|film|movies?|yang|belum ada di library|not in library|top \d+|best|terbaik|tolong)\b",
+        r"\b(cari|carikan|buatkan|daftar|film|movies?|television|projects?|starring|featuring|emphasizing|recent|yang|belum ada di library|not in library|top \d+|best|terbaik|tolong)\b",
         " ",
         q,
         flags=re.IGNORECASE,
@@ -53,12 +53,16 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
 
     profile = (taste_record or {}).get("profile") or {}
     top_genres = [g["name"] for g in (profile.get("top_genres") or [])[:2]]
-    note = f"Matched query '{cleaned}' against TMDB and {', '.join(target_sources)}"
+    note = f"Searching TMDB for '{person_name or cleaned}'"
+    if target_sources:
+        note += f" and {', '.join(target_sources)}"
     if top_genres:
         note += f", weighted toward your {', '.join(top_genres)} taste."
 
     return {
         "search_query": cleaned,
+        "person_name": person_name,
+        "recommended_titles": [],
         "year_min": year_min,
         "year_max": year_max,
         "target_sources": target_sources[:2],
@@ -71,15 +75,18 @@ def _llm_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[
     allowed_sources = (
         ["avn_awards", "xbiz_awards", "imdb_adult_lists"]
         if category == "adult"
-        else ["tmdb_curated", "rotten_tomatoes", "imdb_curated", "letterboxd", "metacritic_movies", "trakt_trending"]
+        else ["rotten_tomatoes", "imdb_curated", "letterboxd", "metacritic_movies", "trakt_trending"]
     )
     sys_prompt = (
-        "You are a media curation planner for TorBoxMediaHub. "
+        "You are an expert film, TV, and media curator for TorBoxMediaHub. "
+        "Given the user's request and their taste profile, directly recommend real, accurate titles AND provide a structured search plan. "
         "Return a compact JSON object with keys: "
-        "search_query (string, concise English keywords for TMDB/search), "
+        "recommended_titles (array of 6-10 objects: {\"title\": string, \"year\": integer|null, \"media_type\": \"movie\"|\"tv\", \"reason\": string}), "
+        "person_name (string or empty if not asking about a specific actor/actress/director), "
+        "search_query (concise English search keywords), "
         "year_min (integer or null), year_max (integer or null), "
-        f"target_sources (array of up to 2 keys from {allowed_sources}), "
-        "agent_note (1 short English sentence explaining the plan)."
+        f"target_sources (array of 0-2 keys from {allowed_sources}; only include if the user asks for awards/editorial lists, otherwise []), "
+        "agent_note (1 short English sentence explaining the curation)."
     )
     user_prompt = (
         f"Category: {category}\n"
@@ -91,10 +98,10 @@ def _llm_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[
         sys_prompt,
         user_prompt,
         fallback_fn=lambda: _heuristic_plan(category, prompt, taste_record),
-        timeout_s=18.0,
+        timeout_s=22.0,
     )
     plan = res.get("data") if isinstance(res.get("data"), dict) else {}
-    if not plan.get("search_query"):
+    if not plan.get("search_query") and not plan.get("recommended_titles") and not plan.get("person_name"):
         plan = _heuristic_plan(category, prompt, taste_record)
     return {
         "plan": plan,
@@ -126,17 +133,92 @@ def ask_news_agent(
     planned = _llm_plan(cat, clean_prompt, taste_record)
     plan = planned["plan"]
     search_query = str(plan.get("search_query") or clean_prompt).strip()
+    tmdb_key = str(db.get_settings().get("tmdb_api_key") or "").strip()
 
-    topic_res = news_svc.explore_topic(
-        cat,
-        search_query,
-        label=clean_prompt,
-        refresh=refresh,
-    )
-    combined: List[Dict[str, Any]] = list(topic_res.get("picks") or [])
-    seen_titles = {str(p.get("title") or "").strip().lower() for p in combined if p.get("title")}
+    combined: List[Dict[str, Any]] = []
+    seen_titles: set[str] = set()
 
-    scrape_notes: List[str] = []
+    def _push_pick(row: Dict[str, Any]) -> None:
+        title = str(row.get("title") or "").strip()
+        if not title or title.lower() in seen_titles:
+            return
+        seen_titles.add(title.lower())
+        combined.append(row)
+
+    # 1. Direct LLM-curated titles (enriched with real TMDB posters & scores when possible).
+    rec_titles = plan.get("recommended_titles") or []
+    if isinstance(rec_titles, list):
+        for idx, rec in enumerate(rec_titles[:12]):
+            if not isinstance(rec, dict) or not rec.get("title"):
+                continue
+            rec_title = str(rec["title"]).strip()
+            rec_year = rec.get("year") if isinstance(rec.get("year"), int) else None
+            rec_type = str(rec.get("media_type") or "multi").strip().lower()
+            rec_reason = str(rec.get("reason") or "").strip()
+            resolved = (
+                news_svc.tmdb_lookup_title(rec_title, tmdb_key, year=rec_year, media_type=rec_type)
+                if (cat == "general" and tmdb_key)
+                else None
+            )
+            title = resolved["title"] if resolved else rec_title
+            year = resolved.get("year") if resolved else rec_year
+            poster_url = resolved.get("poster_url", "") if resolved else ""
+            score_label = resolved.get("score_label", "") if resolved else (planned["provider"].title())
+            pick_key = "ai_" + hashlib.sha1(f"{cat}|{title.lower()}|{year or ''}".encode("utf-8")).hexdigest()[:14]
+            pick_row = {
+                "pick_key": pick_key,
+                "category": cat,
+                "title": title,
+                "year": year,
+                "score_label": score_label,
+                "award_status": rec_reason[:60] if rec_reason else "AI Curated",
+                "genres": [],
+                "keywords": [clean_prompt],
+                "poster_url": poster_url,
+                "source_name": "AI Curator" if not resolved else "AI + TMDB",
+                "source_url": "",
+                "rank_order": idx + 1,
+                "taste_reason": rec_reason,
+            }
+            smart_db.upsert_pick(pick_row)
+            _push_pick(pick_row)
+
+    # 2. Person / Actor / Director credits on TMDB (e.g. "starring Agnez Mo").
+    person_name = str(plan.get("person_name") or "").strip()
+    if person_name and cat == "general" and tmdb_key:
+        for idx, cred in enumerate(news_svc.tmdb_search_person_credits(person_name, tmdb_key, limit=12)):
+            pick_key = "person_" + hashlib.sha1(f"{cat}|{person_name.lower()}|{cred['title'].lower()}".encode("utf-8")).hexdigest()[:14]
+            pick_row = {
+                "pick_key": pick_key,
+                "category": cat,
+                "title": cred["title"],
+                "year": cred.get("year"),
+                "score_label": cred.get("score_label") or "TMDB",
+                "award_status": cred.get("media_type", "movie").upper(),
+                "genres": [],
+                "keywords": [clean_prompt, person_name],
+                "poster_url": cred.get("poster_url") or "",
+                "source_name": cred.get("source_name") or "TMDB",
+                "source_url": "",
+                "rank_order": 20 + idx,
+            }
+            smart_db.upsert_pick(pick_row)
+            _push_pick(pick_row)
+
+    # 3. Topic / Discover / Local catalog fallback when more picks are needed.
+    if len(combined) < 6:
+        topic_res = news_svc.explore_topic(
+            cat,
+            search_query,
+            label=clean_prompt,
+            refresh=refresh,
+        )
+        for p in topic_res.get("picks") or []:
+            _push_pick(p)
+
+    # 4. External editorial scraping (only when target_sources requested).
+    raw_scrape_notes: List[str] = []
+    scraped_any = False
     target_sources = plan.get("target_sources") or []
     if isinstance(target_sources, list):
         for idx, src_key in enumerate(target_sources[:2]):
@@ -152,13 +234,17 @@ def ask_news_agent(
                 force=refresh,
                 limit=10,
             )
-            if scraped.get("note"):
-                scrape_notes.append(f"{src_label}: {scraped['note']}")
-            for rank_offset, item in enumerate(scraped.get("items") or []):
+            items = scraped.get("items") or []
+            if items:
+                scraped_any = True
+                if scraped.get("note"):
+                    raw_scrape_notes.append(f"{src_label}: {scraped['note']}")
+            elif scraped.get("note"):
+                raw_scrape_notes.append(f"{src_label}: {scraped['note']}")
+            for rank_offset, item in enumerate(items):
                 title = str(item.get("title") or "").strip()
                 if not title or title.lower() in seen_titles:
                     continue
-                seen_titles.add(title.lower())
                 pick_key = "agent_" + hashlib.sha1(f"{cat}|{src_key}|{title.lower()}".encode("utf-8")).hexdigest()[:14]
                 pick_row = {
                     "pick_key": pick_key,
@@ -175,7 +261,9 @@ def ask_news_agent(
                     "rank_order": 50 + idx * 15 + rank_offset,
                 }
                 smart_db.upsert_pick(pick_row)
-                combined.append(pick_row)
+                _push_pick(pick_row)
+
+    scrape_notes = raw_scrape_notes if (scraped_any or not combined) else []
 
     year_min = plan.get("year_min")
     year_max = plan.get("year_max")
@@ -195,7 +283,8 @@ def ask_news_agent(
     for p in combined:
         scored = taste_svc.score_pick_for_taste(p, taste_record)
         p["taste_score"] = scored["taste_score"]
-        p["taste_reason"] = scored["taste_reason"]
+        if not p.get("taste_reason"):
+            p["taste_reason"] = scored["taste_reason"]
 
     deduped_map: Dict[str, Dict[str, Any]] = {}
     for p in combined:

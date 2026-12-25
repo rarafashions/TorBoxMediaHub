@@ -582,15 +582,122 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
     return {"ok": True, "articles_upserted": articles_upserted, "picks_upserted": picks_upserted, "note": note}
 
 
+def _normalize_tmdb_row(row: Dict[str, Any], default_source: str = "TMDB") -> Optional[Dict[str, Any]]:
+    title = str(row.get("title") or row.get("name") or "").strip()
+    if not title:
+        return None
+    rdate = str(row.get("release_date") or row.get("first_air_date") or "")
+    year = int(rdate[:4]) if len(rdate) >= 4 and rdate[:4].isdigit() else None
+    poster = row.get("poster_path")
+    poster_url = f"https://image.tmdb.org/t/p/w342{poster}" if poster else ""
+    vote = row.get("vote_average")
+    media_type = str(row.get("media_type") or ("tv" if row.get("first_air_date") and not row.get("release_date") else "movie"))
+    return {
+        "tmdb_id": row.get("id"),
+        "title": title,
+        "year": year,
+        "poster_url": poster_url,
+        "score_label": f"TMDB {float(vote):.1f}" if vote else default_source,
+        "media_type": media_type,
+        "source_name": default_source,
+    }
+
+
+def tmdb_lookup_title(
+    title: str,
+    tmdb_key: str,
+    *,
+    year: Optional[int] = None,
+    media_type: str = "multi",
+) -> Optional[Dict[str, Any]]:
+    """Resolve a specific movie or TV title via TMDB API to fetch real poster, year, and score."""
+    if not tmdb_key or not str(title or "").strip():
+        return None
+    mt = media_type if media_type in ("movie", "tv", "multi") else "multi"
+    params: Dict[str, Any] = {"api_key": tmdb_key, "language": "en-US", "query": str(title).strip()}
+    if year and mt == "movie":
+        params["year"] = int(year)
+    elif year and mt == "tv":
+        params["first_air_date_year"] = int(year)
+    try:
+        resp = meta_eng.HTTP_SESSION.get(f"https://api.themoviedb.org/3/search/{mt}", params=params, timeout=6)
+        if resp.status_code != 200:
+            return None
+        results = [
+            r for r in ((resp.json() or {}).get("results") or [])
+            if isinstance(r, dict) and r.get("media_type") != "person"
+        ]
+        if not results:
+            return None
+        if year:
+            for r in results:
+                rdate = str(r.get("release_date") or r.get("first_air_date") or "")
+                if rdate.startswith(str(year)):
+                    return _normalize_tmdb_row(r)
+        return _normalize_tmdb_row(results[0])
+    except Exception:
+        return None
+
+
+def tmdb_search_person_credits(person_name: str, tmdb_key: str, *, limit: int = 12) -> List[Dict[str, Any]]:
+    """Search TMDB for a person (actor/actress/director) and return their movie + TV credits."""
+    if not tmdb_key or not str(person_name or "").strip():
+        return []
+    try:
+        resp = meta_eng.HTTP_SESSION.get(
+            "https://api.themoviedb.org/3/search/person",
+            params={"api_key": tmdb_key, "language": "en-US", "query": str(person_name).strip()},
+            timeout=6,
+        )
+        if resp.status_code != 200:
+            return []
+        people = (resp.json() or {}).get("results") or []
+        if not people:
+            return []
+        person_id = people[0].get("id")
+        if not person_id:
+            return []
+        cred_resp = meta_eng.HTTP_SESSION.get(
+            f"https://api.themoviedb.org/3/person/{person_id}/combined_credits",
+            params={"api_key": tmdb_key, "language": "en-US"},
+            timeout=8,
+        )
+        if cred_resp.status_code != 200:
+            return []
+        data = cred_resp.json() or {}
+        raw_credits = list(data.get("cast") or []) + list(data.get("crew") or [])
+        raw_credits.sort(key=lambda r: (float(r.get("popularity") or 0), int(r.get("vote_count") or 0)), reverse=True)
+        out: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in raw_credits:
+            norm = _normalize_tmdb_row(row, default_source=f"TMDB · {people[0].get('name') or person_name}")
+            if not norm:
+                continue
+            key = norm["title"].lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(norm)
+            if len(out) >= limit:
+                break
+        return out
+    except Exception:
+        return []
+
+
 def _tmdb_discover_for_topic(query: str, tmdb_key: str) -> List[Dict[str, Any]]:
-    """Fetch topic-specific movies from TMDB Discover/Search API."""
+    """Fetch topic-specific movies/TV from TMDB Discover/Search API."""
     if not tmdb_key:
         return []
     q = str(query or "").lower()
-    params: Dict[str, Any] = {"api_key": tmdb_key, "language": "en-US", "sort_by": "vote_average.desc", "vote_count.gte": 500}
+    params: Dict[str, Any] = {"api_key": tmdb_key, "language": "en-US", "sort_by": "vote_average.desc", "vote_count.gte": 400}
     endpoint = "https://api.themoviedb.org/3/discover/movie"
-    if "sci-fi" in q or "mind" in q:
-        params["with_genres"] = "878"
+    if "apocalyptic" in q or "dystopian" in q:
+        params["with_genres"] = "878,18"
+        params["with_keywords"] = "2853|4458|4565"
+        params["vote_count.gte"] = 150
+    elif "sci-fi" in q or "science fiction" in q or "mind" in q:
+        params["with_genres"] = "878,18" if "drama" in q else "878"
     elif "korean" in q:
         params["with_original_language"] = "ko"
         params["with_genres"] = "53,18"
@@ -603,13 +710,17 @@ def _tmdb_discover_for_topic(query: str, tmdb_key: str) -> List[Dict[str, Any]]:
     elif "popular" in q or "rotten" in q:
         params["sort_by"] = "popularity.desc"
     else:
-        endpoint = "https://api.themoviedb.org/3/search/movie"
+        endpoint = "https://api.themoviedb.org/3/search/multi"
         params = {"api_key": tmdb_key, "language": "en-US", "query": query}
     try:
         resp = meta_eng.HTTP_SESSION.get(endpoint, params=params, timeout=8)
         if resp.status_code != 200:
             return []
-        return ((resp.json() or {}).get("results") or [])[:12]
+        results = [
+            r for r in ((resp.json() or {}).get("results") or [])
+            if isinstance(r, dict) and r.get("media_type") != "person"
+        ]
+        return results[:12]
     except Exception:
         return []
 
@@ -644,10 +755,10 @@ def explore_topic(
             tmdb_key = (settings.get("tmdb_api_key") or "").strip()
             if cat == "general" and tmdb_key and q:
                 for idx, movie in enumerate(_tmdb_discover_for_topic(q, tmdb_key), start=1):
-                    title = str(movie.get("title") or "").strip()
+                    title = str(movie.get("title") or movie.get("name") or "").strip()
                     if not title:
                         continue
-                    rdate = str(movie.get("release_date") or "")
+                    rdate = str(movie.get("release_date") or movie.get("first_air_date") or "")
                     year = int(rdate[:4]) if len(rdate) >= 4 and rdate[:4].isdigit() else None
                     poster = movie.get("poster_path")
                     poster_url = f"https://image.tmdb.org/t/p/w342{poster}" if poster else ""
