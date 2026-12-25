@@ -116,6 +116,87 @@ function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQue
     });
 }
 
+function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
+  const { el, api, jsonBody, openModal, runDiscoveryQuery, openCatalogSearch, runAsyncAction } = ctx;
+  let activeModal = null;
+  const closeCurrent = () => {
+    if (activeModal && typeof activeModal.close === "function") activeModal.close();
+  };
+  const gridHost = el("div", { class: "tmh-news-brief__picks" });
+  const statusNote = el("p", { class: "v6-panel__note", style: "margin:0", text: "Loading curated titles and covers..." });
+
+  const loadTopic = async (refresh = false) => {
+    statusNote.textContent = refresh ? "Scraping fresh titles & covers..." : "Loading curated titles and covers...";
+    try {
+      const res = await api("/api/news/explore", jsonBody({
+        category,
+        query,
+        label,
+        keyword_key: keywordKey,
+        refresh,
+      }));
+      const picks = Array.isArray(res.picks) ? res.picks : [];
+      gridHost.replaceChildren();
+      if (!picks.length) {
+        statusNote.textContent = "No matching titles found yet. Try refreshing or searching Discovery directly.";
+        return;
+      }
+      statusNote.textContent = category === "adult"
+        ? `${picks.length} curated 18+ titles ready — pick one to send to Manual Finder.`
+        : `${picks.length} curated titles ready — pick one to search in Discovery.`;
+      picks.forEach((pick) => {
+        gridHost.append(
+          el("div", { class: "tmh-news-pick" },
+            el("div", { class: "tmh-news-pick__poster" },
+              posterVisual(el, pick),
+              pick.in_library
+                ? el("div", { class: "tmh-news-pick__overlay" },
+                  el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "In Library" })
+                )
+                : null
+            ),
+            el("div", { class: "tmh-news-pick__body" },
+              el("div", {},
+                el("h4", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
+                el("div", { class: "tmh-news-pick__meta", text: [pick.score_label, pick.source_name].filter(Boolean).join(" · ") })
+              ),
+              pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQuery, closeCurrent)
+            )
+          )
+        );
+      });
+    } catch (err) {
+      statusNote.textContent = err.message || "Could not load topic picks.";
+    }
+  };
+
+  const body = el("div", { class: "tmh-news-brief" },
+    el("div", { class: "v6-inline", style: "justify-content:space-between;align-items:center" },
+      statusNote,
+      el("div", { class: "v6-inline" },
+        el("button", {
+          type: "button",
+          class: "v6-btn v6-btn--sm",
+          text: "Refresh picks",
+          onclick: (e) => runAsyncAction(e.currentTarget, () => loadTopic(true), { busyText: "Scraping..." }),
+        }),
+        el("button", {
+          type: "button",
+          class: "v6-btn v6-btn--sm v6-btn--primary",
+          text: category === "adult" ? "Search in Manual Finder" : "Search in Discovery",
+          onclick: () => {
+            closeCurrent();
+            runDiscoveryQuery(query || label, category);
+          },
+        })
+      )
+    ),
+    gridHost
+  );
+  activeModal = openModal(label || query || "Curated picks", body);
+  loadTopic(false);
+}
+
 function openArticleReader(ctx, article, relatedPicks) {
   const { el, openModal, runDiscoveryQuery, openCatalogSearch } = ctx;
   let activeModal = null;
@@ -292,7 +373,12 @@ function renderNewsResults(container, ctx) {
           ...n.keywords.map((kw) => el("button", {
             type: "button",
             class: "tmh-news-kw",
-            onclick: () => runDiscoveryQuery(kw.search_query || kw.label, n.category),
+            onclick: () => openTopicExplorer(ctx, {
+              category: n.category,
+              query: kw.search_query || kw.label,
+              label: kw.label,
+              keywordKey: kw.keyword_key || "",
+            }),
           },
             el("span", { class: "tmh-news-kw__tag", text: kw.intent_group || "topic" }),
             el("span", { text: kw.label })
@@ -412,8 +498,13 @@ function renderNewsResults(container, ctx) {
               el("button", {
                 type: "button",
                 class: "v6-btn v6-btn--sm v6-btn--primary",
-                text: "Find in Discovery",
-                onclick: () => runDiscoveryQuery(src.name, n.category),
+                text: "Explore picks",
+                onclick: () => openTopicExplorer(ctx, {
+                  category: n.category,
+                  query: src.name,
+                  label: `${src.name} curated picks`,
+                  keywordKey: src.source_key || "",
+                }),
               })
             )
           ))

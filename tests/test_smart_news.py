@@ -81,6 +81,15 @@ class TestSmartNewsApp(unittest.TestCase):
             self.assertTrue(ref.get_json()["ok"])
             self.assertGreaterEqual(ref.get_json()["articles_upserted"], 1)
 
+        exp = self.client.post(
+            "/api/news/explore",
+            json={"category": "general", "query": "sci-fi mystery", "label": "Mind-bending sci-fi", "keyword_key": "kw_gen_mind_bending"},
+        )
+        self.assertEqual(exp.status_code, 200)
+        exp_data = exp.get_json()
+        self.assertTrue(exp_data["ok"])
+        self.assertGreaterEqual(len(exp_data["picks"]), 1)
+
         api_gen = self.client.get("/api/news/feed?category=general&type=awards")
         self.assertEqual(api_gen.status_code, 200)
         data = api_gen.get_json()

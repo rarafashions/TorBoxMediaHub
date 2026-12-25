@@ -580,3 +580,183 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
         note=note,
     )
     return {"ok": True, "articles_upserted": articles_upserted, "picks_upserted": picks_upserted, "note": note}
+
+
+def _tmdb_discover_for_topic(query: str, tmdb_key: str) -> List[Dict[str, Any]]:
+    """Fetch topic-specific movies from TMDB Discover/Search API."""
+    if not tmdb_key:
+        return []
+    q = str(query or "").lower()
+    params: Dict[str, Any] = {"api_key": tmdb_key, "language": "en-US", "sort_by": "vote_average.desc", "vote_count.gte": 500}
+    endpoint = "https://api.themoviedb.org/3/discover/movie"
+    if "sci-fi" in q or "mind" in q:
+        params["with_genres"] = "878"
+    elif "korean" in q:
+        params["with_original_language"] = "ko"
+        params["with_genres"] = "53,18"
+    elif "thriller" in q or "twist" in q or "noir" in q:
+        params["with_genres"] = "53,9648"
+    elif "feel good" in q or "rainy" in q or "comedy" in q:
+        params["with_genres"] = "35,18"
+    elif "oscar" in q or "award" in q or "metacritic" in q:
+        params["vote_count.gte"] = 2500
+    elif "popular" in q or "rotten" in q:
+        params["sort_by"] = "popularity.desc"
+    else:
+        endpoint = "https://api.themoviedb.org/3/search/movie"
+        params = {"api_key": tmdb_key, "language": "en-US", "query": query}
+    try:
+        resp = meta_eng.HTTP_SESSION.get(endpoint, params=params, timeout=8)
+        if resp.status_code != 200:
+            return []
+        return ((resp.json() or {}).get("results") or [])[:12]
+    except Exception:
+        return []
+
+
+def explore_topic(
+    category: str,
+    query: str,
+    *,
+    label: str = "",
+    keyword_key: str = "",
+    refresh: bool = False,
+) -> Dict[str, Any]:
+    """Scrape/fetch curated titles + covers for a News keyword/portal into smart_app.db."""
+    ensure_seeded()
+    cat = "adult" if str(category or "").strip().lower() == "adult" else "general"
+    q = str(query or label or "").strip()
+    topic_label = str(label or q or "Curated Picks").strip()
+    tag = re.sub(r"[^a-z0-9]+", "_", (keyword_key or q or topic_label).lower()).strip("_")[:48]
+
+    with smart_db.get_connection() as conn:
+        existing_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM smart_curated_picks WHERE category = ? "
+                "AND (LOWER(keywords_json) LIKE ? OR LOWER(title) LIKE ? OR LOWER(source_name) LIKE ?) "
+                "ORDER BY rank_order ASC, id DESC LIMIT 18",
+                (cat, f"%{tag}%", f"%{q.lower()}%", f"%{q.lower()}%"),
+            ).fetchall()
+        ]
+        if refresh or len(existing_rows) < 4:
+            settings = db.get_settings()
+            tmdb_key = (settings.get("tmdb_api_key") or "").strip()
+            if cat == "general" and tmdb_key and q:
+                for idx, movie in enumerate(_tmdb_discover_for_topic(q, tmdb_key), start=1):
+                    title = str(movie.get("title") or "").strip()
+                    if not title:
+                        continue
+                    rdate = str(movie.get("release_date") or "")
+                    year = int(rdate[:4]) if len(rdate) >= 4 and rdate[:4].isdigit() else None
+                    poster = movie.get("poster_path")
+                    poster_url = f"https://image.tmdb.org/t/p/w342{poster}" if poster else ""
+                    vote = movie.get("vote_average")
+                    smart_db.upsert_pick(
+                        {
+                            "pick_key": f"topic_{tag}_{movie.get('id')}",
+                            "category": "general",
+                            "title": title,
+                            "year": year,
+                            "score_label": f"{vote:.1f} TMDB" if isinstance(vote, (int, float)) else "TMDB",
+                            "award_status": topic_label[:28],
+                            "genres": [],
+                            "keywords": [tag, q.lower()],
+                            "poster_url": poster_url,
+                            "source_name": "TMDB",
+                            "source_url": f"https://www.themoviedb.org/movie/{movie.get('id')}",
+                            "rank_order": idx,
+                        },
+                        conn=conn,
+                    )
+            # Also harvest matching entries from local curated_films / ds_* tables.
+            try:
+                with db.get_connection() as main_conn:
+                    terms = [t for t in re.split(r"[\s\-_]+", q.lower()) if len(t) >= 3][:3]
+                    if cat == "general":
+                        rows = main_conn.execute(
+                            "SELECT film_key, title, year, rank, poster_url, source, source_url, sub_category, overview "
+                            "FROM curated_films ORDER BY rank ASC, id DESC LIMIT 200"
+                        ).fetchall()
+                        matched = [
+                            r for r in rows
+                            if not terms or any(
+                                t in f"{r['title'] or ''} {r['sub_category'] or ''} {r['overview'] or ''}".lower()
+                                for t in terms
+                            )
+                        ][:10]
+                        for idx, row in enumerate(matched, start=1):
+                            smart_db.upsert_pick(
+                                {
+                                    "pick_key": f"topic_{tag}_cf_{row['film_key']}",
+                                    "category": "general",
+                                    "title": str(row["title"] or "").strip(),
+                                    "year": row["year"],
+                                    "score_label": f"Rank #{row['rank']}" if row["rank"] else "Curated",
+                                    "award_status": topic_label[:28],
+                                    "genres": [],
+                                    "keywords": [tag, q.lower()],
+                                    "poster_url": row["poster_url"] or "",
+                                    "source_name": row["source"] or "Curated",
+                                    "source_url": row["source_url"] or "",
+                                    "rank_order": 20 + idx,
+                                },
+                                conn=conn,
+                            )
+                    else:
+                        rows = main_conn.execute(
+                            "SELECT guid, title, cover_url, release_url, category, grabs FROM ds_browse_items "
+                            "UNION ALL "
+                            "SELECT guid, title, cover_url, release_url, category, grabs FROM ds_selected_items "
+                            "LIMIT 250"
+                        ).fetchall()
+                        matched = [
+                            r for r in rows
+                            if not terms or any(
+                                t in f"{r['title'] or ''} {r['category'] or ''}".lower()
+                                for t in terms
+                            )
+                        ][:12]
+                        for idx, row in enumerate(matched, start=1):
+                            grabs = int(row["grabs"] or 0)
+                            smart_db.upsert_pick(
+                                {
+                                    "pick_key": f"topic_{tag}_ds_{row['guid']}",
+                                    "category": "adult",
+                                    "title": str(row["title"] or "").strip(),
+                                    "year": None,
+                                    "score_label": f"{grabs} grabs" if grabs else "18+ Pick",
+                                    "award_status": topic_label[:28],
+                                    "genres": [str(row["category"] or "Adult")],
+                                    "keywords": [tag, q.lower()],
+                                    "poster_url": row["cover_url"] or "",
+                                    "source_name": "Adults Index",
+                                    "source_url": row["release_url"] or "",
+                                    "rank_order": 20 + idx,
+                                },
+                                conn=conn,
+                            )
+            except Exception:
+                pass
+            conn.commit()
+
+        final_rows = conn.execute(
+            "SELECT * FROM smart_curated_picks WHERE category = ? "
+            "AND (LOWER(keywords_json) LIKE ? OR LOWER(title) LIKE ? OR LOWER(source_name) LIKE ?) "
+            "ORDER BY rank_order ASC, id DESC LIMIT 18",
+            (cat, f"%{tag}%", f"%{q.lower()}%", f"%{q.lower()}%"),
+        ).fetchall()
+        if not final_rows:
+            final_rows = conn.execute(
+                "SELECT * FROM smart_curated_picks WHERE category = ? ORDER BY rank_order ASC, id DESC LIMIT 12",
+                (cat,),
+            ).fetchall()
+
+    picks = []
+    for row in final_rows:
+        d = dict(row)
+        d["genres"] = smart_db._safe_json_loads(d.pop("genres_json", "[]"), [])
+        d["keywords"] = smart_db._safe_json_loads(d.pop("keywords_json", "[]"), [])
+        picks.append(d)
+    picks = _attach_library_matches(picks)
+    return {"ok": True, "category": cat, "label": topic_label, "query": q, "picks": picks}

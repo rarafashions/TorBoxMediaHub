@@ -22,3 +22,17 @@ def api_news_refresh():
     category = str(data.get("category") or "all").strip().lower()
     result = news_svc.refresh_news_feed(category)
     return jsonify(result)
+
+
+@bp.route("/api/news/explore", methods=["POST"])
+def api_news_explore():
+    data = request.get_json(silent=True) or {}
+    category = str(data.get("category") or "general").strip().lower()
+    query = str(data.get("query") or "").strip()
+    label = str(data.get("label") or "").strip()
+    keyword_key = str(data.get("keyword_key") or "").strip()
+    refresh = bool(data.get("refresh"))
+    result = news_svc.explore_topic(
+        category, query, label=label, keyword_key=keyword_key, refresh=refresh
+    )
+    return jsonify(result)
