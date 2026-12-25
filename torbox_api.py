@@ -239,6 +239,9 @@ def _get_torbox_user_info(api_key: str) -> Dict[str, Any]:
     return {"ok": False, "is_pro": False, "plan": 0}
 
 
+_SUBTITLE_FILE_EXTS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+
+
 def _check_torbox_cached_hashes(
     api_key: str,
     kind: str,
@@ -247,16 +250,20 @@ def _check_torbox_cached_hashes(
 ) -> set:
     """Queries TorBox /torrents/checkcached or /usenet/checkcached and returns set of cached hashes."""
     cached = set()
+    subtitle_files: Dict[str, List[str]] = {}
     if not api_key or not hashes:
         if diagnostics is not None:
             diagnostics.update({"ok": False, "reason": "missing_api_key_or_candidates"})
         return cached
     endpoint = "torrents/checkcached" if kind == "torrent" else "usenet/checkcached"
+    params: Dict[str, str] = {"hash": ",".join(hashes[:25]), "format": "list"}
+    if kind == "torrent" and diagnostics is not None:
+        params["list_files"] = "true"
     try:
         resp = meta_eng.HTTP_SESSION.get(
             f"{TORBOX_API_BASE}/{endpoint}",
             headers={"Authorization": f"Bearer {api_key.strip()}"},
-            params={"hash": ",".join(hashes[:25]), "format": "list"},
+            params=params,
             timeout=12,
         )
         if resp.status_code == 200:
@@ -268,10 +275,32 @@ def _check_torbox_cached_hashes(
                     h = (entry.get("hash") or "").lower().strip()
                     if h:
                         cached.add(h)
+                        files = entry.get("files") or []
+                        if isinstance(files, list):
+                            subs = [
+                                str(f.get("short_name") or f.get("name") or "").strip()
+                                for f in files
+                                if isinstance(f, dict)
+                                and str(f.get("short_name") or f.get("name") or "").lower().endswith(_SUBTITLE_FILE_EXTS)
+                            ]
+                            if subs:
+                                subtitle_files[h] = subs[:5]
             elif isinstance(data, dict):
                 for k, v in data.items():
                     if v:
-                        cached.add(k.lower().strip())
+                        h = k.lower().strip()
+                        cached.add(h)
+                        if isinstance(v, dict) and isinstance(v.get("files"), list):
+                            subs = [
+                                str(f.get("short_name") or f.get("name") or "").strip()
+                                for f in v["files"]
+                                if isinstance(f, dict)
+                                and str(f.get("short_name") or f.get("name") or "").lower().endswith(_SUBTITLE_FILE_EXTS)
+                            ]
+                            if subs:
+                                subtitle_files[h] = subs[:5]
+            if diagnostics is not None and subtitle_files:
+                diagnostics["subtitle_files"] = subtitle_files
         elif diagnostics is not None:
             diagnostics.update({"ok": False, "http_status": int(resp.status_code)})
     except Exception:

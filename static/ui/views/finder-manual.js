@@ -45,6 +45,7 @@ export function finderAvailabilityRow(ctx, row, mode, av) {
     ? parseReleaseMeta(rawTitle, {
       cached: mode === "cached" ? true : (row.kind === "usenet" ? false : row.cached),
       kind: row.kind,
+      has_subtitle_files: Boolean(row.has_subtitle_files),
     })
     : { badges: [], resBucket: "other" };
   const badges = [...(meta.badges || [])];

@@ -514,6 +514,7 @@ def _check_cached(api_key: str, hashes: List[str]) -> Tuple[set, Dict[str, Any]]
     """Check up to 40 torrent hashes in chunks of the API maximum (25)."""
     unique = [value for value in dict.fromkeys(hashes) if value]
     cached: set = set()
+    subtitle_files: Dict[str, List[str]] = {}
     checked = 0
     last_failure: Optional[Dict[str, Any]] = None
     for start in range(0, len(unique), CACHE_CHUNK_SIZE):
@@ -527,10 +528,14 @@ def _check_cached(api_key: str, hashes: List[str]) -> Tuple[set, Dict[str, Any]]
             continue
         checked += len(chunk)
         cached |= {str(value).lower() for value in found}
+        sub_map = diagnostics.get("subtitle_files")
+        if isinstance(sub_map, dict):
+            subtitle_files.update(sub_map)
     info: Dict[str, Any] = {
         "ok": last_failure is None,
         "checked": checked,
         "cached": len(cached) if last_failure is None else 0,
+        "subtitle_files": subtitle_files,
     }
     if last_failure is not None:
         info["reason"] = str(last_failure.get("reason") or "")[:80]
@@ -783,9 +788,14 @@ def resolve(
                 row["cached"] = None
                 buckets["unknown"].append(row)
         else:
+            sub_files_map = cache_info.get("subtitle_files") or {}
             for row in torrents:
                 if row["hash"] in cached_hashes:
                     row["cached"] = True
+                    subs = sub_files_map.get(row["hash"]) or []
+                    if subs:
+                        row["has_subtitle_files"] = True
+                        row["subtitle_files"] = subs
                     buckets["cached"].append(row)
                 else:
                     row["cached"] = False

@@ -3490,6 +3490,27 @@ import {
 
     if (/\b(x265|h\.?265|hevc)\b/i.test(text)) badges.push({ text: "HEVC", tone: "subtle" });
 
+    if (release && release.has_subtitle_files) {
+      badges.push({ text: "+ .SRT", tone: "cached" });
+    }
+    const subTags = [];
+    if (/\b(esubs?|eng\.?subs?|english\.?subs?)\b/i.test(text)) subTags.push("ESub");
+    else if (/\b(hardsub|hc)\b/i.test(text)) subTags.push("Hardsub");
+    else if (/\b(softsub)\b/i.test(text)) subTags.push("Softsub");
+    else if (/\b(multi-?subs?|subs?)\b/i.test(text)) subTags.push("SUBS");
+    if (/\b(sdh|cc)\b/i.test(text)) subTags.push("SDH");
+    const langs = [];
+    if (/\b(ENG|ENGLISH)\b/i.test(text)) langs.push("ENG");
+    if (/\b(IND|INDO|IDN|INDONESIAN)\b/i.test(text) || /(?:^|[\s.\-_\[])ID(?:$|[\s.\-_\]])/.test(text)) langs.push("ID");
+    if (/\b(ITA|ITALIAN)\b/i.test(text)) langs.push("ITA");
+    if (/\b(MULTI|DUAL(?:[\s._-]?AUDIO)?)\b/i.test(text)) langs.push("MULTI");
+    if (subTags.length || langs.length) {
+      const parts = [];
+      if (subTags.length) parts.push(subTags.join("/"));
+      if (langs.length) parts.push(langs.join("/"));
+      badges.push({ text: `SUB: ${parts.join(" · ")}`, tone: "subtle" });
+    }
+
     // Break dense dot/underscore runs cleanly so mobile never truncates mid-token.
     const displayTitle = text.replace(/[._]+/g, " ").replace(/\s{2,}/g, " ").trim() || "Release";
     return { badges, resBucket, packKind, displayTitle, suspicious: Boolean(suspicious) };

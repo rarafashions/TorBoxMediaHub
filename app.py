@@ -290,11 +290,27 @@ torbox_monitor.configure_import_runtime(
 
 # Kept in app.py so the /api/discover/search-cache route keeps patching
 # app._check_torbox_cached_hashes through this wrapper.
-def _check_cached_hashes_chunked(api_key: str, kind: str, hashes: List[str]) -> set:
+def _check_cached_hashes_chunked(
+    api_key: str,
+    kind: str,
+    hashes: List[str],
+    subtitle_files_out: Optional[Dict[str, List[str]]] = None,
+) -> set:
     unique = list(dict.fromkeys(h for h in hashes if h))[:200]
     cached: set = set()
     for index in range(0, len(unique), 25):
-        cached |= _check_torbox_cached_hashes(api_key, kind, unique[index:index + 25])
+        chunk = unique[index:index + 25]
+        if subtitle_files_out is not None and kind == "torrent":
+            diag: Dict[str, Any] = {}
+            try:
+                cached |= _check_torbox_cached_hashes(api_key, kind, chunk, diagnostics=diag)
+            except TypeError:
+                cached |= _check_torbox_cached_hashes(api_key, kind, chunk)
+            sub_map = diag.get("subtitle_files")
+            if isinstance(sub_map, dict):
+                subtitle_files_out.update(sub_map)
+        else:
+            cached |= _check_torbox_cached_hashes(api_key, kind, chunk)
     return cached
 
 
@@ -571,8 +587,12 @@ def _search_episode_release_candidates(
         seen.add(key)
         unique_candidates.append(candidate)
 
+    torrent_subtitle_files: Dict[str, List[str]] = {}
     cached_torrents = _check_cached_hashes_chunked(
-        torbox_api_key, "torrent", [c["hash"] for c in unique_candidates if c["kind"] == "torrent" and c.get("hash")]
+        torbox_api_key,
+        "torrent",
+        [c["hash"] for c in unique_candidates if c["kind"] == "torrent" and c.get("hash")],
+        subtitle_files_out=torrent_subtitle_files,
     ) if torbox_api_key else set()
     user_info = _get_torbox_user_info(torbox_api_key) if torbox_api_key else {"is_pro": False, "plan": 0}
     cached_usenet = (
@@ -585,6 +605,10 @@ def _search_episode_release_candidates(
     for candidate in unique_candidates:
         if candidate["kind"] == "torrent":
             candidate["cached"] = candidate["hash"] in cached_torrents
+            subs = torrent_subtitle_files.get(candidate["hash"]) or []
+            if candidate["cached"] and subs:
+                candidate["has_subtitle_files"] = True
+                candidate["subtitle_files"] = subs
         else:
             # Usenet cache is keyed on the NZB file hash, but indexer results only
             # give a title. A match means cached; otherwise the state is unknown.
