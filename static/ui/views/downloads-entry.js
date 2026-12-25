@@ -315,7 +315,8 @@ function builtinInspectionPanel(ctx, task) {
     const total = Math.max(0, Number(item.total) || 0);
     const checked = Math.min(total, Math.max(0, Number(item.checked) || 0));
     const count = total ? `${numberLabel(checked)} of ${numberLabel(total)}` : "No checks yet";
-    const detail = `${numberLabel(item.found || 0)} found · ${numberLabel(item.not_found || 0)} not found · ${numberLabel(item.failed || 0)} could not be checked`;
+    const skippedText = Number(item.skipped) > 0 ? ` · ${numberLabel(item.skipped)} unchanged` : "";
+    const detail = `${numberLabel(item.found || 0)} found · ${numberLabel(item.not_found || 0)} not found · ${numberLabel(item.failed || 0)} could not be checked${skippedText}`;
     return el("div", { class: "tmh-inspection__row" },
       el("div", { class: "tmh-inspection__top" },
         el("span", { class: "tmh-dashboard-icon" }, dashboardIcon(key)),

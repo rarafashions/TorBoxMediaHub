@@ -297,8 +297,10 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
                 db.update_media_poster_state(mid, local_poster_path=poster, status="found", source="local")
         TASK_MGR.update(current=done)
 
+    skipped_probe_count = sum(1 for probe in inspections.values() if probe.get("skipped_unchanged"))
+    skipped_note = f" ({skipped_probe_count} unchanged skipped)" if skipped_probe_count else ""
     summary = (
-        f"Local scan completed: {len(ids)} files processed; "
+        f"Local scan completed: {len(ids)} files processed{skipped_note}; "
         f"{archived_missing_local} missing Library item(s) archived to history. "
         "Use Enrich metadata and Search subtitles in Download monitor to find additional information."
     )

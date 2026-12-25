@@ -92,6 +92,8 @@ class TestTahap62Performance(unittest.TestCase):
             # Second scan with identical file size and completed inspection must skip ffprobe.
             library_workers._scan_local_folders_worker()
             self.assertEqual(len(probe_calls), 1)
+            bp = TASK_MGR.status().get("builtin_progress") or {}
+            self.assertEqual((bp.get("cover") or {}).get("skipped"), 1)
 
             # Modifying file size must trigger ffprobe again.
             with open(video_path, "ab") as fh:

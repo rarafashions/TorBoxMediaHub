@@ -91,12 +91,13 @@ class BackgroundTaskManager:
         with self._lock:
             self.builtin_progress = {
                 key: {"total": max(0, int((totals or {}).get(key, total))), "checked": 0,
-                      "found": 0, "not_found": 0, "failed": 0}
+                      "found": 0, "not_found": 0, "failed": 0, "skipped": 0}
                 for key in ("cover", "metadata", "subtitles")
             }
 
     def record_builtin_inspection(self, result: Dict[str, Any], categories=None) -> None:
         """Record only categories actually checked; never infer unknown data."""
+        skipped_unchanged = bool(result.get("skipped_unchanged"))
         probe_ok = result.get("status") == "complete"
         nfos = result.get("metadata_sidecars") or []
         nfo_failed = any(row.get("status") != "complete" for row in nfos)
@@ -115,8 +116,12 @@ class BackgroundTaskManager:
                 if item["checked"] >= item["total"]:
                     continue
                 item["checked"] += 1
-                outcome = "failed" if not probe_ok or (key == "metadata" and nfo_failed) else (
-                    "found" if found[key] else "not_found")
+                if skipped_unchanged:
+                    outcome = "skipped"
+                elif not probe_ok or (key == "metadata" and nfo_failed):
+                    outcome = "failed"
+                else:
+                    outcome = "found" if found[key] else "not_found"
                 item[outcome] += 1
 
     def finish(self, message: str) -> None:

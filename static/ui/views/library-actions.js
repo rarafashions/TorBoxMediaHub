@@ -260,6 +260,16 @@ export function renderSubtitleAuditPanel(ctx) {
       retryBtn
     );
   }
+  if (audit.busy) {
+    const task = state.task || {};
+    const isAuditTask = task.running && task.task_type === "subtitle_quality_audit";
+    const progressText = isAuditTask && Number(task.total) > 0
+      ? `Auditing visible subtitles (${numberLabel(task.current || 0)}/${numberLabel(task.total)})…`
+      : "Auditing visible subtitles…";
+    return el("div", { class: "v6-inline", role: "status", "aria-live": "polite" },
+      el("p", { class: "v6-panel__note", text: progressText })
+    );
+  }
   if (!audit.summary) return null;
   const counts = audit.summary.counts || {};
   const flagged = audit.results
