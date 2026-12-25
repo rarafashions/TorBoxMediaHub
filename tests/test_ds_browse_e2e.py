@@ -249,6 +249,8 @@ class DsGuiSheetE2ETests(unittest.TestCase):
                     "xxx_categories": True,
                     "limit": 100,
                 }
+            elif path == "/api/adult/registry":
+                payload = {"ok": True, "sites": [], "total": 0}
             elif path == "/api/discovery/drunkenslug/browse":
                 # The saved grid row carries the cover plan but not the sibling
                 # list: the uploads fold appears only after the sources call, so
