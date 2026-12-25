@@ -148,6 +148,20 @@ def init_smart_db() -> None:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS smart_topic_watches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                watch_key TEXT UNIQUE NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('general', 'adult')),
+                label TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                plan_json TEXT NOT NULL DEFAULT '{}',
+                seen_titles_json TEXT NOT NULL DEFAULT '[]',
+                last_count INTEGER DEFAULT 0,
+                new_count INTEGER DEFAULT 0,
+                last_checked_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_smart_articles_cat ON smart_news_articles(category, featured DESC, published_at DESC);
             CREATE INDEX IF NOT EXISTS idx_smart_picks_cat ON smart_curated_picks(category, rank_order ASC);
             CREATE INDEX IF NOT EXISTS idx_smart_keywords_cat ON smart_keywords(category, popularity_score DESC);
@@ -563,3 +577,88 @@ def set_scrape_cache(
             ),
         )
         conn.commit()
+
+
+
+def upsert_topic_watch(
+    watch_key: str,
+    category: str,
+    label: str,
+    prompt: str,
+    *,
+    plan: Optional[Dict[str, Any]] = None,
+    seen_titles: Optional[List[str]] = None,
+    last_count: int = 0,
+    new_count: int = 0,
+) -> Dict[str, Any]:
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO smart_topic_watches (
+                watch_key, category, label, prompt, plan_json, seen_titles_json,
+                last_count, new_count, last_checked_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(watch_key) DO UPDATE SET
+                label = excluded.label,
+                prompt = excluded.prompt,
+                plan_json = excluded.plan_json,
+                seen_titles_json = excluded.seen_titles_json,
+                last_count = excluded.last_count,
+                new_count = excluded.new_count,
+                last_checked_at = excluded.last_checked_at
+            """,
+            (
+                str(watch_key),
+                cat,
+                str(label or prompt)[:140],
+                str(prompt or label)[:300],
+                json.dumps(plan or {}),
+                json.dumps(list(seen_titles or [])[:150]),
+                int(last_count),
+                int(new_count),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    return {
+        "watch_key": watch_key,
+        "category": cat,
+        "label": label,
+        "prompt": prompt,
+        "last_count": last_count,
+        "new_count": new_count,
+        "last_checked_at": now,
+    }
+
+
+def list_topic_watches(category: Optional[str] = None) -> List[Dict[str, Any]]:
+    init_smart_db()
+    with get_connection() as conn:
+        if category in ("general", "adult"):
+            rows = conn.execute(
+                "SELECT * FROM smart_topic_watches WHERE category = ? ORDER BY new_count DESC, id DESC",
+                (category,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM smart_topic_watches ORDER BY new_count DESC, id DESC"
+            ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        item["plan"] = _safe_json_loads(item.pop("plan_json", "{}"), {})
+        item["seen_titles"] = _safe_json_loads(item.pop("seen_titles_json", "[]"), [])
+        out.append(item)
+    return out
+
+
+def delete_topic_watch(watch_key: str) -> bool:
+    init_smart_db()
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM smart_topic_watches WHERE watch_key = ?", (str(watch_key),))
+        conn.commit()
+        return cur.rowcount > 0

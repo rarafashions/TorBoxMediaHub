@@ -185,6 +185,44 @@ class NewsAiAgentTests(unittest.TestCase):
             titles = [p["title"] for p in ask_data["picks"]]
             self.assertIn("JUL-555 Cheating Wife Blackmail Trap", titles)
 
+    def test_topic_watches_and_availability_precheck(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO media_items (unique_key, file_name, title, has_subtitle, created_at, updated_at) "
+                "VALUES ('lib1', 'Dune.mkv', 'Dune', 1, datetime('now'), datetime('now'))"
+            )
+            conn.commit()
+
+        follow = self.client.post(
+            "/api/news/agent/watches",
+            json={
+                "category": "general",
+                "label": "Post-apocalyptic drama",
+                "prompt": "post apocalyptic drama",
+                "seen_titles": ["Dune"],
+            },
+        )
+        self.assertEqual(follow.status_code, 200)
+        watch = follow.get_json()["watch"]
+
+        listed = self.client.get("/api/news/agent/watches?category=general").get_json()
+        self.assertEqual(len(listed["watches"]), 1)
+
+        with patch("smart_news_service.explore_topic", return_value={"picks": [{"title": "Dune"}, {"title": "The Road"}] }), \
+             patch("smart_news_service._tmdb_discover_for_topic", return_value=[]):
+            chk = self.client.post("/api/news/agent/watches/check", json={"category": "general"}).get_json()
+            self.assertEqual(chk["total_new"], 1)
+
+        avail = self.client.post(
+            "/api/news/agent/availability",
+            json={"category": "general", "titles": ["Dune", "The Road"]},
+        ).get_json()
+        self.assertEqual(avail["status_by_title"]["dune"]["ready_label"], "In Library + Sub")
+        self.assertEqual(avail["status_by_title"]["the road"]["ready_label"], "Search Needed")
+
+        deleted = self.client.delete(f"/api/news/agent/watches/{watch['watch_key']}").get_json()
+        self.assertTrue(deleted["deleted"])
+
 
 if __name__ == "__main__":
     unittest.main()

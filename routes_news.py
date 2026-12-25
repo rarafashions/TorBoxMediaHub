@@ -119,3 +119,54 @@ def api_news_agent_signal():
     if target_key or label:
         taste_svc.record_event(category, event_type, target_key or label, label=label or target_key, weight=1.5)
     return jsonify({"ok": True})
+
+
+
+@bp.route("/api/news/agent/watches", methods=["GET", "POST"])
+def api_news_agent_watches():
+    import news_ai_agent as agent
+    import smart_news_db as smart_db
+
+    if request.method == "GET":
+        category = str(request.args.get("category") or "").strip().lower()
+        return jsonify({
+            "ok": True,
+            "watches": smart_db.list_topic_watches(category if category in ("general", "adult") else None),
+        })
+
+    data = request.get_json(silent=True) or {}
+    category = str(data.get("category") or "general").strip().lower()
+    label = str(data.get("label") or data.get("prompt") or "").strip()
+    prompt = str(data.get("prompt") or label).strip()
+    if not prompt:
+        return jsonify({"ok": False, "error": "Topic prompt is required."}), 400
+    plan = data.get("plan") if isinstance(data.get("plan"), dict) else None
+    seen_titles = data.get("seen_titles") if isinstance(data.get("seen_titles"), list) else []
+    return jsonify(agent.follow_topic(category, label, prompt, plan=plan, seen_titles=seen_titles))
+
+
+@bp.route("/api/news/agent/watches/<watch_key>", methods=["DELETE"])
+def api_news_agent_watch_delete(watch_key: str):
+    import smart_news_db as smart_db
+
+    deleted = smart_db.delete_topic_watch(watch_key)
+    return jsonify({"ok": True, "deleted": deleted})
+
+
+@bp.route("/api/news/agent/watches/check", methods=["POST"])
+def api_news_agent_watches_check():
+    import news_ai_agent as agent
+
+    data = request.get_json(silent=True) or {}
+    category = str(data.get("category") or "").strip().lower()
+    return jsonify(agent.check_followed_topics(category if category in ("general", "adult") else None))
+
+
+@bp.route("/api/news/agent/availability", methods=["POST"])
+def api_news_agent_availability():
+    import news_ai_agent as agent
+
+    data = request.get_json(silent=True) or {}
+    category = str(data.get("category") or "general").strip().lower()
+    titles = data.get("titles") if isinstance(data.get("titles"), list) else []
+    return jsonify(agent.check_picks_availability(category, titles))

@@ -53,6 +53,7 @@ export async function loadNewsFeed(ctx, force = false) {
     n.loaded = true;
     n.loadedKey = key;
     loadForYouTaste(ctx, false);
+    loadWatches(ctx, false);
   } catch (err) {
     n.error = err.message || "Failed to load news feed.";
   } finally {
@@ -67,6 +68,83 @@ export async function loadNewsFeed(ctx, force = false) {
       }
     }
   }
+}
+
+export async function loadWatches(ctx, force = false) {
+  const { state, api } = ctx;
+  const n = state.news;
+  const cat = n.category || "general";
+  if (!force && n.watches && n.watchesCategory === cat) return;
+  try {
+    const res = await api(`/api/news/agent/watches?category=${encodeURIComponent(cat)}`);
+    n.watches = Array.isArray(res.watches) ? res.watches : [];
+    n.watchesCategory = cat;
+    if (state.view === "news") {
+      const host = document.querySelector(".tmh-news-watches-slot");
+      if (host) {
+        host.replaceChildren();
+        const section = buildWatchesSection(ctx);
+        if (section) host.append(section);
+      }
+    }
+  } catch (_) {
+    /* Non-blocking enhancement */
+  }
+}
+
+function buildWatchesSection(ctx) {
+  const { state, el, api, jsonBody, toast, runAsyncAction } = ctx;
+  const n = state.news;
+  const watches = Array.isArray(n.watches) ? n.watches : [];
+  if (!watches.length) return null;
+  const cat = n.category || "general";
+  return el("section", { class: "tmh-news-section tmh-news-watches" },
+    el("div", { class: "tmh-news-section__head" },
+      el("div", {},
+        el("h2", { class: "tmh-news-section__title", text: "Watched topics & alerts" }),
+        el("p", { class: "tmh-news-section__note", text: "Followed topics tracked for new releases." })
+      ),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Check updates",
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const res = await api("/api/news/agent/watches/check", jsonBody({ category: cat }));
+          toast(res.total_new ? `Found ${res.total_new} new title(s) across followed topics.` : "All watched topics are up to date.");
+          await loadWatches(ctx, true);
+        }, { busyText: "Checking..." }),
+      })
+    ),
+    el("div", { class: "tmh-news-watches__list" },
+      ...watches.map((w) => el("div", { class: "tmh-news-watch-card" },
+        el("div", { class: "tmh-news-watch-card__info" },
+          el("strong", { text: w.label || w.prompt }),
+          el("div", { class: "tmh-news-pick__meta" },
+            el("span", { text: `${w.last_count || 0} tracked` }),
+            w.new_count > 0 ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `+${w.new_count} new` }) : null
+          )
+        ),
+        el("div", { class: "v6-inline" },
+          el("button", {
+            type: "button",
+            class: "v6-btn v6-btn--sm v6-btn--primary",
+            text: "Open",
+            onclick: () => openAiCuratorModal(ctx, w.prompt, { initialPlan: w.plan || null }),
+          }),
+          el("button", {
+            type: "button",
+            class: "v6-btn v6-btn--sm",
+            text: "Unfollow",
+            onclick: async () => {
+              await api(`/api/news/agent/watches/${encodeURIComponent(w.watch_key)}`, { method: "DELETE" });
+              toast("Topic unfollowed.");
+              await loadWatches(ctx, true);
+            },
+          })
+        )
+      ))
+    )
+  );
 }
 
 export async function loadForYouTaste(ctx, force = false) {
@@ -102,13 +180,19 @@ export async function refreshNewsFeed(ctx) {
 const SHOWCASE_PAGE_SIZE = 20;
 
 function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", title = "", actions = [] } = {}) {
-  const { el } = ctx;
+  const { el, api, jsonBody, toast, runAsyncAction } = ctx;
   const isAdult = category === "adult";
   const metaRow = el("div", { class: "tmh-news-hero__meta" });
   const statusNote = el("p", { class: "tmh-news-showcase__status", text: "Loading..." });
+  const batchBar = el("div", { class: "tmh-news-batchbar", hidden: true });
   const gridHost = el("div", { class: "tmh-news-showcase__grid" });
   const pagerHost = el("div", { class: "tmh-news-pager" });
-  const scrollBody = el("div", { class: "tmh-news-showcase__body" }, gridHost, pagerHost);
+  const scrollBody = el("div", { class: "tmh-news-showcase__body" }, batchBar, gridHost, pagerHost);
+  const selectedTitles = new Set();
+  let currentPicks = [];
+  let currentPage = 1;
+  let currentOnNavigate = null;
+  let availabilityMap = {};
 
   const close = () => {
     document.removeEventListener("keydown", onKeyDown);
@@ -152,23 +236,116 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   );
   document.body.append(overlay);
 
+  const syncBatchBar = (slice) => {
+    const { runDiscoveryQuery } = ctx;
+    if (!selectedTitles.size) {
+      batchBar.hidden = true;
+      batchBar.replaceChildren();
+      return;
+    }
+    batchBar.hidden = false;
+    const chosen = Array.from(selectedTitles);
+    batchBar.replaceChildren(
+      el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `${chosen.length} selected` }),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Select page",
+        onclick: () => {
+          slice.forEach((p) => { if (p.title) selectedTitles.add(p.title); });
+          renderPage(currentPicks, currentPage, { onNavigate: currentOnNavigate });
+        },
+      }),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Clear",
+        onclick: () => {
+          selectedTitles.clear();
+          renderPage(currentPicks, currentPage, { onNavigate: currentOnNavigate });
+        },
+      }),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm v6-btn--primary",
+        text: isAdult ? "Send selected to Manual Finder" : "Send selected to Discovery",
+        onclick: () => {
+          if (chosen.length > 1 && navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(chosen.join("\n")).catch(() => {});
+          }
+          if (currentOnNavigate) currentOnNavigate();
+          runDiscoveryQuery(chosen[0], category);
+          if (chosen.length > 1) {
+            toast(`Opened '${chosen[0]}' and copied ${chosen.length} selected titles to clipboard.`);
+          }
+        },
+      })
+    );
+  };
+
+  const checkPageAvailability = async (btn) => {
+    const titles = currentPicks.slice((currentPage - 1) * SHOWCASE_PAGE_SIZE, currentPage * SHOWCASE_PAGE_SIZE)
+      .map((p) => p.title)
+      .filter(Boolean);
+    if (!titles.length) return;
+    await runAsyncAction(btn, async () => {
+      const res = await api("/api/news/agent/availability", jsonBody({ category, titles }));
+      availabilityMap = { ...availabilityMap, ...(res.status_by_title || {}) };
+      renderPage(currentPicks, currentPage, { onNavigate: currentOnNavigate });
+      toast("Availability status updated.");
+    }, { busyText: "Checking..." });
+  };
+
+  const availBtn = el("button", {
+    type: "button",
+    class: "v6-btn v6-btn--sm",
+    text: "Check availability",
+    onclick: (e) => checkPageAvailability(e.currentTarget),
+  });
+  const headActionsEl = overlay.querySelector(".tmh-news-showcase__actions");
+  if (headActionsEl) headActionsEl.insertBefore(availBtn, headActionsEl.firstChild);
+
   const renderPage = (picks, page = 1, { onNavigate = close } = {}) => {
     const { openCatalogSearch, runDiscoveryQuery } = ctx;
+    currentPicks = picks;
+    currentOnNavigate = onNavigate;
     const total = picks.length;
     const totalPages = Math.max(1, Math.ceil(total / SHOWCASE_PAGE_SIZE));
     const safePage = Math.min(Math.max(1, page), totalPages);
+    currentPage = safePage;
     const start = (safePage - 1) * SHOWCASE_PAGE_SIZE;
     const slice = picks.slice(start, start + SHOWCASE_PAGE_SIZE);
 
+    syncBatchBar(slice);
     gridHost.replaceChildren();
     slice.forEach((pick) => {
+      const isChecked = Boolean(pick.title && selectedTitles.has(pick.title));
+      const avail = pick.title ? availabilityMap[pick.title.toLowerCase()] : null;
       gridHost.append(
-        el("article", { class: "tmh-news-pick tmh-news-pick--showcase" },
+        el("article", { class: `tmh-news-pick tmh-news-pick--showcase${isChecked ? " is-selected" : ""}` },
           el("div", { class: "tmh-news-pick__poster" },
             posterVisual(el, pick),
-            (pick.in_library || pick.taste_score)
+            el("label", { class: "tmh-news-pick__select", title: "Select for batch action" },
+              el("input", {
+                type: "checkbox",
+                checked: isChecked,
+                onchange: (e) => {
+                  if (!pick.title) return;
+                  if (e.target.checked) selectedTitles.add(pick.title);
+                  else selectedTitles.delete(pick.title);
+                  syncBatchBar(slice);
+                  e.target.closest(".tmh-news-pick")?.classList.toggle("is-selected", e.target.checked);
+                },
+              })
+            ),
+            (pick.in_library || pick.taste_score || avail)
               ? el("div", { class: "tmh-news-pick__overlay" },
-                pick.in_library ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "In Library" }) : null,
+                (avail && avail.ready_label)
+                  ? el("span", {
+                    class: `tmh-news-badge ${avail.in_library || avail.indexed ? "tmh-news-badge--ok" : ""}`,
+                    text: avail.ready_label,
+                  })
+                  : (pick.in_library ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "In Library" }) : null),
                 pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` }) : null
               )
               : null
@@ -230,12 +407,30 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   return { close, metaRow, statusNote, scrollBody, gridHost, pagerHost, renderPage };
 }
 
-function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false } = {}) {
-  const { state, el, api, jsonBody, runAsyncAction } = ctx;
+function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false, initialPlan = null } = {}) {
+  const { state, el, api, jsonBody, toast, runAsyncAction } = ctx;
   const category = (state.news && state.news.category) || "general";
   let showcase = null;
-  let proposedPlan = null;
+  let proposedPlan = initialPlan || null;
+  let lastPickTitles = [];
   const chatHistory = [{ role: "user", content: initialPrompt }];
+
+  const followBtn = el("button", {
+    type: "button",
+    class: "v6-btn v6-btn--sm",
+    text: "Follow topic",
+    onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+      await api("/api/news/agent/watches", jsonBody({
+        category,
+        label: initialPrompt,
+        prompt: initialPrompt,
+        plan: proposedPlan || {},
+        seen_titles: lastPickTitles,
+      }));
+      toast("Topic added to Watched Topics.");
+      loadWatches(ctx, true);
+    }, { busyText: "Saving..." }),
+  });
 
   const refreshBtn = el("button", {
     type: "button",
@@ -249,7 +444,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     category,
     eyebrow: "AI Curator",
     title: initialPrompt,
-    actions: [refreshBtn],
+    actions: [followBtn, refreshBtn],
   });
 
   const chatThread = el("div", { class: "tmh-news-chat__thread" });
@@ -386,6 +581,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         showcase.metaRow.append(el("span", { class: "tmh-news-badge", text: `Scraper: ${pw}` }));
       }
       const picks = Array.isArray(res.picks) ? res.picks : [];
+      lastPickTitles = picks.map((p) => p.title).filter(Boolean);
       if (picks.length) {
         showcase.metaRow.append(el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `${picks.length} results` }));
       }
@@ -405,7 +601,13 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
   };
 
   renderThread();
-  sendChatTurn("");
+  if (proposedPlan) {
+    renderPlanSummary(proposedPlan);
+    executeBtn.disabled = false;
+    executePlan(false);
+  } else {
+    sendChatTurn("");
+  }
 }
 
 function buildForYouSection(ctx) {
@@ -539,6 +741,7 @@ function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
         refresh,
       }));
       const picks = Array.isArray(res.picks) ? res.picks : [];
+      lastPickTitles = picks.map((p) => p.title).filter(Boolean);
       if (!picks.length) {
         showcase.gridHost.replaceChildren();
         showcase.pagerHost.replaceChildren();
@@ -794,7 +997,10 @@ function renderNewsResults(container, ctx) {
   const forYouSlot = el("div", { class: "tmh-news-foryou-slot" });
   const initialForYou = buildForYouSection(ctx);
   if (initialForYou) forYouSlot.append(initialForYou);
-  container.append(forYouSlot);
+  const watchesSlot = el("div", { class: "tmh-news-watches-slot" });
+  const initialWatches = buildWatchesSection(ctx);
+  if (initialWatches) watchesSlot.append(initialWatches);
+  container.append(forYouSlot, watchesSlot);
 
   if (n.keywords.length) {
     container.append(

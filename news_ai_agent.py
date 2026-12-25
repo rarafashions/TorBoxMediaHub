@@ -637,3 +637,119 @@ def get_personalized_picks(
         "scraper_capabilities": scraper.get_scraper_capabilities(),
         "picks": picks[: max(1, int(limit))],
     }
+
+
+
+def follow_topic(
+    category: str,
+    label: str,
+    prompt: str,
+    *,
+    plan: Optional[Dict[str, Any]] = None,
+    seen_titles: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    clean_label = str(label or prompt or "Followed topic").strip()[:140]
+    clean_prompt = str(prompt or clean_label).strip()[:300]
+    watch_key = "watch_" + hashlib.sha1(f"{cat}|{clean_prompt.lower()}".encode("utf-8")).hexdigest()[:14]
+    clean_seen = [str(t).strip().lower() for t in (seen_titles or []) if str(t).strip()]
+    saved = smart_db.upsert_topic_watch(
+        watch_key,
+        cat,
+        clean_label,
+        clean_prompt,
+        plan=plan,
+        seen_titles=clean_seen,
+        last_count=len(clean_seen),
+        new_count=0,
+    )
+    return {"ok": True, "watch": saved}
+
+
+def check_followed_topics(category: Optional[str] = None) -> Dict[str, Any]:
+    """Re-run followed topic watches and count newly discovered titles."""
+    watches = smart_db.list_topic_watches(category if category in ("general", "adult") else None)
+    checked = 0
+    total_new = 0
+    updated: List[Dict[str, Any]] = []
+    for w in watches[:8]:
+        checked += 1
+        cat = w["category"]
+        prev_seen = {str(t).strip().lower() for t in (w.get("seen_titles") or []) if str(t).strip()}
+        res = ask_news_agent(
+            cat,
+            w["prompt"],
+            use_playwright=False,
+            refresh=True,
+            approved_plan=w.get("plan") or None,
+            use_taste=False,
+        )
+        picks = res.get("picks") or []
+        current_titles = [str(p.get("title") or "").strip().lower() for p in picks if p.get("title")]
+        new_hits = [t for t in current_titles if t not in prev_seen]
+        merged_seen = list(dict.fromkeys(list(prev_seen) + current_titles))[:150]
+        total_new += len(new_hits)
+        saved = smart_db.upsert_topic_watch(
+            w["watch_key"],
+            cat,
+            w["label"],
+            w["prompt"],
+            plan=w.get("plan"),
+            seen_titles=merged_seen,
+            last_count=len(picks),
+            new_count=len(new_hits),
+        )
+        updated.append(saved)
+    return {"ok": True, "checked": checked, "total_new": total_new, "watches": updated}
+
+
+def check_picks_availability(category: str, titles: List[str]) -> Dict[str, Any]:
+    """Fast local pre-check for Library, Subtitle, and Indexed catalog availability."""
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    clean_titles = [str(t).strip() for t in (titles or []) if str(t).strip()][:100]
+    status_by_title: Dict[str, Dict[str, Any]] = {}
+    if not clean_titles:
+        return {"ok": True, "status_by_title": status_by_title}
+
+    with db.get_connection() as conn:
+        lib_rows = conn.execute(
+            "SELECT LOWER(title) AS lt, has_subtitle, subtitle_lang FROM media_items WHERE title IS NOT NULL"
+        ).fetchall()
+        lib_map = {
+            str(r["lt"]): {"has_subtitle": bool(r["has_subtitle"]), "subtitle_lang": str(r["subtitle_lang"] or "")}
+            for r in lib_rows if r["lt"]
+        }
+        curated_rows = conn.execute(
+            "SELECT LOWER(title) AS lt FROM curated_films WHERE title IS NOT NULL"
+        ).fetchall()
+        curated_set = {str(r["lt"]) for r in curated_rows if r["lt"]}
+        ds_rows = conn.execute(
+            "SELECT LOWER(title) AS lt FROM ds_browse_items WHERE title IS NOT NULL "
+            "UNION SELECT LOWER(title) AS lt FROM ds_selected_items WHERE title IS NOT NULL"
+        ).fetchall()
+        ds_set = {str(r["lt"]) for r in ds_rows if r["lt"]}
+
+    for t in clean_titles:
+        low = t.lower()
+        in_lib = low in lib_map
+        sub_info = lib_map.get(low) or {}
+        indexed = (low in ds_set) if cat == "adult" else (low in curated_set)
+        if not indexed and cat == "adult":
+            # Prefix/code match in adult index cache (e.g. "SDMM-123 ...")
+            code_match = re.match(r"^([a-z]{2,6}-\d{2,5})\b", low)
+            if code_match:
+                code_prefix = code_match.group(1)
+                indexed = any(code_prefix in ds_title for ds_title in ds_set)
+        if in_lib:
+            ready_label = "In Library + Sub" if sub_info.get("has_subtitle") else "In Library"
+        elif indexed:
+            ready_label = "Indexed Ready"
+        else:
+            ready_label = "Search Needed"
+        status_by_title[low] = {
+            "in_library": in_lib,
+            "has_subtitle": bool(sub_info.get("has_subtitle")),
+            "indexed": indexed,
+            "ready_label": ready_label,
+        }
+    return {"ok": True, "status_by_title": status_by_title}

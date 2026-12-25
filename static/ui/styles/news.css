@@ -897,3 +897,61 @@
 .tmh-news-chat__input {
   flex: 1 1 260px;
 }
+
+
+/* Watched Topics, Availability Pre-Check & Batch Selection */
+.tmh-news-watches__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+.tmh-news-watch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--news-surface);
+  border: 1px solid var(--news-border);
+}
+
+.tmh-news-watch-card__info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tmh-news-batchbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--news-surface);
+  border: 1px solid var(--news-accent);
+}
+
+.tmh-news-pick__select {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: rgba(11, 17, 30, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  cursor: pointer;
+}
+
+.tmh-news-pick--showcase.is-selected {
+  border-color: var(--news-accent);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+}
