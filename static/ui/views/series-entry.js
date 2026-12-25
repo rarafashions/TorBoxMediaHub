@@ -554,12 +554,13 @@ export async function openSeriesDetailView(ctx, group) {
           ? el("div", { class: "v6-sd-bulk" },
             el("button", {
               class: "v6-btn v6-btn--primary", type: "button", text: "Play all episodes in this season",
-              onclick: async () => {
-                try {
-                  const res = await api("/api/media/play-batch", jsonBody({ media_ids: allIds, label: `${group.title} S${data.active_season}` }));
-                  toast(res.message || "Season sent to player");
-                } catch (err) { toast(err.message); }
-              },
+              onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+                if (allIds.length >= 10) {
+                  toast(`Preparing ${episodeCount(ctx, allIds.length)} for external player...`);
+                }
+                const res = await api("/api/media/play-batch", jsonBody({ media_ids: allIds, label: `${group.title} S${data.active_season}` }));
+                toast(res.message || "Season sent to player");
+              }, { busyText: "Preparing..." }).catch((err) => toast(err.message)),
             }),
             el("button", {
               class: "v6-btn", type: "button", text: "Mark season watched",

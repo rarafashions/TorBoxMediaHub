@@ -108,11 +108,14 @@ export async function bulkPlay(ctx, btn) {
     state.library.busy = "play";
     render();
     try {
+      const count = items.length;
+      if (count >= 10) {
+        toast(`Preparing ${numberLabel(count)} items for external player...`);
+      }
       const data = await api("/api/media/play-batch", jsonBody({
         media_ids: items.map((item) => item.id),
         label: "Library selection",
       }));
-      const count = items.length;
       toast(data.message || `${numberLabel(count)} ${count === 1 ? "item" : "items"} sent to the player`);
     } catch (err) {
       toast(err.message);

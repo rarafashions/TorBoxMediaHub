@@ -853,12 +853,16 @@ function packPanel(ctx) {
         modeInput, titleInput, startInput,
         el("button", {
           class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Save",
-          onclick: () => save(item, modeInput, titleInput, startInput),
+          onclick: (e) => ctx.runAsyncAction
+            ? ctx.runAsyncAction(e.currentTarget, () => save(item, modeInput, titleInput, startInput), { busyText: "Saving..." })
+            : save(item, modeInput, titleInput, startInput),
         }),
         el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Reset",
           disabled: !item.overridden,
-          onclick: () => reset(item),
+          onclick: (e) => ctx.runAsyncAction
+            ? ctx.runAsyncAction(e.currentTarget, () => reset(item), { busyText: "Resetting..." })
+            : reset(item),
         })
       )
     );
