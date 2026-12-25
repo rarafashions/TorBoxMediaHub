@@ -392,7 +392,7 @@ class DsGuiSheetE2ETests(unittest.TestCase):
                     ))
 
                     # Escape again closes the release sheet and restores focus to
-                    # the grid Detail button.
+                    # the grid release card.
                     page.keyboard.press("Escape")
                     page.wait_for_function(
                         "document.querySelectorAll('.v6-modal-backdrop').length === 0"
@@ -403,8 +403,6 @@ class DsGuiSheetE2ETests(unittest.TestCase):
                             const card = active && active.closest(".v6-card");
                             return Boolean(
                                 active
-                                && active.tagName === "BUTTON"
-                                && active.textContent.trim() === "Detail"
                                 && card
                                 && card.textContent.includes("FNS-288")
                             );
@@ -413,7 +411,7 @@ class DsGuiSheetE2ETests(unittest.TestCase):
 
                     # Retrying the own sample repaints the open sheet: the note
                     # disappears, the own poster loads, and the retry button goes.
-                    card.get_by_role("button", name="Detail", exact=True).click()
+                    card.click()
                     page.wait_for_selector(".v6-modal")
                     modal = page.locator(".v6-modal")
                     modal.locator(".v6-ds-uploads").wait_for(state="visible")
