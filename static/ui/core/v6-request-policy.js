@@ -12,7 +12,7 @@ export const REQUEST_TIMEOUT_RULES = Object.freeze([
   // consolidation, enrichment, subtitle/classification updates, quality audits)
   // must not fail prematurely with a client-side abort while the server is
   // completing real work.
-  [/^\/api\/(media\/play-batch|media\/[^/]+\/play|roxxy\/player\/play)(?:\?|$)/, 0],
+  [/^\/api\/(media\/play-batch|media\/[^/]+\/play|roxxy\/player\/play|download\/submit)(?:\?|$)/, 0],
   [/^\/api\/media\/[^/]+\/(enrich|subtitle|classification|poster\/retry)/, 0],
   [/^\/api\/(subtitle-quality|tasks\/classify-pending|packs|intelligence)/, 0],
   [/^\/api\/media\/[^/]+\/poster(?:\?|$)/, 25000],
@@ -57,6 +57,6 @@ export function apiTimeoutLabel(url) {
   if (/enrich|subtitle/.test(path)) return "Metadata/subtitle processing";
   if (/packs/.test(path)) return "Series pack consolidation";
   if (/intelligence/.test(path)) return "Intelligence scan";
-  if (/torbox|webdl/.test(path)) return "TorBox";
+  if (/download\/submit|torbox|webdl/.test(path)) return "TorBox";
   return "Server";
 }

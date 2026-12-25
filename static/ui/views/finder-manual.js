@@ -84,7 +84,15 @@ export function finderAvailabilityRow(ctx, row, mode, av) {
         type: "button",
         disabled: sent || Boolean(av.sending),
         onclick: () => av.onSend(row, mode),
-      }, ...btnChildren)
+      }, ...btnChildren),
+      sending && typeof av.cancelSend === "function"
+        ? el("button", {
+          class: "v6-btn v6-btn--sm",
+          type: "button",
+          text: "Cancel",
+          onclick: () => av.cancelSend(),
+        })
+        : null
     )
   );
 }
@@ -716,7 +724,9 @@ export async function finderSendSource(ctx, row, mode, av, release, repaint) {
   const detail = release || {};
   const kind = row.kind === "usenet" ? "usenet" : "torrent";
   const key = `${row.kind}:${row.hash}:${mode}`;
+  const controller = new AbortController();
   av.sending = key;
+  av.cancelSend = () => controller.abort();
   repaint();
   try {
     const title = row.title || detail.title || "Adults Media Finder";
@@ -753,10 +763,18 @@ export async function finderSendSource(ctx, row, mode, av, release, repaint) {
       posterUrl: poster,
       deleteRemoteOnReplace: true,
     });
-    const data = await api(request.endpoint, jsonBody(request.body));
+    const data = await api(request.endpoint, {
+      ...jsonBody(request.body),
+      timeout: 0,
+      signal: controller.signal,
+    });
     av.sent.add(key);
     toast(data.message || "Sent to TorBox Cloud.");
   } catch (err) {
+    if (err.cancelled || controller.signal.aborted) {
+      toast("Send to TorBox cancelled.");
+      return;
+    }
     const extra = err.data || {};
     const hint = extra.premium
       ? "This NZBFinder key is only active for premium accounts."
@@ -766,6 +784,7 @@ export async function finderSendSource(ctx, row, mode, av, release, repaint) {
     toast(`Failed to send to TorBox: ${err.message} ${hint}`);
   } finally {
     av.sending = "";
+    av.cancelSend = null;
     repaint();
   }
 }
