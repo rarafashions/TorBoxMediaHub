@@ -720,16 +720,36 @@ def api_intelligence_promo_ads():
 @bp.route("/api/intelligence/promo-ads/scan", methods=["POST"])
 def api_intelligence_promo_ads_scan():
     """Scan existing catalog rows and quarantine bundled promo/ad videos."""
-    result = db.scan_existing_media_for_promo_ads()
-    items = result.get("candidates") or []
-    total_bytes = sum(int(row.get("file_size") or 0) for row in items)
-    return jsonify({
-        "ok": True,
-        "moved": int(result.get("moved") or 0),
-        "items": items,
-        "total": len(items),
-        "total_bytes": total_bytes,
-    })
+    import job_registry
+    from task_state import TASK_MGR
+
+    if not TASK_MGR.start("promo_ads_scan", "Starting promo/ad scan...", label="Promo/ad scan"):
+        active = TASK_MGR.active_conflict("promo_ads_scan") or TASK_MGR.status()
+        return jsonify({
+            "ok": False,
+            "error": "Background task 'promo_ads_scan' is already running.",
+            "active_task": active,
+        }), 409
+
+    def worker():
+        result = db.scan_existing_media_for_promo_ads()
+        items = result.get("candidates") or []
+        total_bytes = sum(int(row.get("file_size") or 0) for row in items)
+        TASK_MGR.update(message="Promo/ad scan finished.")
+        return {
+            "ok": True,
+            "moved": int(result.get("moved") or 0),
+            "items": items,
+            "total": len(items),
+            "total_bytes": total_bytes,
+        }
+
+    try:
+        job_registry.spawn("promo_ads_scan", worker, label="Promo/ad scan")
+    except Exception:
+        TASK_MGR.finish("Failed to start promo/ad scan.")
+        raise
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
 @bp.route("/api/intelligence/promo-ads/delete", methods=["POST"])

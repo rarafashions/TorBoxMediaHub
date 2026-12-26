@@ -1,10 +1,35 @@
 /* Taste.io & Watch.Plex.tv inspired editorial News portal (General & Adults 18+). */
 import { LIBRARY_STATES } from "../core/media-contract.js";
 import { libraryStatusMeta } from "../core/status.js";
+import { cancelTask, runMonitoredTask } from "../core/task-client.js";
 
 export const NEWS_DOMAIN = Object.freeze({ name: "news", status: "migrated" });
 
 let newsSearchTimer = null;
+
+async function runNewsTask(path, body, opts = {}) {
+  const res = await runMonitoredTask(path, body, opts);
+  if (res && (res.status === "failed" || res.status === "cancelled")) {
+    throw new Error(res.error || res.message || "News task did not finish.");
+  }
+  if (res && res.ok === false) {
+    throw new Error(res.error || "News task failed.");
+  }
+  return res;
+}
+
+function setNewsRefreshStatus(ctx, message, { active = false, taskId = "" } = {}) {
+  const node = document.querySelector(".tmh-news-refresh-status");
+  if (!node) return;
+  node.hidden = !message;
+  const text = node.querySelector(".tmh-news-refresh-status__text");
+  if (text) text.textContent = message || "";
+  const cancel = node.querySelector(".tmh-news-refresh-status__cancel");
+  if (cancel) {
+    cancel.hidden = !(active && taskId);
+    cancel.dataset.taskId = taskId || "";
+  }
+}
 
 function safeHref(value) {
   const raw = String(value || "").trim();
@@ -64,10 +89,18 @@ export async function loadNewsFeed(ctx, force = false) {
     n.sources = Array.isArray(data.sources) ? data.sources : [];
     n.curatedExtras = data.curated_extras || {};
     n.lastSync = data.last_sync || null;
+    n.needsRefresh = Boolean(data.needs_refresh);
     n.loaded = true;
     n.loadedKey = key;
     loadForYouTaste(ctx, false);
     loadWatches(ctx, false);
+    if (data.needs_refresh) {
+      const cat = n.category || "general";
+      if (n.autoRefreshCategory !== cat) {
+        n.autoRefreshCategory = cat;
+        setTimeout(() => { refreshNewsFeed(ctx, { auto: true }); }, 0);
+      }
+    }
   } catch (err) {
     n.error = err.message || "Failed to load news feed.";
   } finally {
@@ -123,7 +156,7 @@ function buildWatchesSection(ctx) {
         class: "v6-btn v6-btn--sm",
         text: "Check updates",
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          const res = await api("/api/news/agent/watches/check", jsonBody({ category: cat }));
+          const res = await runNewsTask("/api/news/agent/watches/check", jsonBody({ category: cat }));
           toast(res.total_new ? `Found ${res.total_new} new title(s) across followed topics.` : "All watched topics are up to date.");
           await loadWatches(ctx, true);
         }, { busyText: "Checking..." }),
@@ -187,12 +220,38 @@ export async function loadForYouTaste(ctx, force = false) {
   }
 }
 
-export async function refreshNewsFeed(ctx) {
-  const { state, api, jsonBody, toast } = ctx;
+export async function refreshNewsFeed(ctx, { auto = false } = {}) {
+  const { state, jsonBody, toast } = ctx;
   const n = state.news;
-  const res = await api("/api/news/refresh", jsonBody({ category: n.category || "general" }));
-  toast(res.note || "News feed refreshed.");
-  await loadNewsFeed(ctx, true);
+  if (n.refreshing) return;
+  n.refreshing = true;
+  n.autoRefreshCategory = n.category || "general";
+  setNewsRefreshStatus(ctx, auto ? "Refreshing news feed in the background..." : "Starting news refresh...");
+  try {
+    const res = await runNewsTask("/api/news/refresh", jsonBody({ category: n.category || "general" }), {
+      onUpdate: (task) => {
+        n.refreshTaskId = task.task_id || "";
+        const progress = task.total ? ` (${task.current}/${task.total})` : "";
+        setNewsRefreshStatus(ctx, `${task.message || "Refreshing news feed..."}${progress}`, {
+          active: Boolean(task.running && task.cancellable),
+          taskId: task.task_id || "",
+        });
+      },
+    });
+    n.needsRefresh = false;
+    toast(res.note || "News feed refreshed.");
+    await loadNewsFeed(ctx, true);
+  } catch (err) {
+    if (err && err.conflict) {
+      toast("A news refresh is already running. Track it in the Task Monitor.");
+    } else {
+      toast(err.message || "News refresh failed.", "error");
+    }
+  } finally {
+    n.refreshing = false;
+    n.refreshTaskId = "";
+    setNewsRefreshStatus(ctx, "");
+  }
 }
 
 const SHOWCASE_PAGE_SIZE = 20;
@@ -570,11 +629,15 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     showcase.statusNote.textContent = "AI Agent is analyzing your request and preparing a narrow-down plan...";
     executeBtn.disabled = true;
     try {
-      const res = await api("/api/news/agent/chat", jsonBody({
+      const res = await runNewsTask("/api/news/agent/chat", jsonBody({
         category,
         prompt: initialPrompt,
         messages: chatHistory,
-      }));
+      }), {
+        onUpdate: (task) => {
+          if (task.message) showcase.statusNote.textContent = task.message;
+        },
+      });
       showcase.metaRow.replaceChildren();
       if (res.provider) {
         showcase.metaRow.append(el("span", { class: "tmh-news-badge", text: `AI: ${res.provider}${res.model ? ` (${res.model})` : ""}` }));
@@ -610,14 +673,18 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       ? "Running fresh live scrape & context ranking (up to 100 titles)..."
       : "Executing approved plan based on your prompt context (up to 100 titles)...";
     try {
-      const res = await api("/api/news/agent/ask", jsonBody({
+      const res = await runNewsTask("/api/news/agent/ask", jsonBody({
         category,
         prompt: initialPrompt,
         use_playwright: usePlaywright,
         exclude_in_library: excludeInLibrary,
         refresh,
         approved_plan: proposedPlan,
-      }));
+      }), {
+        onUpdate: (task) => {
+          if (task.message) showcase.statusNote.textContent = task.message;
+        },
+      });
       refreshBtn.hidden = false;
       showcase.metaRow.replaceChildren();
       if (res.provider) {
@@ -680,7 +747,7 @@ function buildForYouSection(ctx) {
         class: "v6-btn v6-btn--sm",
         text: "Refresh taste",
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          const res = await api("/api/news/agent/taste/refresh", jsonBody({ category: n.category || "general" }));
+          const res = await runNewsTask("/api/news/agent/taste/refresh", jsonBody({ category: n.category || "general" }));
           n.forYou = res;
           n.forYouCategory = n.category || "general";
           toast("Taste profile updated from your library.");
@@ -854,13 +921,17 @@ function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
   const loadTopic = async (refresh = false) => {
     showcase.statusNote.textContent = refresh ? "Scraping fresh titles & covers..." : "Loading curated titles and covers...";
     try {
-      const res = await api("/api/news/explore", jsonBody({
+      const res = await runNewsTask("/api/news/explore", jsonBody({
         category,
         query,
         label,
         keyword_key: keywordKey,
         refresh,
-      }));
+      }), {
+        onUpdate: (task) => {
+          if (task.message) showcase.statusNote.textContent = task.message;
+        },
+      });
       const picks = Array.isArray(res.picks) ? res.picks : [];
       if (!picks.length) {
         showcase.gridHost.replaceChildren();
@@ -1476,7 +1547,7 @@ function renderNewsResults(container, ctx) {
 }
 
 export function renderNewsView(host, ctx) {
-  const { state, el, runAsyncAction, adultGateApproved, renderAdultGatePanel } = ctx;
+  const { state, el, toast, runAsyncAction, adultGateApproved, renderAdultGatePanel } = ctx;
   const n = state.news;
   const isAdult = n.category === "adult";
 
@@ -1554,7 +1625,24 @@ export function renderNewsView(host, ctx) {
     )
   );
 
-  const portal = el("div", { class: "tmh-news-portal" + (isAdult ? " is-adult" : "") }, masthead);
+  const refreshStatus = el("div", { class: "tmh-news-refresh-status", hidden: !n.refreshing },
+    el("span", { class: "tmh-news-refresh-status__text", text: n.refreshing ? "Refreshing news feed..." : "" }),
+    el("button", {
+      type: "button",
+      class: "v6-btn v6-btn--sm tmh-news-refresh-status__cancel",
+      text: "Cancel refresh",
+      hidden: true,
+      onclick: () => {
+        const taskId = n.refreshTaskId;
+        if (!taskId) return;
+        cancelTask(taskId)
+          .then(() => toast("Stopping news refresh; saved changes are kept."))
+          .catch((err) => toast(err.message || "Could not cancel the news refresh.", "error"));
+      },
+    })
+  );
+
+  const portal = el("div", { class: "tmh-news-portal" + (isAdult ? " is-adult" : "") }, masthead, refreshStatus);
 
   if (isAdult && !adultGateApproved()) {
     portal.append(renderAdultGatePanel("Unlock 18+ Adults Movies News, AVN/XBIZ awards, and curated picks."));

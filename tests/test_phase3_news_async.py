@@ -1,0 +1,386 @@
+"""Phase 3 remediation: News async tasks, pruning, LIKE escaping, seed upgrades."""
+
+import os
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta
+from unittest.mock import MagicMock, patch
+
+import app as app_module
+import database_manager as db
+import news_ai_agent as agent
+import news_scheduler
+import smart_news_db as smart_db
+import smart_news_service as news_svc
+import taste_profile_service as taste_svc
+import taste_stopwords
+from task_state import BackgroundTaskManager, TaskCancelled
+from task_test_helpers import wait_task_result
+
+
+class Phase3NewsBase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_db_dir = db.DB_DIR
+        self._old_db_path = db.DB_PATH
+        db.DB_DIR = os.path.join(self._tmp.name, "database")
+        os.makedirs(db.DB_DIR, exist_ok=True)
+        db.DB_PATH = os.path.join(db.DB_DIR, "media.db")
+        db.init_db()
+        smart_db.init_smart_db()
+        self.client = app_module.app.test_client()
+
+    def tearDown(self):
+        db.DB_DIR = self._old_db_dir
+        db.DB_PATH = self._old_db_path
+        self._tmp.cleanup()
+
+
+class NewsFeedReadOnlyTests(Phase3NewsBase):
+    def test_feed_get_never_refreshes_and_reports_needs_refresh(self):
+        with patch.object(news_svc, "refresh_news_feed", side_effect=AssertionError("GET must stay read-only")), \
+             patch("metadata_engine.HTTP_SESSION.get", side_effect=AssertionError("GET must not touch network")):
+            started = time.perf_counter()
+            resp = self.client.get("/api/news/feed?category=general")
+            elapsed_ms = (time.perf_counter() - started) * 1000
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["needs_refresh"])
+        self.assertLess(elapsed_ms, 2000)
+
+        smart_db.record_sync_run("general", "completed", note="fresh")
+        with patch.object(news_svc, "refresh_news_feed", side_effect=AssertionError("GET must stay read-only")):
+            resp = self.client.get("/api/news/feed?category=general")
+        data = resp.get_json()
+        self.assertFalse(data["needs_refresh"])
+        self.assertIsNotNone(data["last_sync"])
+
+    def test_needs_refresh_after_stale_or_failed_sync(self):
+        now = datetime.now()
+        old = {"status": "completed", "finished_at": (now - timedelta(hours=7)).isoformat(timespec="seconds")}
+        fresh = {"status": "completed", "finished_at": (now - timedelta(hours=1)).isoformat(timespec="seconds")}
+        failed = {"status": "failed", "finished_at": now.isoformat(timespec="seconds")}
+        self.assertTrue(news_svc.news_needs_refresh(None))
+        self.assertTrue(news_svc.news_needs_refresh(old, now=now))
+        self.assertFalse(news_svc.news_needs_refresh(fresh, now=now))
+        self.assertTrue(news_svc.news_needs_refresh(failed, now=now))
+
+
+class NewsRefreshTaskTests(Phase3NewsBase):
+    def test_concurrent_refresh_dedupes_with_409(self):
+        gate = threading.Event()
+        entered = threading.Event()
+
+        def slow_refresh(category="all"):
+            entered.set()
+            gate.wait(5)
+            return {"ok": True, "articles_upserted": 0, "picks_upserted": 0, "note": "done"}
+
+        with patch.object(news_svc, "refresh_news_feed", side_effect=slow_refresh):
+            first = self.client.post("/api/news/refresh", json={"category": "general"})
+            self.assertEqual(first.status_code, 200)
+            self.assertTrue(entered.wait(3), "refresh worker did not start")
+            second = self.client.post("/api/news/refresh", json={"category": "general"})
+            self.assertEqual(second.status_code, 409)
+            body = second.get_json()
+            self.assertFalse(body["ok"])
+            self.assertEqual(body["active_task"]["task_type"], "news_refresh")
+            gate.set()
+            result = wait_task_result(self.client, first)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["note"], "done")
+
+    def test_cancel_mid_refresh_stops_before_next_source(self):
+        mgr = BackgroundTaskManager()
+        state = {"cancelled": False}
+
+        def fake_local_sync(category, conn):
+            if not state["cancelled"]:
+                state["cancelled"] = True
+                task = mgr.active_tasks()[0]
+                mgr.request_cancel(task["task_id"])
+            return 0
+
+        mgr.start("news_refresh", "Refresh")
+        with patch.object(news_svc, "TASK_MGR", mgr), \
+             patch.object(news_svc, "_sync_local_discovery_picks", side_effect=fake_local_sync), \
+             patch.object(news_svc, "_fetch_rss_articles", side_effect=AssertionError("should stop before RSS")), \
+             patch.object(news_svc, "ensure_seeded", return_value=None):
+            with self.assertRaises(TaskCancelled):
+                news_svc.refresh_news_feed("general")
+        mgr.finish("cancelled")
+
+    def test_scheduler_starts_one_task_for_stale_categories(self):
+        stale = {"last_sync": None}
+        with patch.object(smart_db, "get_news_feed", return_value=stale), \
+             patch.object(news_scheduler, "_start_refresh_task", return_value="task-1") as start:
+            tick = news_scheduler.run_news_scheduler_tick()
+        self.assertTrue(tick["started"])
+        self.assertEqual(tick["categories"], ["general", "adult"])
+        start.assert_called_once_with("all")
+
+        fresh = {"last_sync": {"status": "completed", "finished_at": datetime.now().isoformat(timespec="seconds")}}
+        with patch.object(smart_db, "get_news_feed", return_value=fresh), \
+             patch.object(news_scheduler, "_start_refresh_task") as start:
+            tick = news_scheduler.run_news_scheduler_tick()
+        self.assertFalse(tick["started"])
+        start.assert_not_called()
+
+    def test_scheduler_env_flag_disables_daemon(self):
+        with patch.dict(os.environ, {"TBH_NEWS_SCHEDULER": "0"}):
+            self.assertFalse(news_scheduler.news_scheduler_enabled())
+
+
+class WatchCheckTests(Phase3NewsBase):
+    def _make_watch(self, label, prompt, category="general"):
+        return agent.follow_topic(category, label, prompt)
+
+    def test_ask_agent_can_skip_prompt_event(self):
+        with patch.object(agent.taste_svc, "record_event") as record, \
+             patch.object(agent, "_llm_plan", return_value={
+                 "provider": "local_heuristic", "model": "", "fallback": True, "llm_error": "",
+                 "plan": {"search_query": "q", "recommended_titles": [], "target_sources": []},
+             }), \
+             patch.object(agent.news_svc, "explore_topic", return_value={"picks": []}), \
+             patch.object(agent.news_svc, "tmdb_lookup_title", return_value=None), \
+             patch.object(agent.news_svc, "tmdb_search_person_credits", return_value=[]), \
+             patch.object(agent.news_svc, "_attach_library_matches", side_effect=lambda picks: picks):
+            agent.ask_news_agent("general", "quiet prompt", record_prompt_event=False)
+        record.assert_not_called()
+
+    def test_watch_check_limit_and_no_ai_prompt_events(self):
+        for idx in range(3):
+            self._make_watch(f"Topic {idx}", f"topic prompt {idx}")
+        calls = []
+
+        def fake_ask(category, prompt, **kwargs):
+            calls.append((category, prompt, kwargs))
+            return {"ok": True, "picks": [{"title": f"New {len(calls)}"}]}
+
+        with patch.object(db, "get_settings", return_value={"news_watch_check_limit": "2"}), \
+             patch.object(agent, "ask_news_agent", side_effect=fake_ask):
+            result = agent.check_followed_topics("general")
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(result["checked"], 2)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(call[2]["record_prompt_event"] is False for call in calls))
+        self.assertTrue(all(call[2]["use_playwright"] is False for call in calls))
+        events = smart_db.list_behavior_events("general")
+        self.assertFalse(any(e.get("event_type") == "ai_prompt" for e in events))
+
+    def test_one_failing_watch_does_not_stop_others(self):
+        self._make_watch("Broken", "broken prompt")
+        self._make_watch("Working", "working prompt")
+        results = iter([RuntimeError("scrape offline"), {"ok": True, "picks": [{"title": "Found"}]}])
+
+        def fake_ask(*args, **kwargs):
+            value = next(results)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        with patch.object(agent, "ask_news_agent", side_effect=fake_ask):
+            out = agent.check_followed_topics("general")
+        self.assertEqual(out["checked"], 1)
+        self.assertEqual(out["failed"], 1)
+        self.assertEqual(len(out["errors"]), 1)
+        self.assertEqual(len(out["watches"]), 1)
+        self.assertEqual(out["total_new"], 1)
+
+    def test_cancel_stops_before_next_watch(self):
+        self._make_watch("One", "one prompt")
+        self._make_watch("Two", "two prompt")
+        mgr = BackgroundTaskManager()
+        mgr.start("news_agent_watch_check", "Check")
+        calls = []
+
+        def fake_ask(category, prompt, **kwargs):
+            calls.append(prompt)
+            task = mgr.active_tasks()[0]
+            mgr.request_cancel(task["task_id"])
+            return {"ok": True, "picks": []}
+
+        with patch.object(agent, "TASK_MGR", mgr), \
+             patch.object(agent, "ask_news_agent", side_effect=fake_ask):
+            with self.assertRaises(TaskCancelled):
+                agent.check_followed_topics("general")
+        self.assertEqual(len(calls), 1)
+        mgr.finish("cancelled")
+
+    def test_watch_check_route_runs_as_task(self):
+        self._make_watch("Route watch", "route prompt")
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": [{"title": "R"}]}):
+            resp = self.client.post("/api/news/agent/watches/check", json={"category": "general"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.get_json()["task"]["task_type"], "news_agent_watch_check")
+            result = wait_task_result(self.client, resp)
+        self.assertEqual(result["total_new"], 1)
+
+
+class PruneAndEscapeTests(Phase3NewsBase):
+    def test_like_wildcards_are_escaped(self):
+        news_svc.ensure_seeded()
+        feed = smart_db.get_news_feed("general", query="%")
+        self.assertEqual(feed["articles"], [])
+        self.assertEqual(feed["picks"], [])
+        feed = smart_db.get_news_feed("general", query="_")
+        self.assertEqual(feed["articles"], [])
+        self.assertEqual(feed["picks"], [])
+        feed = smart_db.get_news_feed("general", query="Dune")
+        self.assertTrue(any(p["title"] == "Dune: Part Two" for p in feed["picks"]))
+
+    def test_explore_topic_query_escapes_literal_wildcards(self):
+        news_svc.ensure_seeded()
+        smart_db.upsert_pick({
+            "pick_key": "custom_percent", "category": "general", "title": "100% Real",
+            "keywords": ["misc"], "genres": [], "source_name": "Test",
+        })
+        result = news_svc.explore_topic("general", "100%", label="Wildcard")
+        titles = [p["title"] for p in result["picks"]]
+        self.assertIn("100% Real", titles)
+        self.assertNotIn("Dune: Part Two", titles)
+
+    def test_prune_removes_stale_rows_and_keeps_fresh(self):
+        news_svc.ensure_seeded()
+        old = "2000-01-01T00:00:00"
+        recent = datetime.now().isoformat(timespec="seconds")
+        with smart_db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO user_behavior_events (category, event_type, target_key, label, metadata_json, weight, created_at) "
+                "VALUES ('general', 'ai_prompt', 'old', 'old', '{}', 1.0, ?), ('general', 'ai_prompt', 'new', 'new', '{}', 1.0, ?)",
+                (old, recent),
+            )
+            conn.execute(
+                "INSERT INTO smart_scrape_cache (cache_key, category, source_name, payload_json, scraper_tier, status, expires_at, updated_at) "
+                "VALUES ('old', 'general', 's', '{}', 'tier1', 'ok', ?, ?), ('new', 'general', 's2', '{}', 'tier1', 'ok', '2999-01-01T00:00:00', ?)",
+                (old, old, recent),
+            )
+            for idx in range(55):
+                conn.execute(
+                    "INSERT INTO smart_sync_runs (category, status, sources_checked, articles_upserted, picks_upserted, note, started_at, finished_at) "
+                    "VALUES ('general', 'completed', 1, 0, 0, ?, ?, ?)",
+                    (f"run {idx}", recent, recent),
+                )
+            conn.execute(
+                "INSERT INTO smart_curated_picks (pick_key, category, title, updated_at) VALUES ('topic_old', 'general', 'Old', ?), ('topic_new', 'general', 'New', ?)",
+                (old, recent),
+            )
+            conn.commit()
+        counts = smart_db.prune_smart_data(retention_days=180, keep_sync_runs=50, keep_topic_picks_days=14)
+        self.assertEqual(counts["behavior_events"], 1)
+        self.assertEqual(counts["scrape_cache"], 1)
+        self.assertEqual(counts["topic_picks"], 1)
+        self.assertEqual(counts["sync_runs"], 5)  # 55 inserted, newest 50 kept
+        with smart_db.get_connection() as conn:
+            events = [dict(r) for r in conn.execute("SELECT target_key FROM user_behavior_events").fetchall()]
+            self.assertEqual(events, [{"target_key": "new"}])
+            keys = [r["pick_key"] for r in conn.execute("SELECT pick_key FROM smart_curated_picks WHERE pick_key LIKE 'topic%'").fetchall()]
+            self.assertEqual(keys, ["topic_new"])
+            remaining_runs = conn.execute("SELECT COUNT(*) FROM smart_sync_runs").fetchone()[0]
+            self.assertEqual(remaining_runs, 50)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM smart_curated_picks WHERE pick_key = 'gen_dune_part_two'").fetchone()[0],
+                1,
+            )
+
+    def test_migrations_and_indexes_are_idempotent(self):
+        smart_db.init_smart_db()
+        smart_db.init_smart_db()
+        with smart_db.get_connection() as conn:
+            versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
+            self.assertEqual(versions, [1, 2])
+            indexes = {r["name"] for r in conn.execute("PRAGMA index_list('smart_curated_picks')").fetchall()}
+            self.assertIn("idx_smart_picks_cat_updated", indexes)
+            indexes = {r["name"] for r in conn.execute("PRAGMA index_list('smart_scrape_cache')").fetchall()}
+            self.assertIn("idx_smart_scrape_cache_expires", indexes)
+            indexes = {r["name"] for r in conn.execute("PRAGMA index_list('smart_sync_runs')").fetchall()}
+            self.assertIn("idx_smart_sync_runs_cat_finished", indexes)
+            self.assertGreaterEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 2)
+
+
+class SeedAndCleanupTests(Phase3NewsBase):
+    def test_versioned_seed_file_upgrades_without_touching_user_data(self):
+        seed = news_svc.load_seed_data()
+        self.assertGreaterEqual(seed["seed_version"], 2)
+        smart_db.init_smart_db()
+        with smart_db.get_connection() as conn:
+            smart_db.upsert_article({
+                "article_key": "gen_popular_30_rt",
+                "category": "general",
+                "article_type": "hot_news",
+                "title": "Stale Title",
+                "summary": "old",
+                "body_text": "old",
+                "source_name": "Old",
+                "source_url": "",
+                "badge_label": "Old",
+                "published_at": "2020-01-01",
+                "featured": 1,
+                "tags": [],
+            }, conn=conn)
+            smart_db._meta_set(conn, "seed_version", "1")
+            conn.commit()
+        smart_db.record_behavior_event("general", "ai_prompt", "mine", label="mine")
+        news_svc.ensure_seeded()
+        with smart_db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT title FROM smart_news_articles WHERE article_key = 'gen_popular_30_rt'"
+            ).fetchone()
+        self.assertNotEqual(row["title"], "Stale Title")
+        self.assertEqual(smart_db.get_meta("seed_version"), str(seed["seed_version"]))
+        events = smart_db.list_behavior_events("general")
+        self.assertTrue(any(e["target_key"] == "mine" for e in events))
+
+    def test_tmdb_trending_cleanup_drops_picks_missing_from_latest_fetch(self):
+        news_svc.ensure_seeded()
+        smart_db.upsert_pick({"pick_key": "tmdb_trend_999", "category": "general", "title": "Stale Trend"})
+        smart_db.upsert_pick({"pick_key": "tmdb_trend_1", "category": "general", "title": "Kept Trend"})
+        response = MagicMock(status_code=200)
+        response.json.return_value = {
+            "results": [
+                {"id": 1, "title": "Kept Trend", "release_date": "2025-01-01", "vote_average": 7.5, "poster_path": "/a.jpg"},
+                {"id": 2, "title": "Fresh Trend", "release_date": "2025-02-01", "vote_average": 8.0, "poster_path": "/b.jpg"},
+            ]
+        }
+        with patch.object(db, "get_settings", return_value={"tmdb_api_key": "fake"}), \
+             patch.object(news_svc, "_sync_local_discovery_picks", return_value=0), \
+             patch.object(news_svc, "_fetch_rss_articles", return_value=0), \
+             patch("metadata_engine.HTTP_SESSION.get", return_value=response):
+            result = news_svc.refresh_news_feed("general")
+        self.assertTrue(result["ok"])
+        with smart_db.get_connection() as conn:
+            keys = {r["pick_key"] for r in conn.execute(
+                "SELECT pick_key FROM smart_curated_picks WHERE pick_key LIKE 'tmdb\\_trend\\_%' ESCAPE '\\'"
+            ).fetchall()}
+        self.assertIn("tmdb_trend_1", keys)
+        self.assertIn("tmdb_trend_2", keys)
+        self.assertNotIn("tmdb_trend_999", keys)
+
+    def test_stopwords_module_is_plaintext_frozenset(self):
+        self.assertIsInstance(taste_stopwords.ID_STOPWORDS, frozenset)
+        self.assertIn("yang", taste_stopwords.ID_STOPWORDS)
+        self.assertIn("temukan", taste_stopwords.ID_STOPWORDS)
+        self.assertIn("yang", taste_svc._STOPWORDS)
+        import inspect
+
+        source = inspect.getsource(taste_svc)
+        self.assertNotIn("_ID_STOPWORDS_B64", source)
+        self.assertNotIn("base64", source)
+
+    def test_agent_route_returns_task_and_result(self):
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": []}) as ask:
+            resp = self.client.post("/api/news/agent/ask", json={"category": "general", "prompt": "dune"})
+            self.assertEqual(resp.status_code, 200)
+            body = resp.get_json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["task"]["task_type"], "news_agent_ask")
+            result = wait_task_result(self.client, resp)
+        self.assertTrue(result["ok"])
+        ask.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

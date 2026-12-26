@@ -6792,6 +6792,7 @@ def dismiss_promo_ad_candidate(candidate_id: int) -> bool:
 def scan_existing_media_for_promo_ads() -> Dict[str, Any]:
     """Move any existing promo/ad rows from media_items into promo_ad_candidates."""
     from promo_ad_detector import detect_promo_ad_video
+    from task_state import TASK_MGR
 
     moved = 0
     with get_connection() as conn:
@@ -6814,6 +6815,7 @@ def scan_existing_media_for_promo_ads() -> Dict[str, Any]:
                 max_by_group[gkey] = sz
 
         for row in rows:
+            TASK_MGR.raise_if_cancelled()
             gkey = (
                 f"{row.get('torbox_kind')}:{row.get('torbox_item_id')}"
                 if row.get("torbox_item_id")

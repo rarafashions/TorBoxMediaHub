@@ -73,6 +73,12 @@ CANCELLABLE_TASK_TYPES = frozenset({
     "sync_ds_catalog",
     "sync_selected_keywords",
     "subtitle_quality_audit",
+    "promo_ads_scan",
+    "news_refresh",
+    "news_explore",
+    "news_agent_ask",
+    "news_agent_watch_check",
+    "news_taste_refresh",
 })
 
 MAX_ACTIVE_TASKS = 4

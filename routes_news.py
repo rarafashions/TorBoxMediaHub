@@ -2,7 +2,9 @@
 
 from flask import Blueprint, jsonify, request
 
+import job_registry
 import smart_news_service as news_svc
+from task_state import TASK_MGR
 
 bp = Blueprint("news", __name__)
 
@@ -109,6 +111,22 @@ def _clean_approved_plan(raw):
     return plan
 
 
+def _start_news_task(task_type, message, label, worker, *args, **kwargs):
+    if not TASK_MGR.start(task_type, message, label=label):
+        active = TASK_MGR.active_conflict(task_type) or TASK_MGR.status()
+        return jsonify({
+            "ok": False,
+            "error": f"Background task '{task_type}' is already running.",
+            "active_task": active,
+        }), 409
+    try:
+        job_registry.spawn(task_type, worker, args, kwargs=kwargs, label=label)
+    except Exception:
+        TASK_MGR.finish(f"Failed to start {label.lower()}.")
+        raise
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
 @bp.route("/api/news/feed", methods=["GET"])
 def api_news_feed():
     category = _clean_category(request.args.get("category"), "general")
@@ -122,8 +140,16 @@ def api_news_feed():
 def api_news_refresh():
     data = request.get_json(silent=True) or {}
     category = _clean_category(data.get("category"), "all", allow_all=True)
-    result = news_svc.refresh_news_feed(category)
-    return jsonify(result)
+
+    def worker():
+        return news_svc.refresh_news_feed(category)
+
+    return _start_news_task(
+        "news_refresh",
+        f"Starting News refresh ({category})...",
+        "News refresh",
+        worker,
+    )
 
 
 @bp.route("/api/news/explore", methods=["POST"])
@@ -138,10 +164,18 @@ def api_news_explore():
     refresh = bool(data.get("refresh"))
     if query or label:
         taste_svc.record_event(category, "topic_open", keyword_key or query, label=label or query, weight=1.0)
-    result = news_svc.explore_topic(
-        category, query, label=label, keyword_key=keyword_key, refresh=refresh
+
+    def worker():
+        return news_svc.explore_topic(
+            category, query, label=label, keyword_key=keyword_key, refresh=refresh
+        )
+
+    return _start_news_task(
+        "news_explore",
+        "Starting topic exploration...",
+        "News topic explore",
+        worker,
     )
-    return jsonify(result)
 
 
 @bp.route("/api/news/agent/chat", methods=["POST"])
@@ -153,8 +187,16 @@ def api_news_agent_chat():
     prompt = _clean_text(data.get("prompt"), MAX_PROMPT_CHARS)
     messages = _clean_messages(data.get("messages"))
     use_taste = bool(data.get("use_taste", False))
-    result = agent.chat_narrow_down(category, prompt, messages=messages, use_taste=use_taste)
-    return jsonify(result)
+
+    def worker():
+        return agent.chat_narrow_down(category, prompt, messages=messages, use_taste=use_taste)
+
+    return _start_news_task(
+        "news_agent_chat",
+        "Preparing AI plan...",
+        "News AI chat",
+        worker,
+    )
 
 
 @bp.route("/api/news/agent/ask", methods=["POST"])
@@ -173,16 +215,24 @@ def api_news_agent_ask():
         approved_plan = _clean_approved_plan(data.get("approved_plan"))
         if not approved_plan:
             return jsonify({"ok": False, "error": "approved_plan is not valid."}), 400
-    result = agent.ask_news_agent(
-        category,
-        prompt,
-        use_playwright=use_playwright,
-        exclude_in_library=exclude_in_library,
-        refresh=refresh,
-        approved_plan=approved_plan,
-        use_taste=use_taste,
+
+    def worker():
+        return agent.ask_news_agent(
+            category,
+            prompt,
+            use_playwright=use_playwright,
+            exclude_in_library=exclude_in_library,
+            refresh=refresh,
+            approved_plan=approved_plan,
+            use_taste=use_taste,
+        )
+
+    return _start_news_task(
+        "news_agent_ask",
+        "Running AI Curator search...",
+        "News AI Curator",
+        worker,
     )
-    return jsonify(result)
 
 
 @bp.route("/api/news/agent/for-you", methods=["GET"])
@@ -209,7 +259,16 @@ def api_news_agent_taste_refresh():
 
     data = request.get_json(silent=True) or {}
     category = _clean_category(data.get("category"), "general")
-    return jsonify(agent.get_personalized_picks(category, refresh_taste=True))
+
+    def worker():
+        return agent.get_personalized_picks(category, refresh_taste=True)
+
+    return _start_news_task(
+        "news_taste_refresh",
+        "Refreshing taste profile...",
+        "News taste refresh",
+        worker,
+    )
 
 
 @bp.route("/api/news/agent/taste/reset", methods=["POST"])
@@ -277,7 +336,21 @@ def api_news_agent_watches_check():
 
     data = request.get_json(silent=True) or {}
     category = str(data.get("category") or "").strip().lower()
-    return jsonify(agent.check_followed_topics(category if category in ("general", "adult") else None))
+    clean_category = category if category in ("general", "adult") else None
+    force = bool(data.get("force", False))
+
+    def worker():
+        def progress(current, total, message):
+            TASK_MGR.update(current=current, total=total, message=message)
+
+        return agent.check_followed_topics(clean_category, force=force, progress=progress)
+
+    return _start_news_task(
+        "news_agent_watch_check",
+        "Checking followed topics...",
+        "News watch check",
+        worker,
+    )
 
 
 @bp.route("/api/news/agent/availability", methods=["POST"])

@@ -827,6 +827,9 @@ if __name__ == "__main__":
     print(f"[INFO] Log file: {log_path}", flush=True)
     db.init_db()
     adult_disc.load_user_disabled_keys()
+    from news_scheduler import run_startup_prune, start_news_scheduler
+    run_startup_prune()
+    start_news_scheduler()
     from roxxy_download_engine import start_library_task_worker
     start_library_task_worker()
     host = os.environ.get("TBH_HOST", "127.0.0.1")

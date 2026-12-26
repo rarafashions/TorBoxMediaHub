@@ -9,6 +9,7 @@ import app as app_module
 import database_manager as db
 import media_actions
 from promo_ad_detector import detect_promo_ad_video
+from task_test_helpers import wait_task_result
 
 
 class PromoAdDetectorTests(unittest.TestCase):
@@ -80,7 +81,9 @@ class PromoAdIntelligenceFlowTests(unittest.TestCase):
             )
             conn.commit()
 
-        res = self.client.post("/api/intelligence/promo-ads/scan", json={}).get_json()
+        scan_resp = self.client.post("/api/intelligence/promo-ads/scan", json={})
+        self.assertEqual(scan_resp.status_code, 200)
+        res = wait_task_result(self.client, scan_resp)
         self.assertTrue(res["ok"])
         self.assertEqual(res["moved"], 2)
         self.assertEqual(res["total"], 2)

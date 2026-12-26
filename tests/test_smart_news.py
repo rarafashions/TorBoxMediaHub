@@ -9,6 +9,7 @@ import app as flask_app
 import database_manager as db
 import smart_news_db as smart_db
 import smart_news_service as smart_svc
+from task_test_helpers import wait_task_result
 
 
 class TestSmartNewsApp(unittest.TestCase):
@@ -79,7 +80,8 @@ class TestSmartNewsApp(unittest.TestCase):
             ref = self.client.post("/api/news/refresh", json={"category": "general"})
             self.assertEqual(ref.status_code, 200)
             self.assertTrue(ref.get_json()["ok"])
-            self.assertGreaterEqual(ref.get_json()["articles_upserted"], 1)
+            ref_result = wait_task_result(self.client, ref)
+            self.assertGreaterEqual(ref_result["articles_upserted"], 1)
 
         exp = self.client.post(
             "/api/news/explore",
@@ -88,7 +90,8 @@ class TestSmartNewsApp(unittest.TestCase):
         self.assertEqual(exp.status_code, 200)
         exp_data = exp.get_json()
         self.assertTrue(exp_data["ok"])
-        self.assertGreaterEqual(len(exp_data["picks"]), 1)
+        exp_result = wait_task_result(self.client, exp)
+        self.assertGreaterEqual(len(exp_result["picks"]), 1)
 
         api_gen = self.client.get("/api/news/feed?category=general&type=awards")
         self.assertEqual(api_gen.status_code, 200)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import ai_llm_client as llm_client
@@ -12,6 +13,9 @@ import news_scraper_engine as scraper
 import smart_news_db as smart_db
 import smart_news_service as news_svc
 import taste_profile_service as taste_svc
+from task_state import TASK_MGR, TaskCancelled
+
+WATCH_CHECK_REFRESH_SECONDS = 30 * 60
 
 
 def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[str, Any]:
@@ -268,6 +272,7 @@ def ask_news_agent(
     refresh: bool = False,
     approved_plan: Optional[Dict[str, Any]] = None,
     use_taste: bool = False,
+    record_prompt_event: bool = True,
 ) -> Dict[str, Any]:
     """Run the full AI Agent loop: Taste Profile -> LLM Plan -> Live Scrape -> DB Persist -> Score."""
     cat = "adult" if str(category or "").lower() == "adult" else "general"
@@ -275,8 +280,10 @@ def ask_news_agent(
     if not clean_prompt:
         return {"ok": False, "error": "Enter a prompt or topic first.", "picks": []}
 
+    TASK_MGR.raise_if_cancelled()
     smart_db.init_smart_db()
-    taste_svc.record_event(cat, "ai_prompt", clean_prompt, label=clean_prompt, weight=1.5)
+    if record_prompt_event:
+        taste_svc.record_event(cat, "ai_prompt", clean_prompt, label=clean_prompt, weight=1.5)
     taste_record = taste_svc.build_taste_profile(cat) if use_taste else {}
 
     if isinstance(approved_plan, dict) and approved_plan:
@@ -520,6 +527,7 @@ def ask_news_agent(
             _push_pick(pick_row)
 
     # 3. Topic / Discover / Local catalog fallback when more picks are needed.
+    TASK_MGR.raise_if_cancelled()
     if len(combined) < 40:
         topic_res = news_svc.explore_topic(
             cat,
@@ -542,6 +550,7 @@ def ask_news_agent(
     target_sources = plan.get("target_sources") or []
     if isinstance(target_sources, list):
         for idx, src_key in enumerate(target_sources[:2]):
+            TASK_MGR.raise_if_cancelled()
             url = scraper.SOURCE_TARGET_URLS.get(str(src_key or "").strip())
             if not url:
                 continue
@@ -660,6 +669,8 @@ def get_personalized_picks(
 ) -> Dict[str, Any]:
     """Return personalized 'For You' recommendations based on the learned user taste profile."""
     cat = "adult" if str(category or "").lower() == "adult" else "general"
+    if refresh_taste:
+        TASK_MGR.raise_if_cancelled()
     taste_record = taste_svc.build_taste_profile(cat, force=refresh_taste)
     payload = news_svc.get_news_payload(cat)
     picks = list(payload.get("picks") or [])
@@ -729,24 +740,79 @@ def follow_topic(
     return {"ok": True, "watch": saved}
 
 
-def check_followed_topics(category: Optional[str] = None) -> Dict[str, Any]:
-    """Re-run followed topic watches and count newly discovered titles."""
+def _watch_check_limit() -> int:
+    raw = db.get_settings().get("news_watch_check_limit")
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        limit = 8
+    return max(1, min(25, limit))
+
+
+def _watch_needs_refresh(watch: Dict[str, Any], *, force: bool = False, now: Optional[datetime] = None) -> bool:
+    if force:
+        return True
+    raw = str(watch.get("last_checked_at") or "").strip()
+    if not raw:
+        return True
+    try:
+        checked = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return True
+    age = ((now or datetime.now()) - checked).total_seconds()
+    return age >= WATCH_CHECK_REFRESH_SECONDS
+
+
+def check_followed_topics(
+    category: Optional[str] = None,
+    *,
+    limit: Optional[int] = None,
+    force: bool = False,
+    progress=None,
+) -> Dict[str, Any]:
+    """Re-run followed topic watches and count newly discovered titles.
+
+    Each watch is isolated: one failing scrape is reported in ``errors`` and
+    the remaining watches still run. Watch checks never record user
+    ``ai_prompt`` behavior events.
+    """
     watches = smart_db.list_topic_watches(category if category in ("general", "adult") else None)
+    limit = _watch_check_limit() if limit is None else max(1, min(25, int(limit)))
+    selected = watches[:limit]
+    total = len(selected)
     checked = 0
     total_new = 0
     updated: List[Dict[str, Any]] = []
-    for w in watches[:8]:
-        checked += 1
+    errors: List[Dict[str, Any]] = []
+    for idx, w in enumerate(selected, start=1):
+        TASK_MGR.raise_if_cancelled()
+        if progress:
+            progress(idx - 1, total, f"Checking watch {idx}/{total}: {w.get('label') or w.get('prompt') or ''}")
         cat = w["category"]
         prev_seen = {str(t).strip().lower() for t in (w.get("seen_titles") or []) if str(t).strip()}
-        res = ask_news_agent(
-            cat,
-            w["prompt"],
-            use_playwright=False,
-            refresh=True,
-            approved_plan=w.get("plan") or None,
-            use_taste=False,
-        )
+        refresh = _watch_needs_refresh(w, force=force)
+        try:
+            res = ask_news_agent(
+                cat,
+                w["prompt"],
+                use_playwright=False,
+                refresh=refresh,
+                approved_plan=w.get("plan") or None,
+                use_taste=False,
+                record_prompt_event=False,
+            )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            errors.append({
+                "watch_key": w.get("watch_key", ""),
+                "label": w.get("label", ""),
+                "error": f"{type(exc).__name__}: {exc}"[:300],
+            })
+            if progress:
+                progress(idx, total, f"Watch failed: {w.get('label') or w.get('prompt') or ''}")
+            continue
+        checked += 1
         picks = res.get("picks") or []
         current_titles = [str(p.get("title") or "").strip().lower() for p in picks if p.get("title")]
         new_hits = [t for t in current_titles if t not in prev_seen]
@@ -763,7 +829,17 @@ def check_followed_topics(category: Optional[str] = None) -> Dict[str, Any]:
             new_count=len(new_hits),
         )
         updated.append(saved)
-    return {"ok": True, "checked": checked, "total_new": total_new, "watches": updated}
+        if progress:
+            progress(idx, total, f"Checked watch {idx}/{total}")
+    return {
+        "ok": True,
+        "checked": checked,
+        "total": total,
+        "total_new": total_new,
+        "watches": updated,
+        "errors": errors,
+        "failed": len(errors),
+    }
 
 
 def check_picks_availability(category: str, titles: List[str]) -> Dict[str, Any]:

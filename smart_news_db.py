@@ -40,6 +40,42 @@ def _safe_json_loads(raw: Any, default: Any) -> Any:
         return default
 
 
+def escape_like(value: Any) -> str:
+    """Escape LIKE wildcards so a literal user query cannot match every row."""
+    text = str(value or "")
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _like_contains(value: Any) -> str:
+    return f"%{escape_like(value)}%"
+
+
+def _meta_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        """INSERT INTO smart_meta (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+        (str(key), str(value), now),
+    )
+
+
+def get_meta(key: str, default: str = "") -> str:
+    init_smart_db()
+    with get_connection() as conn:
+        row = conn.execute("SELECT value FROM smart_meta WHERE key = ?", (str(key),)).fetchone()
+    return str(row["value"]) if row else str(default)
+
+
+def set_meta(key: str, value: str, *, conn: Optional[sqlite3.Connection] = None) -> None:
+    init_smart_db()
+    own = conn is None
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
+        _meta_set(active, key, value)
+        if own:
+            active.commit()
+
+
 def init_smart_db() -> None:
     """Create Smart App tables if they do not exist."""
     with get_connection() as conn:
@@ -172,6 +208,12 @@ def init_smart_db() -> None:
                 name TEXT NOT NULL,
                 applied_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS smart_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
             """
         )
         _apply_smart_migrations(conn)
@@ -183,11 +225,25 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     migrations = [
         (1, "smart_app_initial"),
+        (2, "smart_app_pruning_indexes"),
     ]
     applied = {
         int(row[0])
         for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
     }
+    if 2 not in applied:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_smart_picks_cat_updated "
+            "ON smart_curated_picks(category, updated_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_smart_scrape_cache_expires "
+            "ON smart_scrape_cache(expires_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_smart_sync_runs_cat_finished "
+            "ON smart_sync_runs(category, finished_at)"
+        )
     for version, name in migrations:
         if version in applied:
             continue
@@ -253,11 +309,70 @@ def erase_private_data() -> Dict[str, int]:
             "topic_watches": conn.execute("DELETE FROM smart_topic_watches").rowcount,
             "scrape_cache": conn.execute("DELETE FROM smart_scrape_cache").rowcount,
             "topic_picks": conn.execute(
-                "DELETE FROM smart_curated_picks WHERE pick_key LIKE 'topic_%'"
+                "DELETE FROM smart_curated_picks WHERE pick_key LIKE 'topic\\_%' ESCAPE '\\'"
             ).rowcount,
         }
         conn.commit()
     return counts
+
+
+def prune_smart_data(
+    *,
+    retention_days: int = 180,
+    keep_sync_runs: int = 50,
+    keep_topic_picks_days: int = 14,
+) -> Dict[str, int]:
+    """Remove stale Smart App rows while keeping editorial seed content intact."""
+    from datetime import timedelta
+
+    init_smart_db()
+    now_dt = datetime.now()
+    now = now_dt.isoformat(timespec="seconds")
+    events_cutoff = (now_dt - timedelta(days=max(1, int(retention_days)))).isoformat(timespec="seconds")
+    picks_cutoff = (now_dt - timedelta(days=max(1, int(keep_topic_picks_days)))).isoformat(timespec="seconds")
+    keep_runs = max(1, int(keep_sync_runs))
+    with get_connection() as conn:
+        counts = {
+            "behavior_events": conn.execute(
+                "DELETE FROM user_behavior_events WHERE created_at < ?", (events_cutoff,)
+            ).rowcount,
+            "scrape_cache": conn.execute(
+                "DELETE FROM smart_scrape_cache WHERE expires_at != '' AND expires_at < ?", (now,)
+            ).rowcount,
+            "sync_runs": conn.execute(
+                """DELETE FROM smart_sync_runs
+                   WHERE id NOT IN (SELECT id FROM smart_sync_runs ORDER BY id DESC LIMIT ?)""",
+                (keep_runs,),
+            ).rowcount,
+            "topic_picks": conn.execute(
+                "DELETE FROM smart_curated_picks "
+                "WHERE pick_key LIKE 'topic\\_%' ESCAPE '\\' AND updated_at < ?",
+                (picks_cutoff,),
+            ).rowcount,
+        }
+        conn.commit()
+    return counts
+
+
+def delete_trending_picks_except(keep_keys: List[str], *, conn: Optional[sqlite3.Connection] = None) -> int:
+    """Drop TMDB trending picks that disappeared from the latest live fetch."""
+    own = conn is None
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
+        existing = [
+            str(row["pick_key"])
+            for row in active.execute(
+                "SELECT pick_key FROM smart_curated_picks "
+                "WHERE pick_key LIKE 'tmdb\\_trend\\_%' ESCAPE '\\'"
+            ).fetchall()
+        ]
+        keep = {str(k) for k in (keep_keys or [])}
+        stale = [key for key in existing if key not in keep]
+        for key in stale:
+            active.execute("DELETE FROM smart_curated_picks WHERE pick_key = ?", (key,))
+        if own:
+            active.commit()
+        return len(stale)
 
 
 def upsert_source(source: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
@@ -435,8 +550,11 @@ def get_news_feed(category: str, *, article_type: str = "all", query: str = "") 
             art_sql += " AND article_type = ?"
             params.append(atype)
         if q:
-            art_sql += " AND (LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(source_name) LIKE ? OR LOWER(tags_json) LIKE ?)"
-            like = f"%{q}%"
+            art_sql += (
+                " AND (LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(summary) LIKE ? ESCAPE '\\'"
+                " OR LOWER(source_name) LIKE ? ESCAPE '\\' OR LOWER(tags_json) LIKE ? ESCAPE '\\')"
+            )
+            like = _like_contains(q)
             params.extend([like, like, like, like])
         art_sql += " ORDER BY featured DESC, published_at DESC, id DESC"
         articles = []
@@ -448,8 +566,11 @@ def get_news_feed(category: str, *, article_type: str = "all", query: str = "") 
         pick_sql = "SELECT * FROM smart_curated_picks WHERE category = ?"
         pick_params: List[Any] = [cat]
         if q:
-            pick_sql += " AND (LOWER(title) LIKE ? OR LOWER(genres_json) LIKE ? OR LOWER(keywords_json) LIKE ? OR LOWER(source_name) LIKE ?)"
-            like = f"%{q}%"
+            pick_sql += (
+                " AND (LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(genres_json) LIKE ? ESCAPE '\\'"
+                " OR LOWER(keywords_json) LIKE ? ESCAPE '\\' OR LOWER(source_name) LIKE ? ESCAPE '\\')"
+            )
+            like = _like_contains(q)
             pick_params.extend([like, like, like, like])
         pick_sql += " ORDER BY rank_order ASC, id DESC LIMIT 60"
         picks = []

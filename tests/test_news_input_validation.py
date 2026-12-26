@@ -10,6 +10,7 @@ import database_manager as db
 import routes_news
 import smart_news_db as smart_db
 import smart_news_service
+from task_test_helpers import wait_task_result
 
 
 class NewsInputValidationTests(unittest.TestCase):
@@ -79,7 +80,8 @@ class NewsInputValidationTests(unittest.TestCase):
                 "/api/news/agent/ask",
                 json={"category": "general", "prompt": "x" * 3000, "approved_plan": raw_plan},
             )
-        self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.status_code, 200)
+            wait_task_result(self.client, resp)
         passed_prompt = ask.call_args.args[1]
         self.assertEqual(len(passed_prompt), 2000)
         plan = ask.call_args.kwargs["approved_plan"]
@@ -102,6 +104,7 @@ class NewsInputValidationTests(unittest.TestCase):
             json={"category": "general", "prompt": "x", "approved_plan": "not-an-object"},
         )
         self.assertEqual(resp.status_code, 200)
+        wait_task_result(self.client, resp)
 
     def test_chat_prompt_and_messages_are_bounded(self):
         messages = [{"role": "user", "content": "m" * 3000} for _ in range(30)]
@@ -110,7 +113,8 @@ class NewsInputValidationTests(unittest.TestCase):
                 "/api/news/agent/chat",
                 json={"category": "adult", "prompt": "p" * 3000, "messages": messages},
             )
-        self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.status_code, 200)
+            wait_task_result(self.client, resp)
         self.assertEqual(len(chat.call_args.args[1]), 2000)
         passed_messages = chat.call_args.kwargs["messages"]
         self.assertEqual(len(passed_messages), 20)

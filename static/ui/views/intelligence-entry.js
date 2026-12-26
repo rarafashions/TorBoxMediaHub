@@ -2,6 +2,7 @@
 import {
   tasteActionButton, tasteBarsNode, tasteChipsNode, tasteFactsNode, tasteLibraryLink,
 } from "./taste-panel.js";
+import { runMonitoredTask } from "../core/task-client.js";
 
 export const INTELLIGENCE_VIEW = Object.freeze({
   name: "intelligence",
@@ -203,7 +204,10 @@ function promoAdsPanel(ctx) {
     type: "button",
     text: "Scan catalog",
     onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-      const res = await api("/api/intelligence/promo-ads/scan", jsonBody({}));
+      const res = await runMonitoredTask("/api/intelligence/promo-ads/scan", {});
+      if (res && (res.status === "failed" || res.status === "cancelled")) {
+        throw new Error(res.error || res.message || "Promo/ad scan did not finish.");
+      }
       intel.promoAds = Array.isArray(res.items) ? res.items : [];
       intel.promoBytes = Number(res.total_bytes || 0);
       if (res.moved > 0 && typeof refreshBootstrap === "function") await refreshBootstrap(false);

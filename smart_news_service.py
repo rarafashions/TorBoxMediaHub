@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -12,8 +14,12 @@ from typing import Any, Dict, List, Optional
 import database_manager as db
 import metadata_engine as meta_eng
 import smart_news_db as smart_db
+from task_state import TASK_MGR, TaskCancelled
 
 logger = logging.getLogger("app")
+
+_SEED_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "smart_news_seed.json")
+NEWS_REFRESH_STALE_SECONDS = 6 * 3600
 
 
 def _safe_source_url(value: Any) -> str:
@@ -265,24 +271,56 @@ SEED_KEYWORDS: List[Dict[str, Any]] = [
 ]
 
 
+def load_seed_data() -> Dict[str, Any]:
+    """Load the versioned editorial seed, falling back to the bundled constants."""
+    try:
+        with open(_SEED_PATH, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if isinstance(payload, dict) and isinstance(payload.get("articles"), list):
+            return {
+                "seed_version": int(payload.get("seed_version") or 1),
+                "articles": payload.get("articles") or [],
+                "picks": payload.get("picks") or [],
+                "keywords": payload.get("keywords") or [],
+            }
+    except Exception:
+        logger.warning("Editorial seed file unavailable; using bundled seed constants.")
+    return {
+        "seed_version": 1,
+        "articles": SEED_ARTICLES,
+        "picks": SEED_PICKS,
+        "keywords": SEED_KEYWORDS,
+    }
+
+
 def ensure_seeded() -> None:
-    """Populate smart_app.db with baseline reference sources, articles, picks, and keywords if empty."""
+    """Populate/upgrade smart_app.db with baseline sources, articles, picks, and keywords."""
     smart_db.init_smart_db()
+    seed = load_seed_data()
+    version = int(seed.get("seed_version") or 1)
     with smart_db.get_connection() as conn:
         count = conn.execute("SELECT COUNT(*) FROM smart_news_articles").fetchone()[0]
-        if count > 0:
+        row = conn.execute("SELECT value FROM smart_meta WHERE key = 'seed_version'").fetchone()
+        try:
+            seeded_version = int(row["value"]) if row else 0
+        except (TypeError, ValueError):
+            seeded_version = 0
+        if count > 0 and seeded_version >= version:
             return
         for src in GENERAL_SOURCES + ADULT_SOURCES:
             smart_db.upsert_source(src, conn=conn)
         article_ids: Dict[str, int] = {}
-        for art in SEED_ARTICLES:
+        for art in seed["articles"]:
             article_ids[art["article_key"]] = smart_db.upsert_article(art, conn=conn)
-        for pick in SEED_PICKS:
-            row = dict(pick)
-            row["article_id"] = article_ids.get(row.pop("article_key", ""))
-            smart_db.upsert_pick(row, conn=conn)
-        for kw in SEED_KEYWORDS:
+        for pick in seed["picks"]:
+            row_data = dict(pick)
+            article_key = row_data.pop("article_key", "")
+            if article_key and article_ids.get(article_key):
+                row_data["article_id"] = article_ids[article_key]
+            smart_db.upsert_pick(row_data, conn=conn)
+        for kw in seed["keywords"]:
             smart_db.upsert_keyword(kw, conn=conn)
+        smart_db._meta_set(conn, "seed_version", str(version))
         conn.commit()
 
 
@@ -506,21 +544,27 @@ CURATED_RUBRICS: Dict[str, Dict[str, Any]] = {
 }
 
 
+def news_needs_refresh(last_sync: Optional[Dict[str, Any]], *, now: Optional[datetime] = None) -> bool:
+    """True when a category has never synced, failed/cancelled, or is older than 6 hours."""
+    if not last_sync:
+        return True
+    if str(last_sync.get("status") or "").lower() in ("failed", "cancelled"):
+        return True
+    finished_at = last_sync.get("finished_at") or last_sync.get("started_at")
+    if not finished_at:
+        return True
+    try:
+        age = ((now or datetime.now()) - datetime.fromisoformat(str(finished_at))).total_seconds()
+    except (TypeError, ValueError):
+        return True
+    return age > NEWS_REFRESH_STALE_SECONDS
+
+
 def get_news_payload(category: str, *, article_type: str = "all", query: str = "") -> Dict[str, Any]:
+    """Read-only News feed payload; callers start a ``news_refresh`` task when stale."""
     ensure_seeded()
     data = smart_db.get_news_feed(category, article_type=article_type, query=query)
-    # Auto-refresh when no sync has run yet or the last sync is > 6 hours old.
-    last_sync = data.get("last_sync")
-    stale = last_sync is None
-    if last_sync and last_sync.get("finished_at"):
-        try:
-            age = (datetime.now() - datetime.fromisoformat(last_sync["finished_at"])).total_seconds()
-            stale = age > 6 * 3600
-        except Exception:
-            stale = False
-    if stale:
-        refresh_news_feed(category)
-        data = smart_db.get_news_feed(category, article_type=article_type, query=query)
+    data["needs_refresh"] = news_needs_refresh(data.get("last_sync"))
     picks = _attach_library_matches(data.get("picks") or [])
     jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
     for p in picks:
@@ -557,12 +601,16 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
     picks_upserted = 0
     sources_checked = 0
     notes: List[str] = []
+    tmdb_keep_keys: List[str] = []
+    tmdb_refreshed = False
 
+    TASK_MGR.raise_if_cancelled()
     with smart_db.get_connection() as conn:
         for src in GENERAL_SOURCES + ADULT_SOURCES:
             smart_db.upsert_source(src, conn=conn)
 
         picks_upserted += _sync_local_discovery_picks(cat, conn)
+        TASK_MGR.raise_if_cancelled()
 
         if cat in ("general", "all"):
             sources_checked += 1
@@ -578,6 +626,7 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
             if rt_count:
                 articles_upserted += rt_count
                 notes.append(f"Rotten Tomatoes ({rt_count} stories)")
+            TASK_MGR.raise_if_cancelled()
 
         if cat in ("adult", "all"):
             sources_checked += 1
@@ -593,6 +642,7 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
             if avn_count:
                 articles_upserted += avn_count
                 notes.append(f"AVN News ({avn_count} stories)")
+            TASK_MGR.raise_if_cancelled()
 
         if cat in ("general", "all") and tmdb_key:
             sources_checked += 1
@@ -604,6 +654,8 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                 )
                 if resp.status_code == 200:
                     results = (resp.json() or {}).get("results") or []
+                    if results:
+                        tmdb_refreshed = True
                     art_id = smart_db.upsert_article(
                         {
                             "article_key": "gen_tmdb_weekly_trending",
@@ -627,6 +679,7 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                         title = str(movie.get("title") or "").strip()
                         if not title:
                             continue
+                        TASK_MGR.raise_if_cancelled()
                         year = None
                         rdate = str(movie.get("release_date") or "")
                         if len(rdate) >= 4 and rdate[:4].isdigit():
@@ -634,9 +687,11 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                         poster = movie.get("poster_path")
                         poster_url = f"https://image.tmdb.org/t/p/w342{poster}" if poster else ""
                         vote = movie.get("vote_average")
+                        pick_key = f"tmdb_trend_{movie.get('id')}"
+                        tmdb_keep_keys.append(pick_key)
                         smart_db.upsert_pick(
                             {
-                                "pick_key": f"tmdb_trend_{movie.get('id')}",
+                                "pick_key": pick_key,
                                 "category": "general",
                                 "article_id": art_id,
                                 "title": title,
@@ -654,9 +709,14 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                         )
                         picks_upserted += 1
                     notes.append("TMDB weekly trending")
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("TMDB trending news refresh failed: %s", type(exc).__name__)
                 notes.append("TMDB live refresh skipped (offline/unavailable)")
+            if tmdb_refreshed:
+                smart_db.delete_trending_picks_except(tmdb_keep_keys, conn=conn)
+            TASK_MGR.raise_if_cancelled()
         conn.commit()
 
     note = "Refreshed: " + ", ".join(notes) if notes else "Curated picks & local discovery cache synced."
@@ -668,6 +728,10 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
         picks_upserted=picks_upserted,
         note=note,
     )
+    try:
+        smart_db.prune_smart_data()
+    except Exception:
+        logger.warning("Smart App pruning after News refresh failed.")
     return {"ok": True, "articles_upserted": articles_upserted, "picks_upserted": picks_upserted, "note": note}
 
 
@@ -842,15 +906,19 @@ def explore_topic(
     tag = re.sub(r"[^a-z0-9]+", "_", (keyword_key or q or topic_label).lower()).strip("_")[:48]
 
     with smart_db.get_connection() as conn:
+        tag_pattern = smart_db._like_contains(tag) if tag else "%\x00%"
+        query_pattern = smart_db._like_contains(q.lower())
         existing_rows = [
             dict(r)
             for r in conn.execute(
                 "SELECT * FROM smart_curated_picks WHERE category = ? "
-                "AND (LOWER(keywords_json) LIKE ? OR LOWER(title) LIKE ? OR LOWER(source_name) LIKE ?) "
+                "AND (LOWER(keywords_json) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\'"
+                " OR LOWER(source_name) LIKE ? ESCAPE '\\') "
                 "ORDER BY rank_order ASC, id DESC LIMIT ?",
-                (cat, f"%{tag}%", f"%{q.lower()}%", f"%{q.lower()}%", max(20, int(limit))),
+                (cat, tag_pattern, query_pattern, query_pattern, max(20, int(limit))),
             ).fetchall()
         ]
+        TASK_MGR.raise_if_cancelled()
         if refresh or len(existing_rows) < 12:
             settings = db.get_settings()
             tmdb_key = (settings.get("tmdb_api_key") or "").strip()
@@ -957,9 +1025,10 @@ def explore_topic(
 
         final_rows = conn.execute(
             "SELECT * FROM smart_curated_picks WHERE category = ? "
-            "AND (LOWER(keywords_json) LIKE ? OR LOWER(title) LIKE ? OR LOWER(source_name) LIKE ?) "
+            "AND (LOWER(keywords_json) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\'"
+            " OR LOWER(source_name) LIKE ? ESCAPE '\\') "
             "ORDER BY rank_order ASC, id DESC LIMIT 18",
-            (cat, f"%{tag}%", f"%{q.lower()}%", f"%{q.lower()}%"),
+            (cat, tag_pattern, query_pattern, query_pattern),
         ).fetchall()
         if not final_rows:
             final_rows = conn.execute(

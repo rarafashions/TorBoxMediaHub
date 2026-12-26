@@ -40,6 +40,7 @@ LANGUAGE_DATA_MODULES = frozenset({
     "adult_smart_finder.py",
     "indo_keyword_engine.py",
     "subtitle_quality_audit.py",
+    "taste_stopwords.py",
 })
 
 # Root service modules are discovered from disk so a new backend module cannot

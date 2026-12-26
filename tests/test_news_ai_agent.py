@@ -7,6 +7,7 @@ import app as app_module
 import database_manager as db
 import news_ai_agent as agent
 import smart_news_db as smart_db
+from task_test_helpers import wait_task_result
 
 
 class NewsAiAgentTests(unittest.TestCase):
@@ -42,7 +43,7 @@ class NewsAiAgentTests(unittest.TestCase):
                 json={"category": "general", "prompt": "mind-bending sci-fi 1990s on imdb", "use_playwright": True},
             )
             self.assertEqual(resp.status_code, 200)
-            data = resp.get_json()
+            data = wait_task_result(self.client, resp)
             self.assertTrue(data["ok"])
             self.assertEqual(data["provider"], "local_heuristic")
             titles = [p["title"] for p in data["picks"]]
@@ -153,7 +154,7 @@ class NewsAiAgentTests(unittest.TestCase):
             json={"category": "adult", "prompt": "temukan judul JAV dengan tema jebakan suami istri"},
         )
         self.assertEqual(chat_resp.status_code, 200)
-        chat_data = chat_resp.get_json()
+        chat_data = wait_task_result(self.client, chat_resp)
         self.assertTrue(chat_data["ok"])
         self.assertTrue(chat_data["ready_to_execute"])
         plan = chat_data["proposed_plan"]
@@ -181,7 +182,7 @@ class NewsAiAgentTests(unittest.TestCase):
                 json={"category": "adult", "prompt": "temukan judul JAV dengan tema jebakan suami istri", "approved_plan": plan},
             )
             self.assertEqual(ask_resp.status_code, 200)
-            ask_data = ask_resp.get_json()
+            ask_data = wait_task_result(self.client, ask_resp)
             titles = [p["title"] for p in ask_data["picks"]]
             self.assertIn("JUL-555 Cheating Wife Blackmail Trap", titles)
 
@@ -210,7 +211,8 @@ class NewsAiAgentTests(unittest.TestCase):
 
         with patch("smart_news_service.explore_topic", return_value={"picks": [{"title": "Dune"}, {"title": "The Road"}] }), \
              patch("smart_news_service._tmdb_discover_for_topic", return_value=[]):
-            chk = self.client.post("/api/news/agent/watches/check", json={"category": "general"}).get_json()
+            chk_resp = self.client.post("/api/news/agent/watches/check", json={"category": "general"})
+            chk = wait_task_result(self.client, chk_resp)
             self.assertEqual(chk["total_new"], 1)
 
         avail = self.client.post(
