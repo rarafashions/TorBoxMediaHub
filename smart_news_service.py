@@ -514,7 +514,11 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
         else:
             p["segment"] = "western"
     for art in data.get("articles") or []:
-        art["brief_points"] = ARTICLE_BRIEF_POINTS.get(art.get("article_key") or "", [])
+        key = art.get("article_key") or ""
+        art["brief_points"] = ARTICLE_BRIEF_POINTS.get(
+            key,
+            ARTICLE_BRIEF_POINTS["adult_avn_awards_spotlight" if art.get("category") == "adult" else "gen_popular_30_rt"],
+        )
     data["picks"] = picks
     cat = "adult" if str(category or "").lower() == "adult" else "general"
     data["curated_extras"] = CURATED_RUBRICS.get(cat, {})

@@ -341,18 +341,16 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                 },
               })
             ),
-            (pick.in_library || pick.was_in_library || pick.taste_score || avail)
-              ? el("div", { class: "tmh-news-pick__overlay" },
-                libraryBadgeNode(el, pick),
-                (avail && avail.ready_label && !avail.in_library)
-                  ? el("span", {
-                    class: `tmh-news-badge ${avail.indexed ? "tmh-news-badge--ok" : ""}`,
-                    text: avail.ready_label,
-                  })
-                  : null,
-                pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` }) : null
-              )
-              : null
+            el("div", { class: "tmh-news-pick__overlay" },
+              libraryBadgeNode(el, pick),
+              (avail && avail.ready_label && !avail.in_library)
+                ? el("span", {
+                  class: `tmh-news-badge ${avail.indexed ? "tmh-news-badge--ok" : ""}`,
+                  text: avail.ready_label,
+                })
+                : null,
+              pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` }) : null
+            )
           ),
           el("div", { class: "tmh-news-pick__body" },
             el("div", {},
@@ -678,8 +676,9 @@ function buildForYouSection(ctx) {
         ),
         el("div", { class: "tmh-news-pick__body" },
           el("div", {},
+            pick.release_code ? el("span", { class: "tmh-news-badge", style: "margin-bottom:4px", text: pick.release_code }) : null,
             el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
-            el("div", { class: "tmh-news-pick__meta", text: [pick.score_label, pick.source_name].filter(Boolean).join(" · ") }),
+            el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) }),
             pick.taste_reason ? el("div", { class: "tmh-news-pick__reason", text: pick.taste_reason }) : null
           ),
           pickActionButton(el, pick, n.category, openCatalogSearch, runDiscoveryQuery)

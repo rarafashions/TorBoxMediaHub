@@ -542,7 +542,12 @@ def ask_news_agent(
     if exclude_in_library:
         combined = [p for p in combined if not p.get("in_library")]
 
+    jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
     for p in combined:
+        if cat == "adult":
+            code_m = jav_code_re.search(str(p.get("title") or "").upper())
+            if code_m:
+                p["release_code"] = code_m.group(0)
         if use_taste:
             scored = taste_svc.score_pick_for_taste(p, taste_record)
             p["taste_score"] = scored["taste_score"]
