@@ -332,11 +332,15 @@ def _sync_torbox_cloud_worker(
     incremental_entries: Optional[List[Dict[str, Any]]] = None,
     check_subtitles: bool = True,
     preserve_missing: bool = False,
+    refresh_existing: bool = False,
 ) -> Dict[str, Any]:
     run_id = None
     try:
         run_id = db.sync_run_start(incremental=bool(incremental_entries))
-        return _run_cloud_sync(run_id, auto_enrich, incremental_entries, check_subtitles, preserve_missing)
+        return _run_cloud_sync(
+            run_id, auto_enrich, incremental_entries, check_subtitles,
+            preserve_missing, refresh_existing,
+        )
     except Exception as exc:
         message = f"Cloud sync failed ({type(exc).__name__}). Check the sync report before retrying."
         try:
@@ -355,6 +359,7 @@ def _run_cloud_sync(
     incremental_entries: Optional[List[Dict[str, Any]]],
     check_subtitles: bool,
     preserve_missing: bool,
+    refresh_existing: bool = False,
 ) -> Dict[str, Any]:
     """Import completed video files from TorBox Torrents, Usenet and Web Downloads."""
     settings = db.get_settings()
@@ -560,7 +565,10 @@ def _run_cloud_sync(
             TASK_MGR.update(
                 log_line="Incremental auto-add snapshot incomplete; falling back to full sync."
             )
-            return _run_cloud_sync(run_id, auto_enrich, None, check_subtitles, preserve_missing)
+            return _run_cloud_sync(
+                run_id, auto_enrich, None, check_subtitles, preserve_missing,
+                refresh_existing,
+            )
         else:
             TASK_MGR.update(
                 message=f"Incremental auto-add: {len(discovered)} completed video file(s)..."
@@ -585,7 +593,7 @@ def _run_cloud_sync(
         TORBOX_MONITOR.set_library_progress(
             tracked_keys, "importing", "Importing to the TorBox Media Hub Library…"
         )
-    new_or_updated_ids: List[int] = []
+    imported_pairs: List[Any] = []
     poster_updates: List[Any] = []
     if discovered:
         with db.get_connection() as conn:
@@ -640,7 +648,7 @@ def _run_cloud_sync(
                 conn.execute("UPDATE media_items SET cloud_relative_path=? WHERE id=?", (relative_path, mid))
             if entry.get("poster_state"):
                 poster_updates.append((mid, dict(entry["poster_state"]), entry.get("poster_url") or ""))
-            new_or_updated_ids.append(mid)
+            imported_pairs.append((mid, entry))
             if idx % 25 == 0 or idx == len(discovered):
                 TASK_MGR.update(current=idx, message="Saving videos to the library...")
         # Re-evaluate grouping after all paths have been recorded.
@@ -706,17 +714,24 @@ def _run_cloud_sync(
     if archived_missing_cloud:
         invalidate_library_index()
 
-    # Re-classify only newly imported items with the file name and parent folder
-    # available. Existing Library rows are skipped so Sync Cloud stays an
-    # inventory operation and never re-processes the whole catalog.
+    # Re-classify newly imported items with the file name and parent folder
+    # available. Existing Library rows stay skipped so Sync Cloud remains an
+    # inventory operation; ``refresh_existing`` opts into re-inspecting old rows
+    # while manual classification locks are still respected.
     new_import_targets = [
         (mid, entry)
-        for mid, entry in zip(new_or_updated_ids, discovered)
+        for mid, entry in imported_pairs
         if entry.get("is_new_import")
     ]
-    TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(new_import_targets))
+    existing_targets = [
+        (mid, entry)
+        for mid, entry in imported_pairs
+        if not entry.get("is_new_import")
+    ]
+    classify_targets = new_import_targets + (existing_targets if refresh_existing else [])
+    TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(classify_targets))
     with db.get_connection() as classify_conn:
-        for done, (mid, entry) in enumerate(new_import_targets):
+        for done, (mid, entry) in enumerate(classify_targets):
             TASK_MGR.update(current=done)
             hint_metadata = entry.get("hint_metadata") or {}
             declared_category = source_category(hint_metadata.get("_roxxySource") or "")
@@ -780,10 +795,10 @@ def _run_cloud_sync(
 
 
     # Apply provided covers/subtitles and perform the per-item supplied check
-    # ONLY for newly imported videos. Existing Library items are skipped, and
-    # heavy HTTP stream ffprobe / provider enrichment / subtitle search belong
+    # for newly imported videos, plus old items when ``refresh_existing`` is on.
+    # Heavy HTTP stream ffprobe / provider enrichment / subtitle search belong
     # to explicit Retry cloud inspection, Enrich metadata, and Search subtitles.
-    provided_targets = new_import_targets
+    provided_targets = classify_targets
     if provided_targets:
         finalized: Dict[str, str] = {}
         settings = db.get_settings()
@@ -962,15 +977,31 @@ def _run_cloud_sync(
 
     TASK_MGR.update(stage="Finalizing", message="Saving the sync report...")
     new_count = len(new_import_targets)
-    existing_skipped = max(0, len(new_or_updated_ids) - new_count)
+    existing_count = len(existing_targets)
+    counts_text = (
+        f"{new_count} new, {existing_count} existing refreshed"
+        if refresh_existing
+        else f"{new_count} new, {existing_count} existing skipped"
+    )
+    needs_reclassify_count = db.count_needs_reclassify()
     summary = (
         f"TorBox sync completed: {len(discovered)} video files checked "
-        f"({new_count} new, {existing_skipped} existing skipped; "
-        f"Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
+        f"({counts_text}; Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
         f"WebDL {source_counts['webdl']}); "
         f"{archived_missing_cloud} missing Library item(s) archived to history. "
         "Use Enrich metadata and Search subtitles in Download monitor to find additional information."
     )
+    if needs_reclassify_count:
+        TASK_MGR.update(
+            log_line=(
+                f"{needs_reclassify_count} item(s) need reclassification with the "
+                f"active classifier. Run Reclassify pending."
+            )
+        )
+        summary += (
+            f" {needs_reclassify_count} item(s) need reclassification; "
+            "run Reclassify pending."
+        )
     if provided_targets and not check_subtitles:
         summary += " Automatic subtitle search skipped. Run Search subtitles in Download monitor when ready."
     if resumed_from_checkpoint:
@@ -1001,4 +1032,8 @@ def _run_cloud_sync(
         summary=summary,
     )
     TASK_MGR.finish(summary)
-    return {"skipped": skipped_items}
+    return {
+        "skipped": skipped_items,
+        "needs_reclassify_count": needs_reclassify_count,
+        "refresh_existing": bool(refresh_existing),
+    }

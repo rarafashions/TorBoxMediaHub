@@ -72,7 +72,7 @@ class EnrichmentSafetyTests(unittest.TestCase):
         self.assertTrue(manager.status()["cancel_requested"])
         manager.finish("Stopped")
         self.assertFalse(manager.request_cancel())
-        self.assertTrue(manager.start("scan_local", "Scanning"))
+        self.assertTrue(manager.start("library_maintenance", "Maintenance"))
         self.assertFalse(manager.request_cancel())
         self.assertFalse(manager.status()["cancel_requested"])
 

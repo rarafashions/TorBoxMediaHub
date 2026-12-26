@@ -166,16 +166,105 @@ def init_smart_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_smart_picks_cat ON smart_curated_picks(category, rank_order ASC);
             CREATE INDEX IF NOT EXISTS idx_smart_keywords_cat ON smart_keywords(category, popularity_score DESC);
             CREATE INDEX IF NOT EXISTS idx_behavior_cat_time ON user_behavior_events(category, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );
             """
         )
+        _apply_smart_migrations(conn)
         conn.commit()
+
+
+def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
+    """Record applied Smart App schema versions idempotently."""
+    now = datetime.now().isoformat(timespec="seconds")
+    migrations = [
+        (1, "smart_app_initial"),
+    ]
+    applied = {
+        int(row[0])
+        for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+    }
+    for version, name in migrations:
+        if version in applied:
+            continue
+        conn.execute(
+            "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+            (version, name, now),
+        )
+    current = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+    target = max(current, migrations[-1][0])
+    if target != current:
+        conn.execute(f"PRAGMA user_version = {int(target)}")
+
+
+def backup_to(path: str) -> bool:
+    """Write a consistent snapshot of smart_app.db to ``path`` using SQLite backup API."""
+    init_smart_db()
+    target = str(path or "").strip()
+    if not target:
+        return False
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    with get_connection() as conn:
+        dest = sqlite3.connect(target)
+        try:
+            conn.backup(dest)
+        finally:
+            dest.close()
+    return True
+
+
+def restore_from(path: str) -> bool:
+    """Replace smart_app.db with a verified snapshot from ``path``."""
+    src_path = str(path or "").strip()
+    if not src_path or not os.path.isfile(src_path):
+        return False
+    source = None
+    try:
+        source = sqlite3.connect(src_path, timeout=30)
+        integrity = source.execute("PRAGMA integrity_check;").fetchone()
+        if not integrity or str(integrity[0]).lower() != "ok":
+            return False
+        init_smart_db()
+        with get_connection() as conn:
+            source.backup(conn)
+        init_smart_db()
+        return True
+    except Exception:
+        return False
+    finally:
+        if source is not None:
+            try:
+                source.close()
+            except Exception:
+                pass
+
+
+def erase_private_data() -> Dict[str, int]:
+    """Clear user-private News AI data while keeping editorial articles and picks."""
+    init_smart_db()
+    with get_connection() as conn:
+        counts = {
+            "behavior_events": conn.execute("DELETE FROM user_behavior_events").rowcount,
+            "taste_profiles": conn.execute("DELETE FROM user_taste_profile").rowcount,
+            "topic_watches": conn.execute("DELETE FROM smart_topic_watches").rowcount,
+            "scrape_cache": conn.execute("DELETE FROM smart_scrape_cache").rowcount,
+            "topic_picks": conn.execute(
+                "DELETE FROM smart_curated_picks WHERE pick_key LIKE 'topic_%'"
+            ).rowcount,
+        }
+        conn.commit()
+    return counts
 
 
 def upsert_source(source: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     own = conn is None
-    active = get_connection() if own else conn
-    try:
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
         active.execute(
             """INSERT INTO smart_sources (source_key, name, category, base_url, source_type, description, enabled, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -196,16 +285,13 @@ def upsert_source(source: Dict[str, Any], *, conn: Optional[sqlite3.Connection] 
         )
         if own:
             active.commit()
-    finally:
-        if own:
-            active.close()
 
 
 def upsert_article(article: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> int:
     now = datetime.now().isoformat(timespec="seconds")
     own = conn is None
-    active = get_connection() if own else conn
-    try:
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
         active.execute(
             """INSERT INTO smart_news_articles (
                  article_key, category, article_type, title, subtitle, summary, body_text,
@@ -244,9 +330,6 @@ def upsert_article(article: Dict[str, Any], *, conn: Optional[sqlite3.Connection
         if own:
             active.commit()
         return int(row["id"]) if row else 0
-    finally:
-        if own:
-            active.close()
 
 
 def upsert_pick(pick: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
@@ -292,8 +375,8 @@ def upsert_pick(pick: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = No
 def upsert_keyword(kw: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = None) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     own = conn is None
-    active = get_connection() if own else conn
-    try:
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
         active.execute(
             """INSERT INTO smart_keywords (
                  keyword_key, category, intent_group, label, search_query, popularity_score, source_hint, updated_at
@@ -316,9 +399,6 @@ def upsert_keyword(kw: Dict[str, Any], *, conn: Optional[sqlite3.Connection] = N
         )
         if own:
             active.commit()
-    finally:
-        if own:
-            active.close()
 
 
 def record_sync_run(

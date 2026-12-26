@@ -74,7 +74,11 @@ def api_task_sync_torbox():
         job_registry.spawn(
             "sync_torbox", _sync_torbox_cloud_worker,
             (auto_enrich, None, check_subtitles),
-            kwargs={"preserve_missing": payload.get("preserve_missing") is True}, label="TorBox Cloud sync",
+            kwargs={
+                "preserve_missing": payload.get("preserve_missing") is True,
+                "refresh_existing": payload.get("refresh_existing") is True,
+            },
+            label="TorBox Cloud sync",
         )
     except Exception:
         TASK_MGR.finish("Failed to start TorBox Cloud sync.")
@@ -120,9 +124,52 @@ def api_task_classify_pending():
 
 @bp.route("/api/tasks/cancel", methods=["POST"])
 def api_task_cancel():
-    if not TASK_MGR.request_cancel():
+    payload = request.get_json(silent=True)
+    task_id = payload.get("task_id") if isinstance(payload, dict) else None
+    if not TASK_MGR.request_cancel(str(task_id) if task_id else None):
         return jsonify({"ok": False, "error": "The current background task cannot be cancelled."}), 409
     return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+@bp.route("/api/tasks", methods=["GET"])
+def api_tasks_list():
+    return jsonify({
+        "ok": True,
+        "tasks": TASK_MGR.active_tasks(),
+        "recent": TASK_MGR.recent_tasks(),
+        "jobs": job_registry.job_summary(),
+    })
+
+
+@bp.route("/api/tasks/<task_id>", methods=["GET"])
+def api_task_detail(task_id: str):
+    task = TASK_MGR.get_task(task_id)
+    if not task:
+        return jsonify({"ok": False, "error": "Task not found."}), 404
+    return jsonify({"ok": True, "task": task})
+
+
+@bp.route("/api/tasks/<task_id>/result", methods=["GET"])
+def api_task_result(task_id: str):
+    task = TASK_MGR.get_task(task_id)
+    if not task:
+        return jsonify({"ok": False, "error": "Task not found."}), 404
+    if task.get("status") in ("queued", "running", "cancelling"):
+        return jsonify({"ok": False, "error": "Task is still running.", "task": task}), 409
+    return jsonify({"ok": True, "result": task.get("result"), "task": task})
+
+
+@bp.route("/api/tasks/<task_id>/cancel", methods=["POST"])
+def api_task_cancel_one(task_id: str):
+    task = TASK_MGR.get_task(task_id)
+    if not task:
+        return jsonify({"ok": False, "error": "Task not found."}), 404
+    if not task.get("running"):
+        return jsonify({"ok": False, "error": "Task already finished.", "task": task}), 409
+    if not task.get("cancellable"):
+        return jsonify({"ok": False, "error": "This task cannot be cancelled.", "task": task}), 409
+    TASK_MGR.request_cancel(task_id)
+    return jsonify({"ok": True, "task": TASK_MGR.get_task(task_id)})
 
 
 @bp.route("/api/tasks/batch-enrich", methods=["POST"])

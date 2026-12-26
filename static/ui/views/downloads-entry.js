@@ -482,10 +482,22 @@ export function renderDownloadsView(host, ctx) {
             ),
             el("div", { class: "tmh-task-group" },
               el("h3", { text: "Scan and sync" }),
+              el("label", { class: "v6-toggle-row" },
+                el("input", {
+                  type: "checkbox",
+                  checked: Boolean(state.downloads.refreshExisting),
+                  onchange: (event) => {
+                    state.downloads.refreshExisting = event.currentTarget.checked;
+                  },
+                }),
+                el("span", { text: "Refresh existing metadata too" })
+              ),
+              el("p", { class: "v6-panel__note", text: "Off by default: existing Library items are skipped. When enabled, Sync Cloud re-checks their metadata, supplied subtitles and classification verdicts. Manual locks are preserved." }),
               el("div", { class: "v6-chips v6-chips--tasks" },
                 ...["sync", "scan", "retryCloud"].map((key) => el("button", {
                   class: "v6-btn v6-btn--sm", type: "button", text: TASKS[key].label,
-                  disabled: running, onclick: () => runTask(key),
+                  disabled: running,
+                  onclick: () => runTask(key, key === "sync" ? { refresh_existing: Boolean(state.downloads.refreshExisting) } : undefined),
                 }))
               )
             ),

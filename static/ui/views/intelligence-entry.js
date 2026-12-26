@@ -66,7 +66,7 @@ async function runMaintenance(ctx, kind, fileName) {
   if (intel.maintenanceBusy || (state.task && state.task.running)) return;
   const messages = {
     reset: "A verified backup is created first. Provider metadata and non-manual provider covers are reset for eligible videos. Built-in inventory, manual choices, subtitles, watch history, playlists and source files are kept. Cache files are not deleted. Continue?",
-    restore: "This replaces the entire database, including library, settings, API keys, subtitles, playlists and watch history. A verified backup of the current state is created first. Existing conflicting cache files block restore. Continue?",
+    restore: "This replaces the entire database, including library, settings, API keys, subtitles, playlists, News AI taste data and watch history. A verified backup of the current state is created first. Existing conflicting cache files block restore. Continue?",
   };
   if (messages[kind] && !await confirmDialog({ title: kind === "reset" ? "Reset enrichment metadata" : "Restore library backup", message: messages[kind], confirmLabel: kind === "reset" ? "Reset metadata" : "Restore backup" })) return;
   intel.maintenanceBusy = kind;
@@ -149,7 +149,7 @@ function maintenancePanel(ctx) {
               disabled: busy || !group.ids.length || (!group.category_changes && !group.metadata_resets), onclick: () => repairSeries(ctx, group) })))
         ))
       : null,
-    el("p", { class: "v6-panel__note tmh-maint-privacy", text: "Backups contain the database, cache and playlist files, including saved settings and API keys. Keep them private." }),
+    el("p", { class: "v6-panel__note tmh-maint-privacy", text: "Backups contain the library database, News AI data, cache and playlist files, including saved settings and API keys. Keep them private." }),
     backupRows.length ? el("div", { class: "v6-rowlist" }, ...backupRows) : el("p", { class: "v6-panel__empty", text: "No library maintenance backups yet." })
   ));
 }

@@ -327,6 +327,7 @@ export function renderLibraryContent(host, ctx) {
   const indoCount = t.indo;
   const watchedCount = t.watched;
   const uncategorizedCount = t.uncategorized;
+  const needsReclassify = Number((state.stats || {}).needs_reclassify_count) || 0;
   const overview = el("div", { class: "v6-stat-grid film-stats", id:"film-stats", hidden:!state.library.statsOpen },
     statTile(numberLabel(total), "Total catalog", `${numberLabel(movieCount)} movies · ${numberLabel(seriesCount)} series`),
     statTile(numberLabel(withMeta), "Complete metadata", `${numberLabel(Math.max(0, total - withMeta))} missing`),
@@ -409,6 +410,17 @@ export function renderLibraryContent(host, ctx) {
       })
     ),
     overview,
+    needsReclassify > 0
+      ? el("div", { class: "v6-inline tmh-reclassify-banner", role: "status" },
+        el("span", {
+          text: `${numberLabel(needsReclassify)} item${needsReclassify === 1 ? "" : "s"} need reclassification with the active classifier.`,
+        }),
+        el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Reclassify pending",
+          onclick: () => runTask("classify"),
+        })
+      )
+      : null,
     catalogPick(ctx,list),
     renderLibraryFilters(ctx),
     chips.childElementCount ? chips : null,

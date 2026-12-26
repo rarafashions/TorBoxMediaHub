@@ -1046,7 +1046,7 @@ function settingsDbPanel(ctx) {
   const busy = Boolean(s.busy);
   const backupRows = backups.slice(0, 12).map((backup) => row(
     backup.file_name || "-",
-    `${backup.created_at || "-"} · ${numberLabel(Math.round(Number(backup.size_kb) || 0))} KB`,
+    `${backup.created_at || "-"} · ${numberLabel(Math.round(Number(backup.size_kb) || 0))} KB${backup.has_smart ? " - News AI included" : ""}`,
     el("button", {
       class: "v6-btn v6-btn--sm", type: "button", text: "Restore",
       disabled: busy,
@@ -1061,7 +1061,7 @@ function settingsDbPanel(ctx) {
   return settingsPanel(
     ctx,
     "Database & cache",
-    busy ? `Operation running: ${busy}` : "Backup creates a safe copy; restore replaces the active database after creating an automatic backup.",
+    busy ? `Operation running: ${busy}` : "Backup creates a safe copy of the library and News AI data; restore replaces the active database after creating an automatic backup.",
     [
       el("div", { class: "v6-chips" },
         el("button", {
@@ -1082,7 +1082,7 @@ function settingsDbPanel(ctx) {
           class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Erase all media data",
           disabled: busy,
           onclick: () => runDbAction(ctx, "/api/db/erase-all", "Erase media data",
-            "All items, playlists, and caches in this database will be removed. API keys are kept. This cannot be undone."),
+            "All items, playlists, caches, and private News AI data (taste profile, topic watches, search signals) will be removed. Editorial news content and API keys are kept. This cannot be undone."),
         })
       ),
       backupRows.length

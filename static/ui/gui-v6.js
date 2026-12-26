@@ -340,6 +340,7 @@ import {
     downloads: {
       loading: false, lastLoaded: 0, watch: null, task: null,
       queue: [], library: [], error: "", timer: null, snapshotKey: "",
+      refreshExisting: false,
     },
     seriesCat: "all",
     seriesQuery: "",
@@ -1490,7 +1491,7 @@ import {
     showView("settings");
   }
 
-  async function runTask(kind) {
+  async function runTask(kind, options) {
     const task = TASKS[kind];
     if (!task || taskStarting) return;
     if (state.task && state.task.running) {
@@ -1513,7 +1514,10 @@ import {
     syncTaskChip();
     try {
       const payload = { auto_enrich: false };
-      if (kind === "sync") payload.check_subtitles = true;
+      if (kind === "sync") {
+        payload.check_subtitles = true;
+        payload.refresh_existing = Boolean(options && options.refresh_existing);
+      }
       const data = await api(task.path, jsonBody(payload));
       state.task = data.task || state.task;
       state.taskLabel = task.label;

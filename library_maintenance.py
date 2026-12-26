@@ -49,11 +49,22 @@ def _archive_path(name):
     return Path(db.BACKUP_DIR) / name
 
 
+def _smart_db_check(path):
+    with closing(sqlite3.connect('file:' + Path(path).as_posix() + '?mode=ro', uri=True)) as c:
+        if c.execute('pragma quick_check').fetchone()[0] != 'ok':
+            raise ValueError('Smart app database integrity check failed.')
+        required = {'smart_news_articles', 'smart_curated_picks', 'smart_keywords'}
+        tables = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+        if not required.issubset(tables):
+            raise ValueError('Backup smart app database is not compatible.')
+
+
 def _safe_archive_name(name):
     path = PurePosixPath(name)
     return (not path.is_absolute() and all(p not in ('', '.', '..') for p in path.parts)
             and not any('\\' in p or ':' in p for p in path.parts)
-            and (name == 'database.sqlite3' or (len(path.parts) >= 2 and path.parts[0] in ('cache', 'playlists'))))
+            and (name in ('database.sqlite3', 'smart_app.sqlite3')
+                 or (len(path.parts) >= 2 and path.parts[0] in ('cache', 'playlists'))))
 
 
 def _verify_archive(path):
@@ -93,6 +104,13 @@ def create_backup():
             source.backup(target)
         _db_check(snapshot)
         entries = [('database.sqlite3', snapshot)]
+        smart_source = Path(db.DB_DIR) / 'smart_app.db'
+        if smart_source.is_file():
+            smart_snapshot = Path(temp) / 'smart_app.sqlite3'
+            with closing(sqlite3.connect(str(smart_source))) as source, closing(sqlite3.connect(smart_snapshot)) as target:
+                source.backup(target)
+            _smart_db_check(smart_snapshot)
+            entries.append(('smart_app.sqlite3', smart_snapshot))
         for prefix, root in [('cache', Path(db.CACHE_DIR)), ('playlists', Path(db.PLAYLIST_DIR))]:
             if not root.exists():
                 continue
@@ -221,9 +239,12 @@ def restore_backup(name):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(filename) as inp, target.open('xb') as out: shutil.copyfileobj(inp, out, 1024*1024)
         _db_check(temp_path / 'database.sqlite3')
+        has_smart = 'smart_app.sqlite3' in manifest['files']
+        if has_smart:
+            _smart_db_check(temp_path / 'smart_app.sqlite3')
         destinations = []
         for name, expected in manifest['files'].items():
-            if name == 'database.sqlite3': continue
+            if name in ('database.sqlite3', 'smart_app.sqlite3'): continue
             parts = PurePosixPath(name).parts
             root = Path(db.CACHE_DIR if parts[0] == 'cache' else db.PLAYLIST_DIR)
             dest = root.joinpath(*parts[1:])
@@ -242,5 +263,9 @@ def restore_backup(name):
                 if _hash_file(dest) != digest: raise ValueError('A cache file changed during restore.')
         with closing(sqlite3.connect(temp_path / 'database.sqlite3')) as source, closing(db.get_connection()) as target:
             source.backup(target)
+        if has_smart:
+            smart_dest = Path(db.DB_DIR) / 'smart_app.db'
+            with closing(sqlite3.connect(temp_path / 'smart_app.sqlite3')) as source, closing(sqlite3.connect(str(smart_dest))) as target:
+                source.backup(target)
         _db_check(db.DB_PATH)
-        return {'restored': True, 'safety_backup': safety}
+        return {'restored': True, 'safety_backup': safety, 'restored_smart': has_smart}

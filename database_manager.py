@@ -1748,7 +1748,8 @@ def init_db() -> None:
                 file_size INTEGER NOT NULL DEFAULT 0,
                 reason TEXT NOT NULL DEFAULT '',
                 dismissed INTEGER NOT NULL DEFAULT 0,
-                detected_at TEXT NOT NULL
+                detected_at TEXT NOT NULL,
+                last_seen_at TEXT
             );
 
             CREATE TABLE IF NOT EXISTS roxxy_library_tasks (
@@ -1882,12 +1883,47 @@ def init_db() -> None:
         migrate_selected_catalog_schema(conn)
         migrate_ds_browse_schema(conn)
         migrate_series_meta_schema(conn)
+        migrate_promo_ad_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
 
         # Konsolidasi & perbaiki seluruh grouping serial yang sudah ada di DB
         consolidate_series_groups(conn)
         conn.commit()
+
+
+def migrate_promo_ad_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Add last_seen_at and lookup indexes to promo_ad_candidates once."""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    try:
+        cols = {
+            r["name"]
+            for r in conn.execute("PRAGMA table_info(promo_ad_candidates)").fetchall()
+        }
+        if cols and "last_seen_at" not in cols:
+            conn.execute("ALTER TABLE promo_ad_candidates ADD COLUMN last_seen_at TEXT")
+            conn.execute(
+                "UPDATE promo_ad_candidates SET last_seen_at = detected_at "
+                "WHERE last_seen_at IS NULL"
+            )
+        if cols:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_promo_ads_dismissed_seen "
+                "ON promo_ad_candidates(dismissed, last_seen_at)"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(migration_id, applied_at) VALUES(?, ?)",
+                (
+                    "tbh_v1_3d5_promo_last_seen",
+                    datetime.now().isoformat(timespec="seconds"),
+                ),
+            )
+            conn.commit()
+    finally:
+        if own_conn:
+            conn.close()
 
 
 def migrate_classification_schema(conn: Optional[sqlite3.Connection] = None) -> None:
@@ -2694,6 +2730,20 @@ def get_reclassify_candidates(limit: int = 5000) -> List[Dict[str, Any]]:
         ).fetchall()
         pl_map = _get_media_playlist_map(conn)
     return [serialize_row(r, pl_map) for r in rows]
+
+
+def count_needs_reclassify() -> int:
+    """Count locked-free rows that do not carry a verdict from the active classifier."""
+    version = _classifier_version()
+    with get_connection() as conn:
+        row = conn.execute(
+            """SELECT COUNT(*) AS cnt FROM media_items
+               WHERE classification_locked = 0
+                 AND classification_status IN ('pending', 'classified', 'needs_review')
+                 AND (COALESCE(classifier_version, '') <> ? OR classification_status = 'pending')""",
+            (version,),
+        ).fetchone()
+    return int(row["cnt"] or 0) if row else 0
 
 
 def mark_classifier_version(media_id: int, version: Optional[str] = None) -> bool:
@@ -5679,6 +5729,7 @@ def get_subtitle_language_stats(indonesian_enabled: Optional[bool] = None) -> Di
     return stats
 
 def get_telemetry_stats() -> Dict[str, Any]:
+    version = _classifier_version()
     with get_connection() as conn:
         row = conn.execute(
             """
@@ -5706,9 +5757,14 @@ def get_telemetry_stats() -> Dict[str, Any]:
                 SUM(CASE WHEN classification_status = 'pending' THEN 1 ELSE 0 END) AS classification_pending_count,
                 SUM(CASE WHEN classification_status = 'classified' THEN 1 ELSE 0 END) AS classification_classified_count,
                 SUM(CASE WHEN classification_status = 'needs_review' THEN 1 ELSE 0 END) AS classification_needs_review_count,
-                SUM(CASE WHEN classification_status = 'manually_classified' THEN 1 ELSE 0 END) AS classification_manual_count
+                SUM(CASE WHEN classification_status = 'manually_classified' THEN 1 ELSE 0 END) AS classification_manual_count,
+                SUM(CASE WHEN classification_locked = 0
+                          AND classification_status IN ('pending', 'classified', 'needs_review')
+                          AND (COALESCE(classifier_version, '') <> ? OR classification_status = 'pending')
+                    THEN 1 ELSE 0 END) AS needs_reclassify_count
             FROM media_items
-            """
+            """,
+            (version,),
         ).fetchone()
         pl_count = conn.execute("SELECT COUNT(*) AS cnt FROM playlists").fetchone()["cnt"]
 
@@ -5810,41 +5866,81 @@ def create_db_backup() -> Dict[str, Any]:
     os.makedirs(BACKUP_DIR, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     fname = f"torbox_hub_backup_{ts}.db"
+    counter = 2
+    while os.path.exists(os.path.join(BACKUP_DIR, fname)):
+        fname = f"torbox_hub_backup_{ts}_{counter}.db"
+        counter += 1
     dest = os.path.join(BACKUP_DIR, fname)
     with get_connection() as conn:
         bconn = sqlite3.connect(dest)
         conn.backup(bconn)
         bconn.close()
-    return {
+    smart_sidecar = ""
+    smart_db_path = os.path.join(DB_DIR, "smart_app.db")
+    if os.path.isfile(smart_db_path):
+        try:
+            import smart_news_db as smart_db
+
+            candidate = dest[:-3] + ".smart.db" if dest.endswith(".db") else dest + ".smart.db"
+            if smart_db.backup_to(candidate):
+                smart_sidecar = candidate
+        except Exception:
+            smart_sidecar = ""
+    result = {
         "backup_file": fname,
         "size_kb": round(os.path.getsize(dest) / 1024, 1),
+        "has_smart": bool(smart_sidecar),
     }
+    if smart_sidecar:
+        result["smart_size_kb"] = round(os.path.getsize(smart_sidecar) / 1024, 1)
+    return result
 
 
 def list_db_backups() -> List[Dict[str, Any]]:
     os.makedirs(BACKUP_DIR, exist_ok=True)
     result = []
     for f in sorted(os.listdir(BACKUP_DIR), reverse=True):
-        if f.endswith(".db"):
+        if f.endswith(".db") and not f.endswith(".smart.db"):
             fp = os.path.join(BACKUP_DIR, f)
             st = os.stat(fp)
-            result.append(
-                {
-                    "file_name": f,
-                    "created_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
-                    "size_kb": round(st.st_size / 1024, 1),
-                }
-            )
+            smart_sidecar = os.path.join(BACKUP_DIR, f[:-3] + ".smart.db")
+            has_smart = os.path.isfile(smart_sidecar)
+            entry = {
+                "file_name": f,
+                "created_at": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                "size_kb": round(st.st_size / 1024, 1),
+                "has_smart": has_smart,
+            }
+            if has_smart:
+                entry["smart_size_kb"] = round(os.path.getsize(smart_sidecar) / 1024, 1)
+            result.append(entry)
     return result
 
 
 def restore_db_backup(file_name: str) -> bool:
     safe_name = os.path.basename(file_name or "").strip()
-    if not safe_name or not safe_name.endswith(".db"):
+    if not safe_name or not safe_name.endswith(".db") or safe_name.endswith(".smart.db"):
         return False
     src = os.path.join(BACKUP_DIR, safe_name)
     if not os.path.isfile(src):
         return False
+    smart_sidecar = os.path.join(BACKUP_DIR, safe_name[:-3] + ".smart.db")
+    has_smart = os.path.isfile(smart_sidecar)
+    if has_smart:
+        smart_check = None
+        try:
+            smart_check = sqlite3.connect(smart_sidecar, timeout=30)
+            integrity = smart_check.execute("PRAGMA integrity_check;").fetchone()
+            if not integrity or str(integrity[0]).lower() != "ok":
+                return False
+        except Exception:
+            return False
+        finally:
+            if smart_check is not None:
+                try:
+                    smart_check.close()
+                except Exception:
+                    pass
     src_conn = None
     try:
         src_conn = sqlite3.connect(src, timeout=30)
@@ -5858,6 +5954,11 @@ def restore_db_backup(file_name: str) -> bool:
                 pass
         with get_connection() as dst_conn:
             src_conn.backup(dst_conn)
+        if has_smart:
+            import smart_news_db as smart_db
+
+            if not smart_db.restore_from(smart_sidecar):
+                return False
         return True
     except Exception:
         return False
@@ -5961,6 +6062,12 @@ def reset_all_metadata() -> Dict[str, Any]:
         conn.execute("DELETE FROM series_season_cache")
         conn.execute("DELETE FROM series_meta")
         conn.commit()
+    try:
+        import smart_news_db as smart_db
+
+        smart_db.reset_taste_data()
+    except Exception:
+        pass
     cleared_cache = _clear_cache_folders(clear_subtitles=False)
     verify_subtitle_files()
     return {"reset_items": affected, "cleared_cache_files": cleared_cache}
@@ -5983,6 +6090,14 @@ def erase_all_media_data() -> Dict[str, Any]:
 
     _run_vacuum_standalone()
 
+    smart_data_cleared: Dict[str, int] = {}
+    try:
+        import smart_news_db as smart_db
+
+        smart_data_cleared = smart_db.erase_private_data()
+    except Exception:
+        smart_data_cleared = {}
+
     cleared_cache = _clear_cache_folders(clear_subtitles=True)
     if os.path.isdir(PLAYLIST_DIR):
         for fn in os.listdir(PLAYLIST_DIR):
@@ -5997,6 +6112,7 @@ def erase_all_media_data() -> Dict[str, Any]:
         "deleted_playlists": deleted_playlists,
         "deleted_tombstones": deleted_tombstones,
         "cleared_cache_files": cleared_cache,
+        "smart_data_cleared": smart_data_cleared,
     }
 
 def delete_media_record_and_cache(media_id: int) -> Optional[Dict[str, Any]]:
@@ -6582,7 +6698,11 @@ def upsert_promo_ad_candidate(
     reason: str,
     conn: Optional[sqlite3.Connection] = None,
 ) -> int:
-    """Record a detected promo/ad video without adding it to media_items."""
+    """Record a detected promo/ad video without adding it to media_items.
+
+    A previously dismissed row stays dismissed. Only a changed size or reason
+    rewrites the stored detection fields; ``last_seen_at`` tracks every scan.
+    """
     own_conn = conn is None
     if own_conn:
         conn = get_connection()
@@ -6590,18 +6710,24 @@ def upsert_promo_ad_candidate(
     uk = str(entry.get("unique_key") or "").strip()
     if not uk:
         uk = f"{entry.get('source_type') or 'unknown'}:{entry.get('file_path') or entry.get('file_name') or now}"
+    incoming_size = int(entry.get("file_size") or 0)
+    incoming_reason = str(reason or "Bundled promo/ad video")
     try:
         conn.execute(
             """
             INSERT INTO promo_ad_candidates (
                 unique_key, source_type, torbox_kind, torbox_item_id, torbox_file_id,
-                parent_name, file_name, file_path, file_size, reason, dismissed, detected_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                parent_name, file_name, file_path, file_size, reason, dismissed, detected_at,
+                last_seen_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
             ON CONFLICT(unique_key) DO UPDATE SET
-                file_size = excluded.file_size,
-                reason = excluded.reason,
+                file_size = CASE WHEN promo_ad_candidates.file_size <> excluded.file_size
+                                 THEN excluded.file_size ELSE promo_ad_candidates.file_size END,
+                reason = CASE WHEN promo_ad_candidates.reason <> excluded.reason
+                              THEN excluded.reason ELSE promo_ad_candidates.reason END,
                 parent_name = COALESCE(NULLIF(excluded.parent_name, ''), promo_ad_candidates.parent_name),
-                file_path = COALESCE(NULLIF(excluded.file_path, ''), promo_ad_candidates.file_path)
+                file_path = COALESCE(NULLIF(excluded.file_path, ''), promo_ad_candidates.file_path),
+                last_seen_at = excluded.last_seen_at
             """,
             (
                 uk,
@@ -6612,8 +6738,9 @@ def upsert_promo_ad_candidate(
                 entry.get("parent_name") or "",
                 entry.get("file_name") or "promo.mp4",
                 entry.get("file_path") or "",
-                int(entry.get("file_size") or 0),
-                str(reason or "Bundled promo/ad video"),
+                incoming_size,
+                incoming_reason,
+                now,
                 now,
             ),
         )

@@ -3627,6 +3627,7 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 .v6-textarea { resize: vertical; min-height: 84px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 
 .v6-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.tmh-reclassify-banner { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--v6-border); border-radius: var(--v6-radius); justify-content: space-between; }
 /* Direct children only (Fase 13 UI fix): a flex-basis applied to inputs inside
    a column `.v6-filter` became their height, so a select rendered 240px tall. */
 .v6-inline > .v6-input { flex: 1 1 240px; }

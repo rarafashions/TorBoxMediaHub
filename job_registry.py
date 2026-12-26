@@ -18,6 +18,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from task_state import TASK_MGR, TaskCancelled
+
 LOGGER = logging.getLogger(__name__)
 
 _LOCK = threading.RLock()
@@ -52,15 +54,28 @@ def _prune_locked() -> None:
             _JOBS.pop(name, None)
 
 
-def _wrap(name: str, target: Callable[..., Any]) -> Callable[..., Any]:
+def _wrap(name: str, target: Callable[..., Any], task_id: Optional[str] = None) -> Callable[..., Any]:
     def runner(*args: Any, **kwargs: Any) -> None:
+        if task_id:
+            TASK_MGR.bind_thread(task_id)
         error = ""
         try:
-            target(*args, **kwargs)
+            result = target(*args, **kwargs)
+            if task_id:
+                TASK_MGR.set_result(result, task_id)
+                TASK_MGR.complete_if_active(task_id)
+        except TaskCancelled:
+            error = "TaskCancelled"
+            if task_id:
+                TASK_MGR.mark_cancelled(task_id)
         except BaseException as exc:  # keep the thread's failure visible
             error = f"{type(exc).__name__}: {exc}"
             LOGGER.warning("Background job %s failed: %s", name, error, exc_info=True)
+            if task_id:
+                TASK_MGR.mark_failed(task_id, error)
         finally:
+            if task_id:
+                TASK_MGR.unbind_thread(task_id)
             with _LOCK:
                 entry = _JOBS.get(name)
                 if entry is not None and entry.get("thread") is threading.current_thread():
@@ -98,10 +113,12 @@ def spawn(
     *,
     label: str = "",
     daemon: bool = True,
+    task_id: Optional[str] = None,
 ) -> threading.Thread:
     """Start a named daemon thread and register it before it begins work."""
+    bound_task_id = str(task_id) if task_id else TASK_MGR.consume_pending_task_id()
     thread = threading.Thread(
-        target=_wrap(name, target),
+        target=_wrap(name, target, bound_task_id),
         args=tuple(args),
         kwargs=dict(kwargs or {}),
         daemon=daemon,
@@ -111,21 +128,34 @@ def spawn(
     except (AttributeError, TypeError):
         pass
     register(name, thread, label or name)
+    if bound_task_id:
+        # Keep the task discoverable from the job entry until the worker exits.
+        _JOBS[name]["task_id"] = bound_task_id
     thread.start()
     return thread
 
 
 def _entry_payload(entry: Dict[str, Any]) -> Dict[str, Any]:
     thread = entry.get("thread")
-    alive = bool(thread is not None and thread.is_alive())
+    is_alive = getattr(thread, "is_alive", None)
+    try:
+        alive = bool(callable(is_alive) and is_alive())
+    except Exception:
+        alive = False
     started = float(entry.get("started_at") or 0.0)
     finished = entry.get("finished_at")
+    task_id = str(entry.get("task_id") or "")
+    task = TASK_MGR.get_task(task_id) if task_id else None
     return {
         "name": entry.get("name") or "",
         "label": entry.get("label") or entry.get("name") or "",
         "running": alive,
         "seconds": int(max(0.0, (_now() if alive else float(finished or _now())) - started)) if started else 0,
         "error": str(entry.get("error") or ""),
+        "task_id": task_id,
+        "status": (task or {}).get("status") or ("running" if alive else "completed"),
+        "cancellable": bool((task or {}).get("cancellable")),
+        "cancel_requested": bool((task or {}).get("cancel_requested")),
     }
 
 
