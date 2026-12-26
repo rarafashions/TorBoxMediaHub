@@ -452,7 +452,7 @@ export function renderDownloadsView(host, ctx) {
               progressBar(task.stage ? Math.min(99, pct(display.current, display.total)) : pct(display.current, display.total)),
               el("span", { class: "v6-meterline__val", text: `${numberLabel(task.current || 0)}/${numberLabel(task.total)}` }))
             : null,
-          running && task.task_type === "batch_enrich" ? el("button", {
+          running && ["batch_enrich", "batch_subtitle"].includes(task.task_type) ? el("button", {
             class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: task.cancel_requested ? "Stopping..." : "Cancel task",
             disabled: Boolean(task.cancel_requested),
             onclick: async (event) => {
@@ -467,8 +467,8 @@ export function renderDownloadsView(host, ctx) {
               }
             },
           }) : null,
-          running && task.task_type === "batch_enrich" ? el("p", { class: "v6-panel__note", text: "Stopping waits for active requests. Changes already saved will remain." }) : null,
-          running && task.task_type !== "batch_enrich" ? el("p", { class: "v6-panel__note", text: "Stopping this background task is not available yet." }) : null,
+          running && ["batch_enrich", "batch_subtitle"].includes(task.task_type) ? el("p", { class: "v6-panel__note", text: "Stopping waits for active requests. Changes already saved will remain." }) : null,
+          running && !["batch_enrich", "batch_subtitle"].includes(task.task_type) ? el("p", { class: "v6-panel__note", text: "Stopping this background task is not available yet." }) : null,
           el("section", { class: "tmh-monitor-actions", "aria-label": "Library tasks" },
             el("h3", { text: "Library tasks" }),
             el("p", { class: "v6-panel__note", text: "After scanning, enrich metadata first, then find subtitles." }),

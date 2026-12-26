@@ -5596,6 +5596,90 @@ button.v6-taste__bar--link:hover {
   gap: 10px;
 }
 
+/* Series detail sheet: same wide tabbed shell as films, one tab per concern. */
+.v6-modal__detail.series-sheet { display: block; min-width: 0; }
+.series-sheet .v6-detail-tabs__panel { min-width: 0; overflow-wrap: anywhere; }
+.series-sheet .film-tabs { margin-top: 18px; }
+.series-sheet .v6-sd-hero { margin-bottom: 0; }
+.series-sheet .v6-detail-tabs__list { gap: 8px; }
+.v6-sd-overview .film-story { max-width: 84ch; }
+.v6-sd-overview__provider { margin: 10px 0 0; }
+.v6-sd-overview .film-buttons { margin: 16px 0 6px; }
+.v6-sd-overview .film-credits { margin-bottom: 12px; }
+.v6-sd-pack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--v6-border);
+  border-radius: 12px;
+  background: var(--v6-white-a030);
+}
+.v6-sd-pack + .v6-sd-pack { margin-top: 10px; }
+.v6-sd-pack .v6-curate { width: 100%; }
+.series-sheet .v6-sd-season { min-height: 42px; }
+
+/* Series subtitles tab: per-season coverage plus one audit row per episode. */
+.v6-sd-coverage {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0 4px;
+}
+.v6-sd-coverage__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--v6-border);
+  border-radius: 10px;
+  background: var(--v6-white-a030);
+}
+.v6-sd-coverage__season { min-width: 120px; font-weight: 600; }
+.v6-sd-coverage__stat { font-size: var(--v6-text-xs); color: var(--v6-text-dim); }
+.v6-sd-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--v6-border);
+  border-radius: 12px;
+  background: var(--v6-bg-card);
+}
+.v6-sd-sub + .v6-sd-sub { margin-top: 10px; }
+.v6-sd-sub__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.v6-sd-sub__tag {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--v6-text-dim);
+}
+.v6-sd-sub__title { margin: 0; font-size: var(--v6-text-sm); font-weight: 600; }
+.v6-sd-sub__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.v6-sd-sub__actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.v6-sd-sub__shift { padding-top: 4px; }
+.v6-sd-playlist-scope { margin: 10px 0; }
+.series-sheet .v6-related-grid { margin-top: 10px; }
+
+@media (max-width: 600px) {
+  .series-sheet .film-tabs > .v6-detail-tabs__list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .series-sheet .film-tabs > .v6-detail-tabs__list .v6-detail-tab {
+    justify-content: center;
+    padding: 9px 2px;
+    font-size: 0.81rem;
+  }
+  .v6-sd-sub__actions .v6-btn { flex: 1 1 auto; }
+}
+
 @media (max-width: 1400px) {
   .v6-nav__btn { padding: 7px 10px; font-size: var(--v6-text-xs); }
 }

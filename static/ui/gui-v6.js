@@ -1043,7 +1043,7 @@ import {
     document.body.append(backdrop);
     modalStack.push({ backdrop, modal, close });
     (focusable()[0] || modal).focus();
-    return { close };
+    return { close, modal };
   }
 
   function emptyState(title, note, actions) {
@@ -12786,6 +12786,7 @@ function selectCuratedSub(subId) {
       state, api, el, emptyState, jsonBody, mountAll, toast, openModal,
       posterUrl, numberLabel, pct, pill, row, formatBytes, initials,
       qualityLabel, truthyFlag, render, openBrowserPlayer, playExternal, runAsyncAction,
+      openMediaDetail, confirmDialog, refreshBootstrap, adoptTask,
       CAT_LABELS, SERIES_CATEGORIES,
       adultSeriesApproved: adultGateApproved(),
       approveAdultSeriesGate,

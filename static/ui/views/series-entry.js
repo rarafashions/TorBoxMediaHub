@@ -11,6 +11,7 @@
  */
 import { sourceFactsNode, sourceLinkNode, groupedSourceNodes, capabilityNote } from "../components/source-display.js";
 import { downloadRequest } from "../core/discovery/download.js";
+import { detailTabs } from "../core/discovery/detail.js";
 import { videoCard } from "../core/video-card.js";
 import {
   ADULT_SERIES_CATEGORIES,
@@ -256,25 +257,1177 @@ function groupingDetails(ctx, item, getPacks) {
   return details;
 }
 
-export async function openSeriesDetailView(ctx, group) {
+const PROTECTED_SERIES_CATEGORIES = new Set(["jav", "english_adult", "indo"]);
+
+function representativeItem(group) {
+  if (!group) return null;
+  return group.posterItem || (Array.isArray(group.items) && group.items[0]) || null;
+}
+
+function seriesNextEpisode(ctx, group) {
+  const items = (group.items || []).slice().sort((a, b) => {
+    const sa = Number(a.season_num) || 1;
+    const sb = Number(b.season_num) || 1;
+    if (sa !== sb) return sa - sb;
+    return (Number(a.episode_num) || 0) - (Number(b.episode_num) || 0);
+  });
+  const resume = seriesProgressItem(ctx, group);
+  if (resume) {
+    const tag = episodeTag(resume);
+    return { item: resume, label: tag ? `Resume ${tag}` : "Resume episode" };
+  }
+  const next = items.find((item) => !ctx.truthyFlag(item.is_watched));
+  if (next) return { item: next, label: episodeTag(next) ? `Next ${episodeTag(next)}` : "Next episode" };
+  return items[0] ? { item: items[0], label: "Watch again" } : null;
+}
+
+function seriesOverviewPanel(ctx, group, data, onOpenDetails, onRefreshOfficial) {
+  const { el, numberLabel, CAT_LABELS, playExternal } = ctx;
+  const rep = representativeItem(group) || {};
+  const overview = (data && data.overview) || {};
+  const activeSeasonInfo = data && Array.isArray(data.seasons)
+    ? data.seasons.find((entry) => Number(entry.season_number) === Number(data.active_season))
+    : null;
+  const rawGenres = Array.isArray(overview.genres)
+    ? overview.genres
+    : Array.isArray(rep.genres) ? rep.genres : String(overview.genres || rep.genres || "").split(",");
+  const genres = rawGenres.map((entry) => String(entry || "").trim()).filter(Boolean);
+  const rawCast = overview.cast != null ? overview.cast
+    : rep.cast != null ? rep.cast : rep.actresses;
+  const castSource = Array.isArray(rawCast) ? rawCast : String(rawCast || "").split(",");
+  const castNames = [];
+  for (const entry of castSource) {
+    const name = typeof entry === "string" ? entry : entry && entry.name;
+    const clean = String(name || "").trim();
+    if (clean) castNames.push(clean);
+  }
+  const plot = overview.plot || rep.plot || "";
+  const seasonSource = (data && data.season_source)
+    || (activeSeasonInfo && activeSeasonInfo.source)
+    || "";
+  const provider = overview.provider || overview.source || seasonSource || "";
+  const providerId = overview.external_id || overview.provider_id
+    || (data && (data.external_id || data.tmdb_id || data.anilist_id))
+    || "";
+  const cacheTime = data && data.season_cache_updated_at ? String(data.season_cache_updated_at) : "";
+  const rating = Number(overview.rating) > 0 ? Number(overview.rating) : Number(rep.rating);
+  const runtime = Number(overview.runtime) > 0 ? Number(overview.runtime) : Number(rep.runtime);
+  const providerChips = [
+    provider ? el("span", { class: "v6-tag", text: `Provider: ${provider}` }) : null,
+    providerId ? el("span", { class: "v6-tag", text: `Provider ID: ${providerId}` }) : null,
+    seasonSource ? el("span", { class: "v6-tag", text: `Season source: ${seasonSource}` }) : null,
+    cacheTime ? el("span", { class: "v6-tag", text: `Cached ${cacheTime}` }) : null,
+    typeof onRefreshOfficial === "function"
+      ? el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Refresh official data",
+        onclick: onRefreshOfficial,
+      })
+      : null,
+  ].filter(Boolean);
+  const next = seriesNextEpisode(ctx, group);
+  const rows = [
+    ["Category", CAT_LABELS[group.category] || group.category],
+    ["Year", overview.year || group.year || rep.year || ""],
+    ["Seasons", group.seasonCount],
+    ["Episodes in Library", `${numberLabel(group.total)} (${numberLabel(group.watched)} watched)`],
+    ["Rating", rating > 0 ? `\u2605 ${rating.toFixed(1)}/10` : ""],
+    ["Runtime", runtime > 0 ? `${numberLabel(runtime)} min` : ""],
+    ["Studio", overview.studio || rep.studio || ""],
+    ["Director", overview.director || rep.director || ""],
+    ["Released", overview.release_date || rep.release_date || ""],
+    ["Genres", genres.join(", ")],
+    ["Starring", castNames.slice(0, 10).join(", ")],
+    ["TMDb", data && data.tmdb_id ? String(data.tmdb_id) : ""],
+    ["AniList", data && data.anilist_id ? String(data.anilist_id) : ""],
+  ].filter(([, value]) => value !== "" && value != null);
+  const hasOverview = data && data.overview && (plot || genres.length || castNames.length
+    || overview.studio || overview.director || overview.release_date || rating > 0 || runtime > 0);
+  return el("div", { class: "v6-sd-overview" },
+    el("div", { class: "film-overview" },
+      plot
+        ? el("p", { class: "film-story", text: String(plot) })
+        : el("p", { class: "film-director", text: "No synopsis yet. Open an episode's Details to edit its metadata." }),
+      providerChips.length
+        ? el("div", { class: "v6-sd-overview__provider v6-tagrow" }, ...providerChips)
+        : null,
+      next
+        ? el("div", { class: "film-buttons" },
+          el("button", {
+            class: "v6-btn v6-btn--primary", type: "button", text: next.label,
+            onclick: () => { if (next.item) playExternal(next.item); },
+          }),
+          el("button", {
+            class: "v6-btn", type: "button", text: "Episode details",
+            onclick: () => { if (next.item) onOpenDetails(next.item); },
+          })
+        )
+        : null,
+      el("dl", { class: "film-credits" }, ...rows.flatMap(([name, value]) => [
+        el("dt", { text: name }),
+        el("dd", { text: String(value) }),
+      ])),
+      el("p", {
+        class: "v6-panel__note",
+        text: hasOverview
+          ? "Series overview uses series-level metadata with per-episode fallbacks."
+          : "Series overview uses metadata from the first episode with artwork. Per-episode metadata stays editable from Details.",
+      }),
+      seasonSource
+        ? el("p", {
+          class: "v6-panel__note",
+          text: `Season structure source: ${seasonSource}${cacheTime ? ` \u00B7 cached ${cacheTime}` : " \u00B7 from the Library"}. Refresh official data only when you need a provider update.`,
+        })
+        : null
+    )
+  );
+}
+
+function subtitleLanguagesOf(item) {
+  const languages = new Set();
+  const tracks = Array.isArray(item && item.subtitle_tracks) ? item.subtitle_tracks : [];
+  tracks.forEach((track) => {
+    const language = String((track && track.language) || "").toLowerCase();
+    if (language) languages.add(language);
+  });
+  for (const language of Array.isArray(item && item.subtitle_languages) ? item.subtitle_languages : []) {
+    const clean = String(language || "").toLowerCase();
+    if (clean) languages.add(clean);
+  }
+  // Older rows only carry has_subtitle/subtitle_path; keep them visible as an
+  // "other" track instead of claiming the episode has no subtitle at all.
+  if (!languages.size && item && (item.has_subtitle || item.subtitle_path)) languages.add("other");
+  return languages;
+}
+
+function subtitleChipLabel(language) {
+  if (language === "id" || language === "en") return language.toUpperCase();
+  if (language === "other") return "SUB";
+  return String(language || "?").toUpperCase();
+}
+
+function subtitleCoverage(items) {
+  const counts = { total: 0, id: 0, en: 0, other: 0, none: 0 };
+  (Array.isArray(items) ? items : []).forEach((item) => {
+    counts.total += 1;
+    const languages = subtitleLanguagesOf(item);
+    if (languages.has("id")) counts.id += 1;
+    if (languages.has("en")) counts.en += 1;
+    if ([...languages].some((language) => language !== "id" && language !== "en")) counts.other += 1;
+    if (!languages.size) counts.none += 1;
+  });
+  return counts;
+}
+
+function shiftableSubtitleTracks(item) {
+  return (Array.isArray(item && item.subtitle_tracks) ? item.subtitle_tracks : [])
+    .filter((track) => track
+      && track.source === "external"
+      && (track.language === "en" || track.language === "id"));
+}
+
+function seriesRelatedCard(ctx, item, opener) {
+  const { el, posterUrl, initials } = ctx;
+  const title = item.title || item.file_name || "Untitled";
+  const pUrl = posterUrl(item);
+  const media = el("div", { class: "v6-related-card__media" },
+    el("div", { class: "v6-card__fallback", text: initials(title) })
+  );
+  if (pUrl) {
+    const img = el("img", {
+      src: pUrl,
+      alt: "",
+      loading: "lazy",
+      decoding: "async",
+      referrerpolicy: "no-referrer",
+    });
+    img.addEventListener("error", () => img.remove());
+    media.append(img);
+  }
+  const reason = item.related_reason || item.smart_reason || item.site || "";
+  return el("article", {
+    class: "v6-related-card",
+    tabindex: "0",
+    role: "button",
+    "aria-label": `Open ${title}`,
+    onclick: () => opener(item),
+    onkeydown: (event) => {
+      if (event.target !== event.currentTarget) return;
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      opener(item);
+    },
+  },
+    media,
+    el("div", { class: "v6-related-card__body" },
+      el("span", { class: "v6-related-card__title", text: title }),
+      reason ? el("span", { class: "v6-related-card__reason", text: reason }) : null
+    )
+  );
+}
+
+export async function openSeriesDetailView(ctx, group, initialTab = "episodes") {
   const {
     el, mountAll, api, jsonBody, toast, openModal,
     numberLabel, pct, posterUrl, initials, truthyFlag, qualityLabel,
     playExternal, openBrowserPlayer, CAT_LABELS, runAsyncAction,
   } = ctx;
-  const box = el("div", null, el("p", { class: "v6-panel__empty", text: "Loading episodes..." }));
-  const modalCtx = { alive: true, pollTimer: null, lastImported: 0, refreshing: false, loadToken: 0 };
+  const openMediaDetail = typeof ctx.openMediaDetail === "function" ? ctx.openMediaDetail : null;
+  const askConfirm = (options) => (typeof ctx.confirmDialog === "function"
+    ? ctx.confirmDialog(options)
+    : Promise.resolve(window.confirm(options.message || "Continue?")));
+
+  const modalCtx = {
+    alive: true, pollTimer: null, importedBySeason: {},
+    loadToken: 0, activeSeason: 1, activeTab: initialTab || "episodes",
+    playlistScope: "season", activeItems: [], seriesData: null,
+  };
   let packRequest = null;
+  let managePacksRefresher = null;
+  let modal = null;
+  let relatedLoaded = false;
+  let relatedLoading = false;
   const getPacks = () => {
     if (!packRequest) packRequest = api("/api/packs").then((result) => result.items || []).catch((error) => { packRequest = null; throw error; });
     return packRequest;
   };
-  openModal(group.title, box, () => {
+
+  const heroHost = el("div", { class: "v6-sd-hero-host" });
+  const episodesHost = el("div", null, el("p", { class: "v6-panel__empty", text: "Loading episodes..." }));
+  const overviewHost = el("div", null, el("p", { class: "v6-panel__empty", text: "Loading overview..." }));
+  const subtitlesHost = el("div", null, el("p", { class: "v6-panel__empty", text: "Loading subtitles..." }));
+  const relatedResultHost = el("div", { class: "v6-tool__result" });
+  const relatedReloadButton = el("button", {
+    class: "v6-btn v6-btn--sm", type: "button", text: "Find related titles",
+    onclick: async (e) => {
+      const button = e.currentTarget;
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        await loadRelated(true);
+      } finally {
+        button.disabled = false;
+      }
+    },
+  });
+  const relatedHost = el("div", null,
+    el("p", {
+      class: "film-help",
+      text: "Related Library titles are ranked from genre, cast, studio, and catalog metadata. Nothing is downloaded automatically.",
+    }),
+    el("section", { class: "v6-tool v6-tool--wide" },
+      el("h3", { class: "v6-tool__title", text: "Related titles" }),
+      relatedReloadButton,
+      relatedResultHost
+    )
+  );
+  const playlistsHost = el("div", null, el("p", { class: "v6-panel__empty", text: "Loading playlists..." }));
+  const manageHost = el("div");
+
+  const tabs = detailTabs([
+    { id: "episodes", label: "Episodes", count: group.total, node: episodesHost },
+    { id: "overview", label: "Overview", node: overviewHost },
+    { id: "subtitles", label: "Subtitles", count: group.total, node: subtitlesHost },
+    { id: "related", label: "Related", node: relatedHost },
+    { id: "playlists", label: "Playlists", node: playlistsHost },
+    { id: "manage", label: "Manage", node: manageHost },
+  ], {
+    ariaLabel: "Series details",
+    className: "film-tabs series-tabs",
+    active: modalCtx.activeTab,
+    onSelect: (id) => {
+      modalCtx.activeTab = id;
+      if (id === "related") loadRelated();
+      else if (id === "playlists") renderPlaylistsPanel();
+    },
+  });
+  const sheet = el("div", {
+    class: "v6-modal__detail series-sheet"
+      + (PROTECTED_SERIES_CATEGORIES.has(String(group.category || "").toLowerCase()) ? " film-protected" : ""),
+  }, heroHost, tabs);
+  modal = openModal(group.title, sheet, () => {
     modalCtx.alive = false;
     if (modalCtx.pollTimer) clearInterval(modalCtx.pollTimer);
   });
 
-  async function load(season, focusTab = false) {
+  const setModalTitle = (title) => {
+    const modalNode = modal && modal.modal ? modal.modal : null;
+    if (!modalNode) return;
+    modalNode.setAttribute("aria-label", String(title));
+    const titleNode = modalNode.querySelector(".v6-modal__title");
+    if (titleNode) titleNode.textContent = String(title);
+  };
+
+  const openEpisodeDetails = (item) => {
+    if (!item || !openMediaDetail) return;
+    if (modal) modal.close();
+    openMediaDetail(item);
+  };
+
+  let refreshingOfficial = false;
+  const refreshOfficialData = async () => {
+    if (refreshingOfficial) return;
+    refreshingOfficial = true;
+    toast("Refreshing official season data...");
+    try {
+      await load(modalCtx.activeSeason, false, true);
+      toast("Official series data refreshed");
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      refreshingOfficial = false;
+    }
+  };
+
+  async function reopenSeries(preferredTitle) {
+    const preferred = String(preferredTitle || group.title || "").trim().toLowerCase();
+    if (typeof ctx.refreshBootstrap === "function") {
+      const ok = await ctx.refreshBootstrap(false);
+      if (ok) {
+        if (typeof ctx.render === "function") ctx.render();
+        const groups = groupSeriesItems(ctx.state ? ctx.state.items : [], ctx.posterUrl);
+        const oldIds = new Set(group.items.map((item) => Number(item.id)));
+        const ranked = groups
+          .map((entry) => ({
+            entry,
+            overlap: entry.items.filter((item) => oldIds.has(Number(item.id))).length,
+          }))
+          .filter((row) => row.overlap > 0)
+          .sort((a, b) => b.overlap - a.overlap);
+        const next = (ranked[0] && ranked[0].entry)
+          || groups.find((entry) => entry.category === group.category && entry.title.toLowerCase() === preferred)
+          || groups.find((entry) => entry.title.toLowerCase() === preferred)
+          || groups.find((entry) => entry.category === group.category && entry.title.toLowerCase() === String(group.title).toLowerCase())
+          || groups.find((entry) => entry.title.toLowerCase() === String(group.title).toLowerCase());
+        if (next) {
+          if (modal) modal.close();
+          openSeriesDetailView(ctx, next, modalCtx.activeTab);
+          return;
+        }
+      }
+    }
+    await load(modalCtx.activeSeason);
+  }
+
+  async function refreshSeriesState() {
+    if (typeof ctx.refreshBootstrap !== "function") return;
+    try {
+      await ctx.refreshBootstrap(false);
+    } catch (_) {
+      // The playlist action already succeeded; a failed bootstrap refresh must
+      // not turn it into a visible error.
+    }
+  }
+
+  async function loadRelated(force = false) {
+    if (relatedLoading || (relatedLoaded && !force)) return;
+    const seed = representativeItem(group);
+    if (!seed || seed.id == null) {
+      relatedLoaded = true;
+      relatedResultHost.replaceChildren(el("p", {
+        class: "v6-panel__note",
+        text: "No episode is available to seed related titles.",
+      }));
+      return;
+    }
+    relatedLoading = true;
+    relatedResultHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Searching for related titles..." }));
+    try {
+      const data = await api(`/api/media/${Number(seed.id)}/related?limit=8`);
+      if (!modalCtx.alive) return;
+      const ownIds = new Set((group.items || []).map((item) => Number(item.id)));
+      const library = (Array.isArray(data.library) ? data.library : [])
+        .filter((row) => row && row.id != null && !ownIds.has(Number(row.id)));
+      if (library.length) {
+        relatedResultHost.replaceChildren(
+          el("p", { class: "v6-panel__note", text: "From Library" }),
+          el("div", { class: "v6-related-grid" },
+            ...library.map((row) => seriesRelatedCard(ctx, row, openEpisodeDetails)))
+        );
+      } else {
+        relatedResultHost.replaceChildren(el("p", {
+          class: "v6-panel__note",
+          text: "No related titles matched yet. Add genres, cast, or studio to episode metadata for better results.",
+        }));
+      }
+      relatedLoaded = true;
+      relatedReloadButton.textContent = "Reload related titles";
+    } catch (err) {
+      if (modalCtx.alive) {
+        relatedResultHost.replaceChildren(el("p", { class: "v6-panel__note", text: err.message }));
+      }
+    } finally {
+      relatedLoading = false;
+    }
+  }
+
+  function renderPlaylistsPanel(noticeText = "") {
+    const playlists = Array.isArray(ctx.state && ctx.state.playlists) ? ctx.state.playlists : [];
+    const activeSeason = Number(modalCtx.activeSeason) || 1;
+    const allItems = group.items || [];
+    const seasonItems = (Array.isArray(modalCtx.activeItems) && modalCtx.activeItems.length
+      ? modalCtx.activeItems
+      : allItems.filter((item) => (Number(item.season_num) || 1) === activeSeason));
+    const rows = playlists.map((playlist) => {
+      const memberIds = new Set((Array.isArray(playlist.items) ? playlist.items : [])
+        .map((entry) => Number(entry && entry.id != null ? entry.id : entry)));
+      const contained = allItems.filter((item) => memberIds.has(Number(item.id))).length;
+      return { playlist, memberIds, contained };
+    });
+    const containing = rows.filter((row) => row.contained > 0);
+    const nodes = [];
+    if (noticeText) nodes.push(el("p", { class: "v6-panel__note", text: noticeText }));
+    nodes.push(el("p", {
+      class: "film-help",
+      text: "Add the active season or every episode in this series to a playlist. Episodes already in the destination playlist are skipped.",
+    }));
+    const scope = el("select", { class: "v6-input", "aria-label": "Playlist scope" },
+      el("option", {
+        value: "season",
+        text: `Season ${activeSeason} (${episodeCount(ctx, seasonItems.length)})`,
+        selected: modalCtx.playlistScope !== "all",
+      }),
+      el("option", {
+        value: "all",
+        text: `All episodes (${episodeCount(ctx, allItems.length)})`,
+        selected: modalCtx.playlistScope === "all",
+      })
+    );
+    scope.addEventListener("change", () => { modalCtx.playlistScope = scope.value; });
+    const scopeItems = () => (scope.value === "all" ? allItems : seasonItems);
+    const scopeIds = () => scopeItems()
+      .map((item) => Number(item.id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    nodes.push(el("div", { class: "v6-inline v6-sd-playlist-scope" },
+      el("span", { class: "v6-panel__note", text: "Scope" }),
+      scope,
+      el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Refresh playlists",
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          await refreshSeriesState();
+          renderPlaylistsPanel("Playlist list refreshed.");
+        }, { busyText: "Refreshing..." }).catch((err) => toast(err.message)),
+      })
+    ));
+    if (containing.length) {
+      nodes.push(
+        el("p", {
+          class: "v6-panel__note",
+          text: `Already in ${numberLabel(containing.length)} playlist${containing.length === 1 ? "" : "s"}.`,
+        }),
+        el("div", { class: "v6-tagrow" },
+          ...containing.map(({ playlist, contained }) => el("span", { class: "v6-tag" },
+            el("span", {
+              text: `${playlist.name || "Playlist"} \u00B7 ${numberLabel(contained)}/${numberLabel(allItems.length)}`,
+            })
+          ))
+        )
+      );
+    } else {
+      nodes.push(el("p", { class: "v6-panel__note", text: "No playlist contains an episode of this series yet." }));
+    }
+    if (playlists.length) {
+      const destination = el("select", { class: "v6-input", "aria-label": "Destination playlist" },
+        ...rows.map(({ playlist, contained }) => el("option", {
+          value: String(playlist.id),
+          text: `${playlist.name || "Untitled"} (${numberLabel(contained)}/${numberLabel(allItems.length)})`,
+        }))
+      );
+      const addButton = el("button", {
+        class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Add to playlist",
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const target = Number(destination.value);
+          if (!target) { toast("Choose a destination playlist first."); return; }
+          const ids = scopeIds();
+          if (!ids.length) { toast("This scope has no episodes to add."); return; }
+          const row = rows.find((entry) => Number(entry.playlist.id) === target);
+          const playlist = row ? row.playlist : null;
+          const name = playlist && playlist.name ? playlist.name : "playlist";
+          const pendingIds = ids.filter((id) => !row || !row.memberIds.has(id));
+          if (!pendingIds.length) {
+            toast(`All ${episodeCount(ctx, ids.length)} in this scope are already in "${name}".`);
+            return;
+          }
+          await api(`/api/playlists/${target}/items`, jsonBody({ media_ids: pendingIds }));
+          toast(`Adding ${episodeCount(ctx, pendingIds.length)} to "${name}"`);
+          await refreshSeriesState();
+          renderPlaylistsPanel(`Queued ${episodeCount(ctx, pendingIds.length)} for "${name}". Refresh the list after the task finishes.`);
+        }, { busyText: "Adding..." }).catch((err) => toast(err.message)),
+      });
+      nodes.push(el("div", { class: "v6-inline" }, destination, addButton));
+    } else {
+      nodes.push(el("p", { class: "v6-panel__note", text: "No playlists yet. Create one below with the active scope." }));
+    }
+    const createButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "New playlist from this scope",
+      onclick: (e) => {
+        const ids = scopeIds();
+        if (!ids.length) { toast("This scope has no episodes to add."); return; }
+        const name = window.prompt("New playlist name:", `${group.title} playlist`);
+        if (!name || !name.trim()) return;
+        runAsyncAction(e.currentTarget, async () => {
+          await api("/api/playlists", jsonBody({ name: name.trim(), media_ids: ids }));
+          toast(`Creating playlist "${name.trim()}" with ${episodeCount(ctx, ids.length)}`);
+          await refreshSeriesState();
+          renderPlaylistsPanel(`Playlist "${name.trim()}" is being created with ${episodeCount(ctx, ids.length)}. Refresh the list after the task finishes.`);
+        }, { busyText: "Creating..." }).catch((err) => toast(err.message));
+      },
+    });
+    nodes.push(el("div", { class: "v6-inline" }, createButton));
+    mountAll(playlistsHost, ...nodes);
+  }
+
+  function buildSubtitlesPanel(data) {
+    const seasonItems = Array.isArray(data.items) ? data.items : [];
+    const activeSeason = Number(data.active_season) || 1;
+    const panel = el("div", { class: "v6-sd-subtitles" });
+    const coverageHost = el("div", { class: "v6-sd-coverage" });
+    const listHost = el("div", { class: "v6-sd-sub__list" });
+    const batchNote = el("p", { class: "v6-panel__note", hidden: true, "aria-live": "polite" });
+    const batchButton = el("button", {
+      class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Find missing subtitles",
+    });
+
+    const coverageChip = (text, ok) => el("span", {
+      class: "v6-tag" + (ok ? " v6-tag--ok" : ""),
+      text,
+    });
+
+    const coverageFromStats = (stats) => ({
+      total: Number(stats && stats.total) || 0,
+      id: Number(stats && stats.by_language && stats.by_language.id) || 0,
+      en: Number(stats && stats.by_language && stats.by_language.en) || 0,
+      other: Number(stats && stats.by_language && stats.by_language.other) || 0,
+      none: Number(stats && stats.missing) || 0,
+    });
+    const seasonStats = (sn) => {
+      const bySeason = data && data.subtitle_stats && data.subtitle_stats.by_season;
+      if (!bySeason) return null;
+      return bySeason[String(sn)] || bySeason[sn] || null;
+    };
+
+    const paintCoverage = () => {
+      const seasons = Array.isArray(data.seasons) && data.seasons.length
+        ? data.seasons
+        : [{ season_number: activeSeason, name: `Season ${activeSeason}` }];
+      const rows = seasons.map((season) => {
+        const sn = Number(season.season_number) || 1;
+        // The active season keeps its fresh per-episode tracks; other seasons use
+        // the backend series-wide subtitle_stats instead of stale bootstrap rows.
+        const stats = sn === activeSeason ? null : seasonStats(sn);
+        const items = sn === activeSeason
+          ? seasonItems
+          : (group.items || []).filter((item) => (Number(item.season_num) || 1) === sn);
+        const coverage = stats ? coverageFromStats(stats) : subtitleCoverage(items);
+        return el("div", { class: "v6-sd-coverage__row" },
+          el("span", { class: "v6-sd-coverage__season", text: season.name || `Season ${sn}` }),
+          el("span", { class: "v6-sd-coverage__stat", text: `${numberLabel(coverage.total)} in Library` }),
+          coverageChip(`ID ${numberLabel(coverage.id)}/${numberLabel(coverage.total)}`, coverage.id > 0),
+          coverageChip(`EN ${numberLabel(coverage.en)}/${numberLabel(coverage.total)}`, coverage.en > 0),
+          coverage.other ? coverageChip(`Other ${numberLabel(coverage.other)}/${numberLabel(coverage.total)}`, true) : null,
+          coverage.total && coverage.none === coverage.total
+            ? el("span", { class: "v6-tag v6-tag--warn", text: "No subtitles" })
+            : null
+        );
+      });
+      mountAll(coverageHost, ...rows, el("p", {
+        class: "v6-panel__note",
+        text: "Coverage counts episodes with at least one subtitle track in each language. Other means any language other than ID/EN, including embedded tracks with no recorded language.",
+      }));
+    };
+
+    const applySubtitleAvailability = (ep, language, res) => {
+      const lang = String(language || "").toLowerCase();
+      if (res && res.item) Object.assign(ep, res.item);
+      const languages = Array.isArray(ep.subtitle_languages) ? ep.subtitle_languages.slice() : [];
+      if (lang && !languages.includes(lang)) languages.push(lang);
+      ep.subtitle_languages = languages;
+      ep.has_subtitle = 1;
+      if (!ep.subtitle_lang) ep.subtitle_lang = lang;
+      const subtitle = res && res.subtitle ? res.subtitle : null;
+      if (subtitle) {
+        const trackLang = String(subtitle.language || lang).toLowerCase();
+        const embedded = Boolean(subtitle.is_embedded)
+          || String(subtitle.subtitle_path || "").startsWith("embedded://");
+        const tracks = Array.isArray(ep.subtitle_tracks) ? ep.subtitle_tracks.slice() : [];
+        const exists = tracks.some((track) => String(track.language || "").toLowerCase() === trackLang
+          && String(track.source || "") === (embedded ? "embedded" : "external"));
+        if (!exists) {
+          tracks.push({
+            language: trackLang,
+            source: embedded ? "embedded" : "external",
+            kind: subtitle.track_kind || subtitle.kind || "full",
+          });
+        }
+        ep.subtitle_tracks = tracks;
+      }
+      const source = (group.items || []).find((item) => Number(item.id) === Number(ep.id));
+      if (source && source !== ep) Object.assign(source, ep);
+    };
+
+    const buildRow = (ep) => {
+      const chipsHost = el("div", { class: "v6-sd-sub__chips" });
+      const statusNote = el("span", { class: "v6-panel__note" });
+      const shiftSlot = el("div", { class: "v6-sd-sub__shift", hidden: true });
+      const shiftButton = el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Shift timing",
+      });
+      const findButton = (label, language) => el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: label,
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          statusNote.textContent = `Searching ${language.toUpperCase()} subtitle...`;
+          const res = await api(`/api/media/${ep.id}/subtitle/${language}`, jsonBody({}));
+          applySubtitleAvailability(ep, language, res);
+          statusNote.textContent = res.already_available
+            ? `${language.toUpperCase()} subtitle already available.`
+            : `${language.toUpperCase()} subtitle found.`;
+          refresh();
+          paintCoverage();
+          toast(res.already_available
+            ? `${episodeTag(ep) || "Episode"} already has ${language.toUpperCase()} subtitles`
+            : `${episodeTag(ep) || "Episode"} ${language.toUpperCase()} subtitle found`);
+        }, { busyText: "Searching..." }).catch((err) => {
+          statusNote.textContent = err.message;
+          toast(err.message);
+        }),
+      });
+      const refresh = () => {
+        const languages = [...subtitleLanguagesOf(ep)].sort((a, b) => {
+          const order = { id: 0, en: 1 };
+          return (order[a] == null ? 2 : order[a]) - (order[b] == null ? 2 : order[b]) || a.localeCompare(b);
+        });
+        chipsHost.replaceChildren(...(languages.length
+          ? languages.map((language) => el("span", {
+            class: "v6-tag" + (language === "id" || language === "en" ? " v6-tag--ok" : ""),
+            text: subtitleChipLabel(language),
+          }))
+          : [el("span", { class: "v6-tag v6-tag--warn", text: "No subtitle" })]));
+        const shiftable = shiftableSubtitleTracks(ep);
+        shiftButton.disabled = !shiftable.length;
+        shiftButton.title = shiftable.length
+          ? "Shift an external ID/EN subtitle file by \u00B10.5 seconds"
+          : "No external ID/EN subtitle file is available to shift.";
+        if (!shiftable.length) shiftSlot.hidden = true;
+      };
+      shiftButton.addEventListener("click", () => {
+        if (shiftButton.disabled) return;
+        if (!shiftSlot.hidden) {
+          shiftSlot.hidden = true;
+          return;
+        }
+        const tracks = shiftableSubtitleTracks(ep);
+        if (!tracks.length) return;
+        const seen = new Set();
+        const select = el("select", { class: "v6-input", "aria-label": "Subtitle language to shift" });
+        tracks.forEach((track) => {
+          const language = String(track.language || "").toLowerCase();
+          if (!language || seen.has(language)) return;
+          seen.add(language);
+          select.append(el("option", {
+            value: language,
+            text: `${language.toUpperCase()}${track.kind ? ` \u00B7 ${track.kind}` : ""}`,
+          }));
+        });
+        const note = el("p", {
+          class: "v6-panel__note",
+          text: "Shift the timing when subtitles run too early or too late. One .bak backup is kept.",
+        });
+        const shift = (offset, button) => runAsyncAction(button, async () => {
+          const res = await api(`/api/media/${ep.id}/subtitle/${select.value}/shift`, jsonBody({ offset_ms: offset }));
+          const signed = `${res.offset_ms > 0 ? "+" : ""}${res.offset_ms}`;
+          note.textContent = `Timing for ${String(res.language).toUpperCase()} shifted ${signed} ms. .bak backup: ${res.backup ? "yes" : "no"}.`;
+          toast(`Timing for ${String(res.language).toUpperCase()} shifted ${signed} ms`);
+        }, { busyText: "Shifting..." }).catch((err) => { note.textContent = err.message; });
+        shiftSlot.replaceChildren(note,
+          el("div", { class: "v6-inline" },
+            select,
+            el("button", {
+              class: "v6-btn v6-btn--sm", type: "button", text: "\u22120.5 s",
+              title: "Move subtitles 500 ms earlier",
+              onclick: (e) => shift(-500, e.currentTarget),
+            }),
+            el("button", {
+              class: "v6-btn v6-btn--sm", type: "button", text: "+0.5 s",
+              title: "Move subtitles 500 ms later",
+              onclick: (e) => shift(500, e.currentTarget),
+            })
+          )
+        );
+        shiftSlot.hidden = false;
+      });
+      refresh();
+      return el("article", { class: "v6-sd-sub" },
+        el("div", { class: "v6-sd-sub__head" },
+          el("span", { class: "v6-sd-sub__tag", text: episodeTag(ep) || "Episode" }),
+          el("h4", { class: "v6-sd-sub__title", text: ep.title || ep.file_name || "Episode" }),
+          statusNote
+        ),
+        chipsHost,
+        el("div", { class: "v6-sd-sub__actions" },
+          findButton("Find ID subtitle", "id"),
+          findButton("Find EN subtitle", "en"),
+          shiftButton
+        ),
+        shiftSlot
+      );
+    };
+
+    batchButton.addEventListener("click", async () => {
+      const ids = seasonItems
+        .filter((ep) => {
+          const languages = subtitleLanguagesOf(ep);
+          return !languages.has("id") || !languages.has("en");
+        })
+        .map((ep) => Number(ep.id))
+        .filter((id) => Number.isFinite(id) && id > 0);
+      if (!ids.length) {
+        toast("Every episode in this season already has ID and EN subtitles.");
+        return;
+      }
+      let confirmed = false;
+      try {
+        confirmed = await askConfirm({
+          title: "Find missing subtitles",
+          message: `Search missing ID/EN subtitles for ${episodeCount(ctx, ids.length)} in Season ${activeSeason}? A background task will run; cancel it from Downloads \u2192 Background tasks.`,
+          confirmLabel: "Find subtitles",
+        });
+      } catch (_) {
+        confirmed = false;
+      }
+      if (!confirmed || !modalCtx.alive) return;
+      batchButton.disabled = true;
+      batchNote.hidden = false;
+      batchNote.textContent = `Starting subtitle search for ${episodeCount(ctx, ids.length)}...`;
+      try {
+        const res = await api("/api/tasks/batch-subtitle", jsonBody({ media_ids: ids }));
+        if (typeof ctx.adoptTask === "function") ctx.adoptTask(res, `Find subtitles \u00B7 Season ${activeSeason}`);
+        batchNote.textContent = `Background subtitle search started for ${episodeCount(ctx, ids.length)}. Open Downloads \u2192 Background tasks to watch progress or cancel.`;
+        toast(`Subtitle search started for ${episodeCount(ctx, ids.length)}`);
+      } catch (err) {
+        batchNote.textContent = err.message;
+        toast(err.message);
+      } finally {
+        batchButton.disabled = false;
+      }
+    });
+
+    mountAll(panel,
+      el("p", {
+        class: "film-help",
+        text: "Subtitle coverage and per-episode search for this series. Find missing subtitles runs as a cancellable background task in Downloads.",
+      }),
+      el("section", { class: "v6-tool v6-tool--wide" },
+        el("h3", { class: "v6-tool__title", text: "Subtitle coverage" }),
+        coverageHost
+      ),
+      el("section", { class: "v6-tool v6-tool--wide" },
+        el("h3", { class: "v6-tool__title", text: `Episode subtitles \u00B7 Season ${activeSeason}` }),
+        el("div", { class: "v6-inline" }, batchButton),
+        batchNote,
+        listHost
+      )
+    );
+    paintCoverage();
+    if (seasonItems.length) {
+      listHost.append(...seasonItems.map((ep) => buildRow(ep)));
+    } else {
+      listHost.append(el("p", { class: "v6-panel__empty", text: "No episodes in this season, so there are no subtitle tracks to check." }));
+    }
+    return panel;
+  }
+
+  function buildManagePanel() {
+    const total = group.items.length;
+    const plural = total === 1 ? "episode" : "episodes";
+    const field = (labelText, control) => el("label", { class: "v6-field" },
+      el("span", { class: "v6-field__label", text: labelText }),
+      control
+    );
+    const bulkNote = el("p", { class: "v6-panel__note", hidden: true });
+    const setBulkNote = (text) => {
+      bulkNote.textContent = text;
+      bulkNote.hidden = !text;
+    };
+    const scopePayload = (action, extra = {}) => {
+      const payload = {
+        action,
+        series_title: group.title,
+        category: group.category,
+        ...extra,
+      };
+      if (group.sourceScoped && group.items[0] && group.items[0].id) {
+        payload.anchor_id = group.items[0].id;
+      }
+      return payload;
+    };
+    const manageAction = (action, extra) => api("/api/series/manage", jsonBody(scopePayload(action, extra)));
+    const summarize = (res) => res.message
+      || `${numberLabel(res.updated || 0)} updated, ${numberLabel(res.failed || 0)} failed, ${numberLabel(res.skipped || 0)} skipped.`;
+    const seriesIds = () => (group.items || [])
+      .map((item) => Number(item.id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+
+    const titleInput = el("input", {
+      class: "v6-input", type: "text", value: group.title, "aria-label": "Series title",
+    });
+    const renameButton = el("button", {
+      class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Rename series",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const nextTitle = titleInput.value.trim();
+        if (!nextTitle) { toast("Enter a series title first."); return; }
+        if (nextTitle === group.title) { toast("Title is unchanged."); return; }
+        const confirmed = await askConfirm({
+          title: "Rename series",
+          message: `Rename "${group.title}" to "${nextTitle}"? Apply to ${total} ${plural}.`,
+          confirmLabel: "Rename series",
+        });
+        if (!confirmed) return;
+        setBulkNote(`Renaming ${total} ${plural}...`);
+        const res = await manageAction("rename_series", { new_series_title: nextTitle });
+        setBulkNote(summarize(res));
+        if ((res.failed || 0) > 0) {
+          toast(`${res.failed} episode update${res.failed === 1 ? "" : "s"} failed`);
+          if ((res.updated || 0) > 0) {
+            await load(modalCtx.activeSeason);
+            if (typeof ctx.render === "function") ctx.render();
+          }
+          return;
+        }
+        if ((res.updated || 0) === 0) {
+          toast(res.message || "Series title is unchanged.");
+          return;
+        }
+        group.title = nextTitle;
+        group.key = nextTitle.toLowerCase();
+        setModalTitle(nextTitle);
+        toast(res.message || `Series renamed to "${nextTitle}"`);
+        packRequest = null;
+        modalCtx.seriesData = null;
+        await reopenSeries(nextTitle);
+      }, { busyText: "Renaming..." }).catch((err) => toast(err.message)),
+    });
+
+    const categoryOptions = Object.entries(CAT_LABELS).filter(([key]) => key !== "all" && key !== "uncategorized");
+    const categorySelect = el("select", { class: "v6-input", "aria-label": "Series category" },
+      ...categoryOptions.map(([key, label]) => el("option", {
+        value: key, text: label, selected: key === group.category,
+      }))
+    );
+    const lockInput = el("input", { type: "checkbox", checked: true, "aria-label": "Lock classification" });
+    const overrideInput = el("input", { type: "checkbox", "aria-label": "Override classification lock" });
+    const categoryButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Apply category to series",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const category = categorySelect.value;
+        const lock = lockInput.checked;
+        const force = overrideInput.checked;
+        const confirmed = await askConfirm({
+          title: "Apply category",
+          message: `Apply "${CAT_LABELS[category] || category}" to ${total} ${plural}?`
+            + (force ? " Locked episodes will be overridden." : " Locked episodes are skipped."),
+          confirmLabel: "Apply category",
+        });
+        if (!confirmed) return;
+        setBulkNote(`Applying category to ${total} ${plural}...`);
+        const res = await manageAction("set_category", {
+          new_category: category,
+          lock,
+          force,
+          learn: false,
+          note: "Manual series edit from GUI v6",
+        });
+        setBulkNote(summarize(res));
+        if ((res.failed || 0) > 0) {
+          toast(`${res.failed} episode update${res.failed === 1 ? "" : "s"} failed`);
+        }
+        if ((res.updated || 0) === 0) {
+          if ((res.failed || 0) === 0) toast(res.message || "No episode category changed.");
+          return;
+        }
+        group.category = category;
+        toast(res.message || `Category applied to ${numberLabel(res.updated)} ${plural}`);
+        packRequest = null;
+        modalCtx.seriesData = null;
+        await reopenSeries(group.title);
+      }, { busyText: "Applying..." }).catch((err) => toast(err.message)),
+    });
+
+    const posterInput = el("input", {
+      class: "v6-input", type: "url", placeholder: "Manual poster URL (https://...)",
+      "aria-label": "Manual series cover URL",
+    });
+    const posterButton = el("button", {
+      class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Save series cover",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const url = posterInput.value.trim();
+        if (!url) { toast("Enter a poster URL first."); return; }
+        const confirmed = await askConfirm({
+          title: "Save series cover",
+          message: `Apply this cover to ${total} ${plural}? The image is downloaded and validated first.`,
+          confirmLabel: "Save cover",
+        });
+        if (!confirmed) return;
+        setBulkNote(`Validating and saving the cover for ${total} ${plural}...`);
+        const res = await manageAction("set_poster", { poster_url: url });
+        setBulkNote(summarize(res));
+        if ((res.updated || 0) === 0) {
+          toast((res.errors && res.errors[0] && res.errors[0].error) || res.message || "Cover could not be saved.");
+          return;
+        }
+        toast(res.message || "Series cover saved");
+        packRequest = null;
+        modalCtx.seriesData = null;
+        await reopenSeries(group.title);
+      }, { busyText: "Saving..." }).catch((err) => toast(err.message)),
+    });
+
+    const forceEnrichInput = el("input", { type: "checkbox", "aria-label": "Force re-enrich metadata" });
+    const startSeriesTask = async (path, label, body, noteText, confirmTitle, confirmMessage) => {
+      const confirmed = await askConfirm({
+        title: confirmTitle,
+        message: confirmMessage,
+        confirmLabel: confirmTitle,
+      });
+      if (!confirmed) return;
+      try {
+        const res = await api(path, jsonBody(body));
+        if (!res || res.ok === false) {
+          const message = (res && res.error) || `${label} could not start.`;
+          setBulkNote(message);
+          toast(message);
+          return;
+        }
+        if (typeof ctx.adoptTask === "function") ctx.adoptTask(res, label);
+        setBulkNote(noteText);
+        toast(`${label} started`);
+      } catch (err) {
+        setBulkNote(err.message);
+        toast(err.message);
+      }
+    };
+    const enrichTaskButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Enrich series metadata",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const ids = seriesIds();
+        if (!ids.length) { toast("This series has no episode to enrich."); return; }
+        await startSeriesTask(
+          "/api/tasks/batch-enrich",
+          "Enrich metadata",
+          { media_ids: ids, force: forceEnrichInput.checked },
+          `Background metadata enrichment started for ${episodeCount(ctx, ids.length)}. Open Downloads \u2192 Background tasks to watch progress or cancel.`,
+          "Enrich series metadata",
+          `Enrich metadata for ${episodeCount(ctx, ids.length)} in this series?`,
+        );
+      }, { busyText: "Starting..." }).catch((err) => toast(err.message)),
+    });
+    const subtitleTaskButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Find series subtitles",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const ids = seriesIds();
+        if (!ids.length) { toast("This series has no episode to search."); return; }
+        await startSeriesTask(
+          "/api/tasks/batch-subtitle",
+          "Find subtitles",
+          { media_ids: ids },
+          `Background subtitle search started for ${episodeCount(ctx, ids.length)}. Open Downloads \u2192 Background tasks to watch progress or cancel.`,
+          "Find series subtitles",
+          `Search missing subtitles for ${episodeCount(ctx, ids.length)} in this series?`,
+        );
+      }, { busyText: "Starting..." }).catch((err) => toast(err.message)),
+    });
+
+    const removeGroupButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Remove series grouping",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const confirmed = await askConfirm({
+          title: "Remove series grouping",
+          message: `Clear the series title and episode numbers for ${total} ${plural}? Files stay in the Library and are not deleted.`,
+          confirmLabel: "Remove grouping",
+        });
+        if (!confirmed) return;
+        const res = await manageAction("remove_grouping");
+        setBulkNote(summarize(res));
+        if ((res.updated || 0) === 0) {
+          toast(res.message || "No episode grouping changed.");
+          return;
+        }
+        toast(res.message || "Series grouping removed");
+        if (modal) modal.close();
+        if (typeof ctx.refreshBootstrap === "function") await ctx.refreshBootstrap(false);
+        if (typeof ctx.render === "function") ctx.render();
+      }, { busyText: "Removing..." }).catch((err) => toast(err.message)),
+    });
+
+    const packsHost = el("div", { class: "v6-tool__result" });
+    const packField = (labelText, control) => field(labelText, control);
+
+    function renderPacks(packs) {
+      const keys = new Set(
+        group.items
+          .filter((item) => item.torbox_kind && item.torbox_item_id != null)
+          .map((item) => `${String(item.torbox_kind).toLowerCase()}:${item.torbox_item_id}`)
+      );
+      const matchesPack = (packKey) => Boolean(packKey) && [...keys].some(
+        (key) => packKey === key || String(packKey).startsWith(`${key}:`)
+      );
+      const relevant = (packs || []).filter((pack) => matchesPack(pack.pack_key));
+      if (!relevant.length) {
+        mountAll(packsHost, el("p", {
+          class: "v6-panel__note",
+          text: "No TorBox Pack is recorded for these episodes. Grouping can still be edited per episode from Details.",
+        }));
+        return;
+      }
+      const rows = relevant.map((pack) => {
+        const modeSelect = el("select", { class: "v6-input", "aria-label": `Pack mode for ${pack.parent_name || pack.pack_key}` },
+          ...[["auto", "Automatic"], ["sequential", "Sequential"], ["manual", "Manual"], ["off", "Off"]].map(([value, label]) =>
+            el("option", { value, text: label, selected: value === (pack.mode || "auto") })
+          )
+        );
+        const startInput = el("input", {
+          class: "v6-input", type: "number", min: "1", value: String(pack.episode_start || 1),
+          "aria-label": "Pack episode start",
+        });
+        const packTitleInput = el("input", {
+          class: "v6-input", type: "text", value: pack.series_title || "", "aria-label": "Pack series title",
+        });
+        const saveButton = el("button", {
+          class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Save Pack",
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const nextTitle = packTitleInput.value.trim();
+            const res = await api("/api/packs/update", jsonBody({
+              kind: pack.kind, item_id: pack.item_id, mode: modeSelect.value,
+              series_title: nextTitle, episode_start: Number(startInput.value) || 1,
+            }));
+            toast(res.message || "Pack updated");
+            packRequest = null;
+            modalCtx.seriesData = null;
+            await reopenSeries(nextTitle || group.title);
+          }, { busyText: "Updating..." }).catch((err) => toast(err.message)),
+        });
+        const resetButton = pack.overridden ? el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Reset override",
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const res = await api("/api/packs/reset", jsonBody({ kind: pack.kind, item_id: pack.item_id }));
+            toast(res.message || "Pack override removed");
+            packRequest = null;
+            modalCtx.seriesData = null;
+            await reopenSeries(group.title);
+          }, { busyText: "Resetting..." }).catch((err) => toast(err.message)),
+        }) : null;
+        const splitButton = (pack.mode || "auto") !== "off" ? el("button", {
+          class: "v6-btn v6-btn--sm", type: "button", text: "Split pack",
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            const res = await manageAction("split_pack", {
+              kind: pack.kind, item_id: pack.item_id, pack_key: pack.pack_key,
+            });
+            toast(res.message || "Pack split");
+            packRequest = null;
+            modalCtx.seriesData = null;
+            await reopenSeries(group.title);
+          }, { busyText: "Splitting..." }).catch((err) => toast(err.message)),
+        }) : null;
+        return el("div", { class: "v6-sd-pack" },
+          el("div", { class: "v6-section-head" },
+            el("strong", { text: pack.parent_name || pack.pack_key || "Pack" }),
+            el("span", {
+              class: "v6-panel__note",
+              text: `${numberLabel(pack.video_files || 0)} files \u00B7 ${pack.decision || "unknown"}${pack.overridden ? " \u00B7 Override active" : ""}`,
+            })
+          ),
+          pack.reason ? el("p", { class: "v6-panel__note", text: pack.reason }) : null,
+          el("div", { class: "v6-curate" },
+            packField("Mode", modeSelect),
+            packField("Episode start", startInput),
+            packField("Series title", packTitleInput)
+          ),
+          el("div", { class: "v6-inline" }, saveButton, resetButton, splitButton)
+        );
+      });
+      mountAll(packsHost, ...rows);
+    }
+
+    async function refreshPacks() {
+      const dataPacks = modalCtx.seriesData && Array.isArray(modalCtx.seriesData.packs)
+        ? modalCtx.seriesData.packs
+        : null;
+      if (dataPacks) {
+        renderPacks(dataPacks);
+        return;
+      }
+      mountAll(packsHost, el("p", { class: "v6-panel__note", text: "Loading Pack decisions..." }));
+      try {
+        renderPacks(await getPacks());
+      } catch (error) {
+        mountAll(packsHost, el("p", { class: "v6-panel__note", text: `Could not load Pack decisions: ${error.message}` }));
+      }
+    }
+    managePacksRefresher = refreshPacks;
+
+    mountAll(manageHost,
+      el("p", {
+        class: "film-help",
+        text: "Changes here apply to the whole series. Episode-specific edits remain available from Details.",
+      }),
+      el("div", { class: "v6-detail-tools" },
+        el("section", { class: "v6-tool v6-tool--wide" },
+          el("h3", { class: "v6-tool__title", text: "Series identity" }),
+          el("div", { class: "v6-curate" },
+            field(`Series title (applies to ${total} ${plural})`, titleInput),
+            field("Category", categorySelect)
+          ),
+          el("label", { class: "v6-toggle-row" },
+            lockInput,
+            el("span", { text: "Lock classification (do not overwrite automatically)" })
+          ),
+          el("label", { class: "v6-toggle-row" },
+            overrideInput,
+            el("span", { text: "Override existing classification lock for this action" })
+          ),
+          el("div", { class: "v6-inline" }, renameButton, categoryButton)
+        ),
+        el("section", { class: "v6-tool" },
+          el("h3", { class: "v6-tool__title", text: "Series cover" }),
+          el("p", {
+            class: "v6-panel__note",
+            text: "Applies the validated cover to every episode in this series. Use an episode's Details to set a different cover for that episode.",
+          }),
+          el("div", { class: "v6-inline" }, posterInput, posterButton)
+        ),
+        el("section", { class: "v6-tool v6-tool--wide" },
+          el("h3", { class: "v6-tool__title", text: "Series tasks" }),
+          el("p", {
+            class: "v6-panel__note",
+            text: "Enrich metadata or search subtitles for every episode in this series. These run as background tasks; cancel them from Downloads \u2192 Background tasks.",
+          }),
+          el("label", { class: "v6-toggle-row" },
+            forceEnrichInput,
+            el("span", { text: "Force re-enrich episodes that already have metadata" })
+          ),
+          el("div", { class: "v6-inline" }, enrichTaskButton, subtitleTaskButton)
+        ),
+        el("section", { class: "v6-tool v6-tool--wide" },
+          el("h3", { class: "v6-tool__title", text: "Grouping & TorBox packs" }),
+          el("p", {
+            class: "v6-panel__note",
+            text: "Override numbering or the series title for TorBox packs in this series. Saving re-consolidates the affected rows. Split pack sets a pack to off.",
+          }),
+          packsHost
+        ),
+        el("section", { class: "v6-tool v6-tool--wide" },
+          el("h3", { class: "v6-tool__title", text: "Danger zone" }),
+          el("p", {
+            class: "v6-panel__note",
+            text: "Remove grouping clears the series title and episode numbers only. It never deletes files.",
+          }),
+          el("div", { class: "v6-inline" }, removeGroupButton)
+        )
+      ),
+      bulkNote
+    );
+    refreshPacks();
+  }
+
+  async function load(season, focusTab = false, forceRefresh = false) {
     const token = ++modalCtx.loadToken;
     if (modalCtx.pollTimer) {
       clearInterval(modalCtx.pollTimer);
@@ -284,11 +1437,15 @@ export async function openSeriesDetailView(ctx, group) {
     // Older servers omit series_source_key; keep their original API behavior.
     if (group.sourceScoped && group.items[0] && group.items[0].id) params.set("anchor_id", String(group.items[0].id));
     if (season) params.set("season", String(season));
+    if (forceRefresh) params.set("refresh", "1");
     try {
       const data = await api(`/api/series/episodes-status?${params.toString()}`);
       if (!modalCtx.alive || token !== modalCtx.loadToken) return;
+      modalCtx.seriesData = data;
       const seasonList = Array.isArray(data.seasons) ? data.seasons : [];
       const activeSeasonNum = Number(data.active_season) || 1;
+      modalCtx.activeSeason = activeSeasonNum;
+      modalCtx.activeItems = Array.isArray(data.items) ? data.items : [];
       const activeSeasonInfo = seasonList.find((s) => Number(s.season_number) === activeSeasonNum) || null;
       const officialTotal = Number(data.expected_total) || Number(data.official_episode_count) || 0;
       const presentCount = Array.isArray(data.present_episodes) ? data.present_episodes.length : (data.items || []).length;
@@ -297,7 +1454,7 @@ export async function openSeriesDetailView(ctx, group) {
       const seasonTotalForBar = officialTotal || Math.max(presentCount, 1);
 
       const seasonBar = el("div", {
-        class: "v6-sd-seasons", role: "tablist", "aria-label": "Select season",
+        class: "v6-sd-seasons", role: "group", "aria-label": "Select season",
       });
       const seasonButtons = [];
       seasonList.forEach((s) => {
@@ -307,8 +1464,7 @@ export async function openSeriesDetailView(ctx, group) {
         const presentHere = (data.items || []).length;
         const tabBtn = el("button", {
           class: "v6-sd-season" + (isActive ? " is-active" : ""),
-          type: "button", role: "tab", "aria-selected": isActive ? "true" : "false",
-          tabindex: isActive ? "0" : "-1",
+          type: "button", "aria-pressed": isActive ? "true" : "false",
           dataset: { season: String(sn) },
           onclick: () => load(sn),
         },
@@ -334,7 +1490,7 @@ export async function openSeriesDetailView(ctx, group) {
         load(seasonButtons[next].sn, true);
       });
 
-      const completeness = el("div", { class: "v6-sd-hero" },
+      const hero = el("div", { class: "v6-sd-hero" },
         el("div", { class: "v6-sd-hero__poster" },
           posterUrl(group.posterItem)
             ? el("img", { src: posterUrl(group.posterItem), alt: "", loading: "lazy", decoding: "async" })
@@ -377,6 +1533,7 @@ export async function openSeriesDetailView(ctx, group) {
           )
         )
       );
+      heroHost.replaceChildren(hero);
 
       const episodeRows = (data.items || []).map((ep) => {
         const tag = episodeTag(ep);
@@ -415,6 +1572,11 @@ export async function openSeriesDetailView(ctx, group) {
               onclick: () => openBrowserPlayer(ep),
             }),
             el("button", {
+              class: "v6-btn v6-btn--sm", type: "button", text: "Details",
+              title: "Open full episode details",
+              onclick: () => openEpisodeDetails(ep),
+            }),
+            el("button", {
               class: "v6-btn v6-btn--sm", type: "button", text: watched ? "Unwatch" : "Watch",
               onclick: async () => {
                 const next = watched ? 0 : 1;
@@ -432,37 +1594,39 @@ export async function openSeriesDetailView(ctx, group) {
       const searchHost = el("div", { class: "v6-tool__result" });
       const cacheHost = el("div", { class: "v6-tool__result" });
       const statusHost = el("div", { class: "v6-tool__result" });
+      let localRefreshing = false;
       const seasonNumber = () => Number(season) || Number(data.active_season) || 1;
       const refreshDownloads = async (options) => {
         const opts = options || {};
-        if (!modalCtx.alive || modalCtx.refreshing) return;
-        modalCtx.refreshing = true;
+        if (!modalCtx.alive || localRefreshing || token !== modalCtx.loadToken) return;
+        localRefreshing = true;
         if (!opts.silent) {
           statusHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Loading download status..." }));
         }
         try {
+          const currentSeason = seasonNumber();
           const query = new URLSearchParams({
             series_title: group.title,
-            season: String(seasonNumber()),
+            season: String(currentSeason),
           });
           const res = await api(`/api/series/download-status?${query.toString()}`);
-          if (!modalCtx.alive) return;
+          if (!modalCtx.alive || token !== modalCtx.loadToken) return;
           renderSeriesDownloads(ctx, statusHost, res);
           const imported = Array.isArray(res.newly_imported) ? res.newly_imported.length : 0;
-          if (imported !== modalCtx.lastImported) {
-            modalCtx.lastImported = imported;
-            if (imported) {
-              toast("New episodes imported to Library; reloading the episode list.");
-              load(seasonNumber());
-            }
+          const seasonKey = String(currentSeason);
+          const seen = Number(modalCtx.importedBySeason[seasonKey] || 0);
+          if (imported > seen) {
+            modalCtx.importedBySeason[seasonKey] = imported;
+            toast("New episodes imported to Library; reloading the episode list.");
+            load(currentSeason);
           }
         } catch (err) {
-          if (!modalCtx.alive) return;
+          if (!modalCtx.alive || token !== modalCtx.loadToken) return;
           if (!opts.silent) {
             statusHost.replaceChildren(el("p", { class: "v6-panel__note", text: err.message }));
           }
         } finally {
-          modalCtx.refreshing = false;
+          localRefreshing = false;
         }
       };
       const startDownloadPoll = () => {
@@ -546,8 +1710,7 @@ export async function openSeriesDetailView(ctx, group) {
         )
       );
 
-      mountAll(box,
-        completeness,
+      mountAll(episodesHost,
         seasonBar,
         seasonBar.children.length ? null : el("p", { class: "v6-panel__note", text: data.status_message || "" }),
         allIds.length
@@ -582,6 +1745,10 @@ export async function openSeriesDetailView(ctx, group) {
           : el("p", { class: "v6-panel__empty", text: "No episodes in this season." }),
         downloadTool
       );
+      overviewHost.replaceChildren(seriesOverviewPanel(ctx, group, data, openEpisodeDetails, refreshOfficialData));
+      subtitlesHost.replaceChildren(buildSubtitlesPanel(data));
+      renderPlaylistsPanel();
+      if (typeof managePacksRefresher === "function") managePacksRefresher();
       if (focusTab) {
         const activeBtn = seasonBar.querySelector(".v6-sd-season.is-active");
         if (activeBtn) activeBtn.focus();
@@ -589,10 +1756,16 @@ export async function openSeriesDetailView(ctx, group) {
       refreshDownloads();
       startDownloadPoll();
     } catch (err) {
-      box.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
+      if (!modalCtx.alive || token !== modalCtx.loadToken) return;
+      heroHost.replaceChildren();
+      episodesHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
+      overviewHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
+      subtitlesHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
+      playlistsHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
     }
   }
 
+  buildManagePanel();
   load();
 }
 

@@ -1948,7 +1948,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "appendAll(host, renderSmartHome(ctx),",
             'modeBar ? el("span", { class: "v6-toolbar__divider", "aria-hidden": "true" }) : null',
             'appendAll(host,\n    el("div", { class: "v6-section-head v6-page-header film-header" },',
-            'mountAll(box,\n          completeness,\n          seasonBar,',
+            'mountAll(episodesHost,\n        seasonBar,',
             'mountAll(host,\n      detailHead(poster, info),',
         ):
             with self.subTest(call=call.split("(")[0]):
@@ -3071,6 +3071,84 @@ class GuiV6ContractTests(unittest.TestCase):
             nav.index('data-v6-view="series"'),
             nav.index('data-v6-view="playlists"'),
         )
+
+    def test_series_detail_uses_the_shared_wide_tabbed_shell(self):
+        # Series detail is a wide film-style sheet with tabs, episode Details
+        # links into the single-item sheet, and an explicit series-level Manage
+        # tab instead of burying grouping inside each episode.
+        series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            'import { detailTabs } from "../core/discovery/detail.js";',
+            'class: "v6-modal__detail series-sheet"',
+            'const PROTECTED_SERIES_CATEGORIES = new Set(["jav", "english_adult", "indo"]);',
+            'openSeriesDetailView(ctx, next, modalCtx.activeTab);',
+            '{ id: "episodes", label: "Episodes", count: group.total, node: episodesHost }',
+            '{ id: "overview", label: "Overview", node: overviewHost }',
+            '{ id: "subtitles", label: "Subtitles", count: group.total, node: subtitlesHost }',
+            '{ id: "related", label: "Related", node: relatedHost }',
+            '{ id: "playlists", label: "Playlists", node: playlistsHost }',
+            '{ id: "manage", label: "Manage", node: manageHost }',
+            'modalCtx.activeTab = id;',
+            'class: "v6-btn v6-btn--sm", type: "button", text: "Details"',
+            'onclick: () => openEpisodeDetails(ep)',
+            'role: "group", "aria-label": "Select season"',
+            '"aria-pressed": isActive ? "true" : "false"',
+            'seriesOverviewPanel(ctx, group, data, openEpisodeDetails, refreshOfficialData)',
+            'text: "Series identity"',
+            'text: "Grouping & TorBox packs"',
+            'api("/api/packs/update"',
+            'api("/api/packs/reset"',
+            'api("/api/series/manage", jsonBody(',
+            'manageAction("rename_series"',
+            'manageAction("set_category"',
+            'manageAction("set_poster"',
+            'manageAction("split_pack"',
+            'manageAction("remove_grouping")',
+            '"/api/tasks/batch-enrich"',
+            '"/api/tasks/batch-subtitle"',
+            '{ media_ids: ids, force: forceEnrichInput.checked }',
+            'params.set("refresh", "1")',
+            'data.subtitle_stats',
+            'modalCtx.seriesData.packs',
+            'text: "Find missing subtitles"',
+            'findButton("Find ID subtitle", "id")',
+            'findButton("Find EN subtitle", "en")',
+            'text: "Shift timing"',
+            'api(`/api/media/${ep.id}/subtitle/${language}`',
+            'api(`/api/media/${ep.id}/subtitle/${select.value}/shift`',
+            'buildSubtitlesPanel(data)',
+            'api(`/api/media/${Number(seed.id)}/related?limit=8`',
+            'class: "v6-related-grid"',
+            'api(`/api/playlists/${target}/items`',
+            'api("/api/playlists", jsonBody(',
+            'pendingIds = ids.filter((id) => !row || !row.memberIds.has(id))',
+            'text: "Refresh playlists"',
+            'text: "New playlist from this scope"',
+            'class: "v6-sd-overview__provider v6-tagrow"',
+            'renderPlaylistsPanel()',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, series_entry)
+        for rule in (
+            ".v6-modal__detail.series-sheet { display: block; min-width: 0; }",
+            ".v6-sd-pack {",
+            ".v6-sd-overview .film-story",
+            ".v6-sd-coverage {",
+            ".v6-sd-sub {",
+            ".v6-sd-sub__actions {",
+            ".v6-sd-overview__provider {",
+            ".v6-sd-playlist-scope {",
+            ".series-sheet .v6-related-grid {",
+        ):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, self.css)
+        ctx = self.js.split("function seriesContext()", 1)[1].split("}", 1)[0]
+        for key in ("openMediaDetail", "confirmDialog", "refreshBootstrap", "adoptTask"):
+            with self.subTest(ctx_key=key):
+                self.assertIn(key, ctx)
+        self.assertIn("return { close, modal };", self.js)
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        self.assertIn('["batch_enrich", "batch_subtitle"].includes(task.task_type)', downloads_entry)
 
     def test_hover_reveal_is_scoped_to_adult_and_indo_categories(self):
         # Adult/regional cards reveal the cover on hover/focus; mainstream
