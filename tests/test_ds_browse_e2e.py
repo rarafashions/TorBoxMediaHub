@@ -41,7 +41,7 @@ def _gui_shell_html() -> str:
         text,
     )
     text = text.replace("{{ asset_version }}", "e2e")
-    text = text.replace("{{ app_version }}", "v1.11")
+    text = text.replace("{{ app_version }}", "v2.0")
     if "{{" in text or "{%" in text:
         raise AssertionError("Unrendered Jinja expression left in the E2E shell")
     return text

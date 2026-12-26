@@ -77,6 +77,7 @@ CANCELLABLE_TASK_TYPES = frozenset({
     "news_refresh",
     "news_explore",
     "news_agent_ask",
+    "news_agent_chat",
     "news_agent_watch_check",
     "news_taste_refresh",
 })

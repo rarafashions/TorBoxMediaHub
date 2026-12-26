@@ -16,7 +16,7 @@ import smart_news_db as smart_db
 import smart_news_service as news_svc
 import taste_profile_service as taste_svc
 import taste_stopwords
-from task_state import BackgroundTaskManager, TaskCancelled
+from task_state import BackgroundTaskManager, CANCELLABLE_TASK_TYPES, TaskCancelled
 from task_test_helpers import wait_task_result
 
 
@@ -369,6 +369,26 @@ class SeedAndCleanupTests(Phase3NewsBase):
         source = inspect.getsource(taste_svc)
         self.assertNotIn("_ID_STOPWORDS_B64", source)
         self.assertNotIn("base64", source)
+
+    def test_chat_task_is_cancellable_after_llm_call(self):
+        self.assertIn("news_agent_chat", CANCELLABLE_TASK_TYPES)
+        mgr = BackgroundTaskManager()
+        mgr.start("news_agent_chat", "Chat")
+
+        def fake_generate(*args, **kwargs):
+            task = mgr.active_tasks()[0]
+            mgr.request_cancel(task["task_id"])
+            return {
+                "data": {"assistant_reply": "ok", "proposed_plan": {"search_query": "dune"}},
+                "provider": "local_heuristic",
+                "fallback": True,
+            }
+
+        with patch.object(agent, "TASK_MGR", mgr), \
+             patch.object(agent.llm_client, "generate_json", side_effect=fake_generate):
+            with self.assertRaises(TaskCancelled):
+                agent.chat_narrow_down("general", "dune")
+        mgr.finish("cancelled")
 
     def test_agent_route_returns_task_and_result(self):
         with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": []}) as ask:

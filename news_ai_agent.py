@@ -201,6 +201,7 @@ def chat_narrow_down(
     if not history:
         return {"ok": False, "error": "Enter a prompt first."}
 
+    TASK_MGR.raise_if_cancelled()
     smart_db.init_smart_db()
     taste_record = taste_svc.build_taste_profile(cat) if use_taste else {}
     taste_summary = str(taste_record.get("summary_text") or "") if use_taste else ""
@@ -244,6 +245,7 @@ def chat_narrow_down(
         fallback_fn=lambda: _heuristic_chat_narrow(cat, history, taste_record),
         timeout_s=20.0,
     )
+    TASK_MGR.raise_if_cancelled()
     data = res.get("data") if isinstance(res.get("data"), dict) else {}
     if not data.get("assistant_reply") or not isinstance(data.get("proposed_plan"), dict):
         data = _heuristic_chat_narrow(cat, history, taste_record)
