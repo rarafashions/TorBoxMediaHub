@@ -488,7 +488,7 @@ class PackGroupingTests(unittest.TestCase):
         )
         db.consolidate_series_groups(self.conn)
         rows = self._rows()
-        self.assertEqual(rows[1]["series_title"], "Defloration com xXx")
+        self.assertEqual(rows[1]["series_title"], "Defloration com")
         self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [1, 2, 3])
 
     def _pack_setting(self, mode, title="", start=1, item_id="9001"):

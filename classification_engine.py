@@ -38,50 +38,30 @@ def _plain_tokens(value: str) -> str:
 
 
 def normalize_media_title(filename: str, parent_name: str = "") -> str:
-    """
-    Produce a search-friendly title without changing the source filename.
+    """Search-friendly title from a filename/folder (single title policy N1-N9).
 
-    Keeps meaningful bracketed title text (e.g. [REC]) but removes common
-    release-group and technical bracket tags.
+    Keeps meaningful bracketed title text (e.g. [REC], (500)) and removes
+    release-group and technical bracket tags. Parent name is used only when the
+    file stem itself is generic (e.g. video.mkv, 01.mkv).
     """
+    import title_policy
+
     stem = os.path.splitext(os.path.basename(filename or ""))[0].strip()
     parent = (parent_name or "").strip()
     if stem.lower() in meta.GENERIC_FILE_STEMS and parent:
         stem = os.path.splitext(os.path.basename(parent))[0].strip()
-
-    # Preserve meaningful bracketed title text (e.g. [REC]) while removing
-    # fansub/release labels and multilingual audio notes.
-    known_groups = set(meta.ANIME_FANSUB_GROUPS)
-    technical_brackets = {
-        "1080p", "720p", "2160p", "480p", "4k", "8k", "hevc",
-        "x264", "x265", "h264", "h265", "10bit", "8bit", "web dl",
-        "webrip", "bluray", "bdrip", "aac", "dual audio", "eng sub",
-    }
-    language_tokens = {"tel", "tam", "hin", "eng", "en", "multi", "ita", "jpn", "kor", "spa", "fre", "ger", "rus"}
-
-    def clean_bracket(match: re.Match) -> str:
-        content = match.group(1).strip()
-        token = _plain_tokens(content)
-        words = set(token.split())
-        if token in known_groups or token in technical_brackets or (words and words.issubset(language_tokens)):
-            return " "
-        if re.fullmatch(r"[A-Z0-9]{2,12}", content) and token != "rec":
-            return " "
-        return f" {content} "
-
-    bracket_cleaned = re.sub(r"\[([^\]]*)\]", clean_bracket, stem)
-    # Use the same release-token cleaner as provider lookup after handling
-    # meaningful bracketed title text.
-    cleaned = meta.clean_search_title(bracket_cleaned)
-    cleaned = meta._strip_release_year(cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ._-")
-    return cleaned or meta.clean_search_title(filename or "")
+    cleaned = title_policy.clean_title(stem)
+    if not cleaned:
+        cleaned = title_policy.clean_title(filename or "")
+    if not cleaned and parent:
+        cleaned = title_policy.clean_title(parent)
+    return cleaned
 
 
 def _has_episode_structure(filename: str, parent_name: str) -> bool:
     combined = f"{parent_name or ''} {filename or ''}"
     return bool(re.search(
-        r"(?i)(?:^|[\s._\-\[\(])(?:S\d{1,2}\s*E\d{1,3}|\d{1,2}x\d{1,3}|"
+        r"(?i)(?:^|[\s._\-\[\(])(?:S\d{1,2}\s*E\d{1,4}|\d{1,2}x\d{1,4}|"
         r"Season\s*\d+|Episode\s*\d+|Ep\.?\s*\d+|Complete\s*Series)"
         r"(?:$|[\s._\-\]\)])",
         combined,

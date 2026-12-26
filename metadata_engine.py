@@ -22,6 +22,7 @@ from urllib3.util.retry import Retry
 from bs4 import BeautifulSoup
 import dns_pin
 import indo_keyword_engine as indo_eng
+import title_policy
 from genre_labels import normalize_genre_label
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -242,7 +243,7 @@ def _title_similarity(a: str, b: str) -> float:
 
 
 def _extract_year(text: str) -> Optional[int]:
-    m = re.search(r"(?:^|[\s._\-\(\[])(19[5-9]\d|20[0-3]\d)(?:$|[\s._\-\)\]])", text or "")
+    m = re.search(rf"(?:^|[\s._\-\(\[])({title_policy._YEAR_TOKEN})(?:$|[\s._\-\)\]])", text or "")
     if m:
         return int(m.group(1))
     return None
@@ -252,11 +253,11 @@ def _extract_season_episode(name: str) -> Tuple[Optional[int], Optional[int]]:
     s_num: Optional[int] = None
     e_num: Optional[int] = None
 
-    m = re.search(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*E(\d{1,3})(?:$|[\s._\-\]\)])", name)
+    m = re.search(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*E(\d{1,4})(?:$|[\s._\-\]\)])", name)
     if m:
         return int(m.group(1)), int(m.group(2))
 
-    m = re.search(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])", name)
+    m = re.search(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,4})(?:$|[\s._\-\]\)])", name)
     if m:
         return int(m.group(1)), int(m.group(2))
 
@@ -264,15 +265,15 @@ def _extract_season_episode(name: str) -> Tuple[Optional[int], Optional[int]]:
     if m_s:
         s_num = int(m_s.group(1))
 
-    m_e = re.search(r"(?i)(?:^|[\s._\-\[\(])(?:Episode|Ep|E)[\s._-]*(\d{1,3})(?:$|[\s._\-\]\)])", name)
+    m_e = re.search(r"(?i)(?:^|[\s._\-\[\(])(?:Episode|Ep|E)[\s._-]*(\d{1,4})(?:$|[\s._\-\]\)])", name)
     if m_e:
         e_num = int(m_e.group(1))
         return s_num or 1, e_num
 
-    m_dash = re.search(r"(?:^|\s)-\s*(\d{1,3})(?:\s*(?:v\d|END|FIN|\[|\(|$))", name, re.IGNORECASE)
+    m_dash = re.search(r"(?:^|\s)-\s*(\d{1,4})(?:\s*(?:v\d|END|FIN|\[|\(|$))", name, re.IGNORECASE)
     if m_dash:
         ep_val = int(m_dash.group(1))
-        if 0 < ep_val < 500:
+        if 0 < ep_val < 10000:
             return s_num or 1, ep_val
 
     return s_num, e_num
@@ -398,9 +399,20 @@ def _detect_english_adult_details(combined_text: str, filename: str, parent_name
     if (raw_stem.lower() in GENERIC_FILE_STEMS or re.fullmatch(r"\d{1,3}", raw_stem)) and combined_text != filename:
         raw_stem = parent_name or combined_text
 
+    # A short word/name directly before a scene date (BrandX.23.08.15...) is the
+    # brand/studio, not part of the scene title.
+    implicit_studio = ""
+    m_dt_stem = re.search(r"(?:^|[\s._-])(\d{2}\.\d{2}\.\d{2})(?:$|[\s._-])", raw_stem)
+    if m_dt_stem:
+        prefix = raw_stem[:m_dt_stem.start()].strip(" ._-")
+        if prefix and len(prefix) <= 32 and not re.search(r"\d", prefix) and not re.search(r"[\s._-]", prefix):
+            implicit_studio = prefix
+
     cleaned = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", raw_stem)
     if matched_brand:
         cleaned = re.sub(re.escape(matched_brand), " ", cleaned, flags=re.IGNORECASE)
+    if implicit_studio:
+        cleaned = re.sub(rf"(?i)^\s*{re.escape(implicit_studio)}(?=$|[\s._-])[\s._-]*", " ", cleaned)
     cleaned = re.sub(r"\b\d{2}\.\d{2}\.\d{2}\b", " ", cleaned)
     cleaned = re.sub(r"[._]+", " ", cleaned)
     cleaned = re.split(
@@ -411,10 +423,10 @@ def _detect_english_adult_details(combined_text: str, filename: str, parent_name
 
     return {
         "title": cleaned or clean_search_title(filename),
-        "studio": matched_studio or matched_series,
+        "studio": matched_studio or matched_series or implicit_studio,
         "year": year_val,
         "release_date": rel_date,
-        "is_scene": has_scene_date or bool(matched_brand),
+        "is_scene": has_scene_date or bool(matched_brand) or bool(implicit_studio),
     }
 
 
@@ -445,59 +457,21 @@ def _is_strong_anime_signal(combined_text: str) -> bool:
 def _strip_release_year(text: str) -> str:
     """Remove leading/trailing release years while keeping years that are the title itself (e.g. 2012, 2049)."""
     cleaned = re.sub(r"\s+", " ", text or "").strip()
-    # Strip a trailing year only when at least one non-empty title token precedes it.
-    cleaned = re.sub(r"^(.+?)\s+(?:19[5-9]\d|20[0-3]\d)$", r"\1", cleaned)
-    # Strip a leading year only when followed by title words (e.g. "2024 Title ...").
-    cleaned = re.sub(r"^(?:19[5-9]\d|20[0-3]\d)\s+(.+)$", r"\1", cleaned)
-    return cleaned.strip(" -_") or cleaned
+    return title_policy._strip_release_year(cleaned) or cleaned
 
 
 def clean_search_title(filename: str) -> str:
-    """Remove release/container noise while retaining meaningful title words."""
+    """Remove release/container noise while retaining meaningful title words.
+
+    Single policy: delegates to ``title_policy.clean_title`` (N1-N9). The only
+    local rule is preserving a bare product/JAV code intact for classification.
+    """
     base = _strip_media_ext(filename or "")
     # Preserve opaque product-like identifiers intact; classification decides
     # whether a code is a verified JAV code or requires manual review.
     if re.fullmatch(r"(?i)[A-Z]{2,8}[-_]\d{2,6}", base.strip()):
         return re.sub(r"_", "-", base.strip()).upper()
-    # Strip leading site/domain watermarks (e.g. "www.Site.org - Movie.2025...")
-    cleaned = re.sub(
-        r"(?i)^\s*(?:www\.[a-z0-9.-]+\.[a-z]{2,6}|[a-z0-9-]+\.(?:org|com|net|io|cc|tv|me|xyz|club|site|top))\s*(?:[-–—:@|]+|\s+)",
-        " ",
-        base,
-    )
-    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
-    cleaned = re.sub(r"\([^\)]*\)", " ", cleaned)
-    cleaned = re.sub(r"[._]+", " ", cleaned)
-
-    # Split at common technical/release tags. Include regional audio labels and
-    # modern UHD/HDR/streaming release labels which were previously leaking into TMDb queries.
-    cleaned = re.split(
-        r"(?:^|\s)(?:"
-        r"(?i:S\d{1,2}\s*E\d{1,3}|"
-        r"\d{1,2}x\d{1,3}|"
-        r"S\d{1,2}|"
-        r"Season\s*\d+|"
-        r"Episode\s*\d+|"
-        r"Ep\.?\s*\d+|"
-        r"1080p|720p|2160p|480p|4K|8K|"
-        r"UHDRDV|UHDHDRDV|UHDHDR|UHDDV|UHD|HDR10\+?|HDR|DV|DoVi|DolbyVision|"
-        r"WEB-?DL|WEBRip|BluRay|BDRip|DVDRip|HDRip|REMUX|CAM|HDTS|TELESYNC|WORKPRINT|REMASTERED|READNFO|NUKED|"
-        r"AMZN|NF|NETFLIX|DSNP|HMAX|ATVP|BCORE|PCOK|HULU|"
-        r"x264|x265|H\s*264|H\s*265|HEVC|AV1|10bit|8bit|AAC(?:\d+(?:\s+\d+)?)?|AC3|EAC3|DDP(?:\d+(?:\s+\d+)?)?|DD(?:\d+(?:\s+\d+)?)?|TrueHD|DTS(?:HD)?|FLAC|ATMOS|"
-        r"(?:ITA|ENG|SPA|FRE|GER|RUS|HIN|IND|LAT|JPN|KOR)(?:[-+._ ](?:ITA|ENG|SPA|FRE|GER|RUS|HIN|IND|LAT|JPN|KOR))+|"
-        r"XXX|MULTI|DUAL|DUBBED|SUBBED|PROPER|REPACK|EXTENDED|THEATRICAL|UNRATED)|"
-        r"CZ|CZE|SK|SLO|EN|ENG|ITA|JPN|KOR|SPA|FRE|GER|RUS|HIN|IND|LAT"
-        r")(?:$|\s)",
-        cleaned,
-    )[0]
-    cleaned = re.sub(r"\s*-\s*\d{1,3}\s*$", "", cleaned)
-    # Strip trailing uppercase release-group tags (e.g. "-FLUX", "-YTS") without
-    # breaking hyphenated titles like "Spider-Man" or "X-Men".
-    cleaned = re.sub(r"-[A-Z0-9]{2,12}$", "", cleaned)
-    # Short release-group suffixes are removed only as a standalone final token.
-    cleaned = re.sub(r"(?i)(?:\s+|[-_.])rq$", "", cleaned)
-    cleaned = _strip_release_year(cleaned)
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -_")
+    cleaned = title_policy.clean_title(base)
     return cleaned or base
 
 
@@ -524,7 +498,7 @@ def parse_release_structure(filename: str, parent_name: str = "") -> Dict[str, A
         or episode_num is not None
         or bool(
             re.search(
-                r"(?i)(?:^|[\s._\-\[\(])(?:S\d{1,2}E\d{1,3}|\d{1,2}x\d{1,3}|Season\s*\d+|Episode\s*\d+|Ep\.?\s*\d+|Complete\s*Series)(?:$|[\s._\-\]\)])",
+                r"(?i)(?:^|[\s._\-\[\(])(?:S\d{1,2}E\d{1,4}|\d{1,2}x\d{1,4}|Season\s*\d+|Episode\s*\d+|Ep\.?\s*\d+|Complete\s*Series)(?:$|[\s._\-\]\)])",
                 combined,
             )
         )
@@ -980,6 +954,21 @@ def probe_video_duration_minutes(target: Optional[str]) -> int:
     return 0
 
 
+def _strip_jav_code_prefix(title: str, code_id: str) -> str:
+    """Drop a leading JAV code from a provider title; the code is shown as a chip."""
+    text = str(title or "").strip()
+    code = str(code_id or "").strip()
+    if not text or not code:
+        return text
+    match = re.match(
+        rf"(?i)^\s*{re.escape(code)}\s*[-–—:._]*\s*(.+)$",
+        text,
+    )
+    if match and match.group(1).strip():
+        return match.group(1).strip()
+    return text
+
+
 def _fetch_tpdb_jav_metadata(
     code_id: str,
     tpdb_api_key: str,
@@ -1094,7 +1083,8 @@ def _fetch_tpdb_jav_metadata(
             performers = [x.get("name") for x in (detail.get("performers") or []) if isinstance(x, dict) and x.get("name")]
             tags = [x.get("name") for x in (detail.get("tags") or []) if isinstance(x, dict) and x.get("name")]
             rel_date = detail.get("date")
-            title = detail.get("title") or title_hint or code_id
+            raw_title = detail.get("title") or title_hint or code_id
+            title = _strip_jav_code_prefix(raw_title, code_id)
             if diagnostics is not None:
                 diagnostics.append({"provider": "theporndb_jav", "status": "matched", "query": parse_query,
                                     "matched_title": title, "poster_available": bool(poster)})
@@ -1102,7 +1092,7 @@ def _fetch_tpdb_jav_metadata(
                 "code_id": code_id,
                 "title": title,
                 "series_title": title,
-                "original_title": title,
+                "original_title": raw_title,
                 "year": _extract_year(rel_date or ""),
                 "release_date": rel_date,
                 "runtime": int((detail.get("duration") or 0) // 60) if detail.get("duration") else 0,
@@ -1138,7 +1128,8 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
         if resp.status_code == 200 and code_upper in resp.text.upper():
             soup = BeautifulSoup(resp.text, "html.parser")
             h1 = soup.select_one("h1.entry-title, h1")
-            title = h1.get_text(strip=True) if h1 else code_upper
+            raw_title = h1.get_text(strip=True) if h1 else code_upper
+            title = _strip_jav_code_prefix(raw_title, code_upper)
 
             poster_url = None
             og_img = soup.select_one('meta[property="og:image"]')
@@ -1181,7 +1172,7 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
                 "code_id": code_upper,
                 "title": title,
                 "series_title": title,
-                "original_title": title,
+                "original_title": raw_title,
                 "year": _extract_year(rel_date or ""),
                 "release_date": rel_date,
                 "runtime": runtime,
@@ -2529,7 +2520,17 @@ def enrich_media_item(
             or fname
         ).strip()
         meta_dict["series_title"] = canonical_series
-        if int(meta_dict.get("has_metadata") or 0) == 1 and not manual_title_confirmed:
+        jav_normalized = False
+        if not manual_title_confirmed and (
+            str(meta_dict.get("content_category") or pre_cat) == "jav"
+            or pre_cat == "jav"
+        ):
+            jav_code = str(meta_dict.get("code_id") or item.get("code_id") or "").strip()
+            if jav_code:
+                # JAV is searched by code, never by its human title.
+                meta_dict["normalized_title"] = jav_code.upper()[:300]
+                jav_normalized = True
+        if int(meta_dict.get("has_metadata") or 0) == 1 and not manual_title_confirmed and not jav_normalized:
             canonical_norm = (
                 canonical_series if is_episodic else (meta_dict.get("title") or canonical_series)
             ).strip()[:300]

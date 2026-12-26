@@ -164,12 +164,11 @@ DEFAULT_SETTINGS: Dict[str, str] = {
 
 def derive_series_title(raw_title: str) -> str:
     """Normalizes a title into its base series title without episode/season suffixes."""
-    try:
-        import metadata_engine as meta_eng
-        cleaned = meta_eng.clean_search_title(raw_title or "")
-    except Exception:
-        cleaned = os.path.splitext(raw_title or "")[0]
-    t = re.sub(r"(?i)\s+\bPart\s*\d+\b.*$", "", cleaned or "")
+    import title_policy
+    cleaned = title_policy.clean_title(raw_title or "")
+    t = cleaned or os.path.splitext(raw_title or "")[0]
+    t = re.sub(r"(?i)\s+\bpart\s*\d+\b.*$", "", t)
+    t = re.sub(r"(?i)\s+\b(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season)\b.*$", "", t)
     t = re.sub(r"\s+", " ", t).strip(" -_")
     return t or (raw_title or "Untitled Series")
 
@@ -231,16 +230,12 @@ def _pack_series_title(raw_parent: str) -> str:
     compact = re.sub(r"[^0-9A-Za-z]", "", raw)
     if len(compact) >= 24 and re.fullmatch(r"[0-9a-fA-F]{24,}", compact):
         return ""
-    title = re.sub(r"\[[^\]]*\]|\([^\)]*\)", " ", raw)
-    title = _pack_normalize_name(title)
-    # A year right before a quality token (2026.1080p...) is release metadata,
-    # not part of the series name; a bare title ending in a year is left alone.
-    had_quality = bool(_PACK_QUALITY_SPLIT_RE.search(title))
-    title = _PACK_QUALITY_SPLIT_RE.split(title)[0]
-    if had_quality:
-        title = re.sub(r"(?i)\s+(?:19|20)\d{2}\s*$", "", title)
+    import title_policy
+    # Pack parents use +, ., _ as separators; normalize them before the title
+    # policy runs so years/quality tokens sit on real token boundaries.
+    title = title_policy.clean_title(_pack_normalize_name(raw), keep_brackets=False)
     title = re.sub(r"(?i)\b(?:full[\s._-]*)?(?:sites?[\s._-]*rip|videos?[\s._-]*pack)\b", " ", title)
-    title = re.sub(r"(?i)\b\d+\s+(?:movies?|films?)\b", " ", title)
+    title = re.sub(r"(?i)\b\d+\s+(?:movies?|films?|videos?)\b", " ", title)
     title = re.sub(r"@\S+", " ", title)
     title = re.sub(r"\s+", " ", title).strip(" -_@")
     if len(title) < 2 or title.isdigit():
@@ -2838,6 +2833,20 @@ def get_series_meta(category: Any, series_key: Any) -> Optional[Dict[str, Any]]:
             "SELECT * FROM series_meta WHERE category = ? AND series_key = ?",
             (clean_category, clean_key),
         ).fetchone()
+        prefix = f"{clean_category}:title:"
+        if not row and clean_key.startswith(prefix):
+            # Rule N8 changed title-key folding; resolve pre-N8 display rows
+            # without rewriting (or deleting) stored keys.
+            target = clean_key[len(prefix):]
+            candidates = conn.execute(
+                "SELECT * FROM series_meta WHERE category = ? AND series_key LIKE ?",
+                (clean_category, prefix + "%"),
+            ).fetchall()
+            for candidate in candidates:
+                legacy_title = str(candidate["series_key"] or "")[len(prefix):]
+                if normalize_series_identity_title(legacy_title) == target:
+                    row = candidate
+                    break
     if not row:
         return None
     data = dict(row)
@@ -2966,12 +2975,30 @@ def delete_series_meta(category: Any, series_key: Any) -> bool:
     if not clean_category or not clean_key:
         return False
     with get_connection() as conn:
-        cur = conn.execute(
-            "DELETE FROM series_meta WHERE category = ? AND series_key = ?",
-            (clean_category, clean_key),
-        )
+        keys = [clean_key]
+        prefix = f"{clean_category}:title:"
+        if clean_key.startswith(prefix):
+            # Keep old pre-N8 title rows from lingering after rename/delete.
+            target = clean_key[len(prefix):]
+            for candidate in conn.execute(
+                "SELECT series_key FROM series_meta WHERE category = ? AND series_key LIKE ?",
+                (clean_category, prefix + "%"),
+            ).fetchall():
+                legacy_key = str(candidate["series_key"] or "")
+                if (
+                    legacy_key != clean_key
+                    and normalize_series_identity_title(legacy_key[len(prefix):]) == target
+                ):
+                    keys.append(legacy_key)
+        deleted = 0
+        for key in keys:
+            cur = conn.execute(
+                "DELETE FROM series_meta WHERE category = ? AND series_key = ?",
+                (clean_category, key),
+            )
+            deleted += cur.rowcount
         conn.commit()
-        return cur.rowcount > 0
+        return deleted > 0
 
 
 def _is_path_from_other_os(path_val: str, current_os: str) -> bool:
@@ -3158,8 +3185,9 @@ def _is_valid_poster_file(path: Optional[str]) -> bool:
 
 
 def normalize_series_identity_title(value: Any) -> str:
-    """Case-fold a series title for the fallback identity key only."""
-    return " ".join(str(value or "").strip().lower().split())
+    """Fold a series title for the fallback identity key only (rule N8)."""
+    import title_policy
+    return title_policy.fold_identity_title(str(value or ""))
 
 
 def series_identity_key(
