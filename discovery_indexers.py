@@ -2315,10 +2315,32 @@ def _drunkenslug_positive_int(value: Any, upper: int) -> Optional[int]:
     return number
 
 
+def _drunkenslug_category_ids(value: Any) -> List[str]:
+    """Normalize an explicit category filter to Newznab's comma-separated list."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        parts: List[Any] = value.replace(",", " ").split()
+    else:
+        try:
+            parts = list(value)
+        except TypeError:
+            return []
+    ids: List[str] = []
+    for part in parts:
+        text = str(part or "").strip()
+        if not text.isdigit() or not (2 <= len(text) <= 5):
+            continue
+        if text not in ids:
+            ids.append(text)
+    return ids
+
+
 def search_drunkenslug(
     query: str,
     *,
     category: str = "english_adult",
+    category_ids: Optional[Iterable[Any]] = None,
     limit: int = 50,
     offset: int = 0,
     sort: str = "",
@@ -2333,7 +2355,9 @@ def search_drunkenslug(
     is never stored in the row, so the NZB is fetched server-side later. An
     empty query browses the category (used by the Browse DrunkenSlug chip and
     the adult surfaces); ``movie`` and ``tvsearch`` add the typed Newznab
-    endpoints used by mainstream Film & Series discovery.
+    endpoints used by mainstream Film & Series discovery. ``category_ids``
+    overrides the single-category lookup with a comma-separated filter, which
+    is how the Browse new/older fetches narrow XXX to chosen subcategories.
     """
     clean_q = " ".join(str(query or "").split())[:160]
     key = sanitize_api_key(api_key)
@@ -2374,9 +2398,13 @@ def search_drunkenslug(
     if sort_key in {"age", "size", "grabs"}:
         params["sort"] = sort_key
         params["order"] = "desc"
-    cat = _NEWZNAB_CAT_MAP.get(str(category or "").lower())
-    if cat:
-        params["cat"] = cat
+    explicit_cats = _drunkenslug_category_ids(category_ids)
+    if explicit_cats:
+        params["cat"] = ",".join(explicit_cats)
+    else:
+        cat = _NEWZNAB_CAT_MAP.get(str(category or "").lower())
+        if cat:
+            params["cat"] = cat
     resp = HTTP.get(f"{_DRUNKENSLUG_BASE}/api", params=params, timeout=TIMEOUT, stream=True)
     try:
         if resp.status_code in (401, 403):

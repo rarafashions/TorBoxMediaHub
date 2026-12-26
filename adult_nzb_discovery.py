@@ -390,6 +390,9 @@ def search(query: Any, sort: Any = "newest", stage: str = "all") -> Dict[str, An
 
 
 _DS_ORDER_SORT = {"relevance": "", "newest": "age", "size": "size", "grabs": "grabs"}
+# Fetch new releases / Fetch older in the Browse DrunkenSlug tab are limited to
+# these XXX subcategories instead of the whole 6000 parent category.
+_DS_BROWSE_CATEGORY_IDS = ("6010", "6030", "6040", "6045", "6070")
 _DS_PER_PAGE = 50
 _DS_MAX_PER_PAGE = 100
 # A browse URL can name any page. The saved feed only ever holds what a person
@@ -855,10 +858,16 @@ def browse_drunkenslug(
     import adult_ds_browse
     import discovery_indexers as disc_idx
 
-    def _search(keyword_text: str, page_number: int = 1) -> List[Dict[str, Any]]:
+    def _search(
+        keyword_text: str,
+        page_number: int = 1,
+        *,
+        category_ids: Any = None,
+    ) -> List[Dict[str, Any]]:
         return disc_idx.search_drunkenslug(
             keyword_text,
             category="english_adult",
+            category_ids=category_ids,
             limit=page_size,
             offset=(max(1, int(page_number)) - 1) * page_size,
             sort=_DS_ORDER_SORT[order_key],
@@ -900,7 +909,11 @@ def browse_drunkenslug(
     try:
         if cache_browse:
             def _fetch_page(page_number: int) -> List[Dict[str, Any]]:
-                rows = _search(keyword, page_number)
+                rows = _search(
+                    keyword,
+                    page_number,
+                    category_ids=_DS_BROWSE_CATEGORY_IDS,
+                )
                 return _cards(None, rows, set())[:page_size]
 
             result = adult_ds_browse.browse_feed(

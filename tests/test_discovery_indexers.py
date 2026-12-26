@@ -1228,6 +1228,29 @@ class DrunkenSlugIndexerTests(unittest.TestCase):
         self.assertNotIn("offset", params)
         self.assertEqual(params["cat"], "6000")
 
+    def test_search_explicit_category_ids_become_a_comma_filter(self):
+        payload = {"channel": {"item": []}}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            disc_idx.search_drunkenslug(
+                "",
+                api_key="server-key",
+                category_ids=["6010", "6030", "6040", "6045", "6070"],
+            )
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["cat"], "6010,6030,6040,6045,6070")
+
+    def test_search_category_ids_dedupe_and_ignore_non_numeric_values(self):
+        payload = {"channel": {"item": []}}
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            disc_idx.search_drunkenslug(
+                "", api_key="server-key", category_ids=["bogus", "6010", 6010, "6060"]
+            )
+        params = get.call_args.kwargs["params"]
+        self.assertEqual(params["cat"], "6010,6060")
+        with patch.object(disc_idx.HTTP, "get", return_value=_FakeResp(json_data=payload)) as get:
+            disc_idx.search_drunkenslug("", api_key="server-key", category_ids=["bogus"])
+        self.assertEqual(get.call_args.kwargs["params"]["cat"], "6000")
+
     def test_search_falls_back_to_rss_and_limits_to_hundred(self):
         rss = (
             b'<?xml version="1.0" encoding="utf-8"?>'
@@ -1474,6 +1497,46 @@ class DrunkenSlugBrowseTests(unittest.TestCase):
         self.assertEqual(spy.call_args.args[0], "")
         self.assertEqual(spy.call_args.kwargs["offset"], 0)
         self.assertEqual(spy.call_args.kwargs["sort"], "age")
+
+    def test_new_and_older_fetches_use_the_approved_xxx_subcategories(self):
+        calls = []
+
+        def fake_search(keyword, **kwargs):
+            start = int(kwargs.get("offset") or 0)
+            calls.append(dict(kwargs))
+            return [
+                dict(
+                    self._ROWS[0],
+                    nzb_item_id=f"cat-{start + index}",
+                    hash=f"cat-{start + index}",
+                    title=f"Release {start + index}",
+                )
+                for index in range(50)
+            ]
+
+        with patch(
+            "database_manager.get_settings",
+            return_value={"drunkenslug_api_key": "k" * 32},
+        ), patch.object(disc_idx, "search_drunkenslug", side_effect=fake_search):
+            adult_nzb.browse_drunkenslug(query="", per_page=50, order="newest")
+            adult_nzb.browse_drunkenslug(
+                query="", per_page=50, order="newest", refresh=True
+            )
+            adult_nzb.browse_drunkenslug(
+                query="", per_page=50, order="newest", older=True
+            )
+        self.assertEqual([call["offset"] for call in calls], [0, 0, 50])
+        self.assertEqual(
+            adult_nzb._DS_BROWSE_CATEGORY_IDS,
+            ("6010", "6030", "6040", "6045", "6070"),
+        )
+        for call in calls:
+            self.assertEqual(call["category"], "english_adult")
+            self.assertEqual(call["category_ids"], adult_nzb._DS_BROWSE_CATEGORY_IDS)
+
+    def test_site_search_keeps_the_parent_category(self):
+        _, spy = self._browse(site_id="pornhub")
+        self.assertIsNone(spy.call_args.kwargs["category_ids"])
 
     def test_deep_page_without_saved_rows_fetches_only_page_one(self):
         # Paging never fetches past the saved table: a cold page 3 reads the
