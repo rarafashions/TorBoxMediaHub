@@ -897,20 +897,23 @@ def explore_topic(
                             )
                     else:
                         rows = main_conn.execute(
-                            "SELECT guid, title, cover_url, release_url, category, grabs FROM ds_browse_items "
+                            "SELECT guid, title, cover_url, release_url, category, grabs, '' AS site_id FROM ds_browse_items "
                             "UNION ALL "
-                            "SELECT guid, title, cover_url, release_url, category, grabs FROM ds_selected_items "
-                            "LIMIT 250"
+                            "SELECT guid, title, cover_url, release_url, category, grabs, '' AS site_id FROM ds_selected_items "
+                            "UNION ALL "
+                            "SELECT guid, title, cover_url, release_url, category, grabs, site_id FROM ds_catalog_items "
+                            "ORDER BY grabs DESC LIMIT 600"
                         ).fetchall()
                         matched = [
                             r for r in rows
                             if not terms or any(
-                                t in f"{r['title'] or ''} {r['category'] or ''}".lower()
+                                t in f"{r['title'] or ''} {r['category'] or ''} {r['site_id'] or ''}".lower()
                                 for t in terms
                             )
-                        ][:12]
+                        ][:40]
                         for idx, row in enumerate(matched, start=1):
                             grabs = int(row["grabs"] or 0)
+                            site_label = str(row["site_id"] or "").replace("_", " ").strip()
                             smart_db.upsert_pick(
                                 {
                                     "pick_key": f"topic_{tag}_ds_{row['guid']}",
@@ -922,7 +925,7 @@ def explore_topic(
                                     "genres": [str(row["category"] or "Adult")],
                                     "keywords": [tag, q.lower()],
                                     "poster_url": row["cover_url"] or "",
-                                    "source_name": "Adults Index",
+                                    "source_name": site_label.title() if site_label else "Adults Index",
                                     "source_url": row["release_url"] or "",
                                     "rank_order": 20 + idx,
                                 },

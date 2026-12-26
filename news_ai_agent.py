@@ -439,6 +439,62 @@ def ask_news_agent(
         except Exception:
             pass
 
+        # 1c. Local ds_catalog_items (5,000+ indexed 18+/JAV releases) + ds_browse/selected enrichment.
+        try:
+            terms = [
+                tok
+                for aq in adult_queries[:4]
+                for tok in re.findall(r"[a-z0-9]{3,}", aq.lower())
+                if tok not in ("jav", "the", "and", "with", "for", "adult", "movie", "movies")
+            ]
+            if not terms and search_query:
+                terms = [t for t in re.findall(r"[a-z0-9]{3,}", search_query.lower()) if t != "jav"]
+            if terms:
+                with db.get_connection() as main_conn:
+                    cat_rows = main_conn.execute(
+                        "SELECT guid, title, cover_url, release_url, category, grabs, site_id FROM ds_catalog_items "
+                        "UNION ALL "
+                        "SELECT guid, title, cover_url, release_url, category, grabs, '' AS site_id FROM ds_browse_items "
+                        "ORDER BY grabs DESC LIMIT 1200"
+                    ).fetchall()
+                scored_local: List[tuple[int, int, Dict[str, Any]]] = []
+                for row in cat_rows:
+                    t_str = str(row["title"] or "").strip()
+                    if not t_str:
+                        continue
+                    if content_hint == "jav":
+                        if not _jav_code_re.search(t_str.upper()) and "jav" not in str(row["category"] or "").lower():
+                            continue
+                    hay = f"{t_str} {row['site_id'] or ''} {row['category'] or ''}".lower()
+                    hits = sum(1 for tok in set(terms) if tok in hay)
+                    if hits > 0:
+                        scored_local.append((hits, int(row["grabs"] or 0), dict(row)))
+                scored_local.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                for idx, (hits, grabs, row) in enumerate(scored_local[:35]):
+                    if len(combined) >= 100:
+                        break
+                    t_str = str(row["title"] or "").strip()
+                    site_label = str(row.get("site_id") or "").replace("_", " ").strip()
+                    pick_key = "dscat_" + hashlib.sha1(f"{row.get('guid') or t_str.lower()}".encode("utf-8")).hexdigest()[:14]
+                    pick_row = {
+                        "pick_key": pick_key,
+                        "category": "adult",
+                        "title": t_str,
+                        "year": None,
+                        "score_label": f"{grabs} grabs" if grabs else "Catalog Release",
+                        "award_status": "Adults Index",
+                        "genres": [str(row.get("category") or "Adult")],
+                        "keywords": [clean_prompt],
+                        "poster_url": row.get("cover_url") or "",
+                        "source_name": site_label.title() if site_label else "Adults Index",
+                        "source_url": row.get("release_url") or "",
+                        "rank_order": max(1, 28 - hits * 4) + idx,
+                    }
+                    smart_db.upsert_pick(pick_row)
+                    _push_pick(pick_row)
+        except Exception:
+            pass
+
     # 2. Person / Actor / Director credits on TMDB (e.g. "starring Agnez Mo").
     person_name = str(plan.get("person_name") or "").strip()
     if person_name and cat == "general" and tmdb_key:
@@ -730,7 +786,8 @@ def check_picks_availability(category: str, titles: List[str]) -> Dict[str, Any]
         curated_set = {str(r["lt"]) for r in curated_rows if r["lt"]}
         ds_rows = conn.execute(
             "SELECT LOWER(title) AS lt FROM ds_browse_items WHERE title IS NOT NULL "
-            "UNION SELECT LOWER(title) AS lt FROM ds_selected_items WHERE title IS NOT NULL"
+            "UNION SELECT LOWER(title) AS lt FROM ds_selected_items WHERE title IS NOT NULL "
+            "UNION SELECT LOWER(title) AS lt FROM ds_catalog_items WHERE title IS NOT NULL"
         ).fetchall()
         ds_set = {str(r["lt"]) for r in ds_rows if r["lt"]}
 
