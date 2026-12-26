@@ -359,7 +359,15 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
               el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) }),
               pick.taste_reason ? el("div", { class: "tmh-news-pick__reason", text: pick.taste_reason }) : null
             ),
-            pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQuery, onNavigate)
+            pickActionButton(
+              el,
+              pick,
+              category,
+              openCatalogSearch,
+              runDiscoveryQuery,
+              onNavigate,
+              (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
+            )
           )
         )
       );
@@ -681,7 +689,15 @@ function buildForYouSection(ctx) {
             el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) }),
             pick.taste_reason ? el("div", { class: "tmh-news-pick__reason", text: pick.taste_reason }) : null
           ),
-          pickActionButton(el, pick, n.category, openCatalogSearch, runDiscoveryQuery)
+          pickActionButton(
+            el,
+            pick,
+            n.category,
+            openCatalogSearch,
+            runDiscoveryQuery,
+            null,
+            (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
+          )
         )
       ))
     )
@@ -732,9 +748,25 @@ function posterVisual(el, pick, { showSource = true } = {}) {
   return posterFallbackNode(el, pick, showSource);
 }
 
-function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQuery, onNavigate) {
-  return pick.in_library
-    ? el("button", {
+function isConcreteMediaPick(pick, category) {
+  if (!pick || !pick.title) return false;
+  if (pick.item_kind === "explore" || pick.is_explore) return false;
+  const title = String(pick.title || "").trim();
+  if (/\b(showcase|spotlight|awards?|winners?|nominees?|watchlist|collection|top\s+\d+|best\s+of|series\s+pack)\b/i.test(title)) {
+    return false;
+  }
+  if (category === "adult") {
+    const hasCode = Boolean(pick.release_code || /\b[A-Z]{2,6}-\d{2,5}\b/.test(title.toUpperCase()));
+    const src = String(pick.source_name || "").toLowerCase();
+    const fromRealCatalog = src.includes("theporndb") || src.includes("drunkenslug") || src.includes("adults index");
+    if (!hasCode && !fromRealCatalog && !pick.year) return false;
+  }
+  return true;
+}
+
+function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQuery, onNavigate, onExplore) {
+  if (pick.in_library) {
+    return el("button", {
       type: "button",
       class: "v6-btn v6-btn--sm",
       text: "Open in Catalog",
@@ -742,16 +774,28 @@ function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQue
         if (onNavigate) onNavigate();
         openCatalogSearch(pick.title);
       },
-    })
-    : el("button", {
+    });
+  }
+  if (!isConcreteMediaPick(pick, category) && typeof onExplore === "function") {
+    return el("button", {
       type: "button",
-      class: "v6-btn v6-btn--sm v6-btn--primary",
-      text: category === "adult" ? "Find in Manual Finder" : "Find in Discovery",
+      class: "v6-btn v6-btn--sm",
+      text: "Explore titles",
       onclick: () => {
         if (onNavigate) onNavigate();
-        runDiscoveryQuery(pick.title, category);
+        onExplore(pick);
       },
     });
+  }
+  return el("button", {
+    type: "button",
+    class: "v6-btn v6-btn--sm v6-btn--primary",
+    text: category === "adult" ? "Find in Manual Finder" : "Find in Discovery",
+    onclick: () => {
+      if (onNavigate) onNavigate();
+      runDiscoveryQuery(pick.title, category);
+    },
+  });
 }
 
 function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
@@ -846,23 +890,40 @@ function openArticleReader(ctx, article, relatedPicks) {
                 el("h4", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
                 el("div", { class: "tmh-news-pick__meta", text: [pick.score_label, pick.award_status].filter(Boolean).join(" · ") })
               ),
-              pickActionButton(el, pick, article.category, openCatalogSearch, runDiscoveryQuery, closeCurrent)
+              pickActionButton(
+                el,
+                pick,
+                article.category,
+                openCatalogSearch,
+                runDiscoveryQuery,
+                closeCurrent,
+                (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
+              )
             )
           ))
         )
       )
       : null,
-    article.source_url
-      ? el("div", { class: "v6-inline", style: "margin-top:6px" },
-        el("a", {
+    el("div", { class: "v6-inline", style: "margin-top:6px" },
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm v6-btn--primary",
+        text: "Explore titles from this brief",
+        onclick: () => {
+          closeCurrent();
+          openAiCuratorModal(ctx, `List popular and most watched titles related to ${article.title}`);
+        },
+      }),
+      article.source_url
+        ? el("a", {
           class: "v6-btn v6-btn--sm",
           href: article.source_url,
           target: "_blank",
           rel: "noopener noreferrer",
           text: `Visit ${article.source_name || "source"}`,
         })
-      )
-      : null
+        : null
+    )
   );
   activeModal = openModal(article.title, body);
 }
@@ -1166,7 +1227,15 @@ function renderNewsResults(container, ctx) {
                 el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
                 el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) })
               ),
-              pickActionButton(el, pick, n.category, openCatalogSearch, runDiscoveryQuery)
+              pickActionButton(
+            el,
+            pick,
+            n.category,
+            openCatalogSearch,
+            runDiscoveryQuery,
+            null,
+            (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
+          )
             )
           )
           : el("article", { class: "tmh-news-pick" },
@@ -1183,7 +1252,15 @@ function renderNewsResults(container, ctx) {
                 el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
                 el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) })
               ),
-              pickActionButton(el, pick, n.category, openCatalogSearch, runDiscoveryQuery)
+              pickActionButton(
+            el,
+            pick,
+            n.category,
+            openCatalogSearch,
+            runDiscoveryQuery,
+            null,
+            (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
+          )
             )
           );
       })
@@ -1323,8 +1400,10 @@ export function renderNewsView(host, ctx) {
     if (n.category === cat) return;
     n.category = cat;
     n.type = "all";
+    n.segment = "all";
     n.loaded = false;
     if (typeof ctx.syncNewsRoute === "function") ctx.syncNewsRoute(cat);
+    if (typeof ctx.render === "function") ctx.render();
     loadNewsFeed(ctx, true);
   };
 

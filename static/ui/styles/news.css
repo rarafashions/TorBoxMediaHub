@@ -10,8 +10,9 @@
   --news-gold: #f5b731;
   --news-text: #f1f5f9;
   --news-muted: #9fb3d1;
-  max-width: 1320px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   padding: 6px 0 44px;
   display: flex;
   flex-direction: column;
@@ -366,7 +367,8 @@
 .tmh-news-rail {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(195px, 210px);
+  grid-auto-columns: 205px;
+  align-items: stretch;
   gap: 14px;
   overflow-x: auto;
   padding-bottom: 4px;
@@ -380,6 +382,7 @@
 
 .tmh-news-pick {
   scroll-snap-align: start;
+  height: 100%;
   border-radius: 14px;
   overflow: hidden;
   background: var(--news-surface);
@@ -423,6 +426,11 @@
   color: var(--news-text);
   line-height: 1.3;
   text-wrap: balance;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.6em;
 }
 
 .tmh-news-pick__meta {
@@ -779,7 +787,8 @@
 
 .tmh-news-showcase__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(205px, 1fr));
+  align-items: stretch;
   gap: 18px;
 }
 
