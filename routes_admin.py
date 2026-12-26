@@ -356,7 +356,8 @@ def _run_library_maintenance(operation, label):
 def api_library_maintenance_status():
     import library_maintenance as maintenance
     return jsonify({"ok": True, "preview": maintenance.reset_preview(), "backups": maintenance.list_backups(),
-                    "series_repair": maintenance.repair_series_preview()})
+                    "series_repair": maintenance.repair_series_preview(),
+                    "series_title_recompute": maintenance.recompute_series_titles_preview()})
 
 
 @bp.route("/api/library-maintenance/backup", methods=["POST"])
@@ -378,6 +379,14 @@ def api_library_maintenance_repair_series():
     return _run_library_maintenance(
         lambda: maintenance.repair_series_selected(payload.get("source"), payload.get("fingerprint")),
         "Backing up and correcting Series metadata...")
+
+
+@bp.route("/api/library-maintenance/recompute-series-titles", methods=["POST"])
+def api_library_maintenance_recompute_series_titles():
+    import library_maintenance as maintenance
+    return _run_library_maintenance(
+        maintenance.recompute_series_titles,
+        "Backing up and refreshing stored series titles...")
 
 
 @bp.route("/api/library-maintenance/restore", methods=["POST"])

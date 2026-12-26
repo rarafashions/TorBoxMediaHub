@@ -110,6 +110,28 @@ async function repairSeries(ctx, group) {
   finally { intel.maintenanceBusy = false; if (state.view === "intelligence") render(); }
 }
 
+async function recomputeSeriesTitles(ctx) {
+  const { state, api, render, confirmDialog, toast } = ctx;
+  const intel = state.intelligence;
+  if (intel.maintenanceBusy || (state.task && state.task.running)) return;
+  const preview = (intel.maintenance && intel.maintenance.series_title_recompute) || {};
+  const message = (preview.eligible || 0) + " stored series titles can be refreshed from their titles. "
+    + "Manual titles, locks, provider identities and pack groups stay unchanged. A verified backup is created first. Continue?";
+  if (!await confirmDialog({ title: "Recompute series titles", message, confirmLabel: "Back up and refresh" })) return;
+  intel.maintenanceBusy = "recompute-titles";
+  render();
+  try {
+    const result = await api("/api/library-maintenance/recompute-series-titles", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}), timeout: 0,
+    });
+    toast("Refreshed " + result.updated + " series titles. Verified backup created.");
+    if (typeof ctx.refreshBootstrap === "function") await ctx.refreshBootstrap(false);
+    await loadMaintenance(ctx);
+  } catch (error) { toast(error.message); }
+  finally { intel.maintenanceBusy = false; if (state.view === "intelligence") render(); }
+}
+
 function maintenancePanel(ctx) {
   const { state, el, panel, row, numberLabel } = ctx;
   const intel = state.intelligence;
@@ -117,6 +139,7 @@ function maintenancePanel(ctx) {
   if (!data && !intel.maintenanceLoading && !intel.maintenanceError) loadMaintenance(ctx);
   const busy = Boolean(intel.maintenanceBusy || (state.task && state.task.running));
   const preview = (data && data.preview) || {};
+  const titlePreview = (data && data.series_title_recompute) || {};
   const backups = (data && data.backups) || [];
   const backupRows = backups.slice(0, 12).map((backup) => row(
     backup.file_name,
@@ -137,8 +160,12 @@ function maintenancePanel(ctx) {
     el("div", { class: "v6-chips tmh-maint-actions" },
       el("button", { class: "v6-btn v6-btn--sm tmh-action-primary", type: "button", text: "Create backup", disabled: busy || !data, onclick: () => runMaintenance(ctx, "backup") }),
       el("button", { class: "v6-btn v6-btn--sm tmh-action-secondary", type: "button", text: "Reset enrichment metadata", disabled: busy || !data || !preview.eligible, onclick: () => runMaintenance(ctx, "reset") }),
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Recompute series titles", disabled: busy || !data || !titlePreview.eligible, onclick: () => recomputeSeriesTitles(ctx) }),
       intel.maintenanceError ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Retry", disabled: busy, onclick: () => loadMaintenance(ctx) }) : null
     ),
+    titlePreview.eligible
+      ? el("p", { class: "v6-panel__note", text: `${numberLabel(titlePreview.eligible)} stored series titles can be refreshed from their titles. Manual titles, locks, provider identities and pack groups stay unchanged. A verified backup is created first.` })
+      : null,
     Array.isArray(data && data.series_repair) && data.series_repair.length
       ? el("section", { class: "tmh-series-review", "aria-label": "Series metadata review" },
         el("h3", { text: "Series metadata review" }),
