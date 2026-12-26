@@ -1471,7 +1471,7 @@ def bulk_enrich_film_adult() -> int:
     ``update_curated_film_metadata``; only rows with at least one missing field
     are fetched.
     """
-    from task_state import TASK_MGR
+    from task_state import TASK_MGR, TaskCancelled
 
     sub = sub_definition("sexiest_porn_db")
     state = db.get_curated_feed_state(sub["id"]) or {}
@@ -1512,9 +1512,11 @@ def bulk_enrich_film_adult() -> int:
         db.update_curated_film_metadata(sub["id"], str(row.get("film_key") or ""), patch)
         return True
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(enrich, row) for row in targets]
+    pool = ThreadPoolExecutor(max_workers=4)
+    futures = [pool.submit(enrich, row) for row in targets]
+    try:
         for future in as_completed(futures):
+            TASK_MGR.raise_if_cancelled()
             with lock:
                 completed += 1
                 if future.result():
@@ -1523,6 +1525,13 @@ def bulk_enrich_film_adult() -> int:
                     current=completed,
                     message=f"Enrich film-adult ({completed}/{len(targets)})",
                 )
+    except BaseException:
+        for future in futures:
+            future.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
     return updated
 
 

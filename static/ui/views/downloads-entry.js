@@ -369,6 +369,89 @@ function watchWhileWaitingPanel(ctx) {
   ));
 }
 
+function taskStatusText(task) {
+  const status = String((task && task.status) || "").toLowerCase();
+  if (status === "cancelling") return "Stopping...";
+  if (status === "cancelled") return "Cancelled by user — saved changes were kept.";
+  if (status === "failed") return task.error || task.message || "Failed";
+  if (status === "completed") return task.message || "Completed";
+  return task.stage || task.message || status || "Running";
+}
+
+function buildTaskMonitorPanel(ctx) {
+  const { state, el, panel, progressBar, pct, numberLabel, api, jsonBody, toast, loadDownloads } = ctx;
+  const task = state.task || {};
+  const active = Array.isArray(task.tasks) && task.tasks.length
+    ? task.tasks
+    : (task.running ? [task] : []);
+  const recent = Array.isArray(task.recent) ? task.recent.slice(0, 5) : [];
+  const cancel = async (event, item) => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Stopping...";
+    try {
+      const data = await api(`/api/tasks/${encodeURIComponent(item.task_id)}/cancel`, jsonBody({}));
+      if (data.task) {
+        const list = Array.isArray(state.task && state.task.tasks) ? state.task.tasks : [];
+        const index = list.findIndex((row) => row.task_id === data.task.task_id);
+        if (index >= 0) list[index] = data.task;
+      }
+      toast("Stopping task; saved changes will be kept.", "warn");
+      await loadDownloads();
+    } catch (error) {
+      btn.disabled = false;
+      btn.textContent = "Cancel";
+      toast(error.message, "error");
+    }
+  };
+  const rows = active.map((item) => {
+    const total = Math.max(0, Number(item.total) || 0);
+    const current = Math.min(total, Math.max(0, Number(item.current) || 0));
+    const elapsed = Number(item.elapsed_seconds) || 0;
+    const idle = Number(item.idle_seconds) || 0;
+    const logs = Array.isArray(item.logs) ? item.logs.slice(-5) : [];
+    return el("div", { class: "tmh-task-monitor__item", "data-task-id": item.task_id || "" },
+      el("div", { class: "tmh-task-monitor__head" },
+        el("strong", { text: item.label || item.task_type || "Background task" }),
+        pill(item.cancel_requested ? "cancelling" : (item.status || "running"))),
+      el("p", { class: "v6-panel__note", text: taskStatusText(item) }),
+      el("div", { class: "v6-inline tmh-task-monitor__meta" },
+        el("span", { text: `${item.task_type || "task"} · ${Math.floor(elapsed / 60)}m ${elapsed % 60}s` }),
+        total > 0 ? el("span", { text: `${numberLabel(current)}/${numberLabel(total)}` }) : null,
+        idle >= 30 ? el("span", { class: "tmh-task-monitor__idle", text: `No update for ${idle}s` }) : null),
+      total > 0 ? progressBar(pct(current, total)) : null,
+      item.cancellable && !item.cancel_requested
+        ? el("button", {
+          class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: "Cancel",
+          onclick: (event) => cancel(event, item),
+        })
+        : item.cancel_requested
+          ? el("span", { class: "v6-panel__note", text: "Waiting for the active step to stop..." })
+          : null,
+      logs.length
+        ? el("details", { class: "tmh-task-monitor__logs" },
+          el("summary", { text: "Log" }),
+          el("pre", { class: "v6-task-log", text: logs.join("\n") }))
+        : null
+    );
+  });
+  const recentRows = recent.map((item) => el("div", { class: "tmh-task-monitor__recent", "data-task-id": item.task_id || "" },
+    el("span", { text: item.label || item.task_type || "Task" }),
+    pill(String(item.status || "completed").toLowerCase()),
+    el("span", { class: "v6-panel__note", text: taskStatusText(item) })));
+  return panel(
+    "Task Monitor",
+    [el("span", { class: "v6-panel__note", text: `${numberLabel(active.length)} running` })],
+    el("div", { class: "tmh-task-monitor" },
+      rows.length
+        ? el("div", { class: "tmh-task-monitor__list" }, ...rows)
+        : el("p", { class: "v6-panel__empty", text: "No background tasks running." }),
+      recentRows.length
+        ? el("div", { class: "tmh-task-monitor__history" }, el("h3", { text: "Recent tasks" }), ...recentRows)
+        : null)
+  );
+}
+
 export function renderDownloadsView(host, ctx) {
   const {
     state, el, progressBar, numberLabel, pct,
@@ -452,13 +535,13 @@ export function renderDownloadsView(host, ctx) {
               progressBar(task.stage ? Math.min(99, pct(display.current, display.total)) : pct(display.current, display.total)),
               el("span", { class: "v6-meterline__val", text: `${numberLabel(task.current || 0)}/${numberLabel(task.total)}` }))
             : null,
-          running && ["batch_enrich", "batch_subtitle"].includes(task.task_type) ? el("button", {
+          running && task.cancellable ? el("button", {
             class: "v6-btn v6-btn--sm v6-btn--danger", type: "button", text: task.cancel_requested ? "Stopping..." : "Cancel task",
             disabled: Boolean(task.cancel_requested),
             onclick: async (event) => {
               event.currentTarget.disabled = true;
               try {
-                const result = await api("/api/tasks/cancel", jsonBody({}));
+                const result = await api(task.task_id ? `/api/tasks/${encodeURIComponent(task.task_id)}/cancel` : "/api/tasks/cancel", jsonBody({}));
                 state.task = result.task || state.task;
                 await loadDownloads();
               } catch (error) {
@@ -467,8 +550,7 @@ export function renderDownloadsView(host, ctx) {
               }
             },
           }) : null,
-          running && ["batch_enrich", "batch_subtitle"].includes(task.task_type) ? el("p", { class: "v6-panel__note", text: "Stopping waits for active requests. Changes already saved will remain." }) : null,
-          running && !["batch_enrich", "batch_subtitle"].includes(task.task_type) ? el("p", { class: "v6-panel__note", text: "Stopping this background task is not available yet." }) : null,
+          running && task.cancellable ? el("p", { class: "v6-panel__note", text: "Stopping waits for active requests. Changes already saved will remain." }) : null,
           el("section", { class: "tmh-monitor-actions", "aria-label": "Library tasks" },
             el("h3", { text: "Library tasks" }),
             el("p", { class: "v6-panel__note", text: "After scanning, enrich metadata first, then find subtitles." }),
@@ -515,7 +597,8 @@ export function renderDownloadsView(host, ctx) {
         builtinInspectionPanel(ctx, task),
         panel("Task log", [], (task && Array.isArray(task.logs) && task.logs.length)
           ? el("pre", { class: "v6-task-log", text: task.logs.slice(-14).join("\n") })
-          : el("p", { class: "v6-panel__empty", text: "No task log yet." }))
+          : el("p", { class: "v6-panel__empty", text: "No task log yet." })),
+        buildTaskMonitorPanel(ctx)
       ),
       dashCol(
         buildTorboxPanel(ctx),

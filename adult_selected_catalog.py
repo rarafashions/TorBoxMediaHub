@@ -548,7 +548,11 @@ def sync_all(*, pages: Any = DEFAULT_PAGES) -> Dict[str, Any]:
                 "stored": 0,
                 "added": 0,
             }
-        for card in adult_selected.SELECTED_KEYWORDS:
+        from task_state import TASK_MGR
+        for card_index, card in enumerate(adult_selected.SELECTED_KEYWORDS, start=1):
+            TASK_MGR.raise_if_cancelled()
+            TASK_MGR.update(total=len(adult_selected.SELECTED_KEYWORDS), current=card_index - 1,
+                            message=f"Syncing keyword {card['id']} ({card_index}/{len(adult_selected.SELECTED_KEYWORDS)})...")
             result = sync_card(card["id"], pages=pages, api_key=key)
             total_cards += 1
             total_stored += _as_int(result.get("stored"))

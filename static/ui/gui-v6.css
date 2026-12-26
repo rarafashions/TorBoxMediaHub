@@ -3628,6 +3628,13 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 
 .v6-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .tmh-reclassify-banner { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--v6-border); border-radius: var(--v6-radius); justify-content: space-between; }
+.tmh-task-monitor__list { display: grid; gap: 10px; }
+.tmh-task-monitor__item { border: 1px solid var(--v6-border); border-radius: var(--v6-radius); padding: 10px 12px; display: grid; gap: 8px; }
+.tmh-task-monitor__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tmh-task-monitor__meta { font-size: 0.82rem; opacity: 0.85; }
+.tmh-task-monitor__idle { color: #f0b86e; }
+.tmh-task-monitor__history { margin-top: 12px; display: grid; gap: 6px; }
+.tmh-task-monitor__recent { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 /* Direct children only (Fase 13 UI fix): a flex-basis applied to inputs inside
    a column `.v6-filter` became their height, so a select rendered 240px tall. */
 .v6-inline > .v6-input { flex: 1 1 240px; }

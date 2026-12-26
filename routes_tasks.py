@@ -2,7 +2,7 @@
 
 from flask import Blueprint, jsonify, request
 from library_workers import _batch_enrich_worker, _batch_subtitle_worker, _classify_pending_worker, _scan_local_folders_worker
-from task_state import TASK_MGR
+from task_state import TASK_MGR, TaskCancelled
 from torbox_sync import _sync_torbox_cloud_worker
 
 import adult_ds_catalog
@@ -210,6 +210,8 @@ def api_task_batch_enrich_film_adult():
         try:
             count = curated_films.bulk_enrich_film_adult()
             TASK_MGR.finish(f"film-adult enrichment completed: {count} items updated.")
+        except TaskCancelled:
+            raise
         except Exception as exc:
             TASK_MGR.finish(f"film-adult enrichment failed: {exc}")
 
@@ -250,6 +252,8 @@ def api_task_sync_drunkenslug_catalog():
                 TASK_MGR.finish(
                     f"DrunkenSlug catalog failed: {result.get('error') or 'unknown'}"
                 )
+        except TaskCancelled:
+            raise
         except Exception as exc:
             TASK_MGR.finish(f"DrunkenSlug catalog failed: {exc}")
 
@@ -296,6 +300,8 @@ def api_task_sync_selected_keywords():
                 TASK_MGR.finish(
                     f"Selected keywords failed: {result.get('error') or 'unknown'}"
                 )
+        except TaskCancelled:
+            raise
         except Exception as exc:
             TASK_MGR.finish(f"Selected keywords failed: {exc}")
 

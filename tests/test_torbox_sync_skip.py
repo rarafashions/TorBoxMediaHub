@@ -41,6 +41,12 @@ class _FakeTaskManager:
     def finish(self, message):
         self.message = message
 
+    def raise_if_cancelled(self):
+        pass
+
+    def cancellation_requested(self):
+        return False
+
 
 class _FakeHttpResponse:
     def __init__(self, data):

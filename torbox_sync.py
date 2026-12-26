@@ -22,7 +22,7 @@ from import_policy import (
 from library_workers import _enrich_ids_internal, _is_video_file
 from roxxy_download_engine import attach_provided_subtitles, cache_library_poster
 from roxxy_module import invalidate_library_index, source_category
-from task_state import TASK_MGR
+from task_state import TASK_MGR, TaskCancelled
 from torbox_api import TORBOX_API_BASE
 from torbox_monitor import (
     TORBOX_MONITOR,
@@ -341,6 +341,15 @@ def _sync_torbox_cloud_worker(
             run_id, auto_enrich, incremental_entries, check_subtitles,
             preserve_missing, refresh_existing,
         )
+    except TaskCancelled:
+        message = "Cloud sync cancelled by user. Changes already saved were kept."
+        try:
+            if run_id:
+                db.sync_run_finish(run_id, "cancelled", summary=message)
+        finally:
+            if not incremental_entries:
+                TASK_MGR.finish(message)
+        raise
     except Exception as exc:
         message = f"Cloud sync failed ({type(exc).__name__}). Check the sync report before retrying."
         try:
@@ -438,6 +447,7 @@ def _run_cloud_sync(
             )
         page_num = 0
         while page_num < max_pages:
+            TASK_MGR.raise_if_cancelled()
             page_num += 1
             TASK_MGR.update(
                 message=(
@@ -609,6 +619,8 @@ def _run_cloud_sync(
     TASK_MGR.update(stage="Import", current=0, total=len(discovered), message="Saving videos to the library...")
     with db.get_connection() as conn:
         for idx, entry in enumerate(discovered, start=1):
+            if idx % 25 == 1:
+                TASK_MGR.raise_if_cancelled()
             ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
             media_payload: Dict[str, Any] = {
                 "unique_key": ukey,
@@ -651,10 +663,13 @@ def _run_cloud_sync(
             imported_pairs.append((mid, entry))
             if idx % 25 == 0 or idx == len(discovered):
                 TASK_MGR.update(current=idx, message="Saving videos to the library...")
+            if idx % 100 == 0:
+                conn.commit()
         # Re-evaluate grouping after all paths have been recorded.
         db.consolidate_series_groups(conn)
         conn.commit()
 
+    TASK_MGR.raise_if_cancelled()
     TASK_MGR.update(stage="Reconcile", message="Checking covers and cloud availability...")
     # Poster state lives in its own transaction: the row above must be committed
     # before the poster writer can see it, but all updates share one commit.
@@ -733,6 +748,8 @@ def _run_cloud_sync(
     with db.get_connection() as classify_conn:
         for done, (mid, entry) in enumerate(classify_targets):
             TASK_MGR.update(current=done)
+            if done % 25 == 0:
+                TASK_MGR.raise_if_cancelled()
             hint_metadata = entry.get("hint_metadata") or {}
             declared_category = source_category(hint_metadata.get("_roxxySource") or "")
             if declared_category:
@@ -829,16 +846,29 @@ def _run_cloud_sync(
             if not item.get("has_poster") and result["artwork"]:
                 builtin.cache_supplied_artwork(mid, item, result, None, settings.get("torbox_api_key", ""))
             return result
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        pool = ThreadPoolExecutor(max_workers=4)
+        futures = [pool.submit(inspect_cloud, pair) for pair in provided_targets]
+        try:
             inspections = []
-            for done, result in enumerate(pool.map(inspect_cloud, provided_targets), start=1):
+            for done, future in enumerate(futures, start=1):
+                TASK_MGR.raise_if_cancelled()
+                result = future.result()
                 inspections.append(result)
                 TASK_MGR.record_builtin_inspection(result)
                 TASK_MGR.update(current=done)
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
         TASK_MGR.update(stage="Saving inspection results", current=0, total=len(provided_targets),
                         message="Saving built-in inspection results...")
         for done, ((mid, entry), inspection) in enumerate(zip(provided_targets, inspections)):
             TASK_MGR.update(current=done)
+            if done % 25 == 0:
+                TASK_MGR.raise_if_cancelled()
             key = f"{entry['kind']}:{entry['item_id']}"
             source_label = entry.get("origin") or "Import TorBox"
             item = None

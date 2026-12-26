@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import builtin_inspection as builtin
 import database_manager as db
 import subtitle_engine as subtitle
-from task_state import TASK_MGR
+from task_state import TASK_MGR, TaskCancelled
 
 logger = logging.getLogger(__name__)
 
@@ -91,9 +91,11 @@ def retry_failed_cloud_inspections(metadata_only=False):
                 got_metadata = builtin.merge_metadata_sidecars(media_id, result.get('metadata_sidecars', []))
             return did_recover, got_metadata, result
 
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            futures = {executor.submit(inspect, candidate): candidate for candidate in candidates}
+        executor = ThreadPoolExecutor(max_workers=2)
+        futures = {executor.submit(inspect, candidate): candidate for candidate in candidates}
+        try:
             for done, future in enumerate(as_completed(futures), start=1):
+                TASK_MGR.raise_if_cancelled()
                 _, previous = futures[future]
                 categories = ('cover', 'metadata', 'subtitles') if (
                     not metadata_only and previous.get('status') != 'complete') else ('metadata',)
@@ -102,16 +104,26 @@ def retry_failed_cloud_inspections(metadata_only=False):
                     recovered += int(success)
                     metadata_recovered += int(meta)
                     failed += int(not success and not meta)
-                except Exception as exc:
+                except Exception:
                     failed += 1
                     inspection = {'status': 'failed'}
                     logger.warning('Built-in cloud retry failed: %s', type(exc).__name__)
                 TASK_MGR.record_builtin_inspection(inspection, categories=categories)
                 TASK_MGR.update(current=done)
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            executor.shutdown(wait=True)
         TASK_MGR.finish(
             f'Retry completed: {recovered} media inspections and {metadata_recovered} metadata files recovered; '
             f'{failed} items remain unavailable or unchanged.'
         )
+    except TaskCancelled:
+        TASK_MGR.finish('Retry cancelled by user. Saved changes were kept.')
+        raise
     except Exception as exc:
         logger.warning('Built-in cloud retry failed: %s', type(exc).__name__)
         TASK_MGR.finish('Retry failed. Previously saved library data was preserved.')

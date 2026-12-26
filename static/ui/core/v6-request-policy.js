@@ -4,23 +4,14 @@
  * timeout/retry/cancellation rules without importing the controller.
  */
 
-export const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 0;
 
+// Real work is never aborted by a client-side timer: long actions finish on
+// the server and are cancelled by the user (Task Monitor) or aborted when the
+// view is left. Only lightweight status polling keeps a watchdog, so a dead
+// server still surfaces as an error instead of hanging the UI forever.
 export const REQUEST_TIMEOUT_RULES = Object.freeze([
-  [/^\/api\/(bootstrap|status|task\/status|torbox\/watch-status|torbox\/status|roxxy\/local\/queue|roxxy\/library-queue|roxxy\/local-status|adult\/download-status)/, 12000],
-  // Deterministic user-triggered actions (launching external playlists, pack
-  // consolidation, enrichment, subtitle/classification updates, quality audits)
-  // must not fail prematurely with a client-side abort while the server is
-  // completing real work.
-  [/^\/api\/(media\/play-batch|media\/[^/]+\/play|roxxy\/player\/play|download\/submit)(?:\?|$)/, 0],
-  [/^\/api\/media\/[^/]+\/(enrich|subtitle|classification|poster\/retry)/, 0],
-  [/^\/api\/(subtitle-quality|tasks\/classify-pending|packs|intelligence)/, 0],
-  [/^\/api\/media\/[^/]+\/poster(?:\?|$)/, 25000],
-  [/^\/api\/curated\/feeds/, 120000],
-  [/^\/api\/(adult|roxxy)/, 60000],
-  [/^\/api\/(discover|movies|trakt)/, 25000],
-  [/^\/api\/(torbox|webdl)/, 45000],
-  [/^\/api\/(media|playlists|settings)/, 20000],
+  [/^\/api\/(bootstrap|status|task\/status|tasks)(?:\?|$)/, 15000],
 ]);
 
 export function requestTimeoutMs(url, opts) {
@@ -51,12 +42,6 @@ export function requestMayRetry(opts) {
 
 export function apiTimeoutLabel(url) {
   const path = String(url || "");
-  if (/\/poster/.test(path)) return "Image server";
-  if (/curated/.test(path)) return "Catalog curation";
-  if (/adult|roxxy/.test(path)) return "Media source";
-  if (/enrich|subtitle/.test(path)) return "Metadata/subtitle processing";
-  if (/packs/.test(path)) return "Series pack consolidation";
-  if (/intelligence/.test(path)) return "Intelligence scan";
-  if (/download\/submit|torbox|webdl/.test(path)) return "TorBox";
+  if (/^\/api\/(bootstrap|status|task\/status|tasks)/.test(path)) return "Server status check";
   return "Server";
 }

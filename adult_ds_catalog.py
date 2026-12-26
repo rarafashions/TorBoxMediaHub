@@ -483,7 +483,11 @@ def sync_all(*, pages: Any = CATALOG_DEFAULT_PAGES) -> Dict[str, Any]:
                 "stored": 0,
                 "added": 0,
             }
-        for site in adult_registry.SITES:
+        from task_state import TASK_MGR
+        for site_index, site in enumerate(adult_registry.SITES, start=1):
+            TASK_MGR.raise_if_cancelled()
+            TASK_MGR.update(total=len(adult_registry.SITES), current=site_index - 1,
+                            message=f"Syncing {site['id']} ({site_index}/{len(adult_registry.SITES)})...")
             result = sync_site(site["id"], pages=pages, api_key=key)
             total_sites += 1
             total_stored += _as_int(result.get("stored"))

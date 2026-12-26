@@ -3148,7 +3148,17 @@ class GuiV6ContractTests(unittest.TestCase):
                 self.assertIn(key, ctx)
         self.assertIn("return { close, modal };", self.js)
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
-        self.assertIn('["batch_enrich", "batch_subtitle"].includes(task.task_type)', downloads_entry)
+        # Cancel follows the server's per-task capability flag instead of a
+        # hard-coded task-type allowlist, and the Task Monitor lists every
+        # active task with its own Cancel button.
+        for needle in (
+            'running && task.cancellable ? el("button"',
+            "function buildTaskMonitorPanel(ctx)",
+            "item.cancellable && !item.cancel_requested",
+            'api(`/api/tasks/${encodeURIComponent(item.task_id)}/cancel`',
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, downloads_entry)
 
     def test_series_stage3_identity_specials_and_manage_actions(self):
         # Stage 3: canonical category-scoped keys, a Specials bucket that never
@@ -3618,16 +3628,27 @@ class GuiV6ContractTests(unittest.TestCase):
         request_policy = (ROOT / "static" / "ui" / "core" / "v6-request-policy.js").read_text(encoding="utf-8")
         api_client = (ROOT / "static" / "ui" / "core" / "v6-api-client.js").read_text(encoding="utf-8")
         for needle in (
-            "export const DEFAULT_REQUEST_TIMEOUT_MS = 20000;",
+            "export const DEFAULT_REQUEST_TIMEOUT_MS = 0;",
             "export const REQUEST_TIMEOUT_RULES",
             "export function requestTimeoutMs(",
             "export function requestIsCancellable(",
             "export function requestMayRetry(",
             "export function apiTimeoutLabel(",
             "REQUEST_TIMEOUT_RULES",
+            "15000",
         ):
             with self.subTest(policy=needle):
                 self.assertIn(needle, request_policy)
+        # Real actions must not be bounded by a client-side timeout anymore:
+        # only status polling keeps a watchdog rule.
+        for removed in (
+            "api\\/(media|playlists|settings)",
+            "api\\/(adult|roxxy)",
+            "api\\/(discover|movies|trakt)",
+            "api\\/(torbox|webdl)",
+        ):
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, request_policy)
         for needle in (
             "export function createV6ApiClient(",
             "cancellableRequests",
@@ -3668,6 +3689,62 @@ class GuiV6ContractTests(unittest.TestCase):
             ".v6-btn.is-busy::after",
             ".v6-stage-chip--ok",
             ".v6-stage-chip--run",
+        ):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
+    def test_task_monitor_client_covers_every_task(self):
+        # A6: long actions are watched through task-client, the Task Monitor
+        # shows every active task, and the global chip reports the count.
+        task_client = (ROOT / "static" / "ui" / "core" / "task-client.js").read_text(encoding="utf-8")
+        for needle in (
+            "export const TASK_POLL_INTERVAL_MS = 1000;",
+            "export function setTaskTransport(",
+            "export function taskDetailUrl(",
+            "export function taskCancelUrl(",
+            "export async function startTask(",
+            "export async function cancelTask(",
+            "export function watchTask(",
+            "export async function runMonitoredTask(",
+            'error.code = "cancelled"',
+            "error.activeTask = error.data.active_task || error.data.task || null;",
+            "resolve(task && task.result !== undefined && task.result !== null ? task.result : task);",
+        ):
+            with self.subTest(task_client=needle):
+                self.assertIn(needle, task_client)
+        downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "function buildTaskMonitorPanel(ctx)",
+            "const active = Array.isArray(task.tasks) && task.tasks.length",
+            "const recent = Array.isArray(task.recent) ? task.recent.slice(0, 5) : [];",
+            "Array.isArray(item.logs) ? item.logs.slice(-5) : []",
+            "Number(item.idle_seconds) || 0",
+            "idle >= 30",
+            '`/api/tasks/${encodeURIComponent(item.task_id)}/cancel`',
+            "Recent tasks",
+        ):
+            with self.subTest(monitor=needle):
+                self.assertIn(needle, downloads_entry)
+        for needle in (
+            'from "./core/task-client.js";',
+            "setTaskTransport((path, options) => api(path, options));",
+            "function activeTaskList(task)",
+            "async function refreshAfterTask(finishedTask)",
+            "state.taskSeen",
+            "for (const item of finished) await refreshAfterTask(item);",
+            "const data = await api(\"/api/task/status\");",
+            "tasks running",
+            'type === "promo_ads_scan"',
+            'type.startsWith("news_")',
+        ):
+            with self.subTest(gui=needle):
+                self.assertIn(needle, self.js)
+        for css_rule in (
+            ".tmh-task-monitor__list",
+            ".tmh-task-monitor__item",
+            ".tmh-task-monitor__idle",
+            ".tmh-task-monitor__meta",
+            ".tmh-task-monitor__recent",
         ):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)

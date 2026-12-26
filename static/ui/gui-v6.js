@@ -8,7 +8,7 @@ import { downloadRequest } from "./core/discovery/download.js";
 import { renderSeriesView, openSeriesDetailView } from "./views/series-entry.js";
 import { taskDisplay, renderDownloadsView, loadDownloadsView, hasActiveDownloadsWork } from "./views/downloads-entry.js";
 import { renderSettingsView } from "./views/settings-entry.js";
-import { renderIntelligenceView } from "./views/intelligence-entry.js";
+import { loadIntelligenceView, renderIntelligenceView } from "./views/intelligence-entry.js";
 import { renderStatsView } from "./views/stats-entry.js";
 import { renderPlaylistsView } from "./views/playlists-entry.js";
 import { renderTraktView, cancelTraktRequests } from "./views/trakt-entry.js";
@@ -42,6 +42,7 @@ import { libraryStatusNode, withLibraryState, LIBRARY_STATES } from "./component
 import { libraryStatusMeta, operationStatusLabel, operationStatusTone, removalReasonLabel, statusToneClass, subtitleKindMeta, subtitleProviderStateText } from "./core/status.js";
 import { runAsyncAction } from "./components/async-action.js";
 import { createV6ApiClient } from "./core/v6-api-client.js";
+import { setTaskTransport } from "./core/task-client.js";
 import { dsBrowseAddedIds, dsBrowseJump, dsCardCoverNote, dsCoverErrorFallback, dsCoverPlan, dsSiblingCoverLabel, dsSiblingDetailItem, dsUploadCount } from "./core/ds-browse.js";
 import {
   normalizeRoxxyManifest,
@@ -566,6 +567,8 @@ import {
   function jsonBody(obj) {
     return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(obj || {}) };
   }
+
+  setTaskTransport((path, options) => api(path, options));
 
   const toast = sharedToast;
   // Shared module contracts: v6-toast-host, "aria-live": "polite", v6-toast--${tone}, role: "progressbar".
@@ -1398,8 +1401,64 @@ import {
     }
   }
 
+  function activeTaskList(task) {
+    const source = task && task.tasks;
+    return Array.isArray(source) ? source : (task && task.running ? [task] : []);
+  }
+
+  async function refreshAfterTask(finishedTask) {
+    const type = String((finishedTask && finishedTask.task_type) || "");
+    const quiet = type.startsWith("news_");
+    if (!quiet) {
+      const failed = /fail|error|gagal/i.test(String(finishedTask.message || ""));
+      const cancelled = String(finishedTask.status || "") === "cancelled";
+      const label = finishedTask.label || state.taskLabel || "Background task";
+      toast(
+        cancelled ? (finishedTask.message || `${label} cancelled.`) : (failed
+          ? (finishedTask.message || `${label} failed.`)
+          : `${label} finished`),
+        cancelled ? "warn" : (failed ? "error" : "ok")
+      );
+      state.taskLabel = "";
+    }
+    if (type === "subtitle_quality_audit") {
+      await loadSubtitleAuditResults();
+    }
+    if (type === "sync_ds_catalog") {
+      const finder = state.discover.finder;
+      finder.sitesLoaded = false;
+      finder.loadedKey = "";
+      if (state.view === "discover") await loadFinderRegistry(true);
+    }
+    if (type === "sync_selected_keywords") {
+      const sel = state.discover.selected;
+      sel.loaded = false;
+      sel.loadedKey = "";
+      sel.resultsLoaded = false;
+      if (state.view === "discover" && sel.approved) {
+        await loadSelectedCards(true);
+        if (sel.cardId) loadSelectedSearch(true);
+      }
+    }
+    if (type.startsWith("news_")) {
+      if (state.view === "news") await loadNewsFeed(newsContext(), true);
+      return;
+    }
+    if (type === "promo_ads_scan") {
+      if (state.view === "intelligence") await loadIntelligenceView(intelligenceContext(), true);
+      return;
+    }
+    if (state.view === "downloads") loadDownloads();
+    else if (state.downloads.lastLoaded) loadDownloads();
+    await refreshBootstrap(false);
+    if (["home", "library", "series", "stats"].includes(state.view)) render();
+    else if (state.view === "yourvideos" && window.TorBoxYourVideos) window.TorBoxYourVideos.refresh(yvViewContext());
+  }
+
   function startTaskWatch() {
     stopTaskWatch();
+    const seen = state.taskSeen instanceof Map ? state.taskSeen : new Map();
+    state.taskSeen = seen;
     state.taskTimer = setInterval(async () => {
       // Mirrors GUI v2: a hidden tab stops polling until it becomes visible
       // again, so the background task never blocks on an unused client.
@@ -1408,46 +1467,25 @@ import {
         const data = await api("/api/task/status");
         state.task = data.task || null;
         if (data.stats) state.stats = data.stats;
+        const active = activeTaskList(state.task);
+        const recent = Array.isArray(state.task && state.task.recent) ? state.task.recent : [];
+        const activeIds = new Set(active.map((item) => item.task_id).filter(Boolean));
+        const finished = [];
+        for (const [taskId, previous] of seen) {
+          if (activeIds.has(taskId)) continue;
+          finished.push(recent.find((row) => row.task_id === taskId) || previous);
+        }
+        state.taskSeen = new Map(active.map((item) => [item.task_id, item]));
         syncTaskChip();
-        if (!state.task || !state.task.running) {
+        for (const item of finished) await refreshAfterTask(item);
+        if (!active.length) {
           stopTaskWatch();
-          const finishedTask = state.task || {};
-          const label = state.taskLabel || "Background task";
-          state.taskLabel = "";
-          const failed = /fail|error|gagal/i.test(String(finishedTask.message || ""));
-          toast(
-            failed ? (finishedTask.message || `${label} failed.`) : `${label} finished`,
-            failed ? "error" : "ok"
-          );
           syncTaskChip();
-          await refreshBootstrap(false);
-          if (finishedTask.task_type === "subtitle_quality_audit") {
-            await loadSubtitleAuditResults();
-          }
-          if (finishedTask.task_type === "sync_ds_catalog") {
-            const finder = state.discover.finder;
-            finder.sitesLoaded = false;
-            finder.loadedKey = "";
-            if (state.view === "discover") await loadFinderRegistry(true);
-          }
-          if (finishedTask.task_type === "sync_selected_keywords") {
-            const sel = state.discover.selected;
-            sel.loaded = false;
-            sel.loadedKey = "";
-            sel.resultsLoaded = false;
-            if (state.view === "discover" && sel.approved) {
-              await loadSelectedCards(true);
-              if (sel.cardId) loadSelectedSearch(true);
-            }
-          }
-          if (state.view === "downloads") loadDownloads();
-          else if (state.downloads.lastLoaded) loadDownloads();
-          if (["home", "library", "series", "stats"].includes(state.view)) render();
-          else if (state.view === "yourvideos" && window.TorBoxYourVideos) window.TorBoxYourVideos.refresh(yvViewContext());
         } else if (state.view === "downloads") {
           render();
         }
         updateActivityTitle(state.task);
+        if (finished.length) syncTaskChip();
       } catch (_) {
         stopTaskWatch();
       }
@@ -1475,9 +1513,18 @@ import {
     const chip = document.getElementById("v6-task-chip");
     if (!chip) return;
     const task = state.task;
-    const running = Boolean(task && task.running);
+    const activeTasks = Array.isArray(task && task.tasks) && task.tasks.length
+      ? task.tasks
+      : (task && task.running ? [task] : []);
+    const running = activeTasks.length > 0;
     chip.hidden = !running;
     if (!running) return;
+    if (activeTasks.length > 1) {
+      chip.textContent = `${activeTasks.length} tasks running`;
+      chip.title = "Open the Task Monitor to see all running tasks";
+      chip.setAttribute("aria-label", `${activeTasks.length} background tasks running. Open Task Monitor.`);
+      return;
+    }
     const { current, total, label, detail } = taskDisplay(task);
     const percent = total ? Math.round(pct(current, total)) : 0;
     const progress = total > 0 ? (task.stage ? Math.min(99, percent) : percent) + "% " : "";

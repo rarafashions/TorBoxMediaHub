@@ -62,12 +62,17 @@ HEAVY_TASK_TYPES = frozenset({
 # advertised as cancellable. Add a type here only after its worker checks at
 # loop/step boundaries, otherwise the UI would show "Stopping..." forever.
 CANCELLABLE_TASK_TYPES = frozenset({
+    "sync_torbox",
     "scan_local",
+    "retry_builtin_cloud",
     "classify_pending",
     "batch_reclassify",
     "batch_enrich",
     "batch_enrich_film_adult",
     "batch_subtitle",
+    "sync_ds_catalog",
+    "sync_selected_keywords",
+    "subtitle_quality_audit",
 })
 
 MAX_ACTIVE_TASKS = 4

@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from flask import Blueprint, jsonify, request
 from media_payloads import _get_item_subtitle_tracks
-from task_state import TASK_MGR
+from task_state import TASK_MGR, TaskCancelled
 from typing import Any, Dict, List, Optional
 import database_manager as db
 import job_registry
@@ -82,8 +82,12 @@ def _subtitle_quality_audit_worker(media_ids: List[int]) -> None:
     total = len(media_ids)
     try:
         TASK_MGR.update(total=total, current=0, message=f"Subtitle Quality Audit (0/{total})...")
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            for index, (media_id, result) in enumerate(zip(media_ids, pool.map(_audit_one_media_item, media_ids)), start=1):
+        executor = ThreadPoolExecutor(max_workers=4)
+        futures = [executor.submit(_audit_one_media_item, media_id) for media_id in media_ids]
+        try:
+            for index, (media_id, future) in enumerate(zip(media_ids, futures), start=1):
+                TASK_MGR.raise_if_cancelled()
+                result = future.result()
                 if result is not None:
                     results.append(result)
                     counts[result["status"]] = counts.get(result["status"], 0) + 1
@@ -98,6 +102,13 @@ def _subtitle_quality_audit_worker(media_ids: List[int]) -> None:
                     message=f"Subtitle Quality Audit ({index}/{total}): {result['title'] if result else 'Media unavailable'}",
                     log_line=f"{index}/{total} | {result['status'] if result else 'SKIPPED'} | {result['title'] if result else media_id}",
                 )
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            executor.shutdown(wait=True)
         summary = {
             "counts": counts,
             "audited": len(results),
@@ -114,6 +125,9 @@ def _subtitle_quality_audit_worker(media_ids: List[int]) -> None:
             f"{counts['healthy']} healthy, {counts['warning']} warning, {counts['invalid']} invalid, "
             f"{counts['not_applicable']} embedded-only, {counts['not_available']} without subtitle tracks."
         )
+    except TaskCancelled:
+        TASK_MGR.finish("Subtitle Quality Audit cancelled by user. Partial results were kept.")
+        raise
     except Exception as exc:
         TASK_MGR.finish(f"Subtitle Quality Audit failed: {exc}")
 
