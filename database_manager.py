@@ -714,8 +714,13 @@ def pack_settings_set(
     numbering_mode: str = "auto",
     series_title: str = "",
     episode_start: int = 1,
+    pack_key_value: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Persist a per-pack curation choice. ``auto`` removes the override."""
+    """Persist a per-pack curation choice. ``auto`` removes the override.
+
+    ``pack_key_value`` targets an exact (possibly folder-expanded) audit key
+    such as ``torrent:123:folder:abc`` instead of the base parent key.
+    """
     kind_value = str(kind or "").strip().lower()
     item_value = str(item_id or "").strip()
     if not kind_value or not item_value:
@@ -727,7 +732,13 @@ def pack_settings_set(
     start = int(episode_start or 1)
     if start < 1:
         start = 1
-    key = pack_key(kind_value, item_value)
+    base_key = pack_key(kind_value, item_value)
+    key = base_key
+    if pack_key_value is not None:
+        candidate = str(pack_key_value or "").strip()
+        if candidate != base_key and not candidate.startswith(base_key + ":"):
+            raise ValueError("pack_key does not belong to this TorBox parent.")
+        key = candidate
     now = datetime.now().isoformat(timespec="seconds")
     with get_connection() as conn:
         if mode == "auto" and not title and start == 1:
@@ -742,6 +753,11 @@ def pack_settings_set(
                 (key, mode, title, start, now),
             )
         conn.commit()
+        if key != base_key:
+            row = conn.execute(
+                "SELECT * FROM pack_settings WHERE pack_key = ?", (key,),
+            ).fetchone()
+            return dict(row) if row else {}
     return pack_settings_get(kind_value, item_value)
 
 
@@ -3947,6 +3963,59 @@ def query_media_items_for_recommendations(
     with get_connection() as conn:
         rows = conn.execute(sql, params).fetchall()
     return [serialize_row(row) for row in rows]
+
+
+def get_media_items_by_ids(media_ids: List[int]) -> List[Dict[str, Any]]:
+    """Fetch serialized rows for a bounded id list while preserving input order."""
+    clean: List[int] = []
+    seen = set()
+    for value in media_ids or []:
+        try:
+            mid = int(value)
+        except (TypeError, ValueError):
+            continue
+        if mid <= 0 or mid in seen:
+            continue
+        seen.add(mid)
+        clean.append(mid)
+    if not clean:
+        return []
+    placeholders = ",".join("?" for _ in clean)
+    with get_connection() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM media_items WHERE id IN ({placeholders})", clean
+        ).fetchall()
+        pl_map = _get_media_playlist_map(conn)
+    by_id = {int(row["id"]): serialize_row(row, pl_map) for row in rows}
+    return [by_id[mid] for mid in clean if mid in by_id]
+
+
+def update_media_series_title(media_id: int, series_title: str) -> bool:
+    """Set the grouping title only; episode title and manual metadata stay intact."""
+    clean = " ".join(str(series_title or "").split()).strip()
+    if not clean:
+        return False
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE media_items SET series_title = ?, updated_at = ? WHERE id = ?",
+            (clean, now, int(media_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def clear_media_grouping(media_id: int) -> bool:
+    """Clear series grouping fields without deleting the media row or file."""
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE media_items SET series_title = NULL, season_num = NULL,"
+            " episode_num = NULL, updated_at = ? WHERE id = ?",
+            (now, int(media_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def update_media_manual(media_id: int, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:

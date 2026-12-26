@@ -575,12 +575,18 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     return enriched_count
 
 
-def _batch_enrich_worker(force: bool = False) -> None:
-    targets = db.query_media_items(needs_enrichment=not force)
-    if not targets:
-        TASK_MGR.finish("All media already have complete metadata, posters & duration.")
-        return
-    ids = [t["id"] for t in targets]
+def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = None) -> None:
+    if media_ids is None:
+        targets = db.query_media_items(needs_enrichment=not force)
+        if not targets:
+            TASK_MGR.finish("All media already have complete metadata, posters & duration.")
+            return
+        ids = [t["id"] for t in targets]
+    else:
+        ids = [int(mid) for mid in media_ids]
+        if not ids:
+            TASK_MGR.finish("No selected media items were provided for metadata enrichment.")
+            return
     count = _enrich_ids_internal(ids, force=force)
     if TASK_MGR.cancellation_requested():
         TASK_MGR.finish(f"Metadata enrichment stopped: {count}/{len(ids)} selected items processed. Saved changes remain in the library.")
@@ -588,12 +594,15 @@ def _batch_enrich_worker(force: bool = False) -> None:
         TASK_MGR.finish(f"Metadata enrichment finished: {count}/{len(ids)} selected items processed. Some may have no match; review the task log.")
 
 
-def _batch_subtitle_worker() -> None:
+def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> None:
     """Language-aware batch retrieval: scan first, fetch only missing targets."""
     settings = db.get_settings()
     prefs = db.get_subtitle_preferences()
     indonesian_enabled = prefs["indonesian_enabled"]
-    all_targets = db.query_media_items(missing_subtitle_only=False)
+    if media_ids is None:
+        all_targets = db.query_media_items(missing_subtitle_only=False)
+    else:
+        all_targets = db.get_media_items_by_ids([int(mid) for mid in media_ids])
     if not all_targets:
         TASK_MGR.finish("No media items available for subtitle processing.")
         return
@@ -739,6 +748,12 @@ def _batch_subtitle_worker() -> None:
             future.result()
 
     stats = db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
+    if TASK_MGR.cancellation_requested():
+        TASK_MGR.finish(
+            f"Subtitle search stopped: {processed}/{total} selected items checked; "
+            f"downloaded this run: {downloaded_count}. Saved changes remain in the library."
+        )
+        return
     TASK_MGR.finish(
         f"Dual-language subtitle scan completed. English-ready: {stats['ready'] + stats['complete']}; "
         f"Complete: {stats['complete']}; downloaded this run: {downloaded_count}; "

@@ -13,6 +13,49 @@ import job_registry
 
 bp = Blueprint("tasks", __name__)
 
+MAX_BATCH_MEDIA_IDS = 1000
+
+
+def _parse_batch_media_ids(payload):
+    """Validate an optional media_ids list; ``(None, None)`` means a global task."""
+    if not isinstance(payload, dict) or "media_ids" not in payload or payload.get("media_ids") is None:
+        return None, None
+    raw = payload.get("media_ids")
+    if not isinstance(raw, list):
+        return None, "media_ids must be a list of positive integers."
+    if not raw:
+        return None, "media_ids must not be empty."
+    if len(raw) > MAX_BATCH_MEDIA_IDS:
+        return None, f"media_ids is limited to {MAX_BATCH_MEDIA_IDS} items."
+    cleaned = []
+    seen = set()
+    for value in raw:
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None, "media_ids must contain only positive integers."
+        media_id = value
+        if media_id <= 0:
+            return None, "media_ids must contain only positive integers."
+        if media_id not in seen:
+            seen.add(media_id)
+            cleaned.append(media_id)
+    return cleaned, None
+
+
+def _validate_scoped_media_ids(payload):
+    """Return ``(media_ids, ignored_ids, error, status)`` for a task request."""
+    requested, error = _parse_batch_media_ids(payload)
+    if error:
+        return None, [], error, 400
+    if requested is None:
+        return None, [], None, None
+    found_items = db.get_media_items_by_ids(requested)
+    if not found_items:
+        return None, [], "No media items were found for the supplied media_ids.", 404
+    found_ids = [int(item["id"]) for item in found_items]
+    found_set = set(found_ids)
+    ignored = [media_id for media_id in requested if media_id not in found_set]
+    return found_ids, ignored, None, None
+
 
 @bp.route("/api/tasks/sync-torbox", methods=["POST"])
 def api_task_sync_torbox():
@@ -84,12 +127,31 @@ def api_task_cancel():
 
 @bp.route("/api/tasks/batch-enrich", methods=["POST"])
 def api_task_batch_enrich():
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "A JSON object body is required."}), 400
     force = bool(payload.get("force", False))
-    if not TASK_MGR.start("batch_enrich", "Starting metadata, poster & duration enrichment..."):
+    media_ids, ignored_ids, error, status = _validate_scoped_media_ids(payload)
+    if error:
+        return jsonify({"ok": False, "error": error}), status
+    message = (
+        f"Starting metadata enrichment for {len(media_ids)} selected items..."
+        if media_ids is not None
+        else "Starting metadata, poster & duration enrichment..."
+    )
+    if not TASK_MGR.start("batch_enrich", message):
         return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    job_registry.spawn("batch_enrich", _batch_enrich_worker, (force,), label="Metadata enrichment")
-    return jsonify({"ok": True, "task": TASK_MGR.status()})
+    job_registry.spawn(
+        "batch_enrich", _batch_enrich_worker, (force, media_ids),
+        label="Metadata enrichment",
+    )
+    result = {"ok": True, "task": TASK_MGR.status()}
+    if media_ids is not None:
+        result["media_ids"] = media_ids
+        result["ignored_media_ids"] = ignored_ids
+    return jsonify(result)
 
 
 @bp.route("/api/tasks/batch-enrich-film-adult", methods=["POST"])
@@ -196,10 +258,30 @@ def api_task_sync_selected_keywords():
 
 @bp.route("/api/tasks/batch-subtitle", methods=["POST"])
 def api_task_batch_subtitle():
-    if not TASK_MGR.start("batch_subtitle", "Starting batch subtitle search..."):
+    payload = request.get_json(silent=True)
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "A JSON object body is required."}), 400
+    media_ids, ignored_ids, error, status = _validate_scoped_media_ids(payload)
+    if error:
+        return jsonify({"ok": False, "error": error}), status
+    message = (
+        f"Starting subtitle search for {len(media_ids)} selected items..."
+        if media_ids is not None
+        else "Starting batch subtitle search..."
+    )
+    if not TASK_MGR.start("batch_subtitle", message):
         return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    job_registry.spawn("batch_subtitle", _batch_subtitle_worker, label="Batch subtitle search")
-    return jsonify({"ok": True, "task": TASK_MGR.status()})
+    job_registry.spawn(
+        "batch_subtitle", _batch_subtitle_worker, (media_ids,),
+        label="Batch subtitle search",
+    )
+    result = {"ok": True, "task": TASK_MGR.status()}
+    if media_ids is not None:
+        result["media_ids"] = media_ids
+        result["ignored_media_ids"] = ignored_ids
+    return jsonify(result)
 
 
 @bp.route("/api/task/status", methods=["GET"])
