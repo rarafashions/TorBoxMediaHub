@@ -755,6 +755,11 @@ function isConcreteMediaPick(pick, category) {
   if (/\b(showcase|spotlight|awards?|winners?|nominees?|watchlist|collection|top\s+\d+|best\s+of|series\s+pack)\b/i.test(title)) {
     return false;
   }
+  const award = String(pick.award_status || "").toLowerCase();
+  const genres = Array.isArray(pick.genres) ? pick.genres.map((g) => String(g).toLowerCase()) : [];
+  if (award.includes("pack") || genres.includes("series")) {
+    return false;
+  }
   if (category === "adult") {
     const hasCode = Boolean(pick.release_code || /\b[A-Z]{2,6}-\d{2,5}\b/.test(title.toUpperCase()));
     const src = String(pick.source_name || "").toLowerCase();
