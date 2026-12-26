@@ -152,7 +152,7 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     # Smart News AI Agent LLM configuration.
     "ai_provider": "disabled",
     "ai_gemini_api_key": "",
-    "ai_gemini_model": "gemini-2.5-flash",
+    "ai_gemini_model": "gemini-3.5-flash-lite",
     "ai_openai_api_key": "",
     "ai_openai_model": "gpt-4o-mini",
     "ai_openai_base_url": "https://api.openai.com/v1",

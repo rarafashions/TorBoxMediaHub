@@ -44,7 +44,7 @@ function applySettingsData(ctx, data) {
   s.ai = {
     provider: ["disabled", "gemini", "openai", "ollama"].includes(cfg.ai_provider) ? cfg.ai_provider : "disabled",
     geminiKey: "",
-    geminiModel: cfg.ai_gemini_model || "gemini-2.5-flash",
+    geminiModel: cfg.ai_gemini_model || "gemini-3.5-flash-lite",
     openaiKey: "",
     openaiModel: cfg.ai_openai_model || "gpt-4o-mini",
     openaiBaseUrl: cfg.ai_openai_base_url || "https://api.openai.com/v1",
@@ -97,7 +97,7 @@ export async function saveSettingsView(ctx) {
   if (tmdbDraft) payload.tmdb_api_key = tmdbDraft;
   if (s.ai) {
     payload.ai_provider = s.ai.provider || "disabled";
-    payload.ai_gemini_model = (s.ai.geminiModel || "gemini-2.5-flash").trim();
+    payload.ai_gemini_model = (s.ai.geminiModel || "gemini-3.5-flash-lite").trim();
     payload.ai_openai_model = (s.ai.openaiModel || "gpt-4o-mini").trim();
     payload.ai_openai_base_url = (s.ai.openaiBaseUrl || "https://api.openai.com/v1").trim();
     payload.ai_ollama_url = (s.ai.ollamaUrl || "http://127.0.0.1:11434").trim();
@@ -1148,7 +1148,7 @@ function hasUnsavedSettings(s) {
   const savedAiProvider = ["disabled", "gemini", "openai", "ollama"].includes(cfg.ai_provider) ? cfg.ai_provider : "disabled";
   if ((ai.provider || "disabled") !== savedAiProvider) return true;
   if (String(ai.geminiKey || "").trim() || String(ai.openaiKey || "").trim()) return true;
-  if (String(ai.geminiModel || "gemini-2.5-flash").trim() !== String(cfg.ai_gemini_model || "gemini-2.5-flash").trim()) return true;
+  if (String(ai.geminiModel || "gemini-3.5-flash-lite").trim() !== String(cfg.ai_gemini_model || "gemini-3.5-flash-lite").trim()) return true;
   if (String(ai.openaiModel || "gpt-4o-mini").trim() !== String(cfg.ai_openai_model || "gpt-4o-mini").trim()) return true;
   if (String(ai.openaiBaseUrl || "https://api.openai.com/v1").trim() !== String(cfg.ai_openai_base_url || "https://api.openai.com/v1").trim()) return true;
   if (String(ai.ollamaUrl || "http://127.0.0.1:11434").trim() !== String(cfg.ai_ollama_url || "http://127.0.0.1:11434").trim()) return true;
@@ -1552,11 +1552,11 @@ export function renderSettingsView(host, ctx) {
         el("input", {
           class: "v6-input",
           type: "text",
-          placeholder: "gemini-2.5-flash",
-          value: ai.geminiModel || "gemini-2.5-flash",
+          placeholder: "gemini-3.5-flash-lite",
+          value: ai.geminiModel || "gemini-3.5-flash-lite",
           oninput: (e) => { s.ai.geminiModel = e.target.value; syncDirtyUi(); },
         }),
-        "Recommended: gemini-2.5-flash or gemini-2.5-pro."
+        "Recommended: gemini-3.5-flash-lite."
       )
     );
   } else if (aiProvider === "openai") {

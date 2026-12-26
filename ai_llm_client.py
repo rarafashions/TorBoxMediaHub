@@ -15,7 +15,7 @@ import database_manager as db
 SUPPORTED_AI_PROVIDERS = ("disabled", "gemini", "openai", "ollama")
 
 DEFAULT_MODELS: Dict[str, str] = {
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-3.5-flash-lite",
     "openai": "gpt-4o-mini",
     "ollama": "llama3.2",
 }
