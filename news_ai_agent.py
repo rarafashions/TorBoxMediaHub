@@ -395,6 +395,70 @@ def ask_news_agent(
             smart_db.upsert_pick(pick_row)
             _push_pick(pick_row)
 
+    # 1a. Relational Artists DB & JavWord filmography lookup when a performer/director is targeted.
+    try:
+        import artists_service as artists_svc
+
+        person_query = str(plan.get("person_name") or "").strip()
+        candidate_queries = [person_query] if person_query else []
+        if not candidate_queries:
+            # Check clean prompt tokens (2-word phrases or single 5+ char names like Kawakitasaika)
+            words = [w for w in re.findall(r"[A-Za-z0-9'-]{3,}", clean_prompt) if w.lower() not in ("movies", "films", "releases", "starring", "featuring", "adult", "titles", "popular", "watched", "latest")]
+            if 1 <= len(words) <= 3:
+                candidate_queries.append(" ".join(words))
+            for w in words:
+                if len(w) >= 6:
+                    candidate_queries.append(w)
+
+        matched_artist_ids: List[int] = []
+        seen_aid: set[int] = set()
+        for cq in candidate_queries[:3]:
+            res_a = artists_svc.list_artists(category=cat, q=cq, limit=2)
+            for arow in res_a.get("artists") or []:
+                aid = int(arow["id"])
+                if aid not in seen_aid:
+                    seen_aid.add(aid)
+                    matched_artist_ids.append(aid)
+
+        for aid in matched_artist_ids[:2]:
+            detail = artists_svc.get_artist_detail(aid, fetch_if_empty=True)
+            art = detail.get("artist") or {}
+            art_name = str(art.get("name") or "").strip()
+            art_avatar = str(art.get("avatar_url") or "").strip()
+            works = detail.get("works") or []
+            # Prioritize works not yet in Library first
+            works_sorted = sorted(works, key=lambda w: (1 if w.get("media_id") else 0, -(w.get("rating") or 0.0)))
+            for w_idx, w in enumerate(works_sorted[:25]):
+                if len(combined) >= 100:
+                    break
+                w_code = str(w.get("release_code") or "").strip()
+                w_title = str(w.get("title") or "").strip()
+                display_title = f"{w_code} {w_title}".strip() if (w_code and w_code.lower() not in w_title.lower()) else (w_title or w_code)
+                if not display_title:
+                    continue
+                pick_key = "art_" + hashlib.sha1(f"{cat}|{aid}|{w.get('work_key') or display_title}".encode("utf-8")).hexdigest()[:14]
+                pick_row = {
+                    "pick_key": pick_key,
+                    "category": cat,
+                    "title": display_title,
+                    "release_code": w_code,
+                    "year": w.get("year"),
+                    "score_label": f"★ {w['rating']}" if w.get("rating") else (art_name or "Artist DB"),
+                    "award_status": "SUB" if w.get("has_sub") else (art.get("sub_type") or "Artist Work").upper(),
+                    "genres": [],
+                    "keywords": [clean_prompt, art_name],
+                    "poster_url": str(w.get("poster_url") or art_avatar or ""),
+                    "source_name": "JavWord" if w.get("source_name") == "javword" else "Artists DB",
+                    "source_url": str(w.get("source_url") or ""),
+                    "rank_order": w_idx + 1,
+                    "taste_reason": f"Featuring {art_name}",
+                    "in_library": bool(w.get("media_id")),
+                }
+                smart_db.upsert_pick(pick_row)
+                _push_pick(pick_row)
+    except Exception:
+        pass
+
     # 1b. Adult real-time lookup via ThePornDB (JAV / English Adult) using LLM-planned search queries.
     if cat == "adult":
         low_prompt = clean_prompt.lower()

@@ -1120,6 +1120,24 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
     code_upper = code_id.upper().strip()
     code_slug = code_upper.lower()
 
+    # 0. Local-first JavWord catalog (/en/v/<CODE_ID> cached in jav_local_catalog)
+    try:
+        import javword_catalog_service as jw_cat
+
+        local_jw = jw_cat.get_local_jav_metadata(code_upper)
+        if local_jw and local_jw.get("poster_url"):
+            if diagnostics is not None:
+                diagnostics.append({"provider": "javword_local", "status": "matched", "matched_title": local_jw.get("title"), "poster_available": True})
+            return local_jw
+        live_jw = local_jw or jw_cat.fetch_and_cache_javword_movie(code_upper)
+        if live_jw and live_jw.get("poster_url"):
+            if diagnostics is not None:
+                diagnostics.append({"provider": "javword", "status": "matched", "matched_title": live_jw.get("title"), "poster_available": True})
+            return live_jw
+    except Exception as exc:
+        if diagnostics is not None:
+            diagnostics.append({"provider": "javword", "status": "request_error", "error": type(exc).__name__})
+
     try:
         jdb_url = f"https://www.javdatabase.com/movies/{quote_plus(code_slug)}/"
         resp = HTTP_SESSION.get(jdb_url, timeout=10)

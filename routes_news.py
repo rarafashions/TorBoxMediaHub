@@ -362,3 +362,76 @@ def api_news_agent_availability():
     titles = data.get("titles") if isinstance(data.get("titles"), list) else []
     titles = [_clean_text(t, 300) for t in titles[:200] if _clean_text(t, 300)]
     return jsonify(agent.check_picks_availability(category, titles))
+
+
+@bp.route("/api/artists", methods=["GET"])
+def api_artists_list():
+    import artists_service as artists_svc
+
+    category = str(request.args.get("category") or "").strip().lower()
+    sub_type = str(request.args.get("sub_type") or "").strip().lower()
+    q = str(request.args.get("q") or "").strip()
+    limit = request.args.get("limit", default=80, type=int)
+    offset = request.args.get("offset", default=0, type=int)
+    return jsonify(
+        artists_svc.list_artists(
+            category=category,
+            sub_type=sub_type,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+    )
+
+
+@bp.route("/api/artists/<int:artist_id>", methods=["GET"])
+def api_artist_detail(artist_id: int):
+    import artists_service as artists_svc
+
+    res = artists_svc.get_artist_detail(artist_id, fetch_if_empty=True)
+    return jsonify(res), (200 if res.get("ok") else 404)
+
+
+@bp.route("/api/artists/sync-library", methods=["POST"])
+def api_artists_sync_library():
+    import artists_service as artists_svc
+
+    return jsonify(artists_svc.sync_artists_from_library())
+
+
+@bp.route("/api/artists/scrape-javword", methods=["POST"])
+def api_artists_scrape_javword():
+    import artists_service as artists_svc
+
+    data = request.get_json(silent=True) or {}
+    start_page = int(data.get("start_page") or 1)
+    max_pages = int(data.get("max_pages") or 3)
+    gender = str(data.get("gender") or "female").strip().lower() or "female"
+    return jsonify(
+        artists_svc.scrape_javword_actors(
+            start_page=start_page,
+            max_pages=max_pages,
+            gender=gender,
+        )
+    )
+
+
+@bp.route("/api/artists/enrich-avatars", methods=["POST"])
+def api_artists_enrich_avatars():
+    import artists_service as artists_svc
+
+    data = request.get_json(silent=True) or {}
+    category = str(data.get("category") or "").strip().lower()
+    limit = int(data.get("limit") or 600)
+    return jsonify(artists_svc.enrich_artist_avatars(category=category, limit=limit))
+
+
+@bp.route("/api/artists/work-magnets", methods=["GET"])
+def api_artists_work_magnets():
+    import artists_service as artists_svc
+
+    code = str(request.args.get("code") or "").strip()
+    source_url = str(request.args.get("source_url") or "").strip()
+    refresh = str(request.args.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+    res = artists_svc.get_javword_work_magnets(code, source_url=source_url, refresh=refresh)
+    return jsonify(res), (200 if res.get("ok") else 400)

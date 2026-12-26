@@ -118,10 +118,6 @@ def build_taste_profile(category: str, *, force: bool = False) -> Dict[str, Any]
             for genre in _safe_list(row["genres_json"]):
                 genre_weights[genre] += w
 
-            people = _safe_list(row["actresses_json"]) if cat == "adult" else _safe_list(row["cast_json"])
-            for person in people[:4]:
-                creator_weights[person] += w * 0.8
-
             for field in ("studio", "director"):
                 val = str(row[field] or "").strip()
                 if val and val.lower() not in ("unknown", "none", "n/a"):
@@ -131,6 +127,25 @@ def build_taste_profile(category: str, *, force: bool = False) -> Dict[str, Any]
             if year and isinstance(year, int) and 1950 <= year <= 2030:
                 decade = f"{(year // 10) * 10}s"
                 decade_weights[decade] += w
+
+        # Pull clean, deduplicated top artists/performers from the relational artists table.
+        try:
+            artist_rows = conn.execute(
+                """
+                SELECT name, media_count
+                FROM artists
+                WHERE category = ? AND media_count > 0
+                ORDER BY media_count DESC, works_count DESC
+                LIMIT 12
+                """,
+                (cat,),
+            ).fetchall()
+            for arow in artist_rows:
+                aname = str(arow["name"] or "").strip()
+                if aname:
+                    creator_weights[aname] += float(arow["media_count"] or 1) * 2.5
+        except Exception:
+            pass
 
         search_rows = conn.execute(
             """

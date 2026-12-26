@@ -730,6 +730,58 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
   }
 }
 
+function buildPosterCard(el, pick, category, { openCatalogSearch, runDiscoveryQuery, onExplore, showTaste = false } = {}) {
+  const isAdult = category === "adult";
+  const textOnly = isAdult && !pick.poster_url;
+  const actionBtn = pickActionButton(
+    el,
+    pick,
+    category,
+    openCatalogSearch,
+    runDiscoveryQuery,
+    null,
+    onExplore
+  );
+  if (textOnly) {
+    return el("article", { class: "tmh-news-pick tmh-news-pick--text" },
+      el("div", { class: "tmh-news-pick__body" },
+        el("div", {},
+          el("div", { class: "tmh-news-hero__meta", style: "margin-bottom:6px" },
+            pick.release_code ? el("span", { class: "tmh-news-badge", text: pick.release_code }) : null,
+            pick.award_status ? el("span", { class: "tmh-news-badge", text: pick.award_status }) : null,
+            libraryBadgeNode(el, pick)
+          ),
+          el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
+          el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) })
+        ),
+        actionBtn
+      )
+    );
+  }
+  return el("article", { class: "tmh-news-poster-card" },
+    el("div", { class: "tmh-news-poster-card__media" },
+      posterVisual(el, pick),
+      el("div", { class: "tmh-news-poster-card__badges" },
+        (showTaste && pick.taste_score)
+          ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` })
+          : null,
+        (!showTaste && pick.award_status)
+          ? el("span", { class: "tmh-news-badge", text: pick.award_status })
+          : null,
+        libraryBadgeNode(el, pick)
+      )
+    ),
+    el("div", { class: "tmh-news-poster-card__body" },
+      el("div", { class: "tmh-news-poster-card__info" },
+        pick.release_code ? el("span", { class: "tmh-news-badge", style: "margin-bottom:4px", text: pick.release_code }) : null,
+        el("h3", { class: "tmh-news-poster-card__title", text: pick.title }),
+        el("div", { class: "tmh-news-poster-card__sub", text: [pick.year, dedupeMeta(pick.score_label, pick.source_name)].filter(Boolean).join(" · ") })
+      ),
+      actionBtn
+    )
+  );
+}
+
 function buildForYouSection(ctx) {
   const { state, el, api, jsonBody, toast, openCatalogSearch, runDiscoveryQuery, runAsyncAction } = ctx;
   const n = state.news;
@@ -740,55 +792,35 @@ function buildForYouSection(ctx) {
     el("div", { class: "tmh-news-section__head" },
       el("div", {},
         el("h2", { class: "tmh-news-section__title", text: isAdult ? "Picked for your 18+ taste" : "Picked for your library" }),
-        el("p", { class: "tmh-news-section__note", text: fy.taste_summary || "Learned from your library, ratings, and recent searches." })
-      ),
-      el("button", {
-        type: "button",
-        class: "v6-btn v6-btn--sm",
-        text: "Refresh taste",
-        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          const res = await runNewsTask("/api/news/agent/taste/refresh", jsonBody({ category: n.category || "general" }));
-          n.forYou = res;
-          n.forYouCategory = n.category || "general";
-          toast("Taste profile updated from your library.");
-          const host = document.querySelector(".tmh-news-foryou-slot");
-          if (host) {
-            host.replaceChildren();
-            const updated = buildForYouSection(ctx);
-            if (updated) host.append(updated);
-          }
-        }, { busyText: "Learning..." }),
-      })
-    ),
-    el("div", { class: "tmh-news-rail" },
-      ...fy.picks.slice(0, 10).map((pick) => el("article", { class: "tmh-news-pick" },
-        el("div", { class: "tmh-news-pick__poster" },
-          posterVisual(el, pick),
-          (pick.in_library || pick.taste_score)
-            ? el("div", { class: "tmh-news-pick__overlay" },
-              pick.in_library ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "In Library" }) : null,
-              pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` }) : null
-            )
-            : null
-        ),
-        el("div", { class: "tmh-news-pick__body" },
-          el("div", {},
-            pick.release_code ? el("span", { class: "tmh-news-badge", style: "margin-bottom:4px", text: pick.release_code }) : null,
-            el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
-            el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) }),
-            pick.taste_reason ? el("div", { class: "tmh-news-pick__reason", text: pick.taste_reason }) : null
-          ),
-          pickActionButton(
-            el,
-            pick,
-            n.category,
-            openCatalogSearch,
-            runDiscoveryQuery,
-            null,
-            (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
-          )
+        el("div", { class: "tmh-news-section__subrow" },
+          el("span", { class: "tmh-news-section__note", text: fy.taste_summary || "Based on your watch history and saved library" }),
+          el("button", {
+            type: "button",
+            class: "tmh-news-inline-link",
+            text: "Refresh taste",
+            onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+              const res = await runNewsTask("/api/news/agent/taste/refresh", jsonBody({ category: n.category || "general" }));
+              n.forYou = res;
+              n.forYouCategory = n.category || "general";
+              toast("Taste profile updated from your library.");
+              const host = document.querySelector(".tmh-news-foryou-slot");
+              if (host) {
+                host.replaceChildren();
+                const updated = buildForYouSection(ctx);
+                if (updated) host.append(updated);
+              }
+            }, { busyText: "Learning..." }),
+          })
         )
-      ))
+      )
+    ),
+    el("div", { class: "tmh-news-poster-grid" },
+      ...fy.picks.slice(0, 12).map((pick) => buildPosterCard(el, pick, n.category, {
+        openCatalogSearch,
+        runDiscoveryQuery,
+        onExplore: (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`),
+        showTaste: true,
+      }))
     )
   );
 }
@@ -1082,34 +1114,548 @@ function buildAiGreetingBanner(ctx, submitAiPrompt) {
   );
 }
 
+function formatMastheadDate() {
+  try {
+    return new Date().toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).toUpperCase();
+  } catch (_) {
+    return "";
+  }
+}
+
+let artistsSearchTimer = null;
+
+function ensureArtistsState(state) {
+  if (!state.news.artistsState) {
+    state.news.artistsState = {
+      items: [],
+      total: 0,
+      loading: false,
+      error: "",
+      q: "",
+      generalRole: "all",
+      offset: 0,
+      limit: 48,
+      loadedKey: "",
+    };
+  }
+  return state.news.artistsState;
+}
+
+async function loadArtistsDirectory(ctx, { reset = false } = {}) {
+  const { state, api } = ctx;
+  const n = state.news;
+  const aState = ensureArtistsState(state);
+  if (reset) aState.offset = 0;
+
+  const isAdult = n.category === "adult";
+  const activeType = n.type || "all";
+  let subType = "";
+  if (isAdult) {
+    subType = activeType === "artists_western" ? "western" : "jav";
+  } else if (aState.generalRole && aState.generalRole !== "all") {
+    subType = aState.generalRole;
+  }
+
+  const reqKey = `${n.category}|${activeType}|${subType}|${aState.q}|${aState.offset}`;
+  if (aState.loading && aState.loadedKey === reqKey) return;
+  aState.loading = true;
+  aState.error = "";
+  aState.loadedKey = reqKey;
+
+  const host = document.querySelector(".tmh-news-artists-slot");
+  if (host) {
+    host.replaceChildren();
+    host.append(buildArtistsDirectorySection(ctx));
+  }
+
+  try {
+    const params = new URLSearchParams({
+      category: isAdult ? "adult" : "general",
+      limit: String(aState.limit),
+      offset: String(aState.offset),
+    });
+    if (subType) params.set("sub_type", subType);
+    if (aState.q) params.set("q", aState.q);
+    const data = await api(`/api/artists?${params.toString()}`);
+    aState.items = Array.isArray(data.artists) ? data.artists : [];
+    aState.total = Number(data.total || 0);
+  } catch (err) {
+    aState.error = err.message || "Failed to load artists.";
+  } finally {
+    aState.loading = false;
+    const slot = document.querySelector(".tmh-news-artists-slot");
+    if (slot) {
+      slot.replaceChildren();
+      slot.append(buildArtistsDirectorySection(ctx));
+    }
+  }
+}
+
+async function openArtistDetailModal(ctx, artistSeed) {
+  const { el, api, openCatalogSearch, runDiscoveryQuery } = ctx;
+  const isAdult = (artistSeed.category || ctx.state.news.category) === "adult";
+  const bodyHost = el("div", { class: "tmh-news-showcase__body" },
+    el("p", { class: "v6-panel__note", text: "Loading filmography & works..." })
+  );
+
+  const close = () => {
+    document.removeEventListener("keydown", onKeyDown);
+    if (overlay.parentNode) overlay.remove();
+  };
+  const onKeyDown = (e) => {
+    if (e.key === "Escape") close();
+  };
+  document.addEventListener("keydown", onKeyDown);
+
+  const overlay = el("div", {
+    class: `tmh-news-showcase-backdrop${isAdult ? " is-adult" : ""}`,
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-label": artistSeed.name || "Artist details",
+    onclick: (e) => { if (e.target === overlay) close(); },
+  },
+    el("div", { class: "tmh-news-showcase tmh-news-artist-modal" },
+      el("header", { class: "tmh-news-showcase__head" },
+        el("div", { class: "tmh-news-showcase__titles" },
+          el("span", { class: "tmh-news-badge", text: (artistSeed.sub_type || artistSeed.category || "Artist").toUpperCase() }),
+          el("h2", { class: "tmh-news-showcase__title", text: artistSeed.name || "Artist" })
+        ),
+        el("div", { class: "tmh-news-showcase__actions" },
+          el("button", {
+            type: "button",
+            class: "v6-btn v6-btn--sm v6-btn--primary",
+            text: isAdult ? "Find in Manual Finder" : "Search Discovery",
+            onclick: () => {
+              close();
+              runDiscoveryQuery(artistSeed.name, isAdult ? "adult" : "general");
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "v6-btn v6-btn--sm",
+            text: "Ask AI Agent",
+            onclick: () => {
+              close();
+              openAiCuratorModal(ctx, isAdult ? `JAV and adult releases starring ${artistSeed.name}` : `Best movies and series featuring ${artistSeed.name}`);
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "tmh-news-showcase__close",
+            "aria-label": "Close",
+            text: "✕",
+            onclick: close,
+          })
+        )
+      ),
+      bodyHost
+    )
+  );
+  document.body.append(overlay);
+
+  try {
+    const res = await api(`/api/artists/${encodeURIComponent(artistSeed.id)}`);
+    const artist = res.artist || artistSeed;
+    const works = Array.isArray(res.works) ? res.works : [];
+    const bio = artist.bio_meta || {};
+    const alts = Array.isArray(artist.alt_names) ? artist.alt_names : [];
+    const bioParts = [
+      bio.cup ? `${bio.cup} Cup` : "",
+      bio.height_cm ? `${bio.height_cm} cm` : "",
+      `${works.length} recorded works`,
+      artist.media_count ? `${artist.media_count} in Library` : "",
+    ].filter(Boolean);
+
+    const profileHeader = el("div", { class: "tmh-news-artist-hero" },
+      el("div", { class: "tmh-news-artist-hero__avatar" },
+        artist.avatar_url
+          ? el("img", {
+            src: artist.avatar_url,
+            alt: artist.name,
+            onerror: (e) => {
+              const img = e.currentTarget;
+              if (img && img.parentElement) img.replaceWith(posterFallbackNode(el, { title: artist.name, source_name: artist.sub_type }, false));
+            },
+          })
+          : posterFallbackNode(el, { title: artist.name, source_name: artist.sub_type }, false)
+      ),
+      el("div", { class: "tmh-news-artist-hero__info" },
+        alts.length ? el("div", { class: "tmh-news-artist-hero__alts", text: alts.join(" · ") }) : null,
+        bioParts.length ? el("div", { class: "tmh-news-hero__meta", text: bioParts.join(" · ") }) : null,
+        artist.profile_url
+          ? el("a", {
+            class: "tmh-news-hero-feature__link",
+            href: artist.profile_url,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            text: "Open external profile ↗",
+          })
+          : null
+      )
+    );
+
+    const renderMagnetItems = (drawer, work, magnets, emptyMsg = "") => {
+      drawer.replaceChildren();
+      if (!magnets || !magnets.length) {
+        drawer.append(el("div", {
+          class: "tmh-news-magnet-empty",
+          text: emptyMsg || "No magnet links found on JavWord for this release. Use 'Find in Manual Finder' instead.",
+        }));
+        return;
+      }
+      for (const m of magnets) {
+        const metaLine = [
+          m.size || "",
+          m.bitrate ? `≈ ${m.bitrate}` : "",
+          m.seeds != null ? `▲ ${m.seeds} seeds` : "",
+          m.source || "",
+        ].filter(Boolean).join(" · ");
+        drawer.append(
+          el("div", { class: "tmh-news-magnet-item" },
+            el("div", { class: "tmh-news-magnet-item__info" },
+              el("div", { class: "tmh-news-work-row__badges" },
+                el("span", { class: "tmh-news-badge tmh-news-badge--qual", text: m.quality || "SD" }),
+                m.has_sub ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "SUB" }) : null,
+                metaLine ? el("span", { class: "tmh-news-magnet-item__meta", text: metaLine }) : null
+              ),
+              el("div", { class: "tmh-news-magnet-item__name", text: m.release_name || work.release_code || work.title })
+            ),
+            el("div", { class: "v6-inline" },
+              el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm",
+                text: "Copy",
+                onclick: async () => {
+                  try {
+                    await navigator.clipboard.writeText(m.magnet || "");
+                    ctx.toast("Magnet link copied.");
+                  } catch (_) {
+                    ctx.toast("Copy failed — clipboard unavailable.");
+                  }
+                },
+              }),
+              el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm v6-btn--primary",
+                text: "Send to TorBox",
+                onclick: (e) => ctx.runAsyncAction(e.currentTarget, async () => {
+                  const fullTitle = work.release_code && !String(work.title || "").toUpperCase().includes(work.release_code.toUpperCase())
+                    ? `${work.release_code} ${work.title}`
+                    : (work.title || work.release_code || "JAV Release");
+                  const res = await api("/api/download/submit", ctx.jsonBody({
+                    kind: "torrent",
+                    magnet: m.magnet,
+                    title: fullTitle,
+                    category: "jav",
+                    poster_url: work.poster_url || artist.avatar_url || "",
+                    metadata: {
+                      code_id: work.release_code || "",
+                      title: fullTitle,
+                      actresses: artist.name ? [artist.name] : [],
+                      _metadataSource: "javword",
+                    },
+                  }));
+                  if (res && res.ok !== false) {
+                    ctx.toast(`Sent ${work.release_code || fullTitle} (${m.quality || "magnet"}) to TorBox.`);
+                  } else {
+                    ctx.toast((res && res.error) || "Failed to send magnet to TorBox.");
+                  }
+                }, { busyText: "Sending..." }),
+              })
+            )
+          )
+        );
+      }
+    };
+
+    const worksList = works.length
+      ? el("div", { class: "tmh-news-artist-works" },
+        ...works.map((w) => {
+          const inLib = Boolean(w.media_id);
+          const searchTerm = w.release_code || w.title;
+          const initialMagnets = Array.isArray(w.magnets) ? w.magnets : [];
+          const magnetDrawer = el("div", { class: "tmh-news-magnet-drawer", hidden: !initialMagnets.length });
+          if (initialMagnets.length) renderMagnetItems(magnetDrawer, w, initialMagnets);
+
+          const magnetBtn = (isAdult && w.release_code)
+            ? el("button", {
+              type: "button",
+              class: "v6-btn v6-btn--sm",
+              text: initialMagnets.length ? `Magnets (${initialMagnets.length})` : "Get Magnets",
+              onclick: async (e) => {
+                const btn = e.currentTarget;
+                if (!magnetDrawer.hidden && magnetDrawer.childElementCount > 0) {
+                  magnetDrawer.hidden = true;
+                  return;
+                }
+                if (Array.isArray(w.magnets) && w.magnets.length) {
+                  magnetDrawer.hidden = false;
+                  return;
+                }
+                let nextLabel = "";
+                await ctx.runAsyncAction(btn, async () => {
+                  try {
+                    const url = `/api/artists/work-magnets?code=${encodeURIComponent(w.release_code)}&source_url=${encodeURIComponent(w.source_url || "")}`;
+                    const res = await api(url);
+                    const mags = Array.isArray(res.magnets) ? res.magnets : [];
+                    w.magnets = mags;
+                    if (res.poster_url && !w.poster_url) w.poster_url = res.poster_url;
+                    renderMagnetItems(magnetDrawer, w, mags, res.message || "");
+                    magnetDrawer.hidden = false;
+                    nextLabel = `Magnets (${mags.length})`;
+                  } catch (err) {
+                    renderMagnetItems(magnetDrawer, w, [], (err && err.message) || "Failed to fetch magnets from JavWord.");
+                    magnetDrawer.hidden = false;
+                    nextLabel = "Magnets (0)";
+                  }
+                }, { busyText: "Loading..." });
+                if (btn && nextLabel) btn.textContent = nextLabel;
+              },
+            })
+            : null;
+
+          return el("div", { class: "tmh-news-work-card" },
+            el("div", { class: "tmh-news-work-row" },
+              el("div", { class: "tmh-news-work-row__main" },
+                el("div", { class: "tmh-news-work-row__badges" },
+                  w.release_code ? el("span", { class: "tmh-news-badge", text: w.release_code }) : null,
+                  w.has_sub ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "SUB" }) : null,
+                  w.rating ? el("span", { class: "tmh-news-badge", text: `★ ${w.rating}` }) : null,
+                  w.year ? el("span", { class: "tmh-news-badge", text: String(w.year) }) : null,
+                  el("span", {
+                    class: `tmh-news-badge ${inLib ? "tmh-news-badge--lib-in" : "tmh-news-badge--lib-not"}`,
+                    text: inLib ? "IN LIBRARY" : "NOT IN LIBRARY",
+                  })
+                ),
+                el("div", { class: "tmh-news-work-row__title", text: w.title })
+              ),
+              el("div", { class: "v6-inline" },
+                magnetBtn,
+                inLib
+                  ? el("button", {
+                    type: "button",
+                    class: "v6-btn v6-btn--sm",
+                    text: "Open in Catalog",
+                    onclick: () => {
+                      close();
+                      openCatalogSearch(w.release_code || w.title);
+                    },
+                  })
+                  : el("button", {
+                    type: "button",
+                    class: "v6-btn v6-btn--sm v6-btn--primary",
+                    text: isAdult ? "Find in Manual Finder" : "Find in Discovery",
+                    onclick: () => {
+                      close();
+                      runDiscoveryQuery(searchTerm, isAdult ? "adult" : "general");
+                    },
+                  })
+              )
+            ),
+            magnetDrawer
+          );
+        })
+      )
+      : el("p", { class: "v6-panel__note", text: "No recorded works yet for this artist." });
+
+    bodyHost.replaceChildren(profileHeader, worksList);
+  } catch (err) {
+    bodyHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message || "Failed to load artist details." }));
+  }
+}
+
+function buildArtistsDirectorySection(ctx) {
+  const { state, el, api, toast, runAsyncAction } = ctx;
+  const n = state.news;
+  const aState = ensureArtistsState(state);
+  const isAdult = n.category === "adult";
+  const activeType = n.type || "all";
+  const isJavTab = isAdult && activeType === "artists_jav";
+  const isWesternTab = isAdult && activeType === "artists_western";
+
+  const heading = isAdult
+    ? (isWesternTab ? "English / Western Adult Performers (Non-JAV)" : "JAV Performers Directory")
+    : "General Cinema Artists & Directors";
+
+  const toolbar = el("div", { class: "tmh-news-artists-toolbar" },
+    el("div", {},
+      el("h2", { class: "tmh-news-section__title", text: heading }),
+      el("p", {
+        class: "tmh-news-section__note",
+        text: aState.loading
+          ? "Loading artists..."
+          : `${aState.total.toLocaleString()} ${isAdult ? "performer(s)" : "artist(s)"} recorded · Click any profile to view & save movies`,
+      })
+    ),
+    el("div", { class: "tmh-news-artists-toolbar__controls" },
+      !isAdult
+        ? el("div", { class: "tmh-news-pills", role: "group", "aria-label": "Artist role filter" },
+          ...[["all", "All"], ["actor", "Actors"], ["director", "Directors"]].map(([rk, rl]) => el("button", {
+            type: "button",
+            class: `tmh-news-pill${aState.generalRole === rk ? " is-active" : ""}`,
+            text: rl,
+            onclick: () => {
+              aState.generalRole = rk;
+              loadArtistsDirectory(ctx, { reset: true });
+            },
+          }))
+        )
+        : null,
+      el("input", {
+        type: "search",
+        class: "tmh-news-search",
+        placeholder: isJavTab ? "Search name or Japanese..." : "Search artist name...",
+        value: aState.q || "",
+        "aria-label": "Search artists",
+        oninput: (e) => {
+          aState.q = e.target.value;
+          if (artistsSearchTimer) clearTimeout(artistsSearchTimer);
+          artistsSearchTimer = setTimeout(() => loadArtistsDirectory(ctx, { reset: true }), 240);
+        },
+      }),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Sync Library",
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          const res = await api("/api/artists/sync-library", { method: "POST" });
+          toast(`Synced ${res.general_artists || 0} general & ${res.adult_artists || 0} adult artists.`);
+          await loadArtistsDirectory(ctx, { reset: true });
+        }, { busyText: "Syncing..." }),
+      })
+    )
+  );
+
+  if (aState.error) {
+    return el("section", { class: "tmh-news-section" }, toolbar, el("p", { class: "v6-panel__empty", text: aState.error }));
+  }
+
+  if (!aState.items.length && !aState.loading) {
+    return el("section", { class: "tmh-news-section" },
+      toolbar,
+      el("div", { class: "tmh-news-empty" },
+        el("h3", { class: "tmh-news-section__title", text: "No artists match your filter." }),
+        el("p", { class: "tmh-news-section__note", text: "Try clearing the search box or clicking Sync Library." })
+      )
+    );
+  }
+
+  const grid = el("div", { class: "tmh-news-artists-grid" },
+    ...aState.items.map((art) => {
+      const bio = art.bio_meta || {};
+      const subBits = [
+        art.media_count ? `${art.media_count} in Library` : "",
+        art.works_count ? `${art.works_count} works` : "",
+        bio.cup ? `${bio.cup} Cup` : "",
+      ].filter(Boolean).join(" · ");
+      const altText = Array.isArray(art.alt_names) && art.alt_names.length ? art.alt_names[0] : "";
+
+      return el("button", {
+        type: "button",
+        class: "tmh-news-artist-card",
+        onclick: () => openArtistDetailModal(ctx, art),
+      },
+        el("div", { class: "tmh-news-artist-card__media" },
+          art.avatar_url
+            ? el("img", {
+              src: art.avatar_url,
+              alt: art.name,
+              loading: "lazy",
+              onerror: (e) => {
+                const img = e.currentTarget;
+                if (img && img.parentElement) img.replaceWith(posterFallbackNode(el, { title: art.name, source_name: art.sub_type || art.category }, false));
+              },
+            })
+            : posterFallbackNode(el, { title: art.name, source_name: art.sub_type || art.category }, false),
+          el("span", { class: "tmh-news-badge tmh-news-artist-card__role", text: (art.sub_type || art.category || "artist").toUpperCase() })
+        ),
+        el("div", { class: "tmh-news-artist-card__body" },
+          el("strong", { class: "tmh-news-artist-card__name", text: art.name }),
+          altText ? el("span", { class: "tmh-news-artist-card__alt", text: altText }) : null,
+          el("span", { class: "tmh-news-artist-card__meta", text: subBits || "Click to view works" })
+        )
+      );
+    })
+  );
+
+  const pageNum = Math.floor(aState.offset / aState.limit) + 1;
+  const totalPages = Math.max(1, Math.ceil(aState.total / aState.limit));
+  const pager = totalPages > 1
+    ? el("div", { class: "tmh-news-pager" },
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "← Previous",
+        disabled: aState.offset <= 0,
+        onclick: () => {
+          aState.offset = Math.max(0, aState.offset - aState.limit);
+          loadArtistsDirectory(ctx, { reset: false });
+        },
+      }),
+      el("span", { class: "tmh-news-section__note", text: `Page ${pageNum} of ${totalPages}` }),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Next →",
+        disabled: aState.offset + aState.limit >= aState.total,
+        onclick: () => {
+          aState.offset = aState.offset + aState.limit;
+          loadArtistsDirectory(ctx, { reset: false });
+        },
+      })
+    )
+    : null;
+
+  return el("section", { class: "tmh-news-section" }, toolbar, grid, pager);
+}
+
 function renderNewsResults(container, ctx) {
   const { state, el, runDiscoveryQuery, openCatalogSearch } = ctx;
   const n = state.news;
   const isAdult = n.category === "adult";
   const activeType = n.type || "all";
 
-  const filterTypes = [
-    ["all", "All stories"],
-    ["recommendation", "Recommendations"],
-    ["awards", "Awards"],
-    ["hot_news", "Hot news"],
-  ];
-
-  const promptExamples = isAdult
+  const isArtistsTab = activeType.startsWith("artists");
+  const filterTypes = isAdult
     ? [
-      "Top AVN award winners & trending performers",
-      "High-rated romantic 18+ films 2024-2026",
+      ["all", "All stories"],
+      ["recommendation", "Recommendations"],
+      ["awards", "Awards"],
+      ["hot_news", "Hot news"],
+      ["artists_western", "English Performers"],
+      ["artists_jav", "JAV Performers"],
     ]
     : [
-      "Mind-bending sci-fi 2020-2026 not in my library",
-      "Rotten Tomatoes & Letterboxd acclaimed thrillers",
+      ["all", "All stories"],
+      ["recommendation", "Recommendations"],
+      ["awards", "Awards"],
+      ["hot_news", "Hot news"],
+      ["artists", "Artists & Directors"],
     ];
+
+  const fy = n.forYou || {};
+  const topGenres = ((fy.profile && fy.profile.top_genres) || []).slice(0, 2).map((g) => g.name);
+  const tonightPrompt = isAdult
+    ? "Top trending JAV and adult releases matching my taste"
+    : (topGenres.length
+      ? `Top acclaimed ${topGenres.join(" & ")} movies 2022-2026 not in my library`
+      : "Top acclaimed movies 2023-2026 not in my library");
+
+  const promptExamples = isAdult
+    ? ["AVN winners", "Top performers"]
+    : ["Mind-bending sci-fi", "Acclaimed thrillers"];
+
   const aiInput = el("input", {
     type: "search",
-    class: "v6-input tmh-news-curator__input",
+    class: "tmh-news-curator__input",
     placeholder: isAdult
-      ? "Ask AI Curator (e.g. 'AVN winners 2025-2026' or 'top trending performers')..."
-      : "Ask AI Curator (e.g. 'Mind-bending sci-fi 2020-2026 not in my library')...",
+      ? "Ask AI Curator for performers, JAV codes, or awards..."
+      : "Ask AI Curator for sci-fi, awards, or 4K drops...",
     "aria-label": "Ask AI Curator",
   });
   let usePlaywright = true;
@@ -1120,8 +1666,8 @@ function renderNewsResults(container, ctx) {
     aiInput.value = q;
     openAiCuratorModal(ctx, q, { usePlaywright, excludeInLibrary: hideLibrary });
   };
+
   container.append(
-    buildAiGreetingBanner(ctx, submitAiPrompt),
     el("form", {
       class: "tmh-news-curator",
       onsubmit: (e) => {
@@ -1129,19 +1675,25 @@ function renderNewsResults(container, ctx) {
         submitAiPrompt();
       },
     },
-      el("div", { class: "tmh-news-curator__row" },
-        el("span", { class: "tmh-news-badge", text: "AI Curator" }),
+      el("div", { class: "tmh-news-curator__left" },
+        el("span", { class: "tmh-news-curator__label", text: "✦ AI Curator:" }),
         aiInput,
-        el("button", { type: "submit", class: "v6-btn v6-btn--primary", text: "Ask AI Agent" })
+        el("button", { type: "submit", class: "v6-btn v6-btn--sm v6-btn--primary", text: "Ask AI" }),
+        el("button", {
+          type: "button",
+          class: "v6-btn v6-btn--sm",
+          text: "Recommend Tonight",
+          onclick: () => submitAiPrompt(tonightPrompt),
+        })
       ),
-      el("div", { class: "tmh-news-curator__opts" },
+      el("div", { class: "tmh-news-curator__right" },
         el("label", { class: "tmh-news-curator__check" },
           el("input", {
             type: "checkbox",
             checked: true,
             onchange: (e) => { usePlaywright = e.target.checked; },
           }),
-          el("span", { text: "Use live web / Playwright scrape" })
+          el("span", { text: "Use live web" })
         ),
         el("label", { class: "tmh-news-curator__check" },
           el("input", {
@@ -1149,40 +1701,17 @@ function renderNewsResults(container, ctx) {
             checked: false,
             onchange: (e) => { hideLibrary = e.target.checked; },
           }),
-          el("span", { text: "Hide titles already in library" })
+          el("span", { text: "Hide in library" })
         ),
         el("div", { class: "tmh-news-curator__chips" },
           ...promptExamples.map((ex) => el("button", {
             type: "button",
-            class: "tmh-news-kw",
+            class: "tmh-news-chip",
             text: ex,
             onclick: () => submitAiPrompt(ex),
           }))
         )
       )
-    )
-  );
-
-  container.append(
-    el("div", { class: "tmh-news-pills", role: "group", "aria-label": "Editorial filter" },
-      ...filterTypes.map(([key, label]) => {
-        const active = activeType === key;
-        return el("button", {
-          type: "button",
-          "aria-pressed": String(active),
-          class: "tmh-news-pill" + (active ? " is-active" : ""),
-          text: label,
-          onclick: () => {
-            n.type = key;
-            container.querySelectorAll(".tmh-news-pill").forEach((btn, i) => {
-              const isAct = filterTypes[i][0] === key;
-              btn.classList.toggle("is-active", isAct);
-              btn.setAttribute("aria-pressed", String(isAct));
-            });
-            loadNewsFeed(ctx, true);
-          },
-        });
-      })
     )
   );
 
@@ -1199,6 +1728,164 @@ function renderNewsResults(container, ctx) {
   const visiblePicks = activeType === "all"
     ? n.picks
     : n.picks.filter((p) => !p.article_id || articleIds.has(p.article_id));
+
+  const featured = n.articles[0] || null;
+  const sideArticles = n.articles.slice(1, 4);
+
+  if (featured) {
+    const heroPicks = n.picks.filter((p) => p.article_id === featured.id);
+    const heroBackdrop = featured.cover_url
+      || (heroPicks[0] && heroPicks[0].poster_url)
+      || (visiblePicks[0] && visiblePicks[0].poster_url)
+      || "";
+    const eyebrowText = [featured.badge_label || "Featured Brief", featured.source_name || "Editorial"]
+      .filter(Boolean)
+      .join(" · ");
+
+    const sideRailNode = sideArticles.length
+      ? el("div", { class: "tmh-news-side-stories", "aria-label": "Top stories" },
+        ...sideArticles.map((art) => {
+          const rel = n.picks.filter((p) => p.article_id === art.id);
+          const thumbUrl = art.cover_url || (rel[0] && rel[0].poster_url) || "";
+          const hasInLib = rel.some((p) => p.in_library);
+          const statusLabel = rel.length
+            ? (hasInLib ? "IN LIBRARY" : "NOT IN LIBRARY")
+            : "BRIEF";
+          const statusCls = hasInLib ? "tmh-news-badge--lib-in" : "tmh-news-badge--lib-not";
+          return el("button", {
+            type: "button",
+            class: "tmh-news-side-card",
+            onclick: () => openArticleReader(ctx, art, rel),
+          },
+            el("div", { class: "tmh-news-side-card__thumb" },
+              thumbUrl
+                ? el("img", {
+                  src: thumbUrl,
+                  alt: art.title || "Story",
+                  loading: "lazy",
+                  onerror: (e) => {
+                    const img = e.currentTarget;
+                    if (img && img.parentElement) img.replaceWith(posterFallbackNode(el, art, false));
+                  },
+                })
+                : posterFallbackNode(el, art, false)
+            ),
+            el("div", { class: "tmh-news-side-card__body" },
+              el("span", { class: "tmh-news-side-card__eyebrow", text: art.badge_label || "Critics Desk" }),
+              el("h3", { class: "tmh-news-side-card__title", text: art.title }),
+              el("div", { class: "tmh-news-side-card__foot" },
+                el("span", { class: "tmh-news-side-card__meta", text: [art.source_name, art.published_at].filter(Boolean).join(" · ") }),
+                el("span", { class: `tmh-news-badge ${statusCls}`, text: statusLabel })
+              )
+            )
+          );
+        })
+      )
+      : null;
+
+    container.append(
+      el("section", { class: "tmh-news-editorial-top" },
+        el("article", { class: "tmh-news-hero-feature" },
+          heroBackdrop
+            ? el("img", {
+              class: "tmh-news-hero-feature__bg",
+              src: heroBackdrop,
+              alt: featured.title || "Featured cinema",
+              loading: "eager",
+              onerror: (e) => { e.currentTarget.remove(); },
+            })
+            : null,
+          el("div", { class: "tmh-news-hero-feature__scrim" }),
+          el("div", { class: "tmh-news-hero-feature__content" },
+            el("span", { class: "tmh-news-hero-feature__eyebrow", text: eyebrowText }),
+            el("h1", { class: "tmh-news-hero-feature__title", text: featured.title }),
+            el("p", { class: "tmh-news-hero-feature__sub", text: featured.summary || featured.subtitle || "" }),
+            el("div", { class: "tmh-news-hero__actions" },
+              el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--primary",
+                text: "Read Full Brief →",
+                onclick: () => openArticleReader(ctx, featured, heroPicks),
+              }),
+              featured.source_url
+                ? el("a", {
+                  class: "tmh-news-hero-feature__link",
+                  href: featured.source_url,
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                  text: "Open reference guide",
+                })
+                : null
+            )
+          )
+        ),
+        sideRailNode
+      )
+    );
+  }
+
+  const activeSegment = isAdult ? (n.segment || "all") : "all";
+  container.append(
+    el("div", { class: "tmh-news-story-tabs", role: "group", "aria-label": "Editorial filter" },
+      el("div", { class: "tmh-news-story-tabs__list" },
+        ...filterTypes.map(([key, label]) => {
+          const active = activeType === key;
+          return el("button", {
+            type: "button",
+            "aria-pressed": String(active),
+            class: "tmh-news-story-tab" + (active ? " is-active" : ""),
+            text: label,
+            onclick: () => {
+              n.type = key;
+              if (key.startsWith("artists")) {
+                const aState = ensureArtistsState(state);
+                aState.q = "";
+                aState.offset = 0;
+                aState.loadedKey = "";
+                const resultsHost = document.querySelector(".tmh-news-results");
+                if (resultsHost) {
+                  resultsHost.replaceChildren();
+                  renderNewsResults(resultsHost, ctx);
+                }
+                loadArtistsDirectory(ctx, { reset: true });
+              } else {
+                loadNewsFeed(ctx, true);
+              }
+            },
+          });
+        })
+      ),
+      isAdult && !isArtistsTab
+        ? el("div", { class: "tmh-news-pills", role: "group", "aria-label": "18+ release segment" },
+          ...[["all", "All 18+"], ["western", "Western / Awards"], ["jav", "JAV & Fanza"]].map(([segKey, segLabel]) => el("button", {
+            type: "button",
+            class: `tmh-news-pill${activeSegment === segKey ? " is-active" : ""}`,
+            "aria-pressed": String(activeSegment === segKey),
+            text: segLabel,
+            onclick: () => {
+              n.segment = segKey;
+              const resultsHost = document.querySelector(".tmh-news-results");
+              if (resultsHost) {
+                resultsHost.replaceChildren();
+                renderNewsResults(resultsHost, ctx);
+              }
+            },
+          }))
+        )
+        : null
+    )
+  );
+
+  if (isArtistsTab) {
+    const artistsSlot = el("div", { class: "tmh-news-artists-slot" });
+    artistsSlot.append(buildArtistsDirectorySection(ctx));
+    container.append(artistsSlot);
+    const aState = ensureArtistsState(state);
+    if (!aState.items.length && !aState.loading && !aState.error) {
+      loadArtistsDirectory(ctx, { reset: true });
+    }
+    return;
+  }
 
   if (!n.articles.length && !visiblePicks.length) {
     container.append(
@@ -1221,55 +1908,6 @@ function renderNewsResults(container, ctx) {
     );
   }
 
-  const featured = n.articles[0] || null;
-  const spotlightPicks = visiblePicks.slice(0, 3);
-  if (featured) {
-    const heroPicks = n.picks.filter((p) => p.article_id === featured.id);
-    container.append(
-      el("section", { class: "tmh-news-hero" },
-        el("div", { class: "tmh-news-hero__copy" },
-          el("h1", { class: "tmh-news-hero__title", text: featured.title }),
-          el("p", { class: "tmh-news-hero__sub", text: featured.summary || featured.subtitle || "" }),
-          el("div", { class: "tmh-news-hero__meta" },
-            featured.badge_label ? el("span", { class: "tmh-news-badge", text: featured.badge_label }) : null,
-            featured.source_name ? el("span", { text: featured.source_name }) : null,
-            featured.published_at ? el("span", { text: featured.published_at }) : null
-          ),
-          el("div", { class: "tmh-news-hero__actions" },
-            el("button", {
-              type: "button",
-              class: "v6-btn v6-btn--primary",
-              text: "Read full brief",
-              onclick: () => openArticleReader(ctx, featured, heroPicks),
-            }),
-            safeHref(featured.source_url)
-              ? el("a", {
-                class: "v6-btn",
-                href: safeHref(featured.source_url),
-                target: "_blank",
-                rel: "noopener noreferrer",
-                text: "Open reference guide",
-              })
-              : null
-          )
-        ),
-        spotlightPicks.length
-          ? el("div", { class: "tmh-news-spotlight", "aria-label": "Top spotlight picks" },
-            ...spotlightPicks.map((pick) => el("button", {
-              type: "button",
-              class: "tmh-news-spot",
-              title: `Find ${pick.title} in Discovery`,
-              onclick: () => pick.in_library ? openCatalogSearch(pick.title) : runDiscoveryQuery(pick.title, n.category),
-            },
-              posterVisual(el, pick, { showSource: false }),
-              el("span", { class: "tmh-news-spot__caption", text: pick.title })
-            ))
-          )
-          : null
-      )
-    );
-  }
-
   const forYouSlot = el("div", { class: "tmh-news-foryou-slot" });
   const initialForYou = buildForYouSection(ctx);
   if (initialForYou) forYouSlot.append(initialForYou);
@@ -1277,6 +1915,30 @@ function renderNewsResults(container, ctx) {
   const initialWatches = buildWatchesSection(ctx);
   if (initialWatches) watchesSlot.append(initialWatches);
   container.append(forYouSlot, watchesSlot);
+
+  if (visiblePicks.length) {
+    const segmentPicks = activeSegment === "all"
+      ? visiblePicks
+      : visiblePicks.filter((p) => (p.segment || "western") === activeSegment);
+    container.append(
+      el("section", { class: "tmh-news-section" },
+        el("div", { class: "tmh-news-section__head" },
+          el("div", {},
+            el("h2", { class: "tmh-news-section__title", text: isAdult ? "Curated 18+ & awards picks" : "Curated & award-winning picks" }),
+            el("p", { class: "tmh-news-section__note", text: "Cross-checked with your Library" })
+          )
+        ),
+        el("div", { class: "tmh-news-poster-grid" },
+          ...segmentPicks.slice(0, 18).map((pick) => buildPosterCard(el, pick, n.category, {
+            openCatalogSearch,
+            runDiscoveryQuery,
+            onExplore: (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`),
+            showTaste: false,
+          }))
+        )
+      )
+    );
+  }
 
   const extras = n.curatedExtras || {};
   if (!isAdult && Array.isArray(extras.rubrics) && extras.rubrics.length) {
@@ -1362,112 +2024,13 @@ function renderNewsResults(container, ctx) {
     );
   }
 
-  if (visiblePicks.length) {
-    const activeSegment = isAdult ? (n.segment || "all") : "all";
-    const segmentPicks = activeSegment === "all"
-      ? visiblePicks
-      : visiblePicks.filter((p) => (p.segment || "western") === activeSegment);
-    const rail = el("div", { class: "tmh-news-rail" },
-      ...segmentPicks.slice(0, 16).map((pick) => {
-        const textOnly = isAdult && !pick.poster_url;
-        return textOnly
-          ? el("article", { class: "tmh-news-pick tmh-news-pick--text" },
-            el("div", { class: "tmh-news-pick__body" },
-              el("div", {},
-                el("div", { class: "tmh-news-hero__meta", style: "margin-bottom:6px" },
-                  pick.release_code ? el("span", { class: "tmh-news-badge", text: pick.release_code }) : null,
-                  pick.award_status ? el("span", { class: "tmh-news-badge", text: pick.award_status }) : null,
-                  libraryBadgeNode(el, pick)
-                ),
-                el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
-                el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) })
-              ),
-              pickActionButton(
-            el,
-            pick,
-            n.category,
-            openCatalogSearch,
-            runDiscoveryQuery,
-            null,
-            (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
-          )
-            )
-          )
-          : el("article", { class: "tmh-news-pick" },
-            el("div", { class: "tmh-news-pick__poster" },
-              posterVisual(el, pick),
-              el("div", { class: "tmh-news-pick__overlay" },
-                pick.award_status ? el("span", { class: "tmh-news-badge", text: pick.award_status }) : null,
-                libraryBadgeNode(el, pick)
-              )
-            ),
-            el("div", { class: "tmh-news-pick__body" },
-              el("div", {},
-                pick.release_code ? el("span", { class: "tmh-news-badge", style: "margin-bottom:4px", text: pick.release_code }) : null,
-                el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
-                el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) })
-              ),
-              pickActionButton(
-            el,
-            pick,
-            n.category,
-            openCatalogSearch,
-            runDiscoveryQuery,
-            null,
-            (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
-          )
-            )
-          );
-      })
-    );
-    const segmentBar = isAdult
-      ? el("div", { class: "tmh-news-pills", role: "group", "aria-label": "18+ release segment", style: "margin-bottom:10px" },
-        ...[["all", "All 18+"], ["western", "Western / Awards"], ["jav", "JAV & Fanza"]].map(([segKey, segLabel]) => el("button", {
-          type: "button",
-          class: `tmh-news-pill${activeSegment === segKey ? " is-active" : ""}`,
-          "aria-pressed": String(activeSegment === segKey),
-          text: segLabel,
-          onclick: () => {
-            n.segment = segKey;
-            const resultsHost = document.querySelector(".tmh-news-results");
-            if (resultsHost) {
-              resultsHost.replaceChildren();
-              renderNewsResults(resultsHost, ctx);
-            }
-          },
-        }))
-      )
-      : null;
-    const scrollRail = (dir) => {
-      rail.scrollBy({ left: dir * 640, behavior: "smooth" });
-    };
-    container.append(
-      el("section", { class: "tmh-news-section" },
-        el("div", { class: "tmh-news-section__head" },
-          el("div", {},
-            el("h2", { class: "tmh-news-section__title", text: isAdult ? "Curated 18+ & awards picks" : "Curated & award-winning picks" }),
-            el("p", { class: "tmh-news-section__note", text: "Cross-checked with your Library" })
-          ),
-          segmentPicks.length > 4
-            ? el("div", { class: "tmh-news-rail-controls" },
-              el("button", { type: "button", class: "tmh-news-rail-btn", "aria-label": "Scroll picks left", text: "‹", onclick: () => scrollRail(-1) }),
-              el("button", { type: "button", class: "tmh-news-rail-btn", "aria-label": "Scroll picks right", text: "›", onclick: () => scrollRail(1) })
-            )
-            : null
-        ),
-        segmentBar,
-        rail
-      )
-    );
-  }
-
-  const remainingArticles = featured ? n.articles.slice(1) : n.articles;
+  const remainingArticles = featured ? n.articles.slice(4) : n.articles;
   if (remainingArticles.length) {
     const syncText = n.lastSync ? formatSyncTime(n.lastSync.finished_at || n.lastSync.started_at) : "";
     container.append(
       el("section", { class: "tmh-news-section" },
         el("div", { class: "tmh-news-section__head" },
-          el("h2", { class: "tmh-news-section__title", text: "Latest editorial briefs & hot news" }),
+          el("h2", { class: "tmh-news-section__title", text: "More editorial briefs & hot news" }),
           syncText ? el("p", { class: "tmh-news-section__note", text: `Updated ${syncText}` }) : null
         ),
         el("div", { class: "tmh-news-articles-grid" },
@@ -1587,7 +2150,7 @@ export function renderNewsView(host, ctx) {
       tabindex: !isAdult ? "0" : "-1",
       "aria-selected": String(!isAdult),
       class: "tmh-news-cat" + (!isAdult ? " is-active" : ""),
-      text: "General Movies",
+      text: "General Cinema",
       onclick: () => switchCategory("general"),
     }),
     el("button", {
@@ -1596,18 +2159,27 @@ export function renderNewsView(host, ctx) {
       tabindex: isAdult ? "0" : "-1",
       "aria-selected": String(isAdult),
       class: "tmh-news-cat" + (isAdult ? " is-active" : ""),
-      text: "Adults Movies (18+)",
+      text: "Adults 18+",
       onclick: () => switchCategory("adult"),
     })
   );
 
+  const picksCount = Array.isArray(n.picks) ? n.picks.length : 0;
+  const syncText = n.lastSync ? formatSyncTime(n.lastSync.finished_at || n.lastSync.started_at) : "";
+  const mastheadMeta = [
+    formatMastheadDate(),
+    picksCount ? `${picksCount} CURATED PICKS` : "",
+    syncText ? `UPDATED ${syncText.toUpperCase()}` : "",
+  ].filter(Boolean).join(" · ");
+
   const masthead = el("div", { class: "tmh-news-masthead" },
     tabBar,
     el("div", { class: "tmh-news-controls" },
+      mastheadMeta ? el("span", { class: "tmh-news-masthead__meta", text: mastheadMeta }) : null,
       el("input", {
         type: "search",
         class: "tmh-news-search",
-        placeholder: "Filter feed...",
+        placeholder: "Filter articles...",
         value: n.q || "",
         "aria-label": "Filter news feed",
         oninput: (e) => {
@@ -1619,7 +2191,7 @@ export function renderNewsView(host, ctx) {
       el("button", {
         type: "button",
         class: "v6-btn v6-btn--sm",
-        text: "Refresh feed",
+        text: "Refresh",
         onclick: (e) => runAsyncAction(e.currentTarget, () => refreshNewsFeed(ctx), { busyText: "Refreshing..." }),
       })
     )
