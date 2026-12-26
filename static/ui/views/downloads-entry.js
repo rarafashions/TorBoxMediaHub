@@ -10,7 +10,7 @@ export const DOWNLOADS_VIEW = Object.freeze({
 export function taskDisplay(task) {
   const total = Number(task.total) || 0;
   const current = Number(task.current) || 0;
-  const cloud = task.running && ["sync_torbox", "auto_import_torbox"].includes(task.task_type);
+  const cloud = task.running && ["sync_torbox", "auto_import_torbox", "retry_builtin_cloud"].includes(task.task_type);
   const message = task.message || task.task_type || "No background task is running.";
   if (!cloud) {
     if (task.task_type === "batch_subtitle" && task.running) {

@@ -63,6 +63,22 @@ class TaskRouteTests(unittest.TestCase):
         with patch.object(routes_tasks, "TASK_MGR", self.mgr):
             self.assertEqual(self.client.post(f"/api/tasks/{task_id}/cancel").status_code, 409)
 
+    def test_retry_cloud_inspection_records_retry_task_type(self):
+        with patch.object(routes_tasks, "TASK_MGR", self.mgr), patch.object(
+            routes_tasks.job_registry, "spawn"
+        ) as spawn:
+            response = self.client.post("/api/tasks/retry-cloud-inspection", json={})
+        self.assertEqual(response.status_code, 200)
+        task = response.get_json()["task"]
+        self.assertEqual(task["task_type"], "retry_builtin_cloud")
+        self.assertEqual(task["label"], "Retry cloud inspection")
+        self.assertTrue(task["cancellable"])
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], "retry_builtin_cloud")
+        with patch.object(routes_tasks, "TASK_MGR", self.mgr):
+            listing = self.client.get("/api/tasks").get_json()
+        self.assertEqual([t["task_type"] for t in listing["tasks"]], ["retry_builtin_cloud"])
+
     def test_legacy_cancel_accepts_task_id_in_body(self):
         task_id = self._start("batch_enrich", "First")
         with patch.object(routes_tasks, "TASK_MGR", self.mgr):

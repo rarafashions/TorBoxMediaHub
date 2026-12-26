@@ -90,7 +90,11 @@ def api_task_sync_torbox():
 def api_task_retry_cloud_inspection():
     from builtin_retry import retry_failed_cloud_inspections
     payload = request.get_json(silent=True) or {}
-    if not TASK_MGR.start("sync_torbox", "Starting cloud inspection retry..."):
+    if not TASK_MGR.start(
+        "retry_builtin_cloud",
+        "Starting cloud inspection retry...",
+        label="Retry cloud inspection",
+    ):
         return jsonify({"ok": False, "error": "Another background task is already running."}), 409
     try:
         job_registry.spawn("retry_builtin_cloud", retry_failed_cloud_inspections,
