@@ -1622,7 +1622,8 @@ export function renderSettingsView(host, ctx) {
     );
   }
 
-  const playwrightReady = Boolean(s.data && s.data.scraper_capabilities && s.data.scraper_capabilities.playwright);
+  const caps = (s.data && s.data.scraper_capabilities) || {};
+  const playwrightReady = Boolean(caps.playwright_available || caps.playwright);
   aiFields.push(
     el("div", { class: "v6-inline", style: "margin-top:8px;flex-wrap:wrap" },
       el("button", {
