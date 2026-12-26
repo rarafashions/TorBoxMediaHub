@@ -1,5 +1,6 @@
 /* Taste.io & Watch.Plex.tv inspired editorial News portal (General & Adults 18+). */
-import { LIBRARY_STATES, libraryStatusMeta } from "../core/status.js";
+import { LIBRARY_STATES } from "../core/media-contract.js";
+import { libraryStatusMeta } from "../core/status.js";
 
 export const NEWS_DOMAIN = Object.freeze({ name: "news", status: "migrated" });
 
