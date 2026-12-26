@@ -222,11 +222,11 @@ _PROWLARR_CAT_MAP = {
     "tv_show": [5000, 5020, 5030, 5040, 5045, 5050],
     "anime": [5070],
     "donghua": [5070],
-    "english_adult": [6000, 6010, 6020, 6030, 6040],
-    "jav": [6000, 6010, 6020, 6030, 6040],
+    "english_adult": [6000, 6010, 6020, 6030, 6040, 6050, 6060, 6070, 6080, 6090],
+    "jav": [6000, 6010, 6020, 6030, 6040, 6050, 6060, 6070, 6080, 6090],
 }
 
-_MAX_CONFIGURED_RESULTS = 40
+_MAX_CONFIGURED_RESULTS = 100
 _MAX_NZB_ITEM_ID = 1024
 
 # A cold Prowlarr search costs 8–28 s because it waits for every enabled

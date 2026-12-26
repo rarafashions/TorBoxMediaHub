@@ -428,7 +428,7 @@ def _search_universal_torrent_candidates(
                     base_url=newznab_url, api_key=newznab_key, want="torrent")))
             if include_configured and prowlarr_key and prowlarr_url:
                 jobs.append(("prowlarr", "Prowlarr", lambda: disc_idx.search_prowlarr(
-                    clean_q or q_search, category="general_movie", limit=20,
+                    clean_q or q_search, category="general_movie", limit=60,
                     base_url=prowlarr_url, api_key=prowlarr_key, want="torrent",
                     year=int(year) if year else None)))
             jobs.append(("x1337", "1337x", lambda: disc_idx.search_1337x_torrents(q_search, limit=15)))
@@ -518,7 +518,7 @@ def _search_universal_torrent_candidates(
                     base_url=newznab_url, api_key=newznab_key, want="torrent")))
             if include_configured and prowlarr_key and prowlarr_url:
                 extra_jobs.append(("prowlarr", "Prowlarr", lambda: disc_idx.search_prowlarr(
-                    clean_q or ep_q, category=category, limit=20,
+                    clean_q or ep_q, category=category, limit=60,
                     base_url=prowlarr_url, api_key=prowlarr_key, want="torrent",
                     season=s_num, episode=ep0 if episode else None)))
             extra_jobs.append(("x1337", "1337x", lambda: disc_idx.search_1337x_torrents(ep_q, limit=15)))

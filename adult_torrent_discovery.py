@@ -189,7 +189,7 @@ def _configured_searchers() -> Dict[str, Any]:
 
             search = disc_idx.search_prowlarr if source == "prowlarr" else disc_idx.search_newznab
             items = search(
-                query, category="english_adult", limit=30,
+                query, category="english_adult", limit=100,
                 base_url=base, api_key=api_key, want="torrent",
             )
             return {"items": items, "status": "ok"}

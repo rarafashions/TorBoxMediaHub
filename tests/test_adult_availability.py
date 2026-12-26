@@ -925,6 +925,17 @@ class AvailabilityRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(response.get_json()["ok"])
 
+    def test_single_token_prefix_matches_and_orders_bare_query_first(self):
+        import adult_availability as avail
+
+        variants = avail.manual_query_variants({"id": "manual-1", "title": "BDST"})
+        self.assertEqual(variants[0], "BDST")
+        score = avail.match_score(
+            {"id": "manual-1", "title": "BDST"},
+            "[FHD] BDST-089 Long Release Title With Tags 1080p",
+        )
+        self.assertGreaterEqual(score, avail.MATCH_THRESHOLD)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ HTTP.headers.update({
 })
 TIMEOUT = (5, 12)
 MAX_BODY_BYTES = 12 * 1024 * 1024
-MAX_RESULTS_PER_INDEXER = 30
+MAX_RESULTS_PER_INDEXER = 60
 _LOCK = threading.Lock()
 _CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 _CACHE_TTL = 180

@@ -40,10 +40,10 @@ from download_service import standardize_source
 
 MIN_QUERY_LEN = 2
 MAX_QUERY_LEN = 120
-MAX_TORRENT_CANDIDATES = 40
-MAX_NZB_CANDIDATES = 24
-MAX_TORRENTS_PER_BUCKET = 24
-MAX_NZB_RESULTS = 20
+MAX_TORRENT_CANDIDATES = 100
+MAX_NZB_CANDIDATES = 60
+MAX_TORRENTS_PER_BUCKET = 60
+MAX_NZB_RESULTS = 60
 MAX_TITLE_LEN = 240
 MATCH_THRESHOLD = 0.72
 COVERAGE_THRESHOLD = 0.85
@@ -335,6 +335,14 @@ def manual_query_variants(item: Dict[str, Any]) -> List[str]:
 
     core = _core_query(title) or title
     variants: List[str] = []
+    if len(_meaningful_tokens(title)) <= 1:
+        # Single-token studio/prefix queries (e.g. "BDST") must search the bare
+        # token first before trying a "<core> Site Rip" pack suffix.
+        for candidate in (title, f"{core} Site Rip" if core and "site rip" not in core.lower() else ""):
+            c = candidate[:MAX_QUERY_LEN].strip()
+            if c and c.lower() not in {v.lower() for v in variants}:
+                variants.append(c)
+        return variants[:4]
     if core and "site rip" not in core.lower() and "siterip" not in core.lower():
         site_rip = f"{core} Site Rip"[:MAX_QUERY_LEN].strip()
         variants.append(site_rip)
@@ -350,6 +358,8 @@ def match_score(item: Dict[str, Any], candidate_title: str) -> float:
     A JAV external code match is decisive.  Otherwise the release title must be
     a near match or almost all of its meaningful words must appear in the
     candidate, which tolerates site prefixes and release tags added by uploaders.
+    Single-token studio/prefix queries (e.g. ``BDST``) match when the token
+    appears as a whole word or numbered code prefix (e.g. ``BDST-089``).
     """
     code = jav_code(item.get("external_id"))
     if code and _contains_code(candidate_title, code):
@@ -357,7 +367,12 @@ def match_score(item: Dict[str, Any], candidate_title: str) -> float:
     title = _safe_text(item.get("title"))
     score = float(meta_eng._title_similarity(title, candidate_title))
     query_tokens = _meaningful_tokens(title)
-    if len(query_tokens) >= 2:
+    if len(query_tokens) == 1:
+        tok = query_tokens[0]
+        cand_tokens = set(_tokens(candidate_title))
+        if tok in cand_tokens or re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?:[-_]?\d+|\b)", (candidate_title or "").lower()):
+            score = max(score, 0.85)
+    elif len(query_tokens) >= 2:
         candidate_tokens = set(_tokens(candidate_title))
         coverage = sum(1 for token in query_tokens if token in candidate_tokens) / len(
             query_tokens
