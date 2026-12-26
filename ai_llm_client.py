@@ -242,7 +242,7 @@ def _call_ollama(
     user_prompt: str,
     *,
     expect_json: bool = True,
-    timeout_s: float = 25.0,
+    timeout_s: float = 60.0,
 ) -> str:
     clean_base, url_error = validate_ai_endpoint(base_url or "http://127.0.0.1:11434")
     if url_error:
@@ -251,11 +251,12 @@ def _call_ollama(
     body: Dict[str, Any] = {
         "model": model or DEFAULT_MODELS["ollama"],
         "stream": False,
+        "keep_alive": "10m",
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
-        "options": {"temperature": 0.3},
+        "options": {"temperature": 0.3, "num_ctx": 4096},
     }
     if expect_json:
         body["format"] = "json"
@@ -314,7 +315,7 @@ def generate_json(
                 system_prompt,
                 user_prompt,
                 expect_json=True,
-                timeout_s=timeout_s,
+                timeout_s=max(float(timeout_s or 20.0), 60.0),
             )
             model = cfg["ollama_model"]
         else:

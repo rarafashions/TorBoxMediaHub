@@ -150,6 +150,13 @@ def api_settings_test_ai():
 @bp.route("/api/settings", methods=["GET", "POST"])
 def api_settings():
     if request.method == "GET":
+        scraper_caps = {"playwright": False, "http": True}
+        try:
+            import news_scraper_engine as scraper
+
+            scraper_caps = scraper.get_scraper_capabilities()
+        except Exception:
+            pass
         return jsonify({
             "ok": True,
             "settings": db.get_masked_settings(),
@@ -162,6 +169,7 @@ def api_settings():
             "detected_players": detect_installed_players(),
             "os_platform": db.detect_runtime_os(),
             "env": _get_environment_info(),
+            "scraper_capabilities": scraper_caps,
         })
     payload = request.get_json(silent=True) or {}
     warnings: List[str] = []

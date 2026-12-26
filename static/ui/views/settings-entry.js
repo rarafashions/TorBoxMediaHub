@@ -1622,8 +1622,9 @@ export function renderSettingsView(host, ctx) {
     );
   }
 
+  const playwrightReady = Boolean(s.data && s.data.scraper_capabilities && s.data.scraper_capabilities.playwright);
   aiFields.push(
-    el("div", { class: "v6-inline", style: "margin-top:8px" },
+    el("div", { class: "v6-inline", style: "margin-top:8px;flex-wrap:wrap" },
       el("button", {
         type: "button",
         class: "v6-btn v6-btn--sm",
@@ -1645,6 +1646,23 @@ export function renderSettingsView(host, ctx) {
           toast(res.message || (res.valid ? "AI connection tested." : "AI connection failed."), res.valid ? "ok" : "error");
           render();
         }, { busyText: "Testing..." }),
+      }),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Reset learning data",
+        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+          await api("/api/news/agent/taste/reset", ctx.jsonBody({}));
+          if (state.news) {
+            state.news.forYou = null;
+            state.news.forYouCategory = "";
+          }
+          toast("Learned taste profile reset.", "ok");
+        }, { busyText: "Resetting..." }),
+      }),
+      el("span", {
+        class: playwrightReady ? "v6-tag v6-tag--ok" : "v6-tag v6-tag--warn",
+        text: `Playwright Browser Scraper: ${playwrightReady ? "Ready" : "Not Installed"}`,
       }),
       ai.testResult
         ? el("span", {

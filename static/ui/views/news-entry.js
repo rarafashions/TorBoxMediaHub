@@ -1429,7 +1429,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
                   w.year ? el("span", { class: "tmh-news-badge", text: String(w.year) }) : null,
                   el("span", {
                     class: `tmh-news-badge ${inLib ? "tmh-news-badge--lib-in" : "tmh-news-badge--lib-not"}`,
-                    text: inLib ? "IN LIBRARY" : "NOT IN LIBRARY",
+                    text: libraryStatusMeta(inLib ? LIBRARY_STATES.IN : LIBRARY_STATES.NOT).label(),
                   })
                 ),
                 el("div", { class: "tmh-news-work-row__title", text: w.title })
@@ -1749,7 +1749,7 @@ function renderNewsResults(container, ctx) {
           const thumbUrl = art.cover_url || (rel[0] && rel[0].poster_url) || "";
           const hasInLib = rel.some((p) => p.in_library);
           const statusLabel = rel.length
-            ? (hasInLib ? "IN LIBRARY" : "NOT IN LIBRARY")
+            ? libraryStatusMeta(hasInLib ? LIBRARY_STATES.IN : LIBRARY_STATES.NOT).label()
             : "BRIEF";
           const statusCls = hasInLib ? "tmh-news-badge--lib-in" : "tmh-news-badge--lib-not";
           return el("button", {
