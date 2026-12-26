@@ -52,6 +52,49 @@ class MaintenanceTests(unittest.TestCase):
   with db.get_connection() as c:self.assertEqual(c.execute('select count(*) from media_items').fetchone()[0],5)
  def test_invalid_backup_path_refused(self):
   with self.assertRaises(ValueError):lm.restore_backup('../evil.zip')
+ def test_recompute_series_titles_refreshes_stale_rows_and_protects_overrides(self):
+  with db.get_connection() as c:
+   rows=[
+    ('spider','SPIDER-MAN.2002.1080p.BluRay.mkv','SPIDER-MAN.2002.1080p.BluRay.mkv','SPIDER','general_movie','filename_parser',0,0,None,None,None,None),
+    ('xmen','X-MEN.2000.1080p.mkv','X-MEN.2000.1080p.mkv','X-MEN','general_movie','filename_parser',0,0,None,None,None,None),
+    ('manual-title','old.mkv','old.mkv','X','general_movie','filename_parser',1,0,None,None,None,None),
+    ('locked','old2.mkv','old2.mkv','X','general_movie','filename_parser',0,1,None,None,None,None),
+    ('provider','Dune.mkv','Dune.mkv','DUNE','general_movie','tmdb',0,0,42,None,None,None),
+    ('pack','01.mp4','01.mp4','Pack One','english_adult','none',0,0,None,None,1,1),
+    ('site-rip','whatever.mp4','whatever.mp4','Old Rip','general_movie','none',0,0,None,None,None,None),
+    ('meta','Old Show.mkv','Old Show.mkv','OLD','general_movie','filename_parser',0,0,None,None,None,None),
+    ('indo','Film.mkv','Film.mkv','FILM','indo_movie','filename_parser',0,0,None,None,None,None),
+    ('numeric','9-1-1.mkv','9-1-1.mkv',None,'general_movie','filename_parser',0,0,None,None,None,None),
+   ]
+   for u,fn,title,series,cat,src,manual,locked,tmdb,anilist,season,episode in rows:
+    parent='Brand Site Rip' if u=='site-rip' else ('Brand Pack' if u=='pack' else '')
+    c.execute("insert into media_items(unique_key,file_name,title,series_title,source_type,content_category,metadata_source,title_is_manual,classification_locked,tmdb_id,anilist_id,parent_name,season_num,episode_num,created_at,updated_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(u,fn,title,series,'local',cat,src,manual,locked,tmdb,anilist,parent,season,episode,'2026','2026'))
+   c.commit()
+  db.upsert_series_meta('general_movie', db.series_identity_key('general_movie','OLD'), display_title='Manual Display')
+  preview=lm.recompute_series_titles_preview()
+  self.assertEqual((preview['eligible'],preview['preserved'],preview['total']),(2,13,15))
+  self.assertEqual({s['new'] for s in preview['samples']},{'SPIDER-MAN','9-1-1'})
+  result=lm.recompute_series_titles()
+  self.assertEqual(result['updated'],2);self.assertTrue(result['backup']['verified'])
+  with db.get_connection() as c:
+   rows={r[0]:r[1:] for r in c.execute('select unique_key,title,series_title from media_items')}
+  self.assertEqual(rows['spider'],('SPIDER-MAN.2002.1080p.BluRay.mkv','SPIDER-MAN'))
+  self.assertEqual(rows['numeric'],('9-1-1.mkv','9-1-1'))
+  self.assertEqual(rows['xmen'][1],'X-MEN')
+  self.assertEqual(rows['manual-title'][1],'X')
+  self.assertEqual(rows['locked'][1],'X')
+  self.assertEqual(rows['provider'][1],'DUNE')
+  self.assertEqual(rows['pack'][1],'Pack One')
+  self.assertEqual(rows['site-rip'][1],'Old Rip')
+  self.assertEqual(rows['meta'][1],'OLD')
+  self.assertEqual(rows['indo'][1],'FILM')
+  self.assertEqual(lm.recompute_series_titles_preview()['eligible'],0)
+  self.assertEqual(lm.recompute_series_titles()['updated'],0)
+ def test_recompute_series_titles_backup_failure_fails_closed(self):
+  with patch.object(lm,'create_backup',side_effect=OSError('disk full')):
+   with self.assertRaises(OSError):lm.recompute_series_titles()
+  with db.get_connection() as c:
+   self.assertEqual(c.execute('select title from media_items where unique_key=?',('automatic',)).fetchone()[0],'automatic old')
 
 class MaintenanceRouteTests(unittest.TestCase):
  def setUp(self):
@@ -68,6 +111,11 @@ class MaintenanceRouteTests(unittest.TestCase):
   with patch.object(lm,'reset_metadata') as reset:
    response=self.client.post('/api/library-maintenance/reset',json={})
   self.assertEqual(response.status_code,409);reset.assert_not_called()
+ def test_active_background_task_blocks_series_title_recompute(self):
+  self.assertTrue(self.manager.start('batch_enrich','Running'))
+  with patch.object(lm,'recompute_series_titles') as recompute:
+   response=self.client.post('/api/library-maintenance/recompute-series-titles',json={})
+  self.assertEqual(response.status_code,409);recompute.assert_not_called()
  def test_active_queue_blocks_reset_without_calling_it(self):
   with patch('routes_admin._maintenance_queues_idle',return_value=False),patch.object(lm,'reset_metadata') as reset:
    response=self.client.post('/api/library-maintenance/reset',json={})

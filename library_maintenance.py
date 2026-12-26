@@ -165,6 +165,111 @@ def reset_preview():
             'manual_posters': sum(bool(r['poster_is_manual']) for r in rows)}
 
 
+_PACK_TITLE_CATEGORIES = frozenset({'english_adult', 'general_movie', 'uncategorized'})
+_TITLE_RECOMPUTE_SAMPLES = 10
+
+
+def _positive_id(value):
+    if value in (None, ''):
+        return False
+    try:
+        return int(str(value).strip()) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _recompute_series_title_plan(conn):
+    """Return rows whose stale fallback series_title can be safely refreshed.
+
+    Protected rows keep their current title: manual title or classification
+    lock, manual classification, indo_movie, provider identities (tmdb/anilist),
+    marked pack parents or already grouped pack rows, and rows that already
+    have a series_meta override keyed by the current title identity.
+    """
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute("""SELECT id, content_category, title, file_name, series_title,
+        parent_name, source_type, file_path, cloud_relative_path, torbox_kind,
+        torbox_item_id, tmdb_id, anilist_id, title_is_manual, classification_locked,
+        classification_status, classification_method, season_num, episode_num
+        FROM media_items ORDER BY id""").fetchall()
+    meta_keys = set()
+    try:
+        for row in conn.execute('SELECT category, series_key FROM series_meta'):
+            meta_keys.add((str(row[0] or '').strip().lower(), str(row[1] or '').strip()))
+    except sqlite3.OperationalError:
+        pass
+    changes = []
+    preserved = 0
+    for raw in rows:
+        item = dict(raw)
+        category = str(item.get('content_category') or '').strip().lower()
+        old_title = str(item.get('series_title') or '').strip()
+        protected = (
+            bool(int(item.get('title_is_manual') or 0))
+            or bool(int(item.get('classification_locked') or 0))
+            or str(item.get('classification_status') or '').lower() == 'manually_classified'
+            or str(item.get('classification_method') or '').lower() == 'manual'
+            or category == 'indo_movie'
+            or _positive_id(item.get('tmdb_id'))
+            or _positive_id(item.get('anilist_id'))
+            or db._pack_is_site_rip(item.get('parent_name') or '')
+            or bool(db.adult_series_source_key(item))
+            or (category in _PACK_TITLE_CATEGORIES
+                and (item.get('season_num') is not None or item.get('episode_num') is not None))
+        )
+        if not protected and old_title:
+            current_key = db.series_identity_key(category, old_title)
+            if current_key and (category, current_key) in meta_keys:
+                protected = True
+        if protected:
+            preserved += 1
+            continue
+        new_title = " ".join(str(
+            db.derive_series_title(item.get('title') or item.get('file_name') or '')
+        ).split()).strip()
+        if not new_title or new_title == old_title:
+            preserved += 1
+            continue
+        changes.append({
+            'id': int(item['id']),
+            'category': category,
+            'title': str(item.get('title') or ''),
+            'old': old_title,
+            'new': new_title,
+        })
+    return changes, preserved, len(rows)
+
+
+def recompute_series_titles_preview():
+    with closing(db.get_connection()) as c:
+        changes, preserved, total = _recompute_series_title_plan(c)
+    return {
+        'total': total,
+        'eligible': len(changes),
+        'preserved': preserved,
+        'samples': changes[:_TITLE_RECOMPUTE_SAMPLES],
+    }
+
+
+def recompute_series_titles():
+    backup = create_backup()  # no mutation if backup fails
+    now = time.strftime('%Y-%m-%dT%H:%M:%S')
+    updated = 0
+    with closing(db.get_connection()) as c:
+        c.execute('begin immediate')
+        changes, _, _ = _recompute_series_title_plan(c)
+        for change in changes:
+            cur = c.execute(
+                "UPDATE media_items SET series_title=?, updated_at=?"
+                " WHERE id=? AND coalesce(title_is_manual,0)=0"
+                " AND coalesce(classification_locked,0)=0",
+                (change['new'], now, change['id']),
+            )
+            updated += max(0, cur.rowcount)
+        c.commit()
+    return {'updated': updated, 'backup': backup}
+
+
 def repair_series_preview():
     import series_folder_repair as repair
     with closing(db.get_connection()) as c:
