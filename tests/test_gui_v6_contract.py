@@ -3013,7 +3013,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "function episodeTag(item) {",
             "season.missing = [];",
             "group.missing = missing;",
-            "group.episodeCount = Array.from(group.seasons.values())",
+            "group.episodeCount = episodeCount;",
             "const seasonBar = el(\"div\", {",
             "class: \"v6-sd-hero\"",
             "class: \"v6-ep\" + (watched ? \" is-watched\" : \"\")",
@@ -3149,6 +3149,36 @@ class GuiV6ContractTests(unittest.TestCase):
         self.assertIn("return { close, modal };", self.js)
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
         self.assertIn('["batch_enrich", "batch_subtitle"].includes(task.task_type)', downloads_entry)
+
+    def test_series_stage3_identity_specials_and_manage_actions(self):
+        # Stage 3: canonical category-scoped keys, a Specials bucket that never
+        # reports missing episodes, and Manage fix-match / merge / split actions.
+        series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        series_groups = (ROOT / "static" / "ui" / "core" / "series-groups.js").read_text(encoding="utf-8")
+        for needle in (
+            "export function canonicalSeriesKey(item) {",
+            "export function seriesGroupKey(item) {",
+            'return base.includes(":title:") ? `${base}:${source}` : base;',
+            "if (seasonNumber === 0) {",
+            "group.specialsCount = group.seasons.has(0)",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, series_groups)
+        for needle in (
+            "const numberingToggle",
+            'params.set("numbering", "absolute")',
+            'params.set("series_key", String(canonicalKey))',
+            'manageAction("fix_match"',
+            'manageAction("merge_series"',
+            'manageAction("split_series"',
+            "api(`/api/series/match-candidates?",
+            'text: "Fix provider match"',
+            'text: "Merge & split series"',
+            "seasonLabel(sn)",
+            "series_meta",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, series_entry)
 
     def test_hover_reveal_is_scoped_to_adult_and_indo_categories(self):
         # Adult/regional cards reveal the cover on hover/focus; mainstream

@@ -84,6 +84,7 @@ CURATED_FILMS_MIGRATION_ID = "tbh_v1_5_curated_films_feed"
 DS_CATALOG_MIGRATION_ID = "tbh_v1_9_drunkenslug_catalog"
 SELECTED_CATALOG_MIGRATION_ID = "tbh_v1_9_selected_keywords_catalog"
 DS_BROWSE_MIGRATION_ID = "tbh_v1_11_drunkenslug_browse"
+SERIES_META_MIGRATION_ID = "tbh_v1_13_series_meta"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -1477,6 +1478,30 @@ def _selected_catalog_migration_already_applied() -> bool:
         probe.close()
 
 
+def _series_meta_migration_already_applied() -> bool:
+    """Return True when the series_meta table migration is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        meta_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'series_meta'"
+        ).fetchone()
+        migrations_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone()
+        if not meta_table and not migrations_table:
+            return True
+        if not migrations_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (SERIES_META_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def _cloud_relative_path_migration_already_applied() -> bool:
     if not os.path.isfile(DB_PATH):
         return True
@@ -1512,6 +1537,7 @@ def init_db() -> None:
         and _ds_browse_migration_already_applied()
         and _selected_catalog_migration_already_applied()
         and _cloud_relative_path_migration_already_applied()
+        and _series_meta_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -1579,6 +1605,23 @@ def init_db() -> None:
                 external_id TEXT,
                 seasons_json TEXT NOT NULL DEFAULT '[]',
                 updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS series_meta (
+                category TEXT NOT NULL,
+                series_key TEXT NOT NULL,
+                display_title TEXT,
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                year INTEGER,
+                poster_url TEXT,
+                plot TEXT,
+                genres_json TEXT NOT NULL DEFAULT '[]',
+                cast_json TEXT NOT NULL DEFAULT '[]',
+                studio TEXT,
+                tmdb_id INTEGER,
+                anilist_id INTEGER,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (category, series_key)
             );
 
             CREATE TABLE IF NOT EXISTS playlists (
@@ -1834,6 +1877,7 @@ def init_db() -> None:
         migrate_ds_browse_schema(conn)
         migrate_selected_catalog_schema(conn)
         migrate_ds_browse_schema(conn)
+        migrate_series_meta_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
 
@@ -2697,6 +2741,185 @@ def save_cached_series_seasons(
         conn.commit()
 
 
+def delete_cached_series_seasons(series_key: str) -> bool:
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM series_season_cache WHERE series_key = ?", (str(series_key),))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _series_meta_int(value: Any) -> Optional[int]:
+    if value in (None, ""):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Series metadata numeric field must be an integer.") from exc
+    return number if number > 0 else None
+
+
+def _series_meta_list(value: Any) -> List[str]:
+    if isinstance(value, (list, tuple)):
+        entries = value
+    elif isinstance(value, str):
+        entries = value.split(",")
+    else:
+        entries = []
+    out: List[str] = []
+    for entry in entries:
+        clean = " ".join(str(entry or "").split()).strip()
+        if clean and clean not in out:
+            out.append(clean)
+    return out
+
+
+def get_series_meta(category: Any, series_key: Any) -> Optional[Dict[str, Any]]:
+    """Return the display-only series_meta row for ``(category, series_key)``."""
+    clean_category = str(category or "").strip().lower()
+    clean_key = str(series_key or "").strip()
+    if not clean_category or not clean_key:
+        return None
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM series_meta WHERE category = ? AND series_key = ?",
+            (clean_category, clean_key),
+        ).fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    data["aliases"] = _safe_json_loads(data.pop("aliases_json", None), [])
+    data["genres"] = _safe_json_loads(data.pop("genres_json", None), [])
+    data["cast"] = _safe_json_loads(data.pop("cast_json", None), [])
+    return data
+
+
+def upsert_series_meta(
+    category: Any,
+    series_key: Any,
+    *,
+    display_title: Any = None,
+    aliases: Any = None,
+    year: Any = None,
+    poster_url: Any = None,
+    plot: Any = None,
+    genres: Any = None,
+    cast: Any = None,
+    studio: Any = None,
+    tmdb_id: Any = None,
+    anilist_id: Any = None,
+    clear_fields: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Create or partially update a series_meta row without touching episodes."""
+    clean_category = str(category or "").strip().lower()
+    clean_key = str(series_key or "").strip()
+    if not clean_category or not clean_key:
+        return None
+    existing = get_series_meta(clean_category, clean_key) or {}
+    clear = set(clear_fields or [])
+    provided = {
+        "display_title": display_title,
+        "aliases": aliases,
+        "year": year,
+        "poster_url": poster_url,
+        "plot": plot,
+        "genres": genres,
+        "cast": cast,
+        "studio": studio,
+        "tmdb_id": tmdb_id,
+        "anilist_id": anilist_id,
+    }
+    merged: Dict[str, Any] = {
+        "display_title": existing.get("display_title") or "",
+        "aliases": existing.get("aliases") or [],
+        "year": existing.get("year"),
+        "poster_url": existing.get("poster_url") or "",
+        "plot": existing.get("plot") or "",
+        "genres": existing.get("genres") or [],
+        "cast": existing.get("cast") or [],
+        "studio": existing.get("studio") or "",
+        "tmdb_id": existing.get("tmdb_id"),
+        "anilist_id": existing.get("anilist_id"),
+    }
+    for field in clear:
+        if field in ("display_title", "poster_url", "plot", "studio"):
+            merged[field] = ""
+        elif field in ("aliases", "genres", "cast"):
+            merged[field] = []
+        elif field in ("year", "tmdb_id", "anilist_id"):
+            merged[field] = None
+
+    def _clean_text(value: Any) -> str:
+        return " ".join(str(value or "").split()).strip()
+
+    if display_title is not None:
+        merged["display_title"] = _clean_text(display_title)
+    if aliases is not None:
+        merged["aliases"] = _series_meta_list(aliases)
+    if year is not None:
+        merged["year"] = _series_meta_int(year)
+    if poster_url is not None:
+        merged["poster_url"] = _clean_text(poster_url)
+    if plot is not None:
+        merged["plot"] = str(plot).strip()
+    if genres is not None:
+        merged["genres"] = _series_meta_list(genres)
+    if cast is not None:
+        merged["cast"] = _series_meta_list(cast)
+    if studio is not None:
+        merged["studio"] = _clean_text(studio)
+    if tmdb_id is not None:
+        merged["tmdb_id"] = _series_meta_int(tmdb_id)
+    if anilist_id is not None:
+        merged["anilist_id"] = _series_meta_int(anilist_id)
+    if not any(value is not None for value in provided.values()) and not clear:
+        return existing or None
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """INSERT INTO series_meta
+                 (category, series_key, display_title, aliases_json, year,
+                  poster_url, plot, genres_json, cast_json, studio,
+                  tmdb_id, anilist_id, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(category, series_key) DO UPDATE SET
+                 display_title = excluded.display_title,
+                 aliases_json = excluded.aliases_json,
+                 year = excluded.year,
+                 poster_url = excluded.poster_url,
+                 plot = excluded.plot,
+                 genres_json = excluded.genres_json,
+                 cast_json = excluded.cast_json,
+                 studio = excluded.studio,
+                 tmdb_id = excluded.tmdb_id,
+                 anilist_id = excluded.anilist_id,
+                 updated_at = excluded.updated_at""",
+            (
+                clean_category, clean_key, merged["display_title"] or None,
+                json.dumps(merged["aliases"], ensure_ascii=False),
+                merged["year"], merged["poster_url"] or None, merged["plot"] or None,
+                json.dumps(merged["genres"], ensure_ascii=False),
+                json.dumps(merged["cast"], ensure_ascii=False),
+                merged["studio"] or None, merged["tmdb_id"], merged["anilist_id"], now,
+            ),
+        )
+        conn.commit()
+    return get_series_meta(clean_category, clean_key)
+
+
+def delete_series_meta(category: Any, series_key: Any) -> bool:
+    clean_category = str(category or "").strip().lower()
+    clean_key = str(series_key or "").strip()
+    if not clean_category or not clean_key:
+        return False
+    with get_connection() as conn:
+        cur = conn.execute(
+            "DELETE FROM series_meta WHERE category = ? AND series_key = ?",
+            (clean_category, clean_key),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def _is_path_from_other_os(path_val: str, current_os: str) -> bool:
     p = (path_val or "").strip()
     if not p:
@@ -2880,10 +3103,51 @@ def _is_valid_poster_file(path: Optional[str]) -> bool:
         return False
 
 
+def normalize_series_identity_title(value: Any) -> str:
+    """Case-fold a series title for the fallback identity key only."""
+    return " ".join(str(value or "").strip().lower().split())
+
+
+def series_identity_key(
+    category: Any,
+    series_title: Any,
+    tmdb_id: Any = None,
+    anilist_id: Any = None,
+) -> str:
+    """Return the canonical category-scoped series identity.
+
+    A provider ID is authoritative because it survives retitles; a title is
+    only the fallback used by library-only and adult pack rows. The category is
+    always part of the key, so the same show cannot merge across TV/anime.
+    """
+    clean_category = str(category or "").strip().lower()
+    if not clean_category:
+        return ""
+    tmdb_value = str(tmdb_id).strip() if tmdb_id not in (None, "") else ""
+    if tmdb_value.isdigit() and int(tmdb_value) > 0:
+        return f"{clean_category}:tmdb:{int(tmdb_value)}"
+    anilist_value = str(anilist_id).strip() if anilist_id not in (None, "") else ""
+    if anilist_value.isdigit() and int(anilist_value) > 0:
+        return f"{clean_category}:anilist:{int(anilist_value)}"
+    title = normalize_series_identity_title(series_title)
+    return f"{clean_category}:title:{title}" if title else ""
+
+
+def series_key_for_row(row: Dict[str, Any]) -> str:
+    """Compute the canonical key for a serialized or raw media row."""
+    return series_identity_key(
+        row.get("content_category"),
+        row.get("series_title") or row.get("title") or row.get("file_name"),
+        row.get("tmdb_id"),
+        row.get("anilist_id"),
+    )
+
+
 def serialize_row(row: sqlite3.Row, playlist_map: Optional[Dict[int, List[str]]] = None) -> Dict[str, Any]:
     d = dict(row)
     if not d.get("series_title"):
         d["series_title"] = derive_series_title(d.get("title") or d.get("file_name") or "")
+    d["series_key"] = series_key_for_row(d)
     d["samples"] = _safe_json_loads(d.get("samples_json"), [])
     d["actresses"] = _safe_json_loads(d.get("actresses_json"), [])
     d["genres"] = _safe_json_loads(d.get("genres_json"), [])
@@ -4005,6 +4269,64 @@ def update_media_series_title(media_id: int, series_title: str) -> bool:
         return cur.rowcount > 0
 
 
+def update_media_series_assignment(
+    media_id: int,
+    series_title: str,
+    content_category: Optional[str] = None,
+    tmdb_id: Any = None,
+    anilist_id: Any = None,
+) -> bool:
+    """Move one row to a series group and align its provider identity.
+
+    ``tmdb_id``/``anilist_id`` are written as given (``None`` clears them) so
+    merge/split can intentionally switch between provider-keyed and
+    title-keyed identities without touching episode title or manual metadata.
+    """
+    clean = " ".join(str(series_title or "").split()).strip()
+    if not clean:
+        return False
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        if content_category:
+            cur = conn.execute(
+                "UPDATE media_items SET series_title = ?, content_category = ?,"
+                " tmdb_id = ?, anilist_id = ?, updated_at = ? WHERE id = ?",
+                (clean, str(content_category), tmdb_id, anilist_id, now, int(media_id)),
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE media_items SET series_title = ?, tmdb_id = ?, anilist_id = ?,"
+                " updated_at = ? WHERE id = ?",
+                (clean, tmdb_id, anilist_id, now, int(media_id)),
+            )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def update_media_provider_id(media_id: int, provider: str, provider_id: Any) -> bool:
+    """Set one provider ID column (``tmdb_id``/``anilist_id``) on a media row."""
+    column = {"tmdb": "tmdb_id", "tmdb_id": "tmdb_id", "anilist": "anilist_id", "anilist_id": "anilist_id"}.get(
+        str(provider or "").strip().lower()
+    )
+    if not column:
+        raise ValueError("Unsupported series provider.")
+    try:
+        number = int(provider_id)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("provider_id must be a positive integer.") from exc
+    if number <= 0:
+        raise ValueError("provider_id must be a positive integer.")
+    other_column = "anilist_id" if column == "tmdb_id" else "tmdb_id"
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        cur = conn.execute(
+            f"UPDATE media_items SET {column} = ?, {other_column} = NULL, updated_at = ? WHERE id = ?",
+            (number, now, int(media_id)),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def clear_media_grouping(media_id: int) -> bool:
     """Clear series grouping fields without deleting the media row or file."""
     now = datetime.now().isoformat(timespec="seconds")
@@ -4439,6 +4761,59 @@ def migrate_selected_catalog_schema(conn: Optional[sqlite3.Connection] = None) -
     except Exception:
         conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_series_meta_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the display-only series_meta table (additive, idempotent)."""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_series_meta_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS schema_migrations (
+                migration_id TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS series_meta (
+                category TEXT NOT NULL,
+                series_key TEXT NOT NULL,
+                display_title TEXT,
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                year INTEGER,
+                poster_url TEXT,
+                plot TEXT,
+                genres_json TEXT NOT NULL DEFAULT '[]',
+                cast_json TEXT NOT NULL DEFAULT '[]',
+                studio TEXT,
+                tmdb_id INTEGER,
+                anilist_id INTEGER,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (category, series_key)
+            )"""
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
+            (SERIES_META_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except Exception:
+            pass
+        if own_conn:
+            conn.rollback()
         raise
     finally:
         if own_conn:
@@ -5580,6 +5955,7 @@ def reset_all_metadata() -> Dict[str, Any]:
         )
         affected = cur.rowcount
         conn.execute("DELETE FROM series_season_cache")
+        conn.execute("DELETE FROM series_meta")
         conn.commit()
     cleared_cache = _clear_cache_folders(clear_subtitles=False)
     verify_subtitle_files()
@@ -5594,6 +5970,7 @@ def erase_all_media_data() -> Dict[str, Any]:
         # titles, so the "WAS IN LIBRARY" history is cleared as well.
         deleted_tombstones = conn.execute("DELETE FROM media_tombstones").rowcount
         conn.execute("DELETE FROM series_season_cache")
+        conn.execute("DELETE FROM series_meta")
         conn.execute(
             "DELETE FROM sqlite_sequence WHERE name IN "
             "('media_items', 'playlists', 'playlist_items', 'media_tombstones')"

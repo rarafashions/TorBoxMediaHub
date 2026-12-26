@@ -88,6 +88,14 @@ def _public_item(item, rich=True):
         key = db.adult_series_source_key(copy)
         if key:
             copy["series_source_key"] = hashlib.sha256(key.encode("utf8")).hexdigest()
+    elif copy.get("tmdb_id") or copy.get("anilist_id"):
+        # Mainstream rows also carry an opaque provider source scope so older
+        # clients can distinguish same-title rows without understanding the
+        # canonical series_key format.
+        source = f"tmdb:{copy['tmdb_id']}" if copy.get("tmdb_id") else f"anilist:{copy['anilist_id']}"
+        copy["series_source_key"] = hashlib.sha256(source.encode("utf8")).hexdigest()
+    if not copy.get("series_key"):
+        copy["series_key"] = db.series_key_for_row(copy)
     copy.pop("stream_url", None)
     if not rich:
         for key in ("plot", "cast", "cast_json", "samples", "samples_json", "actresses", "actresses_json"):

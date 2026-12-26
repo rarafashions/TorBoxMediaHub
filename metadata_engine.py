@@ -1848,6 +1848,124 @@ def _fetch_tvmaze_fallback(title_query: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def search_series_matches(
+    series_title: str,
+    category: str,
+    tmdb_api_key: str = "",
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """Search the provider catalogue for fix-match candidates (never saves)."""
+    clean_q = clean_search_title(series_title)
+    cat = str(category or "").strip().lower()
+    try:
+        max_results = max(1, min(int(limit or 5), 10))
+    except (TypeError, ValueError):
+        max_results = 5
+    if not clean_q or cat in ("english_adult", "jav", "indo", "indo_movie"):
+        return []
+
+    if cat in ("anime", "donghua"):
+        gql = """
+        query ($search: String, $perPage: Int) {
+          Page(page: 1, perPage: $perPage) {
+            media(search: $search, type: ANIME, sort: SEARCH_MATCH) {
+              id
+              episodes
+              format
+              seasonYear
+              countryOfOrigin
+              title { english romaji native }
+              coverImage { large }
+            }
+          }
+        }
+        """
+        try:
+            resp = HTTP_SESSION.post(
+                "https://graphql.anilist.co",
+                json={"query": gql, "variables": {"search": clean_q, "perPage": max_results * 2}},
+                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                return []
+            rows = (((resp.json().get("data") or {}).get("Page") or {}).get("media") or [])
+        except Exception:
+            return []
+        matches: List[Dict[str, Any]] = []
+        for media in rows:
+            title_obj = media.get("title") or {}
+            display = title_obj.get("english") or title_obj.get("romaji") or title_obj.get("native") or ""
+            if not display or not media.get("id"):
+                continue
+            similarity = max(
+                (_title_similarity(clean_q, candidate) for candidate in title_obj.values() if candidate),
+                default=0.0,
+            )
+            if similarity < 0.45:
+                continue
+            origin = str(media.get("countryOfOrigin") or "").upper()
+            item_category = "donghua" if origin in ("CN", "TW") else "anime"
+            matches.append({
+                "provider": "anilist",
+                "provider_id": str(media["id"]),
+                "title": display,
+                "original_title": title_obj.get("native") or title_obj.get("romaji") or "",
+                "year": media.get("seasonYear"),
+                "episodes": int(media.get("episodes") or 0),
+                "format": media.get("format") or "",
+                "category": item_category,
+                "poster_url": ((media.get("coverImage") or {}).get("large") or ""),
+                "score": round(float(similarity), 3),
+            })
+        matches.sort(key=lambda row: (-float(row.get("score") or 0), int(row.get("year") or 9999)))
+        return matches[:max_results]
+
+    if cat == "tv_show":
+        api_key = str(tmdb_api_key or "").strip()
+        if not api_key:
+            return []
+        try:
+            resp = HTTP_SESSION.get(
+                "https://api.themoviedb.org/3/search/tv",
+                params={"api_key": api_key, "query": clean_q, "include_adult": "false"},
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                return []
+            rows = resp.json().get("results") or []
+        except Exception:
+            return []
+        matches = []
+        for row in rows:
+            name = row.get("name") or row.get("original_name") or ""
+            if not name or not row.get("id"):
+                continue
+            similarity = max(
+                (_title_similarity(clean_q, cand) for cand in (row.get("name"), row.get("original_name")) if cand),
+                default=0.0,
+            )
+            if similarity < 0.45:
+                continue
+            poster_path = row.get("poster_path") or ""
+            matches.append({
+                "provider": "tmdb",
+                "provider_id": str(row["id"]),
+                "title": name,
+                "original_title": row.get("original_name") or "",
+                "year": _extract_year(row.get("first_air_date") or ""),
+                "episodes": int(row.get("number_of_episodes") or 0),
+                "format": "TV",
+                "category": "tv_show",
+                "poster_url": f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else "",
+                "score": round(float(similarity), 3),
+            })
+        matches.sort(key=lambda row: (-float(row.get("score") or 0), int(row.get("year") or 9999)))
+        return matches[:max_results]
+
+    return []
+
+
 def fetch_official_series_seasons(
     series_title: str,
     category: str,
@@ -1881,6 +1999,7 @@ def fetch_official_series_seasons(
               Media(search: $search, id: $id, type: ANIME, sort: SEARCH_MATCH) {
                 id
                 episodes
+                format
                 seasonYear
                 title { english romaji }
                 relations {
@@ -1911,6 +2030,10 @@ def fetch_official_series_seasons(
                 if media:
                     ext_id = str(media.get("id"))
                     main_eps = int(media.get("episodes") or 0)
+                    main_format = str(media.get("format") or "").upper()
+                    if main_format in ("MOVIE", "OVA", "SPECIAL"):
+                        # Movies/OVAs/specials are never counted as missing regular episodes.
+                        return ext_id, []
                     seasons.append(
                         {
                             "season_number": 1,
@@ -2028,7 +2151,10 @@ def fetch_official_series_seasons(
                     eps = ep_resp.json() or []
                     by_season: Dict[int, int] = {}
                     for ep in eps:
-                        sn = int(ep.get("season") or 1)
+                        raw_season = ep.get("season")
+                        sn = int(raw_season if raw_season is not None else 1)
+                        if sn <= 0:
+                            continue
                         by_season[sn] = by_season.get(sn, 0) + 1
                     seasons_out = [
                         {

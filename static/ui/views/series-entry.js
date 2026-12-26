@@ -28,6 +28,23 @@ function episodeCount(ctx, count) {
   return `${ctx.numberLabel(n)} ${n === 1 ? "episode" : "episodes"}`;
 }
 
+function seasonNumberOf(item) {
+  const raw = item ? item.season_num : null;
+  if (raw == null || String(raw).trim() === "") return 1;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : 1;
+}
+
+function seasonLabel(number, fallback = "") {
+  return Number(number) === 0 ? (fallback || "Specials") : (fallback || `Season ${number}`);
+}
+
+function numericSeason(value, fallback = 1) {
+  if (value == null || String(value).trim() === "") return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 function seasonCount(ctx, count) {
   const n = Number(count) || 0;
   return `${ctx.numberLabel(n)} ${n === 1 ? "season" : "seasons"}`;
@@ -121,7 +138,7 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
                   seriesTitle: group.title,
                   category: group.category || "tv_show",
                   cacheMode: release.cached === true ? "cached" : "uncached",
-                  season: Number(season) || 1,
+                  season: numericSeason(season),
                   episode: Number(release.episode) || null,
                 });
                 const res = await api(request.endpoint, jsonBody(request.body));
@@ -184,7 +201,7 @@ function renderSeriesCacheResults(ctx, host, data, group, season, onSent) {
                 seriesTitle: group.title,
                 category: group.category || "tv_show",
                 cacheMode: release.cached ? "cached" : "uncached",
-                season: Number(season) || 1,
+                season: numericSeason(season),
                 episode: Number(release.episode) || null,
               });
               const res = await api(request.endpoint, jsonBody(request.body));
@@ -206,7 +223,7 @@ function episodeTag(item) {
   if (item.episode_num == null) return "";
   const episode = Number(item.episode_num);
   if (!Number.isFinite(episode) || episode <= 0) return "";
-  const season = Number(item.season_num) || 1;
+  const season = seasonNumberOf(item);
   return `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
 }
 
@@ -266,8 +283,8 @@ function representativeItem(group) {
 
 function seriesNextEpisode(ctx, group) {
   const items = (group.items || []).slice().sort((a, b) => {
-    const sa = Number(a.season_num) || 1;
-    const sb = Number(b.season_num) || 1;
+    const sa = seasonNumberOf(a);
+    const sb = seasonNumberOf(b);
     if (sa !== sb) return sa - sb;
     return (Number(a.episode_num) || 0) - (Number(b.episode_num) || 0);
   });
@@ -662,11 +679,11 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
 
   function renderPlaylistsPanel(noticeText = "") {
     const playlists = Array.isArray(ctx.state && ctx.state.playlists) ? ctx.state.playlists : [];
-    const activeSeason = Number(modalCtx.activeSeason) || 1;
+    const activeSeason = numericSeason(modalCtx.activeSeason);
     const allItems = group.items || [];
     const seasonItems = (Array.isArray(modalCtx.activeItems) && modalCtx.activeItems.length
       ? modalCtx.activeItems
-      : allItems.filter((item) => (Number(item.season_num) || 1) === activeSeason));
+      : allItems.filter((item) => seasonNumberOf(item) === activeSeason));
     const rows = playlists.map((playlist) => {
       const memberIds = new Set((Array.isArray(playlist.items) ? playlist.items : [])
         .map((entry) => Number(entry && entry.id != null ? entry.id : entry)));
@@ -683,7 +700,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
     const scope = el("select", { class: "v6-input", "aria-label": "Playlist scope" },
       el("option", {
         value: "season",
-        text: `Season ${activeSeason} (${episodeCount(ctx, seasonItems.length)})`,
+        text: `${seasonLabel(activeSeason)} (${episodeCount(ctx, seasonItems.length)})`,
         selected: modalCtx.playlistScope !== "all",
       }),
       el("option", {
@@ -778,7 +795,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
 
   function buildSubtitlesPanel(data) {
     const seasonItems = Array.isArray(data.items) ? data.items : [];
-    const activeSeason = Number(data.active_season) || 1;
+    const activeSeason = numericSeason(data.active_season);
     const panel = el("div", { class: "v6-sd-subtitles" });
     const coverageHost = el("div", { class: "v6-sd-coverage" });
     const listHost = el("div", { class: "v6-sd-sub__list" });
@@ -808,18 +825,18 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
     const paintCoverage = () => {
       const seasons = Array.isArray(data.seasons) && data.seasons.length
         ? data.seasons
-        : [{ season_number: activeSeason, name: `Season ${activeSeason}` }];
+        : [{ season_number: activeSeason, name: seasonLabel(activeSeason) }];
       const rows = seasons.map((season) => {
-        const sn = Number(season.season_number) || 1;
+        const sn = numericSeason(season.season_number);
         // The active season keeps its fresh per-episode tracks; other seasons use
         // the backend series-wide subtitle_stats instead of stale bootstrap rows.
         const stats = sn === activeSeason ? null : seasonStats(sn);
         const items = sn === activeSeason
           ? seasonItems
-          : (group.items || []).filter((item) => (Number(item.season_num) || 1) === sn);
+          : (group.items || []).filter((item) => seasonNumberOf(item) === sn);
         const coverage = stats ? coverageFromStats(stats) : subtitleCoverage(items);
         return el("div", { class: "v6-sd-coverage__row" },
-          el("span", { class: "v6-sd-coverage__season", text: season.name || `Season ${sn}` }),
+          el("span", { class: "v6-sd-coverage__season", text: season.name || seasonLabel(sn) }),
           el("span", { class: "v6-sd-coverage__stat", text: `${numberLabel(coverage.total)} in Library` }),
           coverageChip(`ID ${numberLabel(coverage.id)}/${numberLabel(coverage.total)}`, coverage.id > 0),
           coverageChip(`EN ${numberLabel(coverage.en)}/${numberLabel(coverage.total)}`, coverage.en > 0),
@@ -987,7 +1004,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       try {
         confirmed = await askConfirm({
           title: "Find missing subtitles",
-          message: `Search missing ID/EN subtitles for ${episodeCount(ctx, ids.length)} in Season ${activeSeason}? A background task will run; cancel it from Downloads \u2192 Background tasks.`,
+          message: `Search missing ID/EN subtitles for ${episodeCount(ctx, ids.length)} in ${seasonLabel(activeSeason)}? A background task will run; cancel it from Downloads \u2192 Background tasks.`,
           confirmLabel: "Find subtitles",
         });
       } catch (_) {
@@ -999,7 +1016,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       batchNote.textContent = `Starting subtitle search for ${episodeCount(ctx, ids.length)}...`;
       try {
         const res = await api("/api/tasks/batch-subtitle", jsonBody({ media_ids: ids }));
-        if (typeof ctx.adoptTask === "function") ctx.adoptTask(res, `Find subtitles \u00B7 Season ${activeSeason}`);
+        if (typeof ctx.adoptTask === "function") ctx.adoptTask(res, `Find subtitles \u00B7 ${seasonLabel(activeSeason)}`);
         batchNote.textContent = `Background subtitle search started for ${episodeCount(ctx, ids.length)}. Open Downloads \u2192 Background tasks to watch progress or cancel.`;
         toast(`Subtitle search started for ${episodeCount(ctx, ids.length)}`);
       } catch (err) {
@@ -1020,7 +1037,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
         coverageHost
       ),
       el("section", { class: "v6-tool v6-tool--wide" },
-        el("h3", { class: "v6-tool__title", text: `Episode subtitles \u00B7 Season ${activeSeason}` }),
+        el("h3", { class: "v6-tool__title", text: `Episode subtitles \u00B7 ${seasonLabel(activeSeason)}` }),
         el("div", { class: "v6-inline" }, batchButton),
         batchNote,
         listHost
@@ -1054,6 +1071,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
         category: group.category,
         ...extra,
       };
+      if (group.seriesKey) payload.series_key = group.seriesKey;
       if (group.sourceScoped && group.items[0] && group.items[0].id) {
         payload.anchor_id = group.items[0].id;
       }
@@ -1257,6 +1275,198 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       }, { busyText: "Removing..." }).catch((err) => toast(err.message)),
     });
 
+    const matchQueryInput = el("input", {
+      class: "v6-input", type: "text", value: group.title,
+      "aria-label": "Provider search title",
+    });
+    const matchResultsHost = el("div", { class: "v6-tool__result" });
+    const matchProvider = group.category === "tv_show" ? "tmdb" : "anilist";
+    const supportsFixMatch = ["tv_show", "anime", "donghua"].includes(group.category);
+    const renderMatchResults = (matches) => {
+      if (!Array.isArray(matches) || !matches.length) {
+        mountAll(matchResultsHost, el("p", {
+          class: "v6-panel__note",
+          text: "No provider match was found. Try the original title or a shorter query.",
+        }));
+        return;
+      }
+      mountAll(matchResultsHost, ...matches.map((match) => el("div", { class: "v6-sd-pack" },
+        el("div", { class: "v6-section-head" },
+          el("strong", { text: match.title || "Untitled" }),
+          el("span", {
+            class: "v6-panel__note",
+            text: [
+              match.year ? String(match.year) : "",
+              match.format || "",
+              match.provider ? `${match.provider} #${match.provider_id}` : "",
+              match.episodes ? `${numberLabel(match.episodes)} ep` : "",
+            ].filter(Boolean).join(" \u00B7 "),
+          })
+        ),
+        match.original_title && match.original_title !== match.title
+          ? el("p", { class: "v6-panel__note", text: match.original_title })
+          : null,
+        el("div", { class: "v6-inline" },
+          el("button", {
+            class: "v6-btn v6-btn--sm v6-btn--primary", type: "button",
+            text: `Match ${match.provider === "anilist" ? "AniList" : "TMDb"} #${match.provider_id}`,
+            onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+              const confirmed = await askConfirm({
+                title: "Fix match",
+                message: `Match "${group.title}" to "${match.title}" (#${match.provider_id})? `
+                  + `The provider ID is saved for the whole series.`,
+                confirmLabel: "Save match",
+              });
+              if (!confirmed) return;
+              const res = await manageAction("fix_match", {
+                provider: match.provider, provider_id: Number(match.provider_id),
+                display_title: match.title || "", year: match.year || null,
+              });
+              setBulkNote(summarize(res));
+              if ((res.updated || 0) === 0) {
+                toast((res.errors && res.errors[0] && res.errors[0].error) || res.message || "Match could not be saved.");
+                return;
+              }
+              toast(res.message || "Provider match saved");
+              packRequest = null;
+              modalCtx.seriesData = null;
+              await reopenSeries(group.title);
+            }, { busyText: "Saving..." }).catch((err) => toast(err.message)),
+          })
+        )
+      )));
+    };
+    const matchSearchButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Search provider",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const query = matchQueryInput.value.trim();
+        if (!query) { toast("Enter a title to search first."); return; }
+        matchResultsHost.replaceChildren(el("p", { class: "v6-panel__note", text: "Searching provider catalogue..." }));
+        const params = new URLSearchParams({
+          series_title: query, category: group.category, limit: "5",
+        });
+        const res = await api(`/api/series/match-candidates?${params.toString()}`);
+        renderMatchResults(res.items || []);
+      }, { busyText: "Searching..." }).catch((err) => toast(err.message)),
+    });
+
+    const mergeTitleInput = el("input", {
+      class: "v6-input", type: "text", placeholder: "Target series title",
+      "aria-label": "Target series title for merge",
+    });
+    const mergeCategorySelect = el("select", { class: "v6-input", "aria-label": "Target series category for merge" },
+      ...Object.entries(CAT_LABELS)
+        .filter(([key]) => key !== "all" && key !== "uncategorized")
+        .map(([key, label]) => el("option", {
+          value: key, text: label, selected: key === group.category,
+        }))
+    );
+    const mergeButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Merge into target",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const targetTitle = mergeTitleInput.value.trim();
+        if (!targetTitle) { toast("Enter the target series title first."); return; }
+        const targetCategory = mergeCategorySelect.value;
+        if (targetTitle.toLowerCase() === group.title.toLowerCase() && targetCategory === group.category) {
+          toast("Source and target series are the same.");
+          return;
+        }
+        const confirmed = await askConfirm({
+          title: "Merge series",
+          message: `Move ${total} ${plural} from "${group.title}" into "${targetTitle}" `
+            + `(${CAT_LABELS[targetCategory] || targetCategory})? Files stay in the Library.`,
+          confirmLabel: "Merge series",
+        });
+        if (!confirmed) return;
+        setBulkNote(`Merging ${total} ${plural} into "${targetTitle}"...`);
+        const res = await manageAction("merge_series", {
+          target_series_title: targetTitle, target_category: targetCategory,
+        });
+        setBulkNote(summarize(res));
+        if ((res.failed || 0) > 0) {
+          toast(`${res.failed} episode update${res.failed === 1 ? "" : "s"} failed`);
+        }
+        if ((res.updated || 0) === 0) {
+          if ((res.failed || 0) === 0) toast(res.message || "No episode was merged.");
+          return;
+        }
+        toast(res.message || `Merged into "${targetTitle}"`);
+        if (modal) modal.close();
+        if (typeof ctx.refreshBootstrap === "function") await ctx.refreshBootstrap(false);
+        if (typeof ctx.render === "function") ctx.render();
+      }, { busyText: "Merging..." }).catch((err) => toast(err.message)),
+    });
+
+    const splitChecks = [];
+    const splitList = el("div", { class: "v6-sd-split-list" },
+      ...(group.items || [])
+        .slice()
+        .sort((a, b) => (
+          seasonNumberOf(a) - seasonNumberOf(b)
+          || Number(a.episode_num || 0) - Number(b.episode_num || 0)
+          || String(a.file_name || "").localeCompare(String(b.file_name || ""))
+        ))
+        .map((item) => {
+          const checkbox = el("input", { type: "checkbox", "aria-label": `Select ${item.file_name || item.title || "episode"}` });
+          splitChecks.push({ item, checkbox });
+          const tag = episodeTag(item);
+          return el("label", { class: "v6-toggle-row" },
+            checkbox,
+            el("span", {
+              text: [
+                tag || "Episode",
+                item.title || item.file_name || `#${item.id}`,
+              ].filter(Boolean).join(" \u00B7 "),
+            })
+          );
+        })
+    );
+    const splitTitleInput = el("input", {
+      class: "v6-input", type: "text", placeholder: "New series title",
+      "aria-label": "New series title for split",
+    });
+    const splitCategorySelect = el("select", { class: "v6-input", "aria-label": "New series category for split" },
+      ...Object.entries(CAT_LABELS)
+        .filter(([key]) => key !== "all" && key !== "uncategorized")
+        .map(([key, label]) => el("option", {
+          value: key, text: label, selected: key === group.category,
+        }))
+    );
+    const splitButton = el("button", {
+      class: "v6-btn v6-btn--sm", type: "button", text: "Split selected episodes",
+      onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+        const selected = splitChecks
+          .filter((entry) => entry.checkbox.checked)
+          .map((entry) => Number(entry.item.id))
+          .filter((id) => Number.isFinite(id) && id > 0);
+        if (!selected.length) { toast("Select at least one episode to split."); return; }
+        if (selected.length >= total) { toast("Leave at least one episode in the original series."); return; }
+        const newTitle = splitTitleInput.value.trim();
+        if (!newTitle) { toast("Enter the new series title first."); return; }
+        const newCategory = splitCategorySelect.value;
+        const confirmed = await askConfirm({
+          title: "Split series",
+          message: `Move ${episodeCount(ctx, selected.length)} into "${newTitle}" `
+            + `(${CAT_LABELS[newCategory] || newCategory})? Provider match is cleared for the new series.`,
+          confirmLabel: "Split series",
+        });
+        if (!confirmed) return;
+        setBulkNote(`Splitting ${episodeCount(ctx, selected.length)} into "${newTitle}"...`);
+        const res = await manageAction("split_series", {
+          media_ids: selected, new_series_title: newTitle, new_category: newCategory,
+        });
+        setBulkNote(summarize(res));
+        if ((res.updated || 0) === 0) {
+          toast((res.errors && res.errors[0] && res.errors[0].error) || res.message || "No episode was split.");
+          return;
+        }
+        toast(res.message || `Split into "${newTitle}"`);
+        packRequest = null;
+        modalCtx.seriesData = null;
+        await reopenSeries(group.title);
+      }, { busyText: "Splitting..." }).catch((err) => toast(err.message)),
+    });
+
     const packsHost = el("div", { class: "v6-tool__result" });
     const packField = (labelText, control) => field(labelText, control);
 
@@ -1393,6 +1603,38 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
           }),
           el("div", { class: "v6-inline" }, posterInput, posterButton)
         ),
+        supportsFixMatch ? el("section", { class: "v6-tool v6-tool--wide" },
+          el("h3", { class: "v6-tool__title", text: "Fix provider match" }),
+          el("p", {
+            class: "v6-panel__note",
+            text: `Search ${matchProvider === "anilist" ? "AniList" : "TMDb"} and save the correct provider ID to this series. Display metadata is stored in series_meta; episodes keep their own metadata.`,
+          }),
+          el("div", { class: "v6-inline" }, matchQueryInput, matchSearchButton),
+          matchResultsHost
+        ) : null,
+        el("section", { class: "v6-tool v6-tool--wide" },
+          el("h3", { class: "v6-tool__title", text: "Merge & split series" }),
+          el("p", {
+            class: "v6-panel__note",
+            text: "Merge moves every episode here into another series. Split moves only the selected episodes into a new series and clears their provider match so they stay separate.",
+          }),
+          el("div", { class: "v6-curate" },
+            field("Merge target title", mergeTitleInput),
+            field("Merge target category", mergeCategorySelect)
+          ),
+          el("div", { class: "v6-inline" }, mergeButton),
+          el("details", { class: "v6-sd-details" },
+            el("summary", { class: "v6-sd-details__summary", text: "Split selected episodes" }),
+            el("div", { class: "v6-sd-details__body" },
+              splitList,
+              el("div", { class: "v6-curate" },
+                field("New series title", splitTitleInput),
+                field("New series category", splitCategorySelect)
+              ),
+              el("div", { class: "v6-inline" }, splitButton)
+            )
+          )
+        ),
         el("section", { class: "v6-tool v6-tool--wide" },
           el("h3", { class: "v6-tool__title", text: "Series tasks" }),
           el("p", {
@@ -1434,6 +1676,10 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       modalCtx.pollTimer = null;
     }
     const params = new URLSearchParams({ series_title: group.title, category: group.category });
+    const canonicalKey = group.seriesKey
+      || (group.items && group.items[0] ? group.items[0].series_key : "");
+    if (canonicalKey) params.set("series_key", String(canonicalKey));
+    if (modalCtx.numbering === "absolute") params.set("numbering", "absolute");
     // Older servers omit series_source_key; keep their original API behavior.
     if (group.sourceScoped && group.items[0] && group.items[0].id) params.set("anchor_id", String(group.items[0].id));
     if (season) params.set("season", String(season));
@@ -1442,8 +1688,9 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       const data = await api(`/api/series/episodes-status?${params.toString()}`);
       if (!modalCtx.alive || token !== modalCtx.loadToken) return;
       modalCtx.seriesData = data;
+      if (data.series_key) group.seriesKey = data.series_key;
       const seasonList = Array.isArray(data.seasons) ? data.seasons : [];
-      const activeSeasonNum = Number(data.active_season) || 1;
+      const activeSeasonNum = numericSeason(data.active_season);
       modalCtx.activeSeason = activeSeasonNum;
       modalCtx.activeItems = Array.isArray(data.items) ? data.items : [];
       const activeSeasonInfo = seasonList.find((s) => Number(s.season_number) === activeSeasonNum) || null;
@@ -1458,7 +1705,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       });
       const seasonButtons = [];
       seasonList.forEach((s) => {
-        const sn = Number(s.season_number || 1);
+        const sn = numericSeason(s.season_number);
         const isActive = sn === activeSeasonNum;
         const official = Number(s.episode_count) || 0;
         const presentHere = (data.items || []).length;
@@ -1468,15 +1715,29 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
           dataset: { season: String(sn) },
           onclick: () => load(sn),
         },
-          el("span", { class: "v6-sd-season__name", text: s.name || `Season ${sn}` }),
+          el("span", { class: "v6-sd-season__name", text: s.name || seasonLabel(sn) }),
           el("span", {
             class: "v6-sd-season__count",
-            text: official ? `${numberLabel(official)} ep` : isActive ? `${numberLabel(presentHere)} ep` : "",
+            text: sn === 0
+              ? (isActive ? `${numberLabel(presentHere)} specials` : "")
+              : official ? `${numberLabel(official)} ep` : isActive ? `${numberLabel(presentHere)} ep` : "",
           })
         );
         seasonButtons.push({ sn, btn: tabBtn });
         seasonBar.append(tabBtn);
       });
+
+      const numberingToggle = el("label", { class: "v6-toggle-row" },
+        el("input", {
+          type: "checkbox", checked: modalCtx.numbering === "absolute",
+          "aria-label": "Use absolute episode numbering",
+          onchange: (event) => {
+            modalCtx.numbering = event.currentTarget.checked ? "absolute" : "season";
+            load(activeSeasonNum);
+          },
+        }),
+        el("span", { text: "Absolute numbering (ignore season mapping)" })
+      );
       seasonBar.addEventListener("keydown", (event) => {
         const idx = seasonButtons.findIndex((entry) => entry.btn === document.activeElement);
         if (idx < 0 || !seasonButtons.length) return;
@@ -1521,9 +1782,11 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
           el("div", { class: "v6-sd-hero__pills" },
             el("span", {
               class: "v6-sd-pill " + (seasonComplete ? "v6-sd-pill--ok" : "v6-sd-pill--warn"),
-              text: seasonComplete ? "Season complete" : missing.length
-                ? `${episodeCount(ctx, missing.length)} missing`
-                : "Episode status incomplete",
+              text: activeSeasonNum === 0
+                ? (seasonComplete ? "Specials available" : "No specials in the Library")
+                : seasonComplete ? "Season complete" : missing.length
+                  ? `${episodeCount(ctx, missing.length)} missing`
+                  : "Episode status incomplete",
             }),
             activeSeasonInfo && activeSeasonInfo.source
               ? el("span", { class: "v6-sd-pill", text: `Source: ${activeSeasonInfo.source}` })
@@ -1595,7 +1858,11 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       const cacheHost = el("div", { class: "v6-tool__result" });
       const statusHost = el("div", { class: "v6-tool__result" });
       let localRefreshing = false;
-      const seasonNumber = () => Number(season) || Number(data.active_season) || 1;
+      const seasonNumber = () => (
+        season != null && String(season).trim() !== ""
+          ? numericSeason(season)
+          : numericSeason(data.active_season)
+      );
       const refreshDownloads = async (options) => {
         const opts = options || {};
         if (!modalCtx.alive || localRefreshing || token !== modalCtx.loadToken) return;
@@ -1668,13 +1935,13 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
                       ...jsonBody({
                         series_title: group.title,
                         category: group.category || "tv_show",
-                        season: Number(data.active_season) || 1,
+                        season: numericSeason(data.active_season),
                         episodes: missing,
                         tmdb_id: data.tmdb_id || null,
                       }),
                       signal: controller.signal,
                     });
-                    renderEpisodeResults(ctx, searchHost, res, group, Number(data.active_season) || 1, refreshDownloads);
+                    renderEpisodeResults(ctx, searchHost, res, group, numericSeason(data.active_season), refreshDownloads);
                   })
                     .catch((err) => {
                       searchHost.replaceChildren(el("p", {
@@ -1693,11 +1960,11 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
                     const res = await api("/api/series/check-torbox-cache", jsonBody({
                       series_title: group.title,
                       category: group.category || "tv_show",
-                      season: Number(data.active_season) || 1,
+                      season: numericSeason(data.active_season),
                       missing_episodes: missing,
                       tmdb_id: data.tmdb_id || null,
                     }));
-                    renderSeriesCacheResults(ctx, cacheHost, res, group, Number(data.active_season) || 1, refreshDownloads);
+                    renderSeriesCacheResults(ctx, cacheHost, res, group, numericSeason(data.active_season), refreshDownloads);
                   }, { busyText: "Checking..." }).catch((err) => {
                     cacheHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message }));
                   });
@@ -1712,6 +1979,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
 
       mountAll(episodesHost,
         seasonBar,
+        seasonBar.children.length ? numberingToggle : null,
         seasonBar.children.length ? null : el("p", { class: "v6-panel__note", text: data.status_message || "" }),
         allIds.length
           ? el("div", { class: "v6-sd-bulk" },

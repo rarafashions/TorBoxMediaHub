@@ -501,10 +501,20 @@
     const cat = String((item && item.content_category) || "").toLowerCase();
     if (!YV_SERIES_CATS.has(cat)) return "";
     if (!String(item.series_title || "").trim() && item.episode_num == null) return "";
-    const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
-    if (!key) return "";
-    const isAdult = YV_ADULT_CATS.has(cat);
-    return (isAdult ? "adult:" : "mainstream:") + key + (isAdult && item.series_source_key ? ":" + item.series_source_key : "");
+    let base = String(item.series_key || "").trim();
+    if (!base) {
+      const tmdb = String(item.tmdb_id ?? "").trim();
+      const anilist = String(item.anilist_id ?? "").trim();
+      if (/^\d+$/.test(tmdb)) base = `${cat}:tmdb:${Number(tmdb)}`;
+      else if (/^\d+$/.test(anilist)) base = `${cat}:anilist:${Number(anilist)}`;
+      else {
+        const title = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase().replace(/\s+/g, " ");
+        if (!title) return "";
+        base = `${cat}:title:${title}`;
+      }
+    }
+    const source = String(item.series_source_key || "").trim();
+    return base.includes(":title:") && source ? `${base}:${source}` : base;
   }
 
   function collapseSeriesForGrid(items) {
@@ -536,7 +546,9 @@
       g.total += 1;
       if (isWatched(item)) g.watched += 1;
       if (!g.posterItem && posterFor(item)) g.posterItem = item;
-      const sn = Number(item.season_num || 1);
+      const rawSeason = item.season_num;
+      const parsedSeason = rawSeason == null || String(rawSeason).trim() === "" ? 1 : Number(rawSeason);
+      const sn = Number.isFinite(parsedSeason) ? parsedSeason : 1;
       let s = g.seasons.get(sn);
       if (!s) {
         s = { season: sn, episodes: new Set(), items: [], watched: 0, missing: [], total: 0 };
@@ -554,17 +566,26 @@
       if (isAdult && (g.items.length < 3 || numbered < 3)) continue;
       if (!isAdult && g.items.length < 2) continue;
       let missing = 0;
-      for (const s of g.seasons.values()) {
+      let episodeCount = 0;
+      let seasonCount = 0;
+      for (const [seasonNumber, s] of g.seasons.entries()) {
+        if (seasonNumber === 0) {
+          s.missing = [];
+          s.total = s.items.length;
+          continue;
+        }
         const nums = Array.from(s.episodes).sort((a, b) => a - b);
         const max = nums.length ? nums[nums.length - 1] : 0;
         const present = new Set(nums);
         for (let e = 1; e <= max; e++) if (!present.has(e)) s.missing.push(e);
         s.total = max;
         missing += s.missing.length;
+        episodeCount += s.total;
+        seasonCount += 1;
       }
       g.missing = missing;
-      g.seasonCount = g.seasons.size;
-      g.episodeCount = Array.from(g.seasons.values()).reduce((sum, s) => sum + s.total, 0);
+      g.seasonCount = seasonCount;
+      g.episodeCount = episodeCount;
       valid.set(gk, g);
     }
     const seen = new Set();

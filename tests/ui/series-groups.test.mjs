@@ -175,6 +175,61 @@ console.log("series-groups behaviour tests passed");
   }
 }
 
+// The same title in different mainstream categories stays separate. Matching
+// on a bare title used to merge a TV show and an anime with a shared name.
+{
+  for (const order of [
+    [
+      episode({ id: 201, content_category: "tv_show", series_title: "Same Name" }),
+      episode({ id: 202, content_category: "anime", series_title: "Same Name" }),
+    ],
+  ]) {
+    const groups = groupSeriesItems(order, poster);
+    assert.equal(groups.length, 2);
+    assert.deepEqual(groups.map((g) => g.category).sort(), ["anime", "tv_show"]);
+    for (const group of groups) {
+      assert.equal(group.items.length, 1);
+      assert.ok(group.seriesKey.startsWith(`${group.category}:title:`));
+    }
+  }
+}
+
+// Provider IDs are authoritative and category-scoped, so a provider retitle
+// does not split a series and two categories cannot collide on one ID.
+{
+  const groups = groupSeriesItems([
+    episode({ id: 211, content_category: "anime", series_title: "Old Name", anilist_id: 42 }),
+    episode({ id: 212, content_category: "anime", series_title: "New Name", anilist_id: 42 }),
+    episode({ id: 213, content_category: "tv_show", series_title: "New Name", tmdb_id: 42 }),
+  ], poster);
+  assert.equal(groups.length, 2);
+  const anime = groups.find((g) => g.category === "anime");
+  assert.equal(anime.total, 2);
+  assert.equal(anime.seriesKey, "anime:anilist:42");
+  assert.equal(groups.find((g) => g.category === "tv_show").seriesKey, "tv_show:tmdb:42");
+}
+
+// Season 0 is a separate Specials bucket: it is preserved (not coerced to
+// season 1), never produces missing-episode entries, and is not counted as a
+// regular season.
+{
+  const groups = groupSeriesItems([
+    episode({ id: 221, season_num: 1, episode_num: 1 }),
+    episode({ id: 222, season_num: 1, episode_num: 3 }),
+    episode({ id: 223, season_num: 0, episode_num: 1, series_title: "Dark" }),
+    episode({ id: 224, season_num: 0, episode_num: 2, series_title: "Dark" }),
+  ], poster);
+  assert.equal(groups.length, 1);
+  const [dark] = groups;
+  assert.deepEqual(dark.seasons.get(0).missing, []);
+  assert.equal(dark.seasons.get(0).items.length, 2);
+  assert.equal(dark.specialsCount, 2);
+  assert.deepEqual(dark.seasons.get(1).missing, [2]);
+  assert.equal(dark.missing, 1);
+  assert.equal(dark.seasonCount, 1);
+  assert.equal(dark.episodeCount, 3);
+}
+
 // Server-provided opaque source IDs keep same-title folder groups distinct.
 {
   const rows = [];

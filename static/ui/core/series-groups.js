@@ -17,6 +17,39 @@ export const ADULT_SERIES_CATEGORIES = new Set(["english_adult", "jav", "indo"])
  * already requires at least this many video files. */
 export const MIN_ADULT_PACK_ITEMS = 3;
 
+function normalizedSeriesTitle(item) {
+  return String(item.series_title || item.title || item.file_name || "")
+    .trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+/**
+ * Canonical category-scoped series identity.
+ * Provider IDs win over titles so retitles and same-title anime/TV rows stay
+ * separate; older payloads without `series_key` use the same fallback order.
+ */
+export function canonicalSeriesKey(item) {
+  if (!item) return "";
+  const category = String(item.content_category || "").trim().toLowerCase();
+  if (!category) return "";
+  const provided = String(item.series_key || "").trim();
+  if (provided) return provided;
+  const tmdb = String(item.tmdb_id ?? "").trim();
+  if (/^\d+$/.test(tmdb)) return `${category}:tmdb:${Number(tmdb)}`;
+  const anilist = String(item.anilist_id ?? "").trim();
+  if (/^\d+$/.test(anilist)) return `${category}:anilist:${Number(anilist)}`;
+  const title = normalizedSeriesTitle(item);
+  return title ? `${category}:title:${title}` : "";
+}
+
+/** Group key including the opaque source scope for title-fallback rows. */
+export function seriesGroupKey(item) {
+  const base = canonicalSeriesKey(item);
+  if (!base) return "";
+  const source = String(item.series_source_key || "").trim();
+  if (!source) return base;
+  return base.includes(":title:") ? `${base}:${source}` : base;
+}
+
 function qualifiesForSeriesView(group) {
   if (!ADULT_SERIES_CATEGORIES.has(String(group.category || "").toLowerCase())) {
     return true;
@@ -38,19 +71,19 @@ export function groupSeriesItems(items, posterUrl) {
   for (const item of Array.isArray(items) ? items : []) {
     if (!SERIES_VIEW_CATEGORIES.has(item.content_category)) continue;
     if (!String(item.series_title || "").trim() && item.episode_num == null) continue;
-    const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
-    if (!key) continue;
-    // A shared title alone must never merge an adult Series with a
-    // mainstream show; the first row otherwise determines the whole group's gate.
+    const key = normalizedSeriesTitle(item) || String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
+    const groupKey = seriesGroupKey(item);
+    if (!groupKey) continue;
     const isAdult = ADULT_SERIES_CATEGORIES.has(item.content_category);
-    const groupKey = (isAdult ? "adult:" : "mainstream:") + key + (isAdult && item.series_source_key ? ":" + item.series_source_key : "");
     let group = map.get(groupKey);
     if (!group) {
       group = {
         key,
+        seriesKey: canonicalSeriesKey(item),
+        groupKey,
         title: String(item.series_title || item.title || item.file_name || "Untitled").trim(),
         category: item.content_category,
-        sourceScoped: Boolean(isAdult && item.series_source_key),
+        sourceScoped: Boolean(item.series_source_key),
         items: [],
         seasons: new Map(),
         watched: 0,
@@ -64,6 +97,7 @@ export function groupSeriesItems(items, posterUrl) {
       };
       map.set(groupKey, group);
     }
+    if (isAdult && item.series_source_key && !group.sourceScoped) group.sourceScoped = true;
     if (item.parent_name) group.aliases.add(String(item.parent_name).toLowerCase());
     group.items.push(item);
     group.total += 1;
@@ -71,11 +105,13 @@ export function groupSeriesItems(items, posterUrl) {
     if (!group.posterItem && cover(item)) group.posterItem = item;
     if (!group.year && item.year) group.year = item.year;
 
-    const sn = Number(item.season_num || 1);
-    let season = group.seasons.get(sn);
+    const rawSeason = item.season_num;
+    const sn = rawSeason == null || String(rawSeason).trim() === "" ? 1 : Number(rawSeason);
+    const safeSeason = Number.isFinite(sn) ? sn : 1;
+    let season = group.seasons.get(safeSeason);
     if (!season) {
-      season = { season: sn, episodes: new Set(), items: [], watched: 0 };
-      group.seasons.set(sn, season);
+      season = { season: safeSeason, episodes: new Set(), items: [], watched: 0 };
+      group.seasons.set(safeSeason, season);
     }
     season.items.push(item);
     const epNum = Number(item.episode_num);
@@ -85,8 +121,17 @@ export function groupSeriesItems(items, posterUrl) {
 
   for (const group of map.values()) {
     let missing = 0;
-    for (const season of group.seasons.values()) {
+    let episodeCount = 0;
+    let seasonCount = 0;
+    for (const [seasonNumber, season] of group.seasons.entries()) {
       const nums = Array.from(season.episodes).sort((a, b) => a - b);
+      if (seasonNumber === 0) {
+        // Specials/OVA are a separate bucket and never count as missing
+        // regular episodes.
+        season.missing = [];
+        season.total = season.items.length;
+        continue;
+      }
       const max = nums.length ? nums[nums.length - 1] : 0;
       const present = new Set(nums);
       season.missing = [];
@@ -95,11 +140,15 @@ export function groupSeriesItems(items, posterUrl) {
       }
       season.total = max;
       missing += season.missing.length;
+      episodeCount += season.total;
+      seasonCount += 1;
     }
     group.missing = missing;
-    group.seasonCount = group.seasons.size;
-    group.episodeCount = Array.from(group.seasons.values())
-      .reduce((sum, season) => sum + season.total, 0);
+    group.seasonCount = seasonCount;
+    group.episodeCount = episodeCount;
+    group.specialsCount = group.seasons.has(0)
+      ? group.seasons.get(0).items.length
+      : 0;
   }
 
   return Array.from(map.values())
@@ -110,10 +159,7 @@ export function groupSeriesItems(items, posterUrl) {
 function seriesItemGroupKey(item) {
   if (!item || !SERIES_VIEW_CATEGORIES.has(item.content_category)) return "";
   if (!String(item.series_title || "").trim() && item.episode_num == null) return "";
-  const key = String(item.series_title || item.title || item.file_name || "").trim().toLowerCase();
-  if (!key) return "";
-  const isAdult = ADULT_SERIES_CATEGORIES.has(item.content_category);
-  return (isAdult ? "adult:" : "mainstream:") + key + (isAdult && item.series_source_key ? ":" + item.series_source_key : "");
+  return seriesGroupKey(item);
 }
 
 /**
@@ -131,10 +177,7 @@ export function collapseSeriesRows(items, allItems, posterUrl) {
   const byId = new Map();
   const byKey = new Map();
   for (const group of groups) {
-    const gk = (group.sourceScoped || ADULT_SERIES_CATEGORIES.has(group.category) ? "adult:" : "mainstream:")
-      + group.key
-      + (group.sourceScoped && group.items[0] && group.items[0].series_source_key ? ":" + group.items[0].series_source_key : "");
-    byKey.set(gk, group);
+    byKey.set(group.groupKey, group);
     for (const member of group.items) {
       if (member && member.id != null) byId.set(Number(member.id), group);
     }

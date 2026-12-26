@@ -1279,21 +1279,68 @@ def api_nzb_cache_status():
     })
 
 
-_SERIES_MANAGE_ACTIONS = {"rename_series", "set_category", "set_poster", "split_pack", "remove_grouping"}
+_SERIES_MANAGE_ACTIONS = {
+    "rename_series", "set_category", "set_poster", "split_pack", "remove_grouping",
+    "fix_match", "merge_series", "split_series",
+}
 
 
-def _resolve_series_group_items(series_title: str, category: str, anchor_id: str = ""):
+def _media_season_number(item: Dict[str, Any]) -> int:
+    """Season number preserving season 0 (Specials) instead of coercing to 1."""
+    raw = item.get("season_num")
+    if raw is None or str(raw).strip() == "":
+        return 1
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _series_season_name(season_number: int, fallback: str = "") -> str:
+    if int(season_number) == 0:
+        return fallback or "Specials"
+    return fallback or f"Season {int(season_number)}"
+
+
+def _resolve_series_group_items(
+    series_title: str,
+    category: str,
+    anchor_id: str = "",
+    series_key: str = "",
+):
     """Return the library rows that belong to one series, honouring adult folder anchors."""
     normalized = str(series_title or "").strip().lower()
-    all_series_items = [
-        it for it in db.query_media_items(category=category, playlist_scope="all")
-        if str(it.get("series_title") or "").strip().lower() == normalized
-    ]
+    category_items = db.query_media_items(category=category, playlist_scope="all")
+    requested_key = str(series_key or "").strip()
+    all_series_items: List[Dict[str, Any]] = []
+    if requested_key:
+        all_series_items = [
+            it for it in category_items
+            if db.series_key_for_row(it) == requested_key
+        ]
+    if not all_series_items and normalized:
+        all_series_items = [
+            it for it in category_items
+            if str(it.get("series_title") or "").strip().lower() == normalized
+        ]
 
     anchor_row = None
     anchor_adult_folder = False
     if anchor_id:
-        anchor_row = next((it for it in all_series_items if str(it.get("id") or "") == str(anchor_id)), None)
+        anchor_row = next(
+            (it for it in all_series_items if str(it.get("id") or "") == str(anchor_id)),
+            None,
+        )
+        if not anchor_row:
+            # A linked provider ID or a retitled row may move the item out of
+            # the legacy title filter; allow the anchor to identify the group.
+            candidate = next(
+                (it for it in category_items if str(it.get("id") or "") == str(anchor_id)),
+                None,
+            )
+            if candidate and not all_series_items:
+                all_series_items = [candidate]
+                anchor_row = candidate
         if anchor_row and category in {"english_adult", "jav", "indo_movie"}:
             anchor_adult_folder = True
             if anchor_row.get("source_type") == "cloud" and anchor_row.get("torbox_item_id") is not None:
@@ -1324,8 +1371,14 @@ def _series_text_list(value) -> List[str]:
 
 
 def _series_overview_payload(items: List[Dict[str, Any]], season_source: str = "",
-                              external_id: Any = None) -> Dict[str, Any]:
-    """Build series-level metadata from a representative episode, never inventing values."""
+                              external_id: Any = None,
+                              meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Build series-level metadata from a representative episode, never inventing values.
+
+    Display-only ``series_meta`` rows (fix match / manual edits) win over the
+    representative episode, while episodes keep their own metadata untouched.
+    """
+    meta = meta or {}
     representative = next(
         (it for it in items if str(it.get("plot") or "").strip() or int(it.get("has_metadata") or 0)),
         items[0] if items else {},
@@ -1336,32 +1389,37 @@ def _series_overview_payload(items: List[Dict[str, Any]], season_source: str = "
 
     def _first(*values):
         for value in values:
-            if value not in (None, "", 0):
+            if value not in (None, "", 0, "[]"):
                 return value
         return None
 
     poster_url = ""
     if representative.get("has_poster") and representative.get("id") is not None:
         poster_url = f"/api/media/{int(representative['id'])}/poster"
+    poster_url = str(meta.get("poster_url") or poster_url)
+
+    tmdb_id = meta.get("tmdb_id") if meta.get("tmdb_id") not in (None, "") else representative.get("tmdb_id")
+    anilist_id = meta.get("anilist_id") if meta.get("anilist_id") not in (None, "") else representative.get("anilist_id")
+    genres = _series_text_list(meta.get("genres")) or _series_text_list(representative.get("genres"))
+    cast = _series_text_list(meta.get("cast")) or _series_text_list(representative.get("cast"))
 
     return {
-        "plot": representative.get("plot") or "",
-        "genres": _series_text_list(representative.get("genres")),
-        "cast": _series_text_list(representative.get("cast")),
-        "studio": representative.get("studio") or "",
+        "display_title": str(meta.get("display_title") or representative.get("series_title") or "").strip(),
+        "plot": str(meta.get("plot") or representative.get("plot") or ""),
+        "genres": genres,
+        "cast": cast,
+        "studio": str(meta.get("studio") or representative.get("studio") or ""),
         "director": representative.get("director") or "",
-        "year": representative.get("year") or None,
+        "year": meta.get("year") or representative.get("year") or None,
         "release_date": representative.get("release_date") or "",
         "rating": float(representative.get("rating") or 0.0),
         "runtime": int(representative.get("runtime") or 0),
         "poster_url": poster_url,
         "provider": provider,
-        "provider_id": _first(
-            representative.get("tmdb_id"), representative.get("anilist_id"), external_id,
-        ),
+        "provider_id": _first(tmdb_id, anilist_id, external_id),
         "external_id": external_id,
-        "tmdb_id": representative.get("tmdb_id"),
-        "anilist_id": representative.get("anilist_id"),
+        "tmdb_id": tmdb_id,
+        "anilist_id": anilist_id,
     }
 
 
@@ -1374,7 +1432,7 @@ def _series_subtitle_stats(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     overall = _blank_subtitle_stats()
     by_season: Dict[str, Dict[str, Any]] = {}
     for item in items:
-        season_number = int(item.get("season_num") or 1)
+        season_number = _media_season_number(item)
         bucket = by_season.setdefault(
             str(season_number),
             {"season_number": season_number, **_blank_subtitle_stats()},
@@ -1494,20 +1552,31 @@ def api_series_episodes_status():
     category = (request.args.get("category") or "tv_show").strip()
     season_arg = (request.args.get("season") or "").strip()
     anchor_id = (request.args.get("anchor_id") or "").strip()
+    series_key_arg = (request.args.get("series_key") or "").strip()
+    numbering = (request.args.get("numbering") or "").strip().lower()
+    absolute_numbering = numbering == "absolute"
     force_refresh = (
         request.args.get("refresh") == "1"
         or request.args.get("force_refresh") == "1"
     )
 
-    if not series_title:
-        return jsonify({"ok": False, "error": "series_title is required."}), 400
+    if not series_title and not series_key_arg:
+        return jsonify({"ok": False, "error": "series_title or series_key is required."}), 400
 
     all_series_items, _anchor_row, anchor_adult_folder = _resolve_series_group_items(
-        series_title, category, anchor_id,
+        series_title, category, anchor_id, series_key_arg,
     )
+    if not series_title and all_series_items:
+        series_title = str(all_series_items[0].get("series_title") or "").strip()
+    if series_key_arg and not all_series_items:
+        return jsonify({"ok": False, "error": "Series was not found."}), 404
 
     tmdb_id = next((it.get("tmdb_id") for it in all_series_items if it.get("tmdb_id")), None)
     anilist_id = next((it.get("anilist_id") for it in all_series_items if it.get("anilist_id")), None)
+    series_key = series_key_arg or db.series_identity_key(
+        category, series_title, tmdb_id, anilist_id,
+    )
+    series_meta = db.get_series_meta(category, series_key) if series_key else None
 
     season_source = "library"
     season_cache_updated_at = None
@@ -1569,15 +1638,21 @@ def api_series_episodes_status():
 
     season_map: Dict[int, Dict[str, Any]] = {}
     for s in official_seasons:
-        sn = int(s.get("season_number") or 1)
-        season_map[sn] = dict(s)
+        try:
+            sn = int(s.get("season_number")) if s.get("season_number") not in (None, "") else 1
+        except (TypeError, ValueError):
+            sn = 1
+        entry = dict(s)
+        entry["season_number"] = sn
+        entry["name"] = _series_season_name(sn, str(s.get("name") or ""))
+        season_map[sn] = entry
 
     for it in all_series_items:
-        sn = int(it.get("season_num") or 1)
+        sn = _media_season_number(it)
         if sn not in season_map:
             season_map[sn] = {
                 "season_number": sn,
-                "name": f"Season {sn}",
+                "name": _series_season_name(sn),
                 "episode_count": 0,
                 "year": it.get("year"),
                 "source": "library",
@@ -1587,54 +1662,91 @@ def api_series_episodes_status():
         season_map[1] = {"season_number": 1, "name": "Season 1", "episode_count": 0, "year": None, "source": "library"}
 
     seasons_sorted = [season_map[k] for k in sorted(season_map.keys())]
-    active_season = int(season_arg) if season_arg.isdigit() else seasons_sorted[0]["season_number"]
+    default_season = next(
+        (seasons_sorted[idx]["season_number"] for idx, sn in enumerate(sorted(season_map)) if sn > 0),
+        seasons_sorted[0]["season_number"],
+    )
+    active_season = (
+        int(season_arg)
+        if re.fullmatch(r"\d+", season_arg or "")
+        else default_season
+    )
     if active_season not in season_map:
-        active_season = seasons_sorted[0]["season_number"]
+        active_season = default_season
 
     season_info = season_map[active_season]
-    season_items = [
-        it for it in all_series_items
-        if int(it.get("season_num") or 1) == active_season
-    ]
+    season_items = (
+        list(all_series_items)
+        if absolute_numbering
+        else [it for it in all_series_items if _media_season_number(it) == active_season]
+    )
+
+    def _episode_sort_number(item: Dict[str, Any]) -> int:
+        if item.get("episode_num") in (None, ""):
+            return 9999
+        try:
+            return int(item["episode_num"])
+        except (TypeError, ValueError):
+            return 9999
+
     season_items.sort(key=lambda x: (
-        int(x.get("episode_num") or 9999),
+        _episode_sort_number(x),
         -_release_quality_score(x.get("file_name") or ""),
         -(int(x.get("file_size") or 0)),
         x.get("file_name") or "",
     ))
 
-    present_ep_nums = sorted({int(it["episode_num"]) for it in season_items if it.get("episode_num") is not None})
-    official_total = int(season_info.get("episode_count") or 0)
+    present_ep_nums = sorted({
+        int(it["episode_num"])
+        for it in season_items
+        if it.get("episode_num") is not None
+        and str(it.get("episode_num")).strip().isdigit()
+        and int(it["episode_num"]) > 0
+    })
+    official_total = 0 if active_season == 0 or absolute_numbering else int(season_info.get("episode_count") or 0)
     max_present = max(present_ep_nums) if present_ep_nums else 0
     expected_total = official_total if official_total > 0 else max_present
 
     missing_episodes: List[int] = []
-    if expected_total > 0:
+    if active_season != 0 and expected_total > 0:
         present_set = set(present_ep_nums)
         missing_episodes = [ep for ep in range(1, expected_total + 1) if ep not in present_set]
 
-    is_complete = bool(expected_total > 0 and len(missing_episodes) == 0 and len(present_ep_nums) >= expected_total)
-    status_message = (
-        f"Season {active_season}: All episodes available ({len(present_ep_nums)}/{expected_total})"
-        if is_complete
-        else (
-            f"Season {active_season}: {len(present_ep_nums)}/{expected_total} episodes available · "
-            f"{len(missing_episodes)} missing"
-            if expected_total > 0
-            else f"Season {active_season}: {len(season_items)} videos available in the library"
+    if active_season == 0:
+        # Specials/OVA are a separate bucket: never report them as missing
+        # regular episodes, even when a provider lists a specials season.
+        is_complete = bool(season_items)
+        status_message = f"Specials: {len(season_items)} video{'' if len(season_items) == 1 else 's'} available"
+    else:
+        is_complete = bool(expected_total > 0 and len(missing_episodes) == 0 and len(present_ep_nums) >= expected_total)
+        label = "Absolute numbering" if absolute_numbering else _series_season_name(active_season)
+        status_message = (
+            f"{label}: All episodes available ({len(present_ep_nums)}/{expected_total})"
+            if is_complete
+            else (
+                f"{label}: {len(present_ep_nums)}/{expected_total} episodes available · "
+                f"{len(missing_episodes)} missing"
+                if expected_total > 0
+                else f"{label}: {len(season_items)} videos available in the library"
+            )
         )
-    )
 
+    specials_count = sum(1 for it in all_series_items if _media_season_number(it) == 0)
     return jsonify(
         {
             "ok": True,
             "series_title": series_title,
+            "series_key": series_key,
+            "series_meta": series_meta,
             "category": category,
             "external_id": ext_id,
             "tmdb_id": tmdb_id,
             "anilist_id": anilist_id,
             "seasons": seasons_sorted,
             "active_season": active_season,
+            "is_specials": active_season == 0,
+            "specials_count": specials_count,
+            "numbering": "absolute" if absolute_numbering else "season",
             "official_episode_count": official_total,
             "expected_total": expected_total,
             "present_episodes": present_ep_nums,
@@ -1643,7 +1755,8 @@ def api_series_episodes_status():
             "status_message": status_message,
             "items": season_items,
             "overview": _series_overview_payload(
-                all_series_items, season_source=season_source, external_id=ext_id,
+                all_series_items, season_source=season_source,
+                external_id=ext_id, meta=series_meta,
             ),
             "subtitle_stats": subtitle_stats,
             "packs": packs_payload,
@@ -1652,6 +1765,42 @@ def api_series_episodes_status():
             "season_cache_updated_at": season_cache_updated_at,
         }
     )
+
+
+@bp.route("/api/series/match-candidates", methods=["GET"])
+def api_series_match_candidates():
+    """Search the provider catalogue before saving a fix-match selection."""
+    series_title = (request.args.get("series_title") or "").strip()
+    category = (request.args.get("category") or "").strip().lower()
+    if not series_title:
+        return jsonify({"ok": False, "error": "series_title is required."}), 400
+    if len(series_title) > 300:
+        return jsonify({"ok": False, "error": "series_title is too long."}), 400
+    if category not in ("tv_show", "anime", "donghua"):
+        return jsonify({"ok": False, "error": "category must be tv_show, anime, or donghua."}), 400
+    raw_limit = (request.args.get("limit") or "").strip()
+    if raw_limit:
+        if not raw_limit.isdigit() or not 1 <= int(raw_limit) <= 10:
+            return jsonify({"ok": False, "error": "limit must be between 1 and 10."}), 400
+        limit = int(raw_limit)
+    else:
+        limit = 5
+    try:
+        settings = db.get_settings()
+        candidates = meta_eng.search_series_matches(
+            series_title, category,
+            tmdb_api_key=settings.get("tmdb_api_key", ""),
+            limit=limit,
+        )
+    except Exception as exc:
+        logger.exception("Series match search failed for %s", series_title)
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({
+        "ok": True,
+        "series_title": series_title,
+        "category": category,
+        "items": candidates or [],
+    })
 
 
 @bp.route("/api/series/manage", methods=["POST"])
@@ -1665,12 +1814,16 @@ def api_series_manage():
     if action not in _SERIES_MANAGE_ACTIONS:
         return jsonify({
             "ok": False,
-            "error": "action must be rename_series, set_category, set_poster, split_pack, or remove_grouping.",
+            "error": (
+                "action must be rename_series, set_category, set_poster, split_pack, "
+                "remove_grouping, fix_match, merge_series, or split_series."
+            ),
         }), 400
 
     series_title = " ".join(str(payload.get("series_title") or "").split()).strip()
-    if not series_title:
-        return jsonify({"ok": False, "error": "series_title is required."}), 400
+    series_key_arg = str(payload.get("series_key") or "").strip()
+    if not series_title and not series_key_arg:
+        return jsonify({"ok": False, "error": "series_title or series_key is required."}), 400
     if len(series_title) > 300:
         return jsonify({"ok": False, "error": "series_title is too long."}), 400
 
@@ -1683,12 +1836,20 @@ def api_series_manage():
         return jsonify({"ok": False, "error": "anchor_id must be a positive integer."}), 400
 
     items, anchor_row, _anchor_adult_folder = _resolve_series_group_items(
-        series_title, category, anchor_id,
+        series_title, category, anchor_id, series_key_arg,
     )
     if anchor_id and not anchor_row:
         return jsonify({"ok": False, "error": "Anchor episode was not found in this series."}), 404
     if not items:
         return jsonify({"ok": False, "error": "No episodes were found for this series."}), 404
+    if not series_title:
+        series_title = str(items[0].get("series_title") or "").strip()
+
+    group_tmdb = next((it.get("tmdb_id") for it in items if it.get("tmdb_id")), None)
+    group_anilist = next((it.get("anilist_id") for it in items if it.get("anilist_id")), None)
+    series_key = series_key_arg or db.series_identity_key(
+        category, series_title, group_tmdb, group_anilist,
+    )
 
     updated = failed = skipped = 0
     failed_ids: List[int] = []
@@ -1696,6 +1857,8 @@ def api_series_manage():
     errors: List[Dict[str, Any]] = []
     result_title = series_title
     result_category = category
+    result_key = series_key
+    extra_result: Dict[str, Any] = {}
 
     def _fail(item: Dict[str, Any], message: str) -> None:
         nonlocal failed
@@ -1728,6 +1891,32 @@ def api_series_manage():
             f"Series title is already \"{new_title}\"."
             if skipped else f"Renamed {updated} episode{'' if updated == 1 else 's'} to \"{new_title}\"."
         )
+        if new_title != series_title:
+            new_key = db.series_identity_key(category, new_title, group_tmdb, group_anilist)
+            old_meta = db.get_series_meta(category, series_key) or {}
+            if new_key != series_key:
+                aliases = list(old_meta.get("aliases") or [])
+                if series_title and series_title not in aliases:
+                    aliases.append(series_title)
+                db.upsert_series_meta(
+                    category, new_key, display_title=new_title,
+                    aliases=aliases,
+                    year=old_meta.get("year"),
+                    poster_url=old_meta.get("poster_url"),
+                    plot=old_meta.get("plot"),
+                    genres=old_meta.get("genres"),
+                    cast=old_meta.get("cast"),
+                    studio=old_meta.get("studio"),
+                    tmdb_id=group_tmdb, anilist_id=group_anilist,
+                )
+                if updated == len(items):
+                    db.delete_series_meta(category, series_key)
+            else:
+                db.upsert_series_meta(
+                    category, new_key, display_title=new_title,
+                    tmdb_id=group_tmdb, anilist_id=group_anilist,
+                )
+            result_key = new_key
 
     elif action == "set_category":
         target_category = str(
@@ -1776,6 +1965,33 @@ def api_series_manage():
         )
         if failed:
             message += f" {failed} failed."
+        if updated:
+            new_key = db.series_identity_key(target_category, series_title, group_tmdb, group_anilist)
+            old_meta = db.get_series_meta(category, series_key) or {}
+            if new_key != series_key:
+                aliases = list(old_meta.get("aliases") or [])
+                if series_title and series_title not in aliases:
+                    aliases.append(series_title)
+                db.upsert_series_meta(
+                    target_category, new_key,
+                    display_title=old_meta.get("display_title") or series_title,
+                    aliases=aliases,
+                    year=old_meta.get("year"),
+                    poster_url=old_meta.get("poster_url"),
+                    plot=old_meta.get("plot"),
+                    genres=old_meta.get("genres"),
+                    cast=old_meta.get("cast"),
+                    studio=old_meta.get("studio"),
+                    tmdb_id=group_tmdb, anilist_id=group_anilist,
+                )
+                if updated == len(items):
+                    db.delete_series_meta(category, series_key)
+            else:
+                db.upsert_series_meta(
+                    target_category, new_key, display_title=series_title,
+                    tmdb_id=group_tmdb, anilist_id=group_anilist,
+                )
+            result_key = new_key
 
     elif action == "set_poster":
         poster_url = str(payload.get("poster_url") or "").strip()
@@ -1827,6 +2043,198 @@ def api_series_manage():
             except Exception as exc:
                 _fail(item, str(exc))
         message = f"Series cover saved for {updated} episode{'' if updated == 1 else 's'}."
+        if failed:
+            message += f" {failed} failed."
+        if updated:
+            db.upsert_series_meta(category, series_key, poster_url=poster_url)
+
+    elif action == "fix_match":
+        provider = str(payload.get("provider") or "").strip().lower()
+        if provider not in ("anilist", "tmdb"):
+            return jsonify({"ok": False, "error": "provider must be anilist or tmdb."}), 400
+        raw_provider_id = payload.get("provider_id")
+        if isinstance(raw_provider_id, bool) or not str(raw_provider_id or "").strip().isdigit():
+            return jsonify({"ok": False, "error": "provider_id must be a positive integer."}), 400
+        provider_id = int(str(raw_provider_id).strip())
+        if provider_id <= 0:
+            return jsonify({"ok": False, "error": "provider_id must be a positive integer."}), 400
+        if provider == "anilist" and category not in ("anime", "donghua"):
+            return jsonify({"ok": False, "error": "AniList match requires anime or donghua category."}), 400
+        if provider == "tmdb" and category != "tv_show":
+            return jsonify({"ok": False, "error": "TMDb match requires tv_show category."}), 400
+        match_title = " ".join(str(payload.get("display_title") or "").split()).strip()
+        if len(match_title) > 300:
+            return jsonify({"ok": False, "error": "display_title is too long."}), 400
+        match_year = payload.get("year")
+        if match_year not in (None, ""):
+            if isinstance(match_year, bool) or not str(match_year).strip().isdigit():
+                return jsonify({"ok": False, "error": "year must be a number."}), 400
+            match_year = int(str(match_year).strip())
+        else:
+            match_year = None
+        for item in items:
+            try:
+                if db.update_media_provider_id(int(item["id"]), provider, provider_id):
+                    updated += 1
+                else:
+                    _fail(item, "Episode was not updated.")
+            except Exception as exc:
+                _fail(item, str(exc))
+        new_tmdb = provider_id if provider == "tmdb" else None
+        new_anilist = provider_id if provider == "anilist" else None
+        new_key = db.series_identity_key(category, series_title, new_tmdb, new_anilist)
+        if updated:
+            db.delete_cached_series_seasons(f"{category}:{series_title.lower()}")
+            old_meta = db.get_series_meta(category, series_key) or {}
+            # A provider switch replaces the opposite ID so the canonical key
+            # and the provider catalogue cannot disagree.
+            db.upsert_series_meta(
+                category, new_key,
+                display_title=match_title or old_meta.get("display_title") or None,
+                aliases=old_meta.get("aliases"),
+                year=match_year if match_year is not None else old_meta.get("year"),
+                poster_url=old_meta.get("poster_url"),
+                plot=old_meta.get("plot"),
+                genres=old_meta.get("genres"),
+                cast=old_meta.get("cast"),
+                studio=old_meta.get("studio"),
+                tmdb_id=new_tmdb, anilist_id=new_anilist,
+                clear_fields=["anilist_id"] if provider == "tmdb" else ["tmdb_id"],
+            )
+            if new_key != series_key and updated == len(items):
+                db.delete_series_meta(category, series_key)
+            result_key = new_key
+        extra_result["match"] = {
+            "provider": provider,
+            "provider_id": provider_id,
+            "display_title": match_title or series_title,
+        }
+        message = (
+            f"Matched {updated} episode{'' if updated == 1 else 's'} to "
+            f"{'AniList' if provider == 'anilist' else 'TMDb'} #{provider_id}."
+        )
+        if failed:
+            message += f" {failed} failed."
+
+    elif action == "merge_series":
+        target_title = " ".join(str(payload.get("target_series_title") or "").split()).strip()
+        if not target_title:
+            return jsonify({"ok": False, "error": "target_series_title is required."}), 400
+        if len(target_title) > 300:
+            return jsonify({"ok": False, "error": "target_series_title is too long."}), 400
+        target_category = str(payload.get("target_category") or category).strip().lower()
+        if target_category not in db.VALID_CATEGORIES - {"uncategorized"}:
+            return jsonify({"ok": False, "error": "A valid target category is required."}), 400
+        if "force" in payload and not isinstance(payload.get("force"), bool):
+            return jsonify({"ok": False, "error": "force must be true or false."}), 400
+        if target_title.lower() == series_title.lower() and target_category == category:
+            return jsonify({"ok": False, "error": "Source and target series are the same."}), 400
+        target_items, _target_anchor, _target_adult = _resolve_series_group_items(target_title, target_category)
+        target_tmdb = next((it.get("tmdb_id") for it in target_items if it.get("tmdb_id")), None)
+        target_anilist = next((it.get("anilist_id") for it in target_items if it.get("anilist_id")), None)
+        target_meta = db.get_series_meta(
+            target_category,
+            db.series_identity_key(target_category, target_title, target_tmdb, target_anilist),
+        ) or {}
+        target_tmdb = target_meta.get("tmdb_id") or target_tmdb
+        target_anilist = target_meta.get("anilist_id") or target_anilist
+        for item in items:
+            if int(item.get("classification_locked") or 0) and not bool(payload.get("force", False)):
+                skipped += 1
+                skipped_ids.append(int(item.get("id") or 0))
+                continue
+            try:
+                if db.update_media_series_assignment(
+                    int(item["id"]), target_title, target_category, target_tmdb, target_anilist,
+                ):
+                    updated += 1
+                else:
+                    _fail(item, "Episode was not updated.")
+            except Exception as exc:
+                _fail(item, str(exc))
+        new_key = db.series_identity_key(
+            target_category, target_title, target_tmdb, target_anilist,
+        )
+        if updated:
+            if new_key != series_key:
+                if updated == len(items):
+                    db.delete_series_meta(category, series_key)
+                target_meta = target_meta or (db.get_series_meta(category, series_key) or {})
+            db.upsert_series_meta(
+                target_category, new_key, display_title=target_meta.get("display_title") or target_title,
+                year=target_meta.get("year"),
+                poster_url=target_meta.get("poster_url"),
+                plot=target_meta.get("plot"),
+                genres=target_meta.get("genres"),
+                cast=target_meta.get("cast"),
+                studio=target_meta.get("studio"),
+                tmdb_id=target_tmdb, anilist_id=target_anilist,
+            )
+            result_title = target_title
+            result_category = target_category
+            result_key = new_key
+        else:
+            result_title = series_title
+        message = f"Merged {updated} episode{'' if updated == 1 else 's'} into \"{target_title}\"."
+        if skipped:
+            message += f" {skipped} locked episode{'' if skipped == 1 else 's'} skipped."
+        if failed:
+            message += f" {failed} failed."
+
+    elif action == "split_series":
+        raw_ids = payload.get("media_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            return jsonify({"ok": False, "error": "media_ids must be a non-empty list of positive integers."}), 400
+        selected_ids: List[int] = []
+        for value in raw_ids:
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                return jsonify({"ok": False, "error": "media_ids must contain only positive integers."}), 400
+            if value not in selected_ids:
+                selected_ids.append(value)
+        if len(selected_ids) > 1000:
+            return jsonify({"ok": False, "error": "media_ids is limited to 1000 items."}), 400
+        new_title = " ".join(str(payload.get("new_series_title") or "").split()).strip()
+        if not new_title:
+            return jsonify({"ok": False, "error": "new_series_title is required."}), 400
+        if len(new_title) > 300:
+            return jsonify({"ok": False, "error": "new_series_title is too long."}), 400
+        new_category = str(payload.get("new_category") or category).strip().lower()
+        if new_category not in db.VALID_CATEGORIES - {"uncategorized"}:
+            return jsonify({"ok": False, "error": "A valid target category is required."}), 400
+        item_by_id = {int(item.get("id") or 0): item for item in items}
+        unknown_ids = [mid for mid in selected_ids if mid not in item_by_id]
+        if unknown_ids:
+            return jsonify({
+                "ok": False,
+                "error": "media_ids must belong to this series.",
+                "unknown_media_ids": unknown_ids,
+            }), 400
+        if len(selected_ids) >= len(items):
+            return jsonify({
+                "ok": False,
+                "error": "Split must leave at least one episode in the original series.",
+            }), 400
+        for media_id in selected_ids:
+            item = item_by_id[media_id]
+            try:
+                # Clearing provider IDs makes the new title the canonical key,
+                # otherwise the shared provider ID would regroup the split rows.
+                if db.update_media_series_assignment(media_id, new_title, new_category, None, None):
+                    updated += 1
+                else:
+                    _fail(item, "Episode was not updated.")
+            except Exception as exc:
+                _fail(item, str(exc))
+        new_key = db.series_identity_key(new_category, new_title)
+        if updated:
+            db.upsert_series_meta(new_category, new_key, display_title=new_title)
+        extra_result["split"] = {
+            "series_title": new_title,
+            "category": new_category,
+            "series_key": new_key,
+            "updated": updated,
+        }
+        message = f"Split {updated} episode{'' if updated == 1 else 's'} into \"{new_title}\"."
         if failed:
             message += f" {failed} failed."
 
@@ -1924,8 +2332,10 @@ def api_series_manage():
         message = f"Removed grouping from {updated} episode{'' if updated == 1 else 's'}. Files were not deleted."
         if failed:
             message += f" {failed} failed."
+        if updated:
+            db.delete_series_meta(category, series_key)
 
-    return jsonify({
+    response_body = {
         "ok": failed == 0,
         "action": action,
         "updated": updated,
@@ -1938,9 +2348,12 @@ def api_series_manage():
         "series": {
             "series_title": result_title,
             "category": result_category,
+            "series_key": result_key,
             "episode_count": len(items),
         },
-    })
+    }
+    response_body.update(extra_result)
+    return jsonify(response_body)
 
 
 @bp.route("/api/series/check-torbox-cache", methods=["POST"])
