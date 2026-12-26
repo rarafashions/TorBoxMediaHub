@@ -182,10 +182,10 @@ _PACK_VIDEO_EXTENSIONS = (
     ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".ts", ".m2ts",
 )
 _PACK_SXXE_RE = re.compile(
-    r"(?i)(?:^|[\s._\-\[\(])S\d{1,2}[\s._-]*E\d{1,3}(?:$|[\s._\-\]\)])"
+    r"(?i)(?:^|[\s._\-\[\(])S\d{1,2}[\s._-]*E\d{1,4}(?:$|[\s._\-\]\)])"
 )
 _PACK_NXN_RE = re.compile(
-    r"(?i)(?:^|[\s._\-\[\(])\d{1,2}x\d{1,3}(?:$|[\s._\-\]\)])"
+    r"(?i)(?:^|[\s._\-\[\(])\d{1,2}x\d{1,4}(?:$|[\s._\-\]\)])"
 )
 _PACK_EPISODE_PREFIX_RE = re.compile(r"^\s*(\d{1,4})(?:\D|$)")
 _PACK_SCENE_RE = re.compile(
@@ -204,6 +204,19 @@ _PACK_QUALITY_SPLIT_RE = re.compile(
     r"x264|x265|H264|H265|HEVC|10bit|AAC|AC3|DTS|FLAC"
     r")(?:$|\s)"
 )
+_PACK_GENERIC_TITLES = frozenset({
+    "downloads", "download", "movies", "movie", "films", "film", "videos",
+    "video", "media", "library", "sports", "uncategorized", "torrents",
+    "other", "new folder", "temp",
+})
+
+
+def _pack_row_is_locked(item: Dict[str, Any]) -> bool:
+    """Manual title or classification lock: pack grouping must not touch the row."""
+    return bool(
+        int(item.get("title_is_manual") or 0)
+        or int(item.get("classification_locked") or 0)
+    )
 
 
 def _pack_normalize_name(raw: str) -> str:
@@ -220,10 +233,12 @@ def _pack_is_split_scenes(raw_parent: str) -> bool:
 
 
 def _pack_series_title(raw_parent: str) -> str:
-    """Turn a TorBox parent name into a usable base series title.
+    """Turn a TorBox parent name into a usable base series title (rule 5.3).
 
-    Returns an empty string for opaque hashes and too-short names so an
-    unhelpful parent never becomes a fake series.
+    Returns an empty string for opaque hashes, generic folder names and
+    too-short names so an unhelpful parent never becomes a fake series. A
+    trailing release year is dropped only when a quality token follows it;
+    a bare trailing year stays part of the title.
     """
     raw = str(raw_parent or "").strip()
     if not raw:
@@ -234,18 +249,31 @@ def _pack_series_title(raw_parent: str) -> str:
     import title_policy
     # Pack parents use +, ., _ as separators; normalize them before the title
     # policy runs so years/quality tokens sit on real token boundaries.
-    title = title_policy.clean_title(_pack_normalize_name(raw), keep_brackets=False)
-    title = re.sub(r"(?i)\b(?:full[\s._-]*)?(?:sites?[\s._-]*rip|videos?[\s._-]*pack)\b", " ", title)
-    title = re.sub(r"(?i)\b\d+\s+(?:movies?|films?|videos?)\b", " ", title)
+    normalized = _pack_normalize_name(raw)
+    # Drop pack labels first so a year before them becomes a real trailing year.
+    precleaned = re.sub(
+        r"(?i)\b(?:full[\s._-]*)?(?:sites?[\s._-]*rip|videos?[\s._-]*pack)\b",
+        " ", normalized,
+    )
+    precleaned = re.sub(r"(?i)\b\d+\s+(?:movies?|films?|videos?)\b", " ", precleaned)
+    precleaned = re.sub(r"\s+", " ", precleaned).strip()
+    trailing_year = re.search(r"(?:^|\s)((?:19|20)\d{2})$", precleaned)
+    title = title_policy.clean_title(precleaned, keep_brackets=False)
     title = re.sub(r"@\S+", " ", title)
     title = re.sub(r"\s+", " ", title).strip(" -_@")
-    if len(title) < 2 or title.isdigit():
+    if trailing_year and title and not title.endswith(trailing_year.group(1)):
+        title = f"{title} {trailing_year.group(1)}"
+    if (
+        len(title) < 2
+        or title.isdigit()
+        or title.casefold() in _PACK_GENERIC_TITLES
+    ):
         return ""
     return title[:300]
 
 
 def _pack_leading_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
-    """Return file-name leading numbers, or ``{}`` when they are not unique."""
+    """Return 1..N from leading file numbers, or ``{}`` when they are not exactly that."""
     numbers: Dict[int, int] = {}
     seen = set()
     for item in video_items:
@@ -258,6 +286,8 @@ def _pack_leading_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
             return {}
         seen.add(value)
         numbers[item["id"]] = value
+    if set(numbers.values()) != set(range(1, len(video_items) + 1)):
+        return {}
     return numbers
 
 
@@ -275,10 +305,13 @@ def _pack_part_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
 
 
 def _pack_episode_numbers(video_items: List[Dict[str, Any]]) -> Dict[int, int]:
-    """Assign an episode number per row: leading filename number, part order, else order."""
+    """Auto numbering priority: 1..N leading numbers, Scene N, part pattern, order."""
     numbers = _pack_leading_numbers(video_items)
     if len(numbers) == len(video_items):
         return numbers
+    scene_numbers = _pack_scene_numbers(video_items)
+    if len(scene_numbers) == len(video_items):
+        return scene_numbers
     part_numbers = _pack_part_numbers(video_items)
     if len(part_numbers) == len(video_items):
         return part_numbers
@@ -322,6 +355,8 @@ def _pack_scene_title(video_items: List[Dict[str, Any]]) -> str:
         shared = ""
     title = re.sub(r"\s+", " ", shared).strip(" -_.")
     title = _PACK_QUALITY_SPLIT_RE.split(title)[0].strip(" -_.")
+    import title_policy
+    title = title_policy.clean_title(title)
     return title if len(title) >= 2 else ""
 
 
@@ -416,10 +451,12 @@ def adult_series_source_key(item: Dict[str, Any]) -> str:
 
 
 def _apply_local_folder_series_grouping(conn: sqlite3.Connection, items: List[Dict[str, Any]]) -> Tuple[int, set]:
-    """Group marked local adult folders by their full path, not basename."""
+    """Group marked local pack folders by their full path, not basename (rule 5.3)."""
     folders: Dict[str, List[Dict[str, Any]]] = {}
     for item in items:
-        if item.get("source_type") != "local" or item.get("content_category") != "english_adult":
+        if item.get("source_type") != "local":
+            continue
+        if str(item.get("content_category") or "") not in _PACK_ELIGIBLE_CATEGORIES:
             continue
         path = str(item.get("file_path") or "")
         if not path or os.path.splitext(path)[1].lower() not in _PACK_VIDEO_EXTENSIONS:
@@ -435,20 +472,60 @@ def _apply_local_folder_series_grouping(conn: sqlite3.Connection, items: List[Di
     for folder, videos in folders.items():
         if len(videos) < _PACK_MIN_FILES or any(int(v.get("title_is_manual") or 0) or int(v.get("classification_locked") or 0) for v in videos):
             continue
-        title = _pack_series_title(os.path.basename(folder))
+        raw_folder = os.path.dirname(str(videos[0].get("file_path") or ""))
+        if not _pack_is_site_rip(os.path.basename(raw_folder)):
+            raw_folder = os.path.dirname(raw_folder)
+        title = _pack_series_title(os.path.basename(raw_folder or folder))
         if not title:
             continue
         numbers = _pack_episode_numbers(videos)
         for item in videos:
             episode = numbers[item["id"]]
             touched.add(item["id"])
-            if item.get("series_title") == title and item.get("season_num") == 1 and item.get("episode_num") == episode:
+            new_title = _pack_generic_file_title(item, title)
+            if (
+                item.get("series_title") == title
+                and item.get("season_num") == 1
+                and item.get("episode_num") == episode
+                and (not new_title or (item.get("title") or "") == new_title)
+            ):
                 continue
-            conn.execute("UPDATE media_items SET series_title = ?, season_num = 1, episode_num = ? WHERE id = ?",
-                         (title, episode, item["id"]))
+            if new_title:
+                conn.execute(
+                    "UPDATE media_items SET series_title = ?, season_num = 1,"
+                    " episode_num = ?, title = ? WHERE id = ?",
+                    (title, episode, new_title, item["id"]),
+                )
+                item["title"] = new_title
+            else:
+                conn.execute(
+                    "UPDATE media_items SET series_title = ?, season_num = 1, episode_num = ? WHERE id = ?",
+                    (title, episode, item["id"]),
+                )
             item.update(series_title=title, season_num=1, episode_num=episode)
             updated += 1
     return updated, touched
+
+
+def _pack_generic_file_title(item: Dict[str, Any], series_title: str) -> str:
+    """Return ``series_title`` for a bare-number file (``01.mp4``), else ``""``.
+
+    Rule 5.3: a file title is kept when informative; when the file is only a
+    number, the pack title is the display title instead of ``001``.
+    """
+    file_name = str(item.get("file_name") or "").strip()
+    stem = os.path.splitext(os.path.basename(file_name))[0].strip()
+    if not re.fullmatch(r"\d{1,4}", stem):
+        return ""
+    current = str(item.get("title") or "").strip()
+    if current and current.casefold() not in {stem.casefold(), file_name.casefold()}:
+        return ""
+    return series_title
+
+
+def _pack_bare_number_stem(item: Dict[str, Any]) -> str:
+    stem = os.path.splitext(os.path.basename(str(item.get("file_name") or "")))[0].strip()
+    return stem if re.fullmatch(r"\d{1,4}", stem) else ""
 
 
 def _apply_pack_series_grouping(
@@ -462,14 +539,18 @@ def _apply_pack_series_grouping(
     branded a site rip or its files are numbered 1..N, so a single film split
     into scenes is never shown as a fake series **unless the user forces a
     numbering mode** for that parent. A ``split scenes`` parent whose files
-    carry unique leading numbers (001.mp4, 002.mp4...) qualifies like any other
-    numbered pack; Scene-word files without leading numbers stay skipped.
+    carry unique 1..N leading numbers (001.mp4, 002.mp4...) qualifies like any
+    other numbered pack; Scene-word files without leading numbers stay skipped.
     Mainstream ``tv_show``/``anime``/
     ``donghua`` packs are left to their own SxxExx consolidation, and JAV/Indo
     code packs are skipped because a code is one title, not a series. Packs that
-    already expose SxxExx/NxNN keep their parsed episode numbers; manually
-    titled rows are never renumbered. Category is left alone so adult packs keep
-    their adult category and gate.
+    already expose SxxExx/NxNN keep their parsed episode numbers. Auto numbering
+    follows rule 5.3 (SxxExx/NxNN, 1..N leading numbers, Scene N, part pattern,
+    then filename order for unnumbered site rips). A bare-number file
+    (``01.mp4``) takes the pack title; informative per-file titles are kept.
+    Rows with ``title_is_manual`` or ``classification_locked`` are never
+    renumbered, and a pack containing one is skipped. Category is left alone so
+    adult packs keep their adult category and gate.
 
     ``pack_settings`` can override a parent: ``auto`` (default), ``sequential``
     (1..N, or the explicit "Scene N" mark when every file has one), ``manual``
@@ -550,16 +631,33 @@ def _apply_pack_series_grouping(
             # Rows that already lost their episode numbers (Stage A derived
             # only a title) are left alone so the pass stays idempotent.
             for item in videos:
+                if _pack_row_is_locked(item):
+                    continue
                 if (
                     item.get("season_num") is None
                     and item.get("episode_num") is None
                 ):
                     continue
-                conn.execute(
-                    "UPDATE media_items SET series_title = NULL, season_num = NULL,"
-                    " episode_num = NULL WHERE id = ?",
-                    (item["id"],),
+                bare_stem = _pack_bare_number_stem(item)
+                current_title = str(item.get("title") or "").strip()
+                restore_title = (
+                    bare_stem
+                    if bare_stem and current_title == str(item.get("series_title") or "").strip()
+                    else ""
                 )
+                if restore_title:
+                    conn.execute(
+                        "UPDATE media_items SET series_title = NULL, season_num = NULL,"
+                        " episode_num = NULL, title = ? WHERE id = ?",
+                        (restore_title, item["id"]),
+                    )
+                    item["title"] = restore_title
+                else:
+                    conn.execute(
+                        "UPDATE media_items SET series_title = NULL, season_num = NULL,"
+                        " episode_num = NULL WHERE id = ?",
+                        (item["id"],),
+                    )
                 item["series_title"] = None
                 item["season_num"] = None
                 item["episode_num"] = None
@@ -570,6 +668,10 @@ def _apply_pack_series_grouping(
 
         if any(int(item.get("title_is_manual") or 0) for item in videos):
             decision["reason"] = "manual_title"
+            audit_rows.append(decision)
+            continue
+        if any(int(item.get("classification_locked") or 0) for item in videos):
+            decision["reason"] = "classification_locked"
             audit_rows.append(decision)
             continue
         if (
@@ -585,7 +687,7 @@ def _apply_pack_series_grouping(
             # applied so Reset really resets.
             if previous_decisions.get(key) == "grouped":
                 for item in videos:
-                    if int(item.get("title_is_manual") or 0):
+                    if _pack_row_is_locked(item):
                         continue
                     if (
                         item.get("series_title") is None
@@ -651,12 +753,25 @@ def _apply_pack_series_grouping(
             if episode is None:
                 continue
             touched.add(item["id"])
+            new_title = _pack_generic_file_title(item, title)
             if (
                 (item.get("series_title") or "") == title
                 and item.get("season_num") == 1
                 and item.get("episode_num") == episode
+                and (not new_title or (item.get("title") or "") == new_title)
             ):
                 pass
+            elif new_title:
+                conn.execute(
+                    "UPDATE media_items SET series_title = ?, season_num = 1,"
+                    " episode_num = ?, title = ? WHERE id = ?",
+                    (title, episode, new_title, item["id"]),
+                )
+                item["series_title"] = title
+                item["season_num"] = 1
+                item["episode_num"] = episode
+                item["title"] = new_title
+                updated += 1
             else:
                 conn.execute(
                     "UPDATE media_items SET series_title = ?, season_num = 1,"
@@ -1095,14 +1210,14 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
         import metadata_engine as meta_eng
         for it in items:
             raw_name = f"{it.get('parent_name') or ''} {it.get('file_name') or ''}".strip()
-            m_sxe = re.search(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*E(\d{1,3})(?:$|[\s._\-\]\)])", raw_name)
-            m_nxn = re.search(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,3})(?:$|[\s._\-\]\)])", raw_name)
+            m_sxe = re.search(r"(?i)(?:^|[\s._\-\[\(])S(\d{1,2})[\s._-]*E(\d{1,4})(?:$|[\s._\-\]\)])", raw_name)
+            m_nxn = re.search(r"(?i)(?:^|[\s._\-\[\(])(\d{1,2})x(\d{1,4})(?:$|[\s._\-\]\)])", raw_name)
             # "Episode 4" / "Ep. 4" / "E04" states the same thing as SxxExx and
             # NxNN, just spelled out; adult reality packs use it almost
             # exclusively. Without it every file stays unnumbered and the whole
             # pack is hidden by the Series view's adult three-episode rule.
             m_ep = re.search(
-                r"(?i)(?:^|[\s._\-\[\(])(?:Episode|Ep|E)[\s._-]*(\d{1,3})(?:$|[\s._\-\]\)])",
+                r"(?i)(?:^|[\s._\-\[\(])(?:Episode|Ep|E)[\s._-]*(\d{1,4})(?:$|[\s._\-\]\)])",
                 raw_name,
             )
 

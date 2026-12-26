@@ -29,6 +29,7 @@ CREATE TABLE media_items (
     season_num INTEGER,
     episode_num INTEGER,
     title_is_manual INTEGER DEFAULT 0,
+    classification_locked INTEGER DEFAULT 0,
     tmdb_id INTEGER,
     anilist_id INTEGER,
     local_poster_path TEXT,
@@ -78,6 +79,7 @@ class PackGroupingTests(unittest.TestCase):
                 "season_num": None,
                 "episode_num": None,
                 "title_is_manual": 0,
+                "classification_locked": 0,
                 "local_poster_path": None,
                 "poster_url": None,
             }
@@ -86,14 +88,15 @@ class PackGroupingTests(unittest.TestCase):
                 "INSERT INTO media_items ("
                 "id, source_type, torbox_kind, torbox_item_id, parent_name, file_name,"
                 " title, content_category, series_title, season_num, episode_num, title_is_manual,"
-                " local_poster_path, poster_url"
-                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " classification_locked, local_poster_path, poster_url"
+                ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     base["id"], base["source_type"], base["torbox_kind"],
                     base["torbox_item_id"], base["parent_name"], base["file_name"],
                     base["title"] or base["file_name"], base["content_category"],
                     base["series_title"], base["season_num"], base["episode_num"],
-                    base["title_is_manual"], base["local_poster_path"], base["poster_url"],
+                    base["title_is_manual"], base["classification_locked"],
+                    base["local_poster_path"], base["poster_url"],
                 ),
             )
         self.conn.commit()
@@ -276,6 +279,23 @@ class PackGroupingTests(unittest.TestCase):
         rows = self._rows()
         self.assertIsNone(rows[1]["episode_num"])
         self.assertNotEqual(rows[1]["series_title"], "d69d19ae6636a300c06aea8941d67a82db35d323")
+
+    def test_site_rip_spec_example_groups_and_titles_each_file(self):
+        self._insert([
+            {"id": 1, "file_name": "01.mp4"},
+            {"id": 2, "file_name": "02.mp4"},
+            {"id": 3, "file_name": "03.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?",
+            ("[StudioX] Brand Name - Site Rip - 12 Videos 2024 1080p",),
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual({rows[i]["series_title"] for i in rows}, {"Brand Name"})
+        self.assertEqual({rows[i]["title"] for i in rows}, {"Brand Name"})
+        self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [1, 2, 3])
+        self.assertEqual({rows[i]["season_num"] for i in rows}, {1})
 
     def test_manual_title_blocks_pack_renumbering(self):
         self._insert([
@@ -491,6 +511,95 @@ class PackGroupingTests(unittest.TestCase):
         self.assertEqual(rows[1]["series_title"], "Defloration com")
         self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [1, 2, 3])
 
+    def test_scene_marker_drives_auto_numbering(self):
+        self._insert([
+            {"id": 1, "file_name": "Show - Scene 10 1080p.mp4"},
+            {"id": 2, "file_name": "Show - Scene 2 1080p.mp4"},
+            {"id": 3, "file_name": "Show - Scene 11 1080p.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Show site rip",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual(rows[1]["episode_num"], 10)
+        self.assertEqual(rows[2]["episode_num"], 2)
+        self.assertEqual(rows[3]["episode_num"], 11)
+        self.assertEqual({rows[i]["series_title"] for i in rows}, {"Show"})
+
+    def test_non_contiguous_leading_numbers_fall_back_to_sorted_order(self):
+        self._insert([
+            {"id": 1, "file_name": "010.mp4"},
+            {"id": 2, "file_name": "020.mp4"},
+            {"id": 3, "file_name": "030.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual([rows[i]["episode_num"] for i in (1, 2, 3)], [1, 2, 3])
+
+    def test_bare_number_files_use_pack_title(self):
+        self._insert([
+            {"id": 1, "file_name": "001.mp4"},
+            {"id": 2, "file_name": "002.mp4"},
+            {"id": 3, "file_name": "003.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual({rows[i]["title"] for i in rows}, {"Massage Czech"})
+        self.assertEqual(db.consolidate_series_groups(self.conn), 0)
+
+    def test_classification_locked_blocks_pack_renumbering(self):
+        self._insert([
+            {"id": 1, "file_name": "001.mp4"},
+            {"id": 2, "file_name": "002.mp4"},
+            {"id": 3, "file_name": "003.mp4", "classification_locked": 1},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        for i in (1, 2, 3):
+            self.assertIsNone(rows[i]["episode_num"])
+            self.assertIsNone(rows[i]["season_num"])
+            self.assertNotEqual(rows[i]["series_title"], "Massage Czech")
+        audit = {
+            row["pack_key"]: dict(row)
+            for row in self.conn.execute("SELECT * FROM pack_audit")
+        }
+        self.assertEqual(audit["torrent:9001"]["reason"], "classification_locked")
+
+    def test_off_mode_leaves_manual_and_locked_rows_untouched(self):
+        self._insert([
+            {"id": 1, "file_name": "001.mp4"},
+            {"id": 2, "file_name": "002.mp4"},
+            {"id": 3, "file_name": "003.mp4"},
+        ])
+        self.conn.execute(
+            "UPDATE media_items SET parent_name = ?", ("Massage Czech site rip",)
+        )
+        db.consolidate_series_groups(self.conn)
+        self.assertIsNotNone(self._rows()[1]["episode_num"])
+        self.conn.execute("UPDATE media_items SET title_is_manual = 1 WHERE id = 1")
+        self.conn.execute(
+            "UPDATE media_items SET classification_locked = 1 WHERE id = 2"
+        )
+        self._pack_setting("off")
+        db.consolidate_series_groups(self.conn)
+        rows = self._rows()
+        self.assertEqual(rows[1]["episode_num"], 1)
+        self.assertEqual(rows[2]["episode_num"], 2)
+        self.assertIsNone(rows[3]["episode_num"])
+        self.assertIsNone(rows[3]["season_num"])
+        self.assertNotEqual(rows[3]["series_title"], "Massage Czech")
+        self.assertEqual(rows[3]["title"], "003")
+
     def _pack_setting(self, mode, title="", start=1, item_id="9001"):
         self.conn.execute(
             "INSERT OR REPLACE INTO pack_settings (pack_key, numbering_mode,"
@@ -643,6 +752,34 @@ class PackTitleTests(unittest.TestCase):
             db._pack_series_title("Fucking The Boss 3 (Digital Sin) 2026.1080p.split scenes"),
             "Fucking The Boss 3",
         )
+
+    def test_pack_series_title_year_rule_and_generic_names(self):
+        self.assertEqual(
+            db._pack_series_title(
+                "[StudioX] Brand Name - Site Rip - 12 Videos 2024 1080p"
+            ),
+            "Brand Name",
+        )
+        self.assertEqual(db._pack_series_title("Brand Name 2024"), "Brand Name 2024")
+        self.assertEqual(
+            db._pack_series_title("Brand Name 2024 Site Rip"), "Brand Name 2024"
+        )
+        self.assertEqual(
+            db._pack_series_title("Brand Name 2024 Site Rip 1080p"), "Brand Name"
+        )
+        self.assertEqual(db._pack_series_title("Downloads"), "")
+        self.assertEqual(db._pack_series_title("Movies"), "")
+
+
+class SeriesDisplayTitleOverrideTests(unittest.TestCase):
+    def test_series_meta_display_title_wins_over_row_series_title(self):
+        import routes_discovery
+
+        overview = routes_discovery._series_overview_payload(
+            [{"id": 1, "series_title": "Brand Name", "title": "001"}],
+            meta={"display_title": "Renamed Pack"},
+        )
+        self.assertEqual(overview["display_title"], "Renamed Pack")
 
 
 class PackSceneTests(unittest.TestCase):

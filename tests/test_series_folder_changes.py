@@ -46,6 +46,27 @@ class FolderSeriesTests(unittest.TestCase):
             groups=c.execute("select count(distinct series_title),count(distinct episode_num),count(*) from media_items group by parent_name").fetchone()
             self.assertEqual(tuple(groups),(1,3,9))
 
+    def test_local_marked_movie_folder_is_grouped_as_pack(self):
+        folder = Path(self.tmp.name) / "Movie Pack Site Rip"
+        for n in range(3):
+            self.insert(
+                unique_key=f"movie-pack-{n}", source_type="local",
+                file_name=f"{n + 1:03}.mp4", title=f"{n + 1:03}",
+                file_path=str(folder / f"{n + 1:03}.mp4"),
+                parent_name=folder.name, content_category="general_movie",
+            )
+        with db.get_connection() as c:
+            db.consolidate_series_groups(c)
+            c.commit()
+            rows = c.execute(
+                "select title, series_title, content_category, season_num, episode_num"
+                " from media_items order by id"
+            ).fetchall()
+        self.assertEqual({row["series_title"] for row in rows}, {"Movie Pack"})
+        self.assertEqual({row["title"] for row in rows}, {"Movie Pack"})
+        self.assertEqual({row["content_category"] for row in rows}, {"tv_show"})
+        self.assertEqual([row["episode_num"] for row in rows], [1, 2, 3])
+
     def test_same_named_local_folder_in_separate_paths_is_not_combined_during_numbering(self):
         for place in ('one','two'):
             for n in range(3):
