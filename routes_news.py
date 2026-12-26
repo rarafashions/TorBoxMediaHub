@@ -6,12 +6,114 @@ import smart_news_service as news_svc
 
 bp = Blueprint("news", __name__)
 
+MAX_PROMPT_CHARS = 2000
+MAX_MESSAGE_CHARS = 2000
+MAX_MESSAGES = 20
+MAX_APPROVED_TITLES = 50
+_NEWS_CATEGORIES = ("general", "adult")
+_EVENT_TYPES = ("send_to_finder", "ai_prompt", "topic_open")
+_PLAN_TEXT_FIELDS = ("content_hint", "person_name", "search_query", "agent_note")
+_CONTENT_HINTS = ("jav", "english_adult", "all")
+
+
+def _clean_category(value, default="general", *, allow_all=False):
+    category = str(value or default).strip().lower()
+    allowed = set(_NEWS_CATEGORIES) | ({"all"} if allow_all else set())
+    return category if category in allowed else default
+
+
+def _clean_text(value, limit):
+    return str(value or "").strip()[:limit]
+
+
+def _clean_messages(raw):
+    if not isinstance(raw, list):
+        return []
+    messages = []
+    for item in raw[:MAX_MESSAGES]:
+        if not isinstance(item, dict):
+            continue
+        content = _clean_text(item.get("content"), MAX_MESSAGE_CHARS)
+        if not content:
+            continue
+        role = "assistant" if str(item.get("role") or "").lower() == "assistant" else "user"
+        messages.append({"role": role, "content": content})
+    return messages
+
+
+def _clean_approved_plan(raw):
+    """Accept only the documented plan fields with bounded, known values."""
+    if not isinstance(raw, dict):
+        return None
+    from news_scraper_engine import SOURCE_TARGET_URLS
+
+    plan = {}
+    for key in _PLAN_TEXT_FIELDS:
+        if key in raw:
+            plan[key] = _clean_text(raw.get(key), 300)
+    if "content_hint" in plan and plan["content_hint"] not in _CONTENT_HINTS:
+        plan["content_hint"] = "all"
+    for key in ("year_min", "year_max"):
+        if key not in raw:
+            continue
+        value = raw.get(key)
+        if value is None:
+            plan[key] = None
+            continue
+        if isinstance(value, bool):
+            continue
+        try:
+            year = int(value)
+        except (TypeError, ValueError):
+            continue
+        if 1900 <= year <= 2100:
+            plan[key] = year
+    sources = raw.get("target_sources")
+    if isinstance(sources, list):
+        cleaned_sources = []
+        for source in sources:
+            key = str(source or "").strip().lower()
+            if key in SOURCE_TARGET_URLS and key not in cleaned_sources:
+                cleaned_sources.append(key)
+        plan["target_sources"] = cleaned_sources[:2]
+    titles = raw.get("recommended_titles")
+    if isinstance(titles, list):
+        cleaned_titles = []
+        for item in titles[:MAX_APPROVED_TITLES]:
+            if not isinstance(item, dict):
+                continue
+            title = _clean_text(item.get("title"), 300)
+            if not title:
+                continue
+            row = {"title": title}
+            year = item.get("year")
+            if isinstance(year, (int, str)) and not isinstance(year, bool):
+                try:
+                    year_int = int(year)
+                except (TypeError, ValueError):
+                    year_int = None
+                if year_int and 1900 <= year_int <= 2100:
+                    row["year"] = year_int
+            media_type = str(item.get("media_type") or "").strip().lower()
+            if media_type in ("movie", "tv"):
+                row["media_type"] = media_type
+            if item.get("reason"):
+                row["reason"] = _clean_text(item.get("reason"), 300)
+            cleaned_titles.append(row)
+        plan["recommended_titles"] = cleaned_titles
+    queries = raw.get("adult_search_queries")
+    if isinstance(queries, list):
+        plan["adult_search_queries"] = [
+            _clean_text(item, 120) for item in queries[:8] if _clean_text(item, 120)
+        ]
+    return plan
+
 
 @bp.route("/api/news/feed", methods=["GET"])
 def api_news_feed():
-    category = str(request.args.get("category") or "general").strip().lower()
+    category = _clean_category(request.args.get("category"), "general")
     article_type = str(request.args.get("type") or "all").strip().lower()
-    query = str(request.args.get("q") or "").strip()
+    query = _clean_text(request.args.get("q"), 200)
     payload = news_svc.get_news_payload(category, article_type=article_type, query=query)
     return jsonify({"ok": True, **payload})
 
@@ -19,7 +121,7 @@ def api_news_feed():
 @bp.route("/api/news/refresh", methods=["POST"])
 def api_news_refresh():
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "all").strip().lower()
+    category = _clean_category(data.get("category"), "all", allow_all=True)
     result = news_svc.refresh_news_feed(category)
     return jsonify(result)
 
@@ -29,10 +131,10 @@ def api_news_explore():
     import taste_profile_service as taste_svc
 
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "general").strip().lower()
-    query = str(data.get("query") or "").strip()
-    label = str(data.get("label") or "").strip()
-    keyword_key = str(data.get("keyword_key") or "").strip()
+    category = _clean_category(data.get("category"), "general")
+    query = _clean_text(data.get("query"), 500)
+    label = _clean_text(data.get("label"), 300)
+    keyword_key = _clean_text(data.get("keyword_key"), 120)
     refresh = bool(data.get("refresh"))
     if query or label:
         taste_svc.record_event(category, "topic_open", keyword_key or query, label=label or query, weight=1.0)
@@ -47,9 +149,9 @@ def api_news_agent_chat():
     import news_ai_agent as agent
 
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "general").strip().lower()
-    prompt = str(data.get("prompt") or "").strip()
-    messages = data.get("messages") if isinstance(data.get("messages"), list) else []
+    category = _clean_category(data.get("category"), "general")
+    prompt = _clean_text(data.get("prompt"), MAX_PROMPT_CHARS)
+    messages = _clean_messages(data.get("messages"))
     use_taste = bool(data.get("use_taste", False))
     result = agent.chat_narrow_down(category, prompt, messages=messages, use_taste=use_taste)
     return jsonify(result)
@@ -60,13 +162,17 @@ def api_news_agent_ask():
     import news_ai_agent as agent
 
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "general").strip().lower()
-    prompt = str(data.get("prompt") or "").strip()
+    category = _clean_category(data.get("category"), "general")
+    prompt = _clean_text(data.get("prompt"), MAX_PROMPT_CHARS)
     use_playwright = bool(data.get("use_playwright", True))
     exclude_in_library = bool(data.get("exclude_in_library", False))
     refresh = bool(data.get("refresh", False))
     use_taste = bool(data.get("use_taste", False))
-    approved_plan = data.get("approved_plan") if isinstance(data.get("approved_plan"), dict) else None
+    approved_plan = None
+    if isinstance(data.get("approved_plan"), dict):
+        approved_plan = _clean_approved_plan(data.get("approved_plan"))
+        if not approved_plan:
+            return jsonify({"ok": False, "error": "approved_plan is not valid."}), 400
     result = agent.ask_news_agent(
         category,
         prompt,
@@ -83,8 +189,17 @@ def api_news_agent_ask():
 def api_news_agent_for_you():
     import news_ai_agent as agent
 
-    category = str(request.args.get("category") or "general").strip().lower()
-    limit = int(request.args.get("limit") or 10)
+    category = _clean_category(request.args.get("category"), "general")
+    raw_limit = str(request.args.get("limit") or "").strip()
+    if raw_limit:
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            return jsonify({"ok": False, "error": "limit must be a number between 1 and 50."}), 400
+        if limit < 1 or limit > 50:
+            limit = max(1, min(50, limit))
+    else:
+        limit = 10
     return jsonify(agent.get_personalized_picks(category, limit=limit))
 
 
@@ -93,7 +208,7 @@ def api_news_agent_taste_refresh():
     import news_ai_agent as agent
 
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "general").strip().lower()
+    category = _clean_category(data.get("category"), "general")
     return jsonify(agent.get_personalized_picks(category, refresh_taste=True))
 
 
@@ -112,10 +227,12 @@ def api_news_agent_signal():
     import taste_profile_service as taste_svc
 
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "general").strip().lower()
-    event_type = str(data.get("event_type") or "send_to_finder").strip()
-    target_key = str(data.get("target_key") or "").strip()
-    label = str(data.get("label") or "").strip()
+    category = _clean_category(data.get("category"), "general")
+    event_type = str(data.get("event_type") or "send_to_finder").strip().lower()
+    if event_type not in _EVENT_TYPES:
+        return jsonify({"ok": False, "error": "Unsupported event_type."}), 400
+    target_key = _clean_text(data.get("target_key"), 300)
+    label = _clean_text(data.get("label"), 300)
     if target_key or label:
         taste_svc.record_event(category, event_type, target_key or label, label=label or target_key, weight=1.5)
     return jsonify({"ok": True})
@@ -135,13 +252,14 @@ def api_news_agent_watches():
         })
 
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "general").strip().lower()
-    label = str(data.get("label") or data.get("prompt") or "").strip()
-    prompt = str(data.get("prompt") or label).strip()
+    category = _clean_category(data.get("category"), "general")
+    label = _clean_text(data.get("label") or data.get("prompt") or "", 200)
+    prompt = _clean_text(data.get("prompt") or label, MAX_PROMPT_CHARS)
     if not prompt:
         return jsonify({"ok": False, "error": "Topic prompt is required."}), 400
-    plan = data.get("plan") if isinstance(data.get("plan"), dict) else None
+    plan = _clean_approved_plan(data.get("plan")) if isinstance(data.get("plan"), dict) else None
     seen_titles = data.get("seen_titles") if isinstance(data.get("seen_titles"), list) else []
+    seen_titles = [_clean_text(t, 300) for t in seen_titles[:200] if _clean_text(t, 300)]
     return jsonify(agent.follow_topic(category, label, prompt, plan=plan, seen_titles=seen_titles))
 
 
@@ -167,6 +285,7 @@ def api_news_agent_availability():
     import news_ai_agent as agent
 
     data = request.get_json(silent=True) or {}
-    category = str(data.get("category") or "general").strip().lower()
+    category = _clean_category(data.get("category"), "general")
     titles = data.get("titles") if isinstance(data.get("titles"), list) else []
+    titles = [_clean_text(t, 300) for t in titles[:200] if _clean_text(t, 300)]
     return jsonify(agent.check_picks_availability(category, titles))

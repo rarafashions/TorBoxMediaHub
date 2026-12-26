@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -13,6 +14,25 @@ import metadata_engine as meta_eng
 import smart_news_db as smart_db
 
 logger = logging.getLogger("app")
+
+
+def _safe_source_url(value: Any) -> str:
+    """Return a link only when it is a plain http(s) URL without credentials."""
+    raw = str(value or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return ""
+    text = raw.strip()
+    if not text:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(text)
+    except ValueError:
+        return ""
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+        return ""
+    if parsed.username or parsed.password or "@" in parsed.netloc:
+        return ""
+    return text
 
 GENERAL_SOURCES: List[Dict[str, Any]] = [
     {
@@ -360,7 +380,7 @@ def _fetch_rss_articles(
                 "summary": desc or f"Latest editorial update from {source_name}.",
                 "body_text": desc or f"Read the full story at {source_name}.",
                 "source_name": source_name,
-                "source_url": link or feed_url,
+                "source_url": _safe_source_url(link) or _safe_source_url(feed_url),
                 "badge_label": badge_label,
                 "published_at": pub_date,
                 "featured": 1 if idx == 1 else 0,
@@ -398,7 +418,7 @@ def _sync_local_discovery_picks(category: str, conn: Any) -> int:
                             "keywords": ["curated", str(row["sub_category"] or "")],
                             "poster_url": row["poster_url"] or "",
                             "source_name": row["source"] or "Curated Feed",
-                            "source_url": row["source_url"] or "",
+                            "source_url": _safe_source_url(row["source_url"]),
                             "rank_order": 20 + idx,
                         },
                         conn=conn,
@@ -426,7 +446,7 @@ def _sync_local_discovery_picks(category: str, conn: Any) -> int:
                             "keywords": ["drunkenslug", "trending"],
                             "poster_url": row["cover_url"] or "",
                             "source_name": "DrunkenSlug",
-                            "source_url": row["release_url"] or "",
+                            "source_url": _safe_source_url(row["release_url"]),
                             "rank_order": 20 + idx,
                         },
                         conn=conn,
@@ -594,7 +614,7 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                             "summary": f"Top {min(8, len(results))} trending general releases this week across global watchlists.",
                             "body_text": "Automatically refreshed from TMDB Trending Movies API. Click any title below to search in Discovery.",
                             "source_name": "TMDB",
-                            "source_url": "https://www.themoviedb.org/movie",
+                            "source_url": _safe_source_url("https://www.themoviedb.org/movie"),
                             "badge_label": "Live Trending",
                             "published_at": datetime.now().strftime("%Y-%m-%d"),
                             "featured": 1,
@@ -627,7 +647,7 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                                 "keywords": ["trending", "tmdb"],
                                 "poster_url": poster_url,
                                 "source_name": "TMDB",
-                                "source_url": f"https://www.themoviedb.org/movie/{movie.get('id')}",
+                                "source_url": _safe_source_url(f"https://www.themoviedb.org/movie/{movie.get('id')}"),
                                 "rank_order": idx,
                             },
                             conn=conn,
@@ -856,7 +876,7 @@ def explore_topic(
                             "keywords": [tag, q.lower()],
                             "poster_url": poster_url,
                             "source_name": "TMDB",
-                            "source_url": f"https://www.themoviedb.org/movie/{movie.get('id')}",
+                            "source_url": _safe_source_url(f"https://www.themoviedb.org/movie/{movie.get('id')}"),
                             "rank_order": idx,
                         },
                         conn=conn,
@@ -890,7 +910,7 @@ def explore_topic(
                                     "keywords": [tag, q.lower()],
                                     "poster_url": row["poster_url"] or "",
                                     "source_name": row["source"] or "Curated",
-                                    "source_url": row["source_url"] or "",
+                                    "source_url": _safe_source_url(row["source_url"]),
                                     "rank_order": 20 + idx,
                                 },
                                 conn=conn,
@@ -926,7 +946,7 @@ def explore_topic(
                                     "keywords": [tag, q.lower()],
                                     "poster_url": row["cover_url"] or "",
                                     "source_name": site_label.title() if site_label else "Adults Index",
-                                    "source_url": row["release_url"] or "",
+                                    "source_url": _safe_source_url(row["release_url"]),
                                     "rank_order": 20 + idx,
                                 },
                                 conn=conn,

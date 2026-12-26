@@ -320,7 +320,11 @@ def _pack_scene_title(video_items: List[Dict[str, Any]]) -> str:
         if not match:
             return ""
         prefixes.append(stem[: match.start()])
-    title = re.sub(r"\s+", " ", os.path.commonprefix(prefixes)).strip(" -_.")
+    try:
+        shared = os.path.commonpath(prefixes)
+    except ValueError:
+        shared = ""
+    title = re.sub(r"\s+", " ", shared).strip(" -_.")
     title = _PACK_QUALITY_SPLIT_RE.split(title)[0].strip(" -_.")
     return title if len(title) >= 2 else ""
 

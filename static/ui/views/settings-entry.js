@@ -1642,13 +1642,13 @@ export function renderSettingsView(host, ctx) {
           };
           const res = await api("/api/settings/test-ai", ctx.jsonBody(payload));
           s.ai.testResult = res;
-          toast(res.message || "AI connection tested.");
+          toast(res.message || (res.valid ? "AI connection tested." : "AI connection failed."), res.valid ? "ok" : "error");
           render();
         }, { busyText: "Testing..." }),
       }),
       ai.testResult
         ? el("span", {
-          class: ai.testResult.valid ? "v6-tag v6-tag--ok" : "v6-tag v6-tag--warn",
+          class: ai.testResult.valid ? "v6-tag v6-tag--ok" : "v6-tag v6-tag--failed",
           text: ai.testResult.message || (ai.testResult.valid ? "Connected" : "Failed"),
         })
         : null

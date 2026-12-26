@@ -318,6 +318,7 @@ def _process_import_subtitles(
             torbox_api_key=(settings.get("torbox_api_key") or "").strip(),
             torbox_sub_index=torbox_sub_index,
             opensubtitles_api_key=(settings.get("opensubtitles_api_key") or "").strip(),
+            subdl_api_key=(settings.get("subdl_api_key") or "").strip(),
             available_tracks=usable,
             diagnostics=diagnostics,
         )

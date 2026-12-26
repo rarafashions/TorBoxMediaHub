@@ -6,6 +6,17 @@ export const NEWS_DOMAIN = Object.freeze({ name: "news", status: "migrated" });
 
 let newsSearchTimer = null;
 
+function safeHref(value) {
+  const raw = String(value || "").trim();
+  if (!raw || /[\u0000-\u001f\u007f]/.test(raw)) return "";
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+  } catch (_) {
+    return "";
+  }
+}
+
 function initialsFor(title) {
   const words = String(title || "").replace(/[^A-Za-z0-9\s]/g, " ").trim().split(/\s+/).filter(Boolean);
   if (!words.length) return "MV";
@@ -930,10 +941,10 @@ function openArticleReader(ctx, article, relatedPicks) {
           openAiCuratorModal(ctx, `List popular and most watched titles related to ${article.title}`);
         },
       }),
-      article.source_url
+      safeHref(article.source_url)
         ? el("a", {
           class: "v6-btn v6-btn--sm",
-          href: article.source_url,
+          href: safeHref(article.source_url),
           target: "_blank",
           rel: "noopener noreferrer",
           text: `Visit ${article.source_name || "source"}`,
@@ -1160,10 +1171,10 @@ function renderNewsResults(container, ctx) {
               text: "Read full brief",
               onclick: () => openArticleReader(ctx, featured, heroPicks),
             }),
-            featured.source_url
+            safeHref(featured.source_url)
               ? el("a", {
                 class: "v6-btn",
-                href: featured.source_url,
+                href: safeHref(featured.source_url),
                 target: "_blank",
                 rel: "noopener noreferrer",
                 text: "Open reference guide",
@@ -1407,10 +1418,10 @@ function renderNewsResults(container, ctx) {
                   text: "Read brief",
                   onclick: () => openArticleReader(ctx, art, rel),
                 }),
-                art.source_url
+                safeHref(art.source_url)
                   ? el("a", {
                     class: "v6-btn v6-btn--sm",
-                    href: art.source_url,
+                    href: safeHref(art.source_url),
                     target: "_blank",
                     rel: "noopener noreferrer",
                     text: "Source",
@@ -1438,13 +1449,13 @@ function renderNewsResults(container, ctx) {
               el("span", { style: "display:block;margin-top:4px", text: src.description || src.source_type })
             ),
             el("div", { class: "v6-inline" },
-              el("a", {
+              safeHref(src.base_url) ? el("a", {
                 class: "v6-btn v6-btn--sm",
-                href: src.base_url,
+                href: safeHref(src.base_url),
                 target: "_blank",
                 rel: "noopener noreferrer",
                 text: "Open site",
-              }),
+              }) : null,
               el("button", {
                 type: "button",
                 class: "v6-btn v6-btn--sm v6-btn--primary",

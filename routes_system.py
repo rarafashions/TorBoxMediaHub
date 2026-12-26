@@ -751,12 +751,17 @@ def api_intelligence_promo_ads_delete():
     results = [delete_promo_ad_candidate_physical(cid) for cid in ids]
     deleted = sum(1 for res in results if res.get("ok"))
     failed = len(results) - deleted
+    first_error = next(
+        (str(res.get("error") or "") for res in results if not res.get("ok") and res.get("error")),
+        "",
+    )
     items = db.list_promo_ad_candidates()
     total_bytes = sum(int(row.get("file_size") or 0) for row in items)
     return jsonify({
         "ok": failed == 0,
         "deleted": deleted,
         "failed": failed,
+        "error": first_error,
         "results": results,
         "items": items,
         "total": len(items),

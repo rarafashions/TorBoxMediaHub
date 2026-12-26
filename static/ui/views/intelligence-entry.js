@@ -184,8 +184,17 @@ function promoAdsPanel(ctx) {
     const res = await api("/api/intelligence/promo-ads/delete", jsonBody({ candidate_ids: ids }));
     intel.promoAds = Array.isArray(res.items) ? res.items : [];
     intel.promoBytes = Number(res.total_bytes || 0);
-    for (const id of ids) intel.promoSelection.delete(id);
-    toast(res.failed ? `${numberLabel(res.deleted)} deleted, ${numberLabel(res.failed)} failed.` : `${numberLabel(res.deleted)} promo/ad file(s) deleted.`);
+    const failures = (Array.isArray(res.results) ? res.results : []).filter((r) => !r.ok);
+    const failedIds = new Set(failures.map((r) => Number(r.candidate_id)));
+    for (const id of ids) {
+      if (!failedIds.has(Number(id))) intel.promoSelection.delete(id);
+    }
+    if (res.failed) {
+      const reason = failures[0] && (failures[0].error || failures[0].note);
+      toast(reason ? `${numberLabel(res.deleted)} deleted, ${numberLabel(res.failed)} kept: ${reason}` : `${numberLabel(res.deleted)} deleted, ${numberLabel(res.failed)} could not be deleted.`, "error");
+    } else {
+      toast(`${numberLabel(res.deleted)} promo/ad file(s) deleted.`, "ok");
+    }
     render();
   };
 

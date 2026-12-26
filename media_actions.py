@@ -367,8 +367,71 @@ def _launch_items_in_player(
         return False, f"Failed to launch {player_label}: {exc}", 500
 
 
+def _promo_scan_roots() -> List[str]:
+    import json
+
+    try:
+        roots = json.loads(db.get_settings().get("local_scan_paths") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [str(root) for root in roots if str(root or "").strip()]
+
+
+def _promo_path_allowed(path: str) -> bool:
+    """Only touch local files inside a folder the user registered for scanning."""
+    candidate = os.path.normcase(os.path.abspath(os.path.normpath(path)))
+    for root in _promo_scan_roots():
+        normalized_root = os.path.normcase(os.path.abspath(os.path.normpath(root)))
+        try:
+            if os.path.commonpath((candidate, normalized_root)) == normalized_root:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _promo_reverify_reason(cand: Dict[str, Any], source_type: str) -> str:
+    """Re-run promo detection so a stale false positive is never deleted."""
+    from promo_ad_detector import detect_promo_ad_video
+
+    file_name = str(cand.get("file_name") or "")
+    file_size = int(cand.get("file_size") or 0)
+    parent_name = str(cand.get("parent_name") or "")
+    sibling_max = 0
+    if source_type == "cloud":
+        torbox_item_id = str(cand.get("torbox_item_id") or "").strip()
+        torbox_kind = str(cand.get("torbox_kind") or "").strip().lower()
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT MAX(file_size) AS max_size FROM media_items "
+                "WHERE torbox_item_id = ? AND torbox_kind = ?",
+                (torbox_item_id, torbox_kind),
+            ).fetchone()
+        sibling_max = int((row["max_size"] if row else 0) or 0)
+    else:
+        directory = os.path.dirname(str(cand.get("file_path") or ""))
+        if directory:
+            prefix = os.path.normcase(directory) + os.sep
+            with db.get_connection() as conn:
+                rows = conn.execute(
+                    "SELECT file_path, file_size FROM media_items WHERE source_type = 'local'"
+                ).fetchall()
+            for row in rows:
+                sibling_path = os.path.normcase(str(row["file_path"] or ""))
+                if sibling_path.startswith(prefix):
+                    sibling_max = max(sibling_max, int(row["file_size"] or 0))
+    return detect_promo_ad_video(
+        file_name, file_size=file_size, parent_name=parent_name, sibling_max_size=sibling_max
+    ) or ""
+
+
 def delete_promo_ad_candidate_physical(candidate_id: int) -> Dict[str, Any]:
-    """Delete a quarantined promo/ad file from Local Disk or TorBox Cloud."""
+    """Delete a quarantined promo/ad file from Local Disk or TorBox Cloud.
+
+    Destructive actions are fail-closed: a missing identity, an unknown kind, an
+    unregistered local path, or a candidate that no longer matches the detector
+    is refused and the row is kept so the user can Dismiss it instead.
+    """
     cand = db.get_promo_ad_candidate(candidate_id)
     if not cand:
         return {"ok": False, "candidate_id": candidate_id, "error": "Candidate not found."}
@@ -384,71 +447,96 @@ def delete_promo_ad_candidate_physical(candidate_id: int) -> Dict[str, Any]:
         "note": "",
     }
 
+    if source_type not in {"local", "cloud"}:
+        report["error"] = "Unsupported candidate source; the row was kept. Use Dismiss instead."
+        return report
+
+    if not _promo_reverify_reason(cand, source_type):
+        report["error"] = (
+            "This file no longer matches promo/ad detection; the row was kept. Use Dismiss instead."
+        )
+        return report
+
     if source_type == "local":
         fp = str(cand.get("file_path") or "").strip()
-        if fp and os.path.isfile(fp):
-            try:
-                os.remove(fp)
-                report["local_deleted"] = True
-            except Exception as exc:
-                report["error"] = f"Failed to delete local file: {exc}"
+        if fp:
+            if not _promo_path_allowed(fp):
+                report["error"] = (
+                    "Local file is outside the folders registered in Settings; "
+                    "it was not deleted. Use Dismiss instead."
+                )
                 return report
+            if os.path.isfile(fp):
+                try:
+                    os.remove(fp)
+                    report["local_deleted"] = True
+                except Exception as exc:
+                    report["error"] = f"Failed to delete local file: {exc}"
+                    return report
+            else:
+                report["note"] = "Local file already missing on disk."
         else:
             report["note"] = "Local file already missing on disk."
         db.delete_promo_ad_candidate_row(candidate_id)
         report["ok"] = True
         return report
 
-    if source_type == "cloud":
-        torbox_item_id = str(cand.get("torbox_item_id") or "").strip()
-        torbox_kind = str(cand.get("torbox_kind") or "torrent").strip().lower()
-        if torbox_item_id and torbox_kind in {"torrent", "usenet", "webdl"}:
-            with db.get_connection() as conn:
-                row = conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM media_items WHERE torbox_item_id = ? AND torbox_kind = ?",
-                    (torbox_item_id, torbox_kind),
-                ).fetchone()
-                sibling_count = int(row["cnt"]) if row else 0
-            if sibling_count > 0:
-                report["note"] = (
-                    f"Removed from hub; TorBox pack #{torbox_item_id} has {sibling_count} "
-                    "main video(s) and was retained on TorBox."
-                )
-                db.delete_promo_ad_candidate_row(candidate_id)
-                report["ok"] = True
-                return report
-
-            api_key = (db.get_settings().get("torbox_api_key") or "").strip()
-            if api_key:
-                headers = {"Authorization": f"Bearer {api_key}"}
-                endpoint_by_kind = {
-                    "usenet": ("usenet/controlusenetdownload", "usenet_id"),
-                    "webdl": ("webdl/controlwebdownload", "webdl_id"),
-                    "torrent": ("torrents/controltorrent", "torrent_id"),
-                }
-                endpoint, id_field = endpoint_by_kind[torbox_kind]
-                try:
-                    resp = meta_eng.HTTP_SESSION.post(
-                        f"{TORBOX_API_BASE}/{endpoint}",
-                        headers=headers,
-                        json={
-                            id_field: int(torbox_item_id) if torbox_item_id.isdigit() else torbox_item_id,
-                            "operation": "delete",
-                        },
-                        timeout=15,
-                    )
-                    if resp.status_code in (200, 201, 204, 404):
-                        report["remote_deleted"] = resp.status_code != 404
-                    else:
-                        report["error"] = f"TorBox delete failed (HTTP {resp.status_code})."
-                        return report
-                except Exception as exc:
-                    report["error"] = f"TorBox delete request failed: {exc}"
-                    return report
+    torbox_item_id = str(cand.get("torbox_item_id") or "").strip()
+    torbox_kind = str(cand.get("torbox_kind") or "").strip().lower()
+    if not torbox_item_id:
+        report["error"] = "TorBox item id is missing; the row was kept. Use Dismiss instead."
+        return report
+    if torbox_kind not in {"torrent", "usenet", "webdl"}:
+        report["error"] = (
+            "TorBox item kind is unknown; the row was kept. Use Dismiss instead."
+        )
+        return report
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM media_items WHERE torbox_item_id = ? AND torbox_kind = ?",
+            (torbox_item_id, torbox_kind),
+        ).fetchone()
+        sibling_count = int(row["cnt"]) if row else 0
+    if sibling_count > 0:
+        report["note"] = (
+            f"Removed from hub; TorBox pack #{torbox_item_id} has {sibling_count} "
+            "main video(s) and was retained on TorBox."
+        )
         db.delete_promo_ad_candidate_row(candidate_id)
         report["ok"] = True
         return report
 
+    api_key = (db.get_settings().get("torbox_api_key") or "").strip()
+    if not api_key:
+        report["error"] = (
+            "TorBox API key is not configured; nothing was deleted. Use Dismiss instead."
+        )
+        return report
+    headers = {"Authorization": f"Bearer {api_key}"}
+    endpoint_by_kind = {
+        "usenet": ("usenet/controlusenetdownload", "usenet_id"),
+        "webdl": ("webdl/controlwebdownload", "webdl_id"),
+        "torrent": ("torrents/controltorrent", "torrent_id"),
+    }
+    endpoint, id_field = endpoint_by_kind[torbox_kind]
+    try:
+        resp = meta_eng.HTTP_SESSION.post(
+            f"{TORBOX_API_BASE}/{endpoint}",
+            headers=headers,
+            json={
+                id_field: int(torbox_item_id) if torbox_item_id.isdigit() else torbox_item_id,
+                "operation": "delete",
+            },
+            timeout=15,
+        )
+        if resp.status_code in (200, 201, 204, 404):
+            report["remote_deleted"] = resp.status_code != 404
+        else:
+            report["error"] = f"TorBox delete failed (HTTP {resp.status_code})."
+            return report
+    except Exception as exc:
+        report["error"] = f"TorBox delete request failed: {exc}"
+        return report
     db.delete_promo_ad_candidate_row(candidate_id)
     report["ok"] = True
     return report

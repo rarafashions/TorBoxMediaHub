@@ -133,11 +133,16 @@ def api_settings_test_ai():
     raw_key = str(payload.get("api_key") or "").strip()
     if "•" in raw_key:
         raw_key = ""
+    base_url = str(payload.get("base_url") or "").strip()
+    if base_url and provider in ("openai", "ollama"):
+        _clean_base, url_error = llm_client.validate_ai_endpoint(base_url)
+        if url_error:
+            return jsonify({"ok": False, "valid": False, "error": url_error, "field": "base_url", "message": url_error}), 400
     result = llm_client.test_llm_connection(
         provider,
         api_key=raw_key,
         model=str(payload.get("model") or "").strip(),
-        base_url=str(payload.get("base_url") or "").strip(),
+        base_url=base_url,
     )
     return jsonify(result)
 
@@ -160,6 +165,19 @@ def api_settings():
         })
     payload = request.get_json(silent=True) or {}
     warnings: List[str] = []
+    import ai_llm_client as llm_client
+
+    for url_key in ("ai_openai_base_url", "ai_ollama_url"):
+        if url_key not in payload:
+            continue
+        raw_ai_url = str(payload.get(url_key) or "").strip()
+        if not raw_ai_url:
+            payload[url_key] = ""
+            continue
+        normalized_ai_url, ai_url_error = llm_client.validate_ai_endpoint(raw_ai_url)
+        if ai_url_error:
+            return jsonify({"ok": False, "error": ai_url_error, "field": url_key}), 400
+        payload[url_key] = normalized_ai_url
     for url_key in ("newznab_url", "prowlarr_url"):
         if url_key not in payload:
             continue

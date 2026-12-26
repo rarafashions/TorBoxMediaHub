@@ -2314,6 +2314,12 @@ h1, h2, h3, h4 {
   color: #fcd34d;
 }
 
+.v6-tag--failed {
+  border-color: var(--v6-rose-a420);
+  background: var(--v6-rose-a140);
+  color: #ffb3bf;
+}
+
 .v6-detail__title {
   margin: 0;
   font-size: clamp(1.375rem, 2.2vw, 1.75rem);

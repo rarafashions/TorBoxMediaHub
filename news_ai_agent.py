@@ -127,6 +127,7 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
         "provider": res.get("provider") or "local_heuristic",
         "model": res.get("model") or "",
         "fallback": bool(res.get("fallback", True)),
+        "degraded": bool(res.get("degraded", res.get("fallback", True))),
         "llm_error": res.get("error") or "",
     }
 
@@ -249,6 +250,7 @@ def chat_narrow_down(
         "provider": res.get("provider") or "local_heuristic",
         "model": res.get("model") or "",
         "fallback": bool(res.get("fallback", True)),
+        "degraded": bool(res.get("degraded", res.get("fallback", True))),
         "assistant_reply": str(data.get("assistant_reply") or ""),
         "suggested_refinements": list(data.get("suggested_refinements") or [])[:4],
         "ready_to_execute": bool(data.get("ready_to_execute", True)),
