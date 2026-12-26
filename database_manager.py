@@ -85,6 +85,7 @@ DS_CATALOG_MIGRATION_ID = "tbh_v1_9_drunkenslug_catalog"
 SELECTED_CATALOG_MIGRATION_ID = "tbh_v1_9_selected_keywords_catalog"
 DS_BROWSE_MIGRATION_ID = "tbh_v1_11_drunkenslug_browse"
 SERIES_META_MIGRATION_ID = "tbh_v1_13_series_meta"
+SERIES_IDENTITY_MIGRATION_ID = "tbh_v2_1_series_meta_title_keys"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -1878,6 +1879,7 @@ def init_db() -> None:
         migrate_selected_catalog_schema(conn)
         migrate_ds_browse_schema(conn)
         migrate_series_meta_schema(conn)
+        migrate_series_meta_identity_keys(conn)
         migrate_promo_ad_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
@@ -4888,6 +4890,153 @@ def migrate_series_meta_schema(conn: Optional[sqlite3.Connection] = None) -> Non
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         if own_conn:
             conn.commit()
+    except Exception:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except Exception:
+            pass
+        if own_conn:
+            conn.rollback()
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def _merge_series_meta_rows(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge two display rows that collapse into one N8 title key.
+
+    The newer row (by ``updated_at``) wins scalar conflicts; missing fields and
+    aliases are filled from the older row. Both display titles are kept: the
+    winner as ``display_title``, the other as an alias.
+    """
+    primary = dict(first or {})
+    secondary = dict(second or {})
+    if str(secondary.get("updated_at") or "") > str(primary.get("updated_at") or ""):
+        primary, secondary = secondary, primary
+    merged = dict(primary)
+    aliases: List[str] = []
+    for source in (primary, secondary):
+        for alias in _series_meta_list(_safe_json_loads(source.get("aliases_json"), [])):
+            if alias not in aliases:
+                aliases.append(alias)
+    primary_title = str(primary.get("display_title") or "").strip()
+    secondary_title = str(secondary.get("display_title") or "").strip()
+    if secondary_title and secondary_title != primary_title and secondary_title not in aliases:
+        aliases.append(secondary_title)
+    for field in ("display_title", "year", "poster_url", "plot", "studio", "tmdb_id", "anilist_id"):
+        if merged.get(field) in (None, "") and secondary.get(field) not in (None, ""):
+            merged[field] = secondary.get(field)
+    for field in ("genres", "cast"):
+        source_field = field + "_json"
+        if not _series_meta_list(_safe_json_loads(merged.get(source_field), [])):
+            if _series_meta_list(_safe_json_loads(secondary.get(source_field), [])):
+                merged[source_field] = secondary.get(source_field)
+    merged["aliases_json"] = json.dumps(aliases)
+    merged["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    return merged
+
+
+def migrate_series_meta_identity_keys(conn: Optional[sqlite3.Connection] = None) -> int:
+    """Re-key pre-N8 ``series_meta`` title rows to the folded identity key.
+
+    Only stored ``<category>:title:<title>`` keys change; provider-ID keys are
+    untouched. Rows that collapse into one key are merged without dropping
+    display data. Recorded once in ``schema_migrations``; returns rows moved.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_series_meta_identity_migration"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS schema_migrations (
+                migration_id TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS series_meta (
+                category TEXT NOT NULL,
+                series_key TEXT NOT NULL,
+                display_title TEXT,
+                aliases_json TEXT NOT NULL DEFAULT '[]',
+                year INTEGER,
+                poster_url TEXT,
+                plot TEXT,
+                genres_json TEXT NOT NULL DEFAULT '[]',
+                cast_json TEXT NOT NULL DEFAULT '[]',
+                studio TEXT,
+                tmdb_id INTEGER,
+                anilist_id INTEGER,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (category, series_key)
+            )"""
+        )
+        already = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (SERIES_IDENTITY_MIGRATION_ID,),
+        ).fetchone()
+        if already:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            if own_conn:
+                conn.commit()
+            return 0
+        moved = 0
+        rows = conn.execute("SELECT * FROM series_meta").fetchall()
+        for row in rows:
+            data = dict(row)
+            category = str(data.get("category") or "").strip().lower()
+            old_key = str(data.get("series_key") or "").strip()
+            prefix, marker, legacy_title = old_key.partition(":title:")
+            if not marker or prefix != category:
+                continue
+            folded = normalize_series_identity_title(legacy_title)
+            if not folded:
+                continue
+            new_key = f"{category}:title:{folded}"
+            if new_key == old_key:
+                continue
+            existing = conn.execute(
+                "SELECT * FROM series_meta WHERE category = ? AND series_key = ?",
+                (category, new_key),
+            ).fetchone()
+            if existing:
+                merged = _merge_series_meta_rows(dict(existing), data)
+                conn.execute(
+                    "DELETE FROM series_meta WHERE category = ? AND series_key IN (?, ?)",
+                    (category, old_key, new_key),
+                )
+                conn.execute(
+                    """INSERT INTO series_meta
+                       (category, series_key, display_title, aliases_json, year, poster_url, plot,
+                        genres_json, cast_json, studio, tmdb_id, anilist_id, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        category, new_key, merged.get("display_title"),
+                        merged.get("aliases_json") or "[]", merged.get("year"),
+                        merged.get("poster_url"), merged.get("plot"),
+                        merged.get("genres_json") or "[]", merged.get("cast_json") or "[]",
+                        merged.get("studio"), merged.get("tmdb_id"),
+                        merged.get("anilist_id"), merged.get("updated_at") or datetime.now().isoformat(timespec="seconds"),
+                    ),
+                )
+            else:
+                conn.execute(
+                    "UPDATE series_meta SET series_key = ? WHERE category = ? AND series_key = ?",
+                    (new_key, category, old_key),
+                )
+            moved += 1
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
+            (SERIES_IDENTITY_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+        return moved
     except Exception:
         try:
             conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")

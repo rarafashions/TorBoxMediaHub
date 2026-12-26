@@ -126,6 +126,120 @@ class TitlePolicyPipelineTests(unittest.TestCase):
                 )
 
 
+class SeriesMetaIdentityMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.old_paths = {
+            "DB_DIR": db.DB_DIR, "DB_PATH": db.DB_PATH, "BACKUP_DIR": db.BACKUP_DIR,
+            "CACHE_DIR": db.CACHE_DIR, "PLAYLIST_DIR": db.PLAYLIST_DIR,
+            "STATIC_DIR": db.STATIC_DIR,
+        }
+
+        def restore():
+            for name, value in self.old_paths.items():
+                setattr(db, name, value)
+
+        self.addCleanup(restore)
+        db.DB_DIR = os.path.join(self.temp_dir.name, "database")
+        db.DB_PATH = os.path.join(db.DB_DIR, "test.db")
+        db.BACKUP_DIR = os.path.join(self.temp_dir.name, "backups")
+        db.CACHE_DIR = os.path.join(self.temp_dir.name, "cache")
+        db.PLAYLIST_DIR = os.path.join(self.temp_dir.name, "playlists")
+        db.STATIC_DIR = os.path.join(self.temp_dir.name, "static")
+        db.init_db()
+
+    def _insert_legacy_meta(self, category, key, **fields):
+        values = {
+            "category": category,
+            "series_key": key,
+            "display_title": fields.get("display_title"),
+            "aliases_json": fields.get("aliases_json", "[]"),
+            "year": fields.get("year"),
+            "poster_url": fields.get("poster_url"),
+            "plot": fields.get("plot"),
+            "genres_json": fields.get("genres_json", "[]"),
+            "cast_json": fields.get("cast_json", "[]"),
+            "studio": fields.get("studio"),
+            "tmdb_id": fields.get("tmdb_id"),
+            "anilist_id": fields.get("anilist_id"),
+            "updated_at": fields.get("updated_at", "2026-01-01T00:00:00"),
+        }
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO series_meta (category, series_key, display_title, aliases_json, year, "
+                "poster_url, plot, genres_json, cast_json, studio, tmdb_id, anilist_id, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    values["category"], values["series_key"], values["display_title"],
+                    values["aliases_json"], values["year"], values["poster_url"],
+                    values["plot"], values["genres_json"], values["cast_json"],
+                    values["studio"], values["tmdb_id"], values["anilist_id"], values["updated_at"],
+                ),
+            )
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE migration_id = ?",
+                (db.SERIES_IDENTITY_MIGRATION_ID,),
+            )
+            conn.commit()
+
+    def _meta_keys(self, category):
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT series_key FROM series_meta WHERE category = ? ORDER BY series_key",
+                (category,),
+            ).fetchall()
+        return [row["series_key"] for row in rows]
+
+    def test_rekeys_legacy_title_rows_and_leaves_provider_keys(self):
+        self._insert_legacy_meta("general_movie", "general_movie:title:spider-man", display_title="Spider-Man")
+        self._insert_legacy_meta("general_movie", "general_movie:title:fast & furious", display_title="Fast & Furious")
+        self._insert_legacy_meta("general_movie", "general_movie:title:amelie", display_title="Amelie")
+        self._insert_legacy_meta("tv_show", "tv_show:tmdb:123", display_title="Provider Series")
+        moved = db.migrate_series_meta_identity_keys()
+        self.assertEqual(moved, 2)
+        self.assertEqual(
+            self._meta_keys("general_movie"),
+            [
+                "general_movie:title:amelie",
+                "general_movie:title:fast and furious",
+                "general_movie:title:spider man",
+            ],
+        )
+        self.assertEqual(self._meta_keys("tv_show"), ["tv_show:tmdb:123"])
+        self.assertEqual(db.get_series_meta("tv_show", "tv_show:tmdb:123")["display_title"], "Provider Series")
+
+    def test_colliding_rows_merge_without_losing_display_data(self):
+        self._insert_legacy_meta(
+            "general_movie", "general_movie:title:spider-man",
+            display_title="Spider-Man", aliases_json='["Spidey"]',
+            year=2002, poster_url="https://cdn.example/spider.jpg",
+            updated_at="2026-01-01T00:00:00",
+        )
+        self._insert_legacy_meta(
+            "general_movie", "general_movie:title:spider man",
+            display_title="Spider Man Display", aliases_json='["Friendly Neighborhood"]',
+            plot="Newer plot", updated_at="2026-02-01T00:00:00",
+        )
+        moved = db.migrate_series_meta_identity_keys()
+        self.assertEqual(moved, 1)
+        self.assertEqual(self._meta_keys("general_movie"), ["general_movie:title:spider man"])
+        merged = db.get_series_meta("general_movie", "general_movie:title:spider man")
+        self.assertEqual(merged["display_title"], "Spider Man Display")
+        self.assertEqual(merged["plot"], "Newer plot")
+        self.assertEqual(merged["year"], 2002)
+        self.assertEqual(merged["poster_url"], "https://cdn.example/spider.jpg")
+        self.assertIn("Spidey", merged["aliases"])
+        self.assertIn("Friendly Neighborhood", merged["aliases"])
+        self.assertIn("Spider-Man", merged["aliases"])
+
+    def test_migration_runs_once(self):
+        self._insert_legacy_meta("anime", "anime:title:spider-man", display_title="Spider-Man")
+        self.assertEqual(db.migrate_series_meta_identity_keys(), 1)
+        self.assertEqual(db.migrate_series_meta_identity_keys(), 0)
+        self.assertEqual(self._meta_keys("anime"), ["anime:title:spider man"])
+
+
 class TitlePolicyIdentityTests(unittest.TestCase):
     def test_derive_series_title_is_idempotent_and_preserves_hyphenated_titles(self):
         for raw, expected in (
