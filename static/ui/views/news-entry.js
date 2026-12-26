@@ -160,6 +160,10 @@ export async function loadForYouTaste(ctx, force = false) {
     n.forYou = res;
     n.forYouCategory = cat;
     if (state.view === "news") {
+      const greetingSub = document.querySelector(".tmh-news-greeting__sub");
+      if (greetingSub && res && res.taste_summary) {
+        greetingSub.textContent = `Learned from your library: ${res.taste_summary}`;
+      }
       const host = document.querySelector(".tmh-news-foryou-slot");
       if (host) {
         host.replaceChildren();
@@ -357,6 +361,9 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
               pick.release_code ? el("span", { class: "tmh-news-badge", style: "margin-bottom:4px", text: pick.release_code }) : null,
               el("h4", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
               el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) }),
+              (Array.isArray(pick.genres) && pick.genres.length)
+                ? el("div", { class: "tmh-news-pick__genres", text: pick.genres.slice(0, 2).join(" · ") })
+                : null,
               pick.taste_reason ? el("div", { class: "tmh-news-pick__reason", text: pick.taste_reason }) : null
             ),
             pickActionButton(
@@ -611,13 +618,17 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       }
       const picks = Array.isArray(res.picks) ? res.picks : [];
       lastPickTitles = picks.map((p) => p.title).filter(Boolean);
+      const newCount = picks.filter((p) => !p.in_library).length;
       if (picks.length) {
         showcase.metaRow.append(el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `${picks.length} results` }));
+        if (newCount > 0) {
+          showcase.metaRow.append(el("span", { class: "tmh-news-badge", text: `${newCount} not in Library` }));
+        }
       }
       const parts = [res.agent_note, ...(res.scrape_notes || [])].filter(Boolean);
       showcase.statusNote.textContent = parts.join(" · ") || (picks.length
-        ? `${picks.length} context-matched picks ready.`
-        : "No matching picks found yet.");
+        ? `Found ${picks.length} verified titles (${newCount} not yet in your Library). Pick any title or click Refine chat.`
+        : "No matching picks found yet. Try clicking Refine chat with broader keywords.");
       if (!picks.length) {
         showcase.gridHost.replaceChildren();
         showcase.pagerHost.replaceChildren();
@@ -933,6 +944,62 @@ function openArticleReader(ctx, article, relatedPicks) {
   activeModal = openModal(article.title, body);
 }
 
+function timeOfDayGreeting() {
+  const hr = new Date().getHours();
+  if (hr < 12) return "Good morning";
+  if (hr < 17) return "Good afternoon";
+  return "Good evening";
+}
+
+function buildAiGreetingBanner(ctx, submitAiPrompt) {
+  const { state, el } = ctx;
+  const n = state.news;
+  const isAdult = n.category === "adult";
+  const fy = n.forYou || {};
+  const picks = Array.isArray(n.picks) ? n.picks : [];
+  const notInLib = picks.filter((p) => !p.in_library).length;
+  const watchCount = Array.isArray(n.watches) ? n.watches.length : 0;
+  const lastSyncStr = n.lastSync && n.lastSync.finished_at ? formatSyncTime(n.lastSync.finished_at) : "";
+  const topGenres = ((fy.profile && fy.profile.top_genres) || []).slice(0, 2).map((g) => g.name);
+  const tonightPrompt = isAdult
+    ? "Top trending JAV and adult releases matching my taste"
+    : (topGenres.length
+      ? `Top acclaimed ${topGenres.join(" & ")} movies 2022-2026 not in my library`
+      : "Top acclaimed movies 2023-2026 not in my library");
+
+  const statsLine = [
+    `${picks.length} curated picks`,
+    `${notInLib} new to your Library`,
+    watchCount ? `${watchCount} watched topic${watchCount === 1 ? "" : "s"}` : "",
+    lastSyncStr ? `Updated ${lastSyncStr}` : "",
+  ].filter(Boolean).join(" · ");
+
+  return el("div", { class: "tmh-news-greeting" },
+    el("div", { class: "tmh-news-greeting__copy" },
+      el("div", { class: "tmh-news-greeting__head" },
+        el("span", { class: "tmh-news-badge", text: "AI Companion" }),
+        el("strong", {
+          class: "tmh-news-greeting__title",
+          text: `${timeOfDayGreeting()} — here is your ${isAdult ? "18+ & JAV" : "Cinema"} briefing`,
+        })
+      ),
+      el("p", {
+        class: "tmh-news-greeting__sub",
+        text: fy.taste_summary
+          ? `Learned from your library: ${fy.taste_summary}`
+          : "Ask AI Curator anything or explore the rubrics below — I learn from your Library and clicks to surface better matches.",
+      }),
+      el("div", { class: "tmh-news-greeting__stats", text: statsLine })
+    ),
+    el("button", {
+      type: "button",
+      class: "v6-btn v6-btn--sm v6-btn--primary",
+      text: "Recommend for tonight",
+      onclick: () => submitAiPrompt(tonightPrompt),
+    })
+  );
+}
+
 function renderNewsResults(container, ctx) {
   const { state, el, runDiscoveryQuery, openCatalogSearch } = ctx;
   const n = state.news;
@@ -972,6 +1039,7 @@ function renderNewsResults(container, ctx) {
     openAiCuratorModal(ctx, q, { usePlaywright, excludeInLibrary: hideLibrary });
   };
   container.append(
+    buildAiGreetingBanner(ctx, submitAiPrompt),
     el("form", {
       class: "tmh-news-curator",
       onsubmit: (e) => {

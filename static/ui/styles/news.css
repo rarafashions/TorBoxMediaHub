@@ -1065,3 +1065,61 @@
   border-color: var(--news-accent);
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
 }
+
+
+/* Personal AI Companion Greeting & Informative Feed Tags */
+.tmh-news-greeting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: linear-gradient(120deg, rgba(59, 130, 246, 0.14), rgba(18, 28, 46, 0.92));
+  border: 1px solid var(--news-border);
+}
+
+.tmh-news-portal.is-adult .tmh-news-greeting {
+  background: linear-gradient(120deg, rgba(225, 29, 72, 0.16), rgba(27, 16, 34, 0.94));
+}
+
+.tmh-news-greeting__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 420px;
+}
+
+.tmh-news-greeting__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.tmh-news-greeting__title {
+  font-size: 15px;
+  color: var(--news-text);
+}
+
+.tmh-news-greeting__sub {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--news-muted);
+}
+
+.tmh-news-greeting__stats {
+  font-size: 12px;
+  color: var(--news-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.tmh-news-pick__genres {
+  font-size: 11.5px;
+  color: var(--news-muted);
+  opacity: 0.9;
+  margin-top: 2px;
+}
