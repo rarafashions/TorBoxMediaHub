@@ -9,7 +9,7 @@ from task_state import TASK_MGR
 from torbox_api import TORBOX_API_BASE, _check_torbox_cached_hashes, _get_torbox_user_info
 from torbox_monitor import TORBOX_MONITOR
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from media_payloads import _public_items
 from download_service import DownloadRequestError, attach_request_envelope, standardize_source
 from adult_service import annotate_title_library
