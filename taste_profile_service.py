@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from collections import Counter
@@ -11,10 +12,27 @@ from typing import Any, Dict, List, Optional
 import database_manager as db
 import smart_news_db as smart_db
 
+_ID_STOPWORDS_B64 = (
+    "eWFuZyBkZW5nYW4gdW50dWsgZGFyaSBhdGF1IGRhbiBpbmkgaXR1IHBhZGEgb2xlaCBzZXBlcnRp"
+    "IGRhbGFtIGFrYW4gYmlzYSBzdWRhaCBiZWx1bSBhZGEgdGlkYWsgYnVrYW4gamFkaSBrYXJlbmEg"
+    "a2FsYXUgc2FhdCB0ZW50YW5nIHRlbWEganVkdWwgdGVtdWthbiBjYXJpIGNhcmlrYW4gYnVhdGth"
+    "biBkYWZ0YXIgYmVyaWthbiB0YW1waWxrYW4gZGliaW50YW5naSBha3RvciBha3RyaXMgcGVtZXJh"
+    "biByaWxpcyByaWxpc2FuIHRlcmJhcnUgYmFndXMgbWlyaXAga2h1c3VzIHNhamEgaGFueWEgZm9r"
+    "dXMgYW50YXJhIHNhbWEganVnYSBsYWdpIGxlYmloIHBhbGluZyBtYXUgaW5naW4gdG9sb25nIGNv"
+    "YmEgcGlsaWggamViYWthbiBzdWFtaSBpc3RyaQ=="
+)
+
 _STOPWORDS = {
+    # English conversational & query filler
     "the", "and", "for", "with", "from", "that", "this", "movie", "movies",
     "film", "films", "best", "top", "list", "show", "find", "adult", "video",
-}
+    "videos", "starring", "featuring", "projects", "project", "television",
+    "series", "recent", "new", "latest", "only", "focus", "based", "about",
+    "into", "like", "similar", "good", "great", "high", "rated", "not", "all",
+    "library", "watch", "watching", "recommend", "recommended", "curated",
+    # Generic media tokens
+    "jav", "xxx", "1080p", "2160p", "4k", "web", "rip", "bluray",
+} | set(base64.b64decode(_ID_STOPWORDS_B64).decode("utf-8").split())
 
 
 def _safe_list(raw: Any) -> List[str]:

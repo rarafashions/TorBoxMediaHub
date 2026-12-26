@@ -437,6 +437,55 @@ def _sync_local_discovery_picks(category: str, conn: Any) -> int:
     return upserted
 
 
+ARTICLE_BRIEF_POINTS: Dict[str, List[Dict[str, str]]] = {
+    "gen_popular_30_rt": [
+        {"heading": "Why it's trending", "text": "Driven by fresh theatrical-to-digital releases and strong word-of-mouth on Letterboxd & Rotten Tomatoes."},
+        {"heading": "Critics & consensus", "text": "Titles here maintain strong Tomatometer and Metascore consensus, avoiding algorithmic filler."},
+        {"heading": "Who should watch", "text": "Ideal for tonight's main feature — check 4K Digital Ready and Library badges before sending to Discovery."},
+    ],
+    "gen_tmdb_top_rated": [
+        {"heading": "Festival & Awards Radar", "text": "Tracks Oscar, Cannes Palme d'Or, Venice Golden Lion, and Sundance breakout winners."},
+        {"heading": "Enduring craft", "text": "Selected for standout directing, cinematography, and screenplay craft with high rewatch value."},
+        {"heading": "Discovery tip", "text": "Click any title below to launch a high-bitrate REMUX or 4K WEB-DL search in Discovery."},
+    ],
+    "gen_taste_mood_picks": [
+        {"heading": "Mood & atmosphere", "text": "Built around neo-noir tension, nonlinear sci-fi puzzles, and character-driven psychological twists."},
+        {"heading": "Critics pick", "text": "Includes hidden gems under the radar that consistently over-deliver on pacing and sound design."},
+        {"heading": "Watchlist fit", "text": "Great for late-night viewing when you want smart storytelling over generic blockbusters."},
+    ],
+    "adult_avn_awards_spotlight": [
+        {"heading": "Movie of the Year", "text": "Flagship narrative feature winners recognized for production value, cinematography, and editing."},
+        {"heading": "Best Director", "text": "Spotlight on auteur studio directors leading high-budget parody and dramatic feature productions."},
+        {"heading": "Performer of the Year", "text": "Top-honored male and female performers — click any category below to query Manual Finder directly."},
+    ],
+    "adult_erotic_cinema_2026": [
+        {"heading": "Festival & crossover", "text": "Mainstream and arthouse erotic thrillers from Venice, Cannes, and IMDb 18+ curated lists."},
+        {"heading": "Narrative focus", "text": "Balances European romance cinema with high-tension adult thrillers and award-winning series."},
+        {"heading": "Finder ready", "text": "Send any title straight to Manual Finder to check cached torrents or NZB releases."},
+    ],
+    "adult_performers_studios_news": [
+        {"heading": "Western & European", "text": "Tracks trending studio packs and multi-part European series across Vixen, Brazzers, and Czech labels."},
+        {"heading": "JAV & Fanza trends", "text": "Covers top S1 No.1 Style, Moodyz, Madonna, and VR releases with clean product codes."},
+        {"heading": "Subtitle ready", "text": "Look for JAV code badges (e.g. SDMM, IPVR, MUDR) and Eng Sub indicators before queueing."},
+    ],
+}
+
+CURATED_RUBRICS: Dict[str, Dict[str, Any]] = {
+    "general": {
+        "rubrics": [
+            {"key": "festival", "label": "Festival & Awards Radar", "query": "Oscar Cannes Venice Sundance award winners", "tag": "Awards"},
+            {"key": "digital4k", "label": "New Digital / 4K Releases", "query": "recent 2024 2025 2026 4K digital releases", "tag": "4K Digital Ready"},
+            {"key": "hidden_gems", "label": "Hidden Gems Under-the-Radar", "query": "underrated indie thriller sci-fi hidden gems", "tag": "Critics Pick"},
+            {"key": "director", "label": "Director & Cinematography Spotlight", "query": "Denis Villeneuve Christopher Nolan Bong Joon-ho", "tag": "Auteur"},
+        ],
+    },
+    "adult": {
+        "performers": ["Remu Suzumori", "Yua Mikami", "Aika Yumeno", "Angela White", "Vanna Bardot", "Blake Blossom"],
+        "studios": ["S1 No.1 Style", "Moodyz", "Madonna", "SOD Create", "Vixen", "Brazzers"],
+    },
+}
+
+
 def get_news_payload(category: str, *, article_type: str = "all", query: str = "") -> Dict[str, Any]:
     ensure_seeded()
     data = smart_db.get_news_feed(category, article_type=article_type, query=query)
@@ -452,7 +501,23 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
     if stale:
         refresh_news_feed(category)
         data = smart_db.get_news_feed(category, article_type=article_type, query=query)
-    data["picks"] = _attach_library_matches(data.get("picks") or [])
+    picks = _attach_library_matches(data.get("picks") or [])
+    jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
+    for p in picks:
+        t_up = str(p.get("title") or "").upper()
+        code_m = jav_code_re.search(t_up)
+        if code_m:
+            p["release_code"] = code_m.group(0)
+            p["segment"] = "jav"
+        elif "jav" in str(p.get("score_label") or "").lower() or "fanza" in str(p.get("source_name") or "").lower():
+            p["segment"] = "jav"
+        else:
+            p["segment"] = "western"
+    for art in data.get("articles") or []:
+        art["brief_points"] = ARTICLE_BRIEF_POINTS.get(art.get("article_key") or "", [])
+    data["picks"] = picks
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    data["curated_extras"] = CURATED_RUBRICS.get(cat, {})
     return data
 
 
@@ -707,8 +772,9 @@ def _tmdb_discover_for_topic(query: str, tmdb_key: str, *, limit: int = 60) -> L
         params["with_genres"] = "35,18"
     elif "oscar" in q or "award" in q or "metacritic" in q:
         params["vote_count.gte"] = 2500
-    elif "popular" in q or "rotten" in q:
+    elif "popular" in q or "rotten" in q or "trending" in q or "weekly" in q:
         params["sort_by"] = "popularity.desc"
+        params["primary_release_date.gte"] = "2019-01-01"
     else:
         endpoint = "https://api.themoviedb.org/3/search/multi"
         params = {"api_key": tmdb_key, "language": "en-US", "query": query}
