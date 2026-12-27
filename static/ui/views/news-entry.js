@@ -125,8 +125,31 @@ export async function loadNewsFeed(ctx, force = false) {
   }
 }
 
+function formatRelativeCheckTime(iso) {
+  const raw = String(iso || "").trim();
+  if (!raw) return "Not checked yet";
+  const ts = Date.parse(raw);
+  if (Number.isNaN(ts)) return "Checked recently";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "Checked just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Checked ${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Checked ${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  return `Checked ${diffDays}d ago`;
+}
+
+function isWatchStale(w) {
+  const raw = String((w && w.last_checked_at) || "").trim();
+  if (!raw) return true;
+  const ts = Date.parse(raw);
+  if (Number.isNaN(ts)) return true;
+  return (Date.now() - ts) >= 21600000;
+}
+
 export async function loadWatches(ctx, force = false) {
-  const { state, api } = ctx;
+  const { state, api, toast } = ctx;
   const n = state.news;
   const cat = n.category || "general";
   if (!force && n.watches && n.watchesCategory === cat) return;
@@ -142,62 +165,157 @@ export async function loadWatches(ctx, force = false) {
         if (section) host.append(section);
       }
     }
+    const autoKey = `tmh_radar_auto_${cat}`;
+    let alreadyAutoChecked = false;
+    try {
+      alreadyAutoChecked = sessionStorage.getItem(autoKey) === "1";
+    } catch (_) {
+      alreadyAutoChecked = false;
+    }
+    if (!alreadyAutoChecked && n.watches.length > 0 && n.watches.some(isWatchStale) && !n.watchCheckInFlight) {
+      try { sessionStorage.setItem(autoKey, "1"); } catch (_) {}
+      n.watchCheckInFlight = true;
+      const btn = document.querySelector(".tmh-news-watches__check-btn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Checking...";
+      }
+      runNewsTask("/api/news/agent/watches/check", { category: cat, only_stale: true })
+        .then((chk) => {
+          n.watchCheckInFlight = false;
+          if (chk && chk.checked > 0) {
+            if (chk.total_new > 0 && typeof toast === "function") {
+              toast(`Release Radar: found ${chk.total_new} new title(s) across followed topics.`);
+            }
+            return loadWatches(ctx, true);
+          }
+          const b = document.querySelector(".tmh-news-watches__check-btn");
+          if (b) {
+            b.disabled = false;
+            b.textContent = "Check updates";
+          }
+          return null;
+        })
+        .catch(() => {
+          n.watchCheckInFlight = false;
+          const b = document.querySelector(".tmh-news-watches__check-btn");
+          if (b) {
+            b.disabled = false;
+            b.textContent = "Check updates";
+          }
+        });
+    }
   } catch (_) {
     /* Non-blocking enhancement */
   }
 }
 
 function buildWatchesSection(ctx) {
-  const { state, el, api, jsonBody, toast, runAsyncAction } = ctx;
+  const { state, el, api, toast, runAsyncAction } = ctx;
   const n = state.news;
   const watches = Array.isArray(n.watches) ? n.watches : [];
   if (!watches.length) return null;
   const cat = n.category || "general";
+  const totalNew = watches.reduce((acc, w) => acc + (Number(w.new_count) || 0), 0);
   return el("section", { class: "tmh-news-section tmh-news-watches" },
     el("div", { class: "tmh-news-section__head" },
       el("div", {},
-        el("h2", { class: "tmh-news-section__title", text: "Watched topics & alerts" }),
-        el("p", { class: "tmh-news-section__note", text: "Followed topics tracked for new releases." })
+        el("div", { class: "v6-inline" },
+          el("h2", { class: "tmh-news-section__title", text: "Watched topics & alerts" }),
+          totalNew > 0 ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `+${totalNew} new` }) : null
+        ),
+        el("p", { class: "tmh-news-section__note", text: "Proactive release radar for followed topics and artists." })
       ),
       el("button", {
         type: "button",
-        class: "v6-btn v6-btn--sm",
-        text: "Check updates",
+        class: "v6-btn v6-btn--sm tmh-news-watches__check-btn",
+        text: n.watchCheckInFlight ? "Checking..." : "Check updates",
+        disabled: Boolean(n.watchCheckInFlight),
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          const res = await runNewsTask("/api/news/agent/watches/check", { category: cat });
-          toast(res.total_new ? `Found ${res.total_new} new title(s) across followed topics.` : "All watched topics are up to date.");
-          await loadWatches(ctx, true);
+          if (n.watchCheckInFlight) return;
+          n.watchCheckInFlight = true;
+          try {
+            const res = await runNewsTask("/api/news/agent/watches/check", { category: cat, force: true });
+            n.watchCheckInFlight = false;
+            toast(res.total_new ? `Found ${res.total_new} new title(s) across followed topics.` : "All watched topics are up to date.");
+            await loadWatches(ctx, true);
+          } catch (err) {
+            if (String(err && err.message || "").toLowerCase().includes("already running")) {
+              toast("Release Radar check is already running.");
+            } else {
+              throw err;
+            }
+          } finally {
+            n.watchCheckInFlight = false;
+          }
         }, { busyText: "Checking..." }),
       })
     ),
     el("div", { class: "tmh-news-watches__list" },
-      ...watches.map((w) => el("div", { class: "tmh-news-watch-card" },
-        el("div", { class: "tmh-news-watch-card__info" },
-          el("strong", { text: w.label || w.prompt }),
-          el("div", { class: "tmh-news-pick__meta" },
-            el("span", { text: `${w.last_count || 0} tracked` }),
-            w.new_count > 0 ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `+${w.new_count} new` }) : null
-          )
-        ),
-        el("div", { class: "v6-inline" },
-          el("button", {
-            type: "button",
-            class: "v6-btn v6-btn--sm v6-btn--primary",
-            text: "Open",
-            onclick: () => openAiCuratorModal(ctx, w.prompt, { initialPlan: w.plan || null }),
-          }),
-          el("button", {
-            type: "button",
-            class: "v6-btn v6-btn--sm",
-            text: "Unfollow",
-            onclick: async () => {
-              await api(`/api/news/agent/watches/${encodeURIComponent(w.watch_key)}`, { method: "DELETE" });
-              toast("Topic unfollowed.");
-              await loadWatches(ctx, true);
-            },
-          })
-        )
-      ))
+      ...watches.map((w) => {
+        const newTitles = Array.isArray(w.new_titles) ? w.new_titles : [];
+        const hasNew = (Number(w.new_count) || 0) > 0;
+        const previewTitles = newTitles.slice(0, 4);
+        const remainingCount = Math.max(0, newTitles.length - previewTitles.length);
+        return el("div", { class: `tmh-news-watch-card${hasNew ? " tmh-news-watch-card--has-new" : ""}` },
+          el("div", { class: "tmh-news-watch-card__top" },
+            el("div", { class: "tmh-news-watch-card__info" },
+              el("strong", { text: w.label || w.prompt }),
+              el("div", { class: "tmh-news-pick__meta" },
+                el("span", { text: `${w.last_count || 0} tracked` }),
+                el("span", { text: " · " }),
+                el("span", { text: formatRelativeCheckTime(w.last_checked_at) }),
+                hasNew ? el("span", { text: " · " }) : null,
+                hasNew ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `+${w.new_count} new` }) : null
+              )
+            ),
+            el("div", { class: "v6-inline" },
+              el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm v6-btn--primary",
+                text: "Open",
+                onclick: () => openAiCuratorModal(ctx, w.prompt, { initialPlan: w.plan || null }),
+              }),
+              hasNew ? el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm",
+                text: "Mark seen",
+                onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+                  await api(`/api/news/agent/watches/${encodeURIComponent(w.watch_key)}/ack`, { method: "POST" });
+                  toast("Marked new alerts as seen.");
+                  await loadWatches(ctx, true);
+                }, { busyText: "Saving..." }),
+              }) : null,
+              el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm",
+                text: "Unfollow",
+                onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+                  await api(`/api/news/agent/watches/${encodeURIComponent(w.watch_key)}`, { method: "DELETE" });
+                  toast("Topic unfollowed.");
+                  await loadWatches(ctx, true);
+                }, { busyText: "Removing..." }),
+              })
+            )
+          ),
+          previewTitles.length ? el("div", { class: "tmh-news-watch-new" },
+            el("span", { class: "tmh-news-watch-new__label", text: "New:" }),
+            ...previewTitles.map((item) => {
+              const titleText = typeof item === "string" ? item : (item.title || item.code || "");
+              const yearText = item && item.year ? ` (${item.year})` : "";
+              const libText = item && item.in_library ? " · In Library" : "";
+              return el("button", {
+                type: "button",
+                class: "tmh-news-watch-new__chip",
+                text: `${titleText}${yearText}${libText}`,
+                title: `Open ${titleText} in AI Curator`,
+                onclick: () => openAiCuratorModal(ctx, w.prompt, { initialPlan: w.plan || null }),
+              });
+            }),
+            remainingCount > 0 ? el("span", { class: "tmh-news-pick__meta", text: `+${remainingCount} more` }) : null
+          ) : null
+        );
+      })
     )
   );
 }
@@ -1494,6 +1612,8 @@ function ensureArtistsState(state) {
       error: "",
       q: "",
       generalRole: "all",
+      spotlight: "all",
+      spotlightCounts: {},
       offset: 0,
       limit: 48,
       loadedKey: "",
@@ -1517,7 +1637,7 @@ async function loadArtistsDirectory(ctx, { reset = false } = {}) {
     subType = aState.generalRole;
   }
 
-  const reqKey = `${n.category}|${activeType}|${subType}|${aState.q}|${aState.offset}`;
+  const reqKey = `${n.category}|${activeType}|${subType}|${aState.spotlight || "all"}|${aState.q}|${aState.offset}`;
   if (aState.loading && aState.loadedKey === reqKey) return;
   aState.loading = true;
   aState.error = "";
@@ -1536,10 +1656,12 @@ async function loadArtistsDirectory(ctx, { reset = false } = {}) {
       offset: String(aState.offset),
     });
     if (subType) params.set("sub_type", subType);
+    if (aState.spotlight && aState.spotlight !== "all") params.set("spotlight", aState.spotlight);
     if (aState.q) params.set("q", aState.q);
     const data = await api(`/api/artists?${params.toString()}`);
     aState.items = Array.isArray(data.artists) ? data.artists : [];
     aState.total = Number(data.total || 0);
+    aState.spotlightCounts = data.spotlight_counts || {};
   } catch (err) {
     aState.error = err.message || "Failed to load artists.";
   } finally {
@@ -1553,8 +1675,53 @@ async function loadArtistsDirectory(ctx, { reset = false } = {}) {
 }
 
 async function openArtistDetailModal(ctx, artistSeed) {
-  const { el, api, openCatalogSearch, runDiscoveryQuery } = ctx;
-  const isAdult = (artistSeed.category || ctx.state.news.category) === "adult";
+  const { state, el, api, jsonBody, toast, runAsyncAction, openCatalogSearch, runDiscoveryQuery } = ctx;
+  const isAdult = (artistSeed.category || state.news.category) === "adult";
+  let loadedWorks = [];
+  const watches = Array.isArray(state.news && state.news.watches) ? state.news.watches : [];
+  const artistName = String(artistSeed.name || "Artist").trim();
+  const isArtistFollowed = () => watches.some((w) => {
+    const lbl = String(w.label || "").toLowerCase();
+    const pn = String((w.plan && w.plan.person_name) || "").toLowerCase();
+    return lbl === `artist: ${artistName.toLowerCase()}` || pn === artistName.toLowerCase();
+  });
+  let followed = isArtistFollowed();
+
+  const followArtistBtn = el("button", {
+    type: "button",
+    class: `v6-btn v6-btn--sm ${followed ? "" : "v6-btn--primary"}`,
+    disabled: followed,
+    text: followed ? "Following ✓" : "Follow artist",
+    onclick: async (e) => {
+      const btn = e.currentTarget;
+      await runAsyncAction(btn, async () => {
+        const promptText = isAdult
+          ? `JAV and adult releases starring ${artistName}`
+          : `Movies and series starring ${artistName}`;
+        const seenTitles = loadedWorks.map((w) => w.title).filter(Boolean);
+        await api("/api/news/agent/watches", jsonBody({
+          category: isAdult ? "adult" : "general",
+          label: `Artist: ${artistName}`,
+          prompt: promptText,
+          plan: {
+            person_name: artistName,
+            search_query: artistName,
+            content_hint: artistSeed.sub_type === "jav" ? "jav" : "all",
+          },
+          seen_titles: seenTitles,
+        }));
+        followed = true;
+        toast(`Now following ${artistName} in Watched topics & alerts.`);
+        await loadWatches(ctx, true);
+      }, { busyText: "Following..." });
+      if (followed) {
+        followArtistBtn.textContent = "Following ✓";
+        followArtistBtn.className = "v6-btn v6-btn--sm";
+        followArtistBtn.disabled = true;
+      }
+    },
+  });
+
   const bodyHost = el("div", { class: "tmh-news-showcase__body" },
     el("p", { class: "v6-panel__note", text: "Loading filmography & works..." })
   );
@@ -1582,9 +1749,10 @@ async function openArtistDetailModal(ctx, artistSeed) {
           el("h2", { class: "tmh-news-showcase__title", text: artistSeed.name || "Artist" })
         ),
         el("div", { class: "tmh-news-showcase__actions" },
+          followArtistBtn,
           el("button", {
             type: "button",
-            class: "v6-btn v6-btn--sm v6-btn--primary",
+            class: "v6-btn v6-btn--sm",
             text: isAdult ? "Find in Manual Finder" : "Search Discovery",
             onclick: () => {
               close();
@@ -1618,6 +1786,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
     const res = await api(`/api/artists/${encodeURIComponent(artistSeed.id)}`);
     const artist = res.artist || artistSeed;
     const works = Array.isArray(res.works) ? res.works : [];
+    loadedWorks = works;
     const bio = artist.bio_meta || {};
     const alts = Array.isArray(artist.alt_names) ? artist.alt_names : [];
     const bioParts = [
@@ -1887,56 +2056,95 @@ function buildArtistsDirectorySection(ctx) {
     )
   );
 
+  const spotlightTabs = [
+    ["all", "All"],
+    ["top_week", "Top of the Week"],
+    ["award_winner", "Award Winners"],
+    ["fan_favorite", "Fan Favorites"],
+    ["in_library", "In Your Library"],
+  ];
+  const sCounts = aState.spotlightCounts || {};
+  const activeSpotlight = aState.spotlight || "all";
+  const spotlightBar = el("div", { class: "tmh-news-pills", role: "group", "aria-label": "Performer spotlight filter", style: "margin-bottom:14px" },
+    ...spotlightTabs.map(([sk, sl]) => {
+      const cnt = sCounts[sk];
+      const label = typeof cnt === "number" ? `${sl} (${cnt})` : sl;
+      return el("button", {
+        type: "button",
+        class: `tmh-news-pill${activeSpotlight === sk ? " is-active" : ""}`,
+        "aria-pressed": String(activeSpotlight === sk),
+        text: label,
+        onclick: () => {
+          aState.spotlight = sk;
+          loadArtistsDirectory(ctx, { reset: true });
+        },
+      });
+    })
+  );
+
   if (aState.error) {
-    return el("section", { class: "tmh-news-section" }, toolbar, el("p", { class: "v6-panel__empty", text: aState.error }));
+    return el("section", { class: "tmh-news-section" }, toolbar, spotlightBar, el("p", { class: "v6-panel__empty", text: aState.error }));
   }
 
   if (!aState.items.length && !aState.loading) {
     return el("section", { class: "tmh-news-section" },
       toolbar,
+      spotlightBar,
       el("div", { class: "tmh-news-empty" },
         el("h3", { class: "tmh-news-section__title", text: "No artists match your filter." }),
-        el("p", { class: "tmh-news-section__note", text: "Try clearing the search box or clicking Sync Library." })
+        el("p", { class: "tmh-news-section__note", text: "Try switching spotlight filters, clearing the search box, or clicking Sync Library." })
       )
     );
   }
 
-  const grid = el("div", { class: "tmh-news-artists-grid" },
-    ...aState.items.map((art) => {
-      const bio = art.bio_meta || {};
-      const subBits = [
-        art.media_count ? `${art.media_count} in Library` : "",
-        art.works_count ? `${art.works_count} works` : "",
-        bio.cup ? `${bio.cup} Cup` : "",
-      ].filter(Boolean).join(" · ");
-      const altText = Array.isArray(art.alt_names) && art.alt_names.length ? art.alt_names[0] : "";
+  const followedSet = new Set(
+    (Array.isArray(n.watches) ? n.watches : [])
+      .map((w) => String((w.plan && w.plan.person_name) || "").trim().toLowerCase() || String(w.label || "").replace(/^artist:\s*/i, "").trim().toLowerCase())
+      .filter(Boolean)
+  );
 
-      return el("button", {
-        type: "button",
-        class: "tmh-news-artist-card",
-        onclick: () => openArtistDetailModal(ctx, art),
-      },
-        el("div", { class: "tmh-news-artist-card__media" },
-          art.avatar_url
-            ? el("img", {
-              src: art.avatar_url,
-              alt: art.name,
-              loading: "lazy",
-              onerror: (e) => {
-                const img = e.currentTarget;
-                if (img && img.parentElement) img.replaceWith(posterFallbackNode(el, { title: art.name, source_name: art.sub_type || art.category }, false));
-              },
-            })
-            : posterFallbackNode(el, { title: art.name, source_name: art.sub_type || art.category }, false),
-          el("span", { class: "tmh-news-badge tmh-news-artist-card__role", text: (art.sub_type || art.category || "artist").toUpperCase() })
-        ),
-        el("div", { class: "tmh-news-artist-card__body" },
-          el("strong", { class: "tmh-news-artist-card__name", text: art.name }),
-          altText ? el("span", { class: "tmh-news-artist-card__alt", text: altText }) : null,
-          el("span", { class: "tmh-news-artist-card__meta", text: subBits || "Click to view works" })
-        )
-      );
-    })
+  const renderArtistCard = (art) => {
+    const bio = art.bio_meta || {};
+    const subBits = [
+      art.media_count ? `${art.media_count} in Library` : "",
+      art.works_count ? `${art.works_count} works` : "",
+      bio.cup ? `${bio.cup} Cup` : "",
+    ].filter(Boolean).join(" · ");
+    const altText = Array.isArray(art.alt_names) && art.alt_names.length ? art.alt_names[0] : "";
+    const isFollowed = followedSet.has(String(art.name || "").trim().toLowerCase());
+    const spotLabel = art.spotlight_label || "";
+
+    return el("button", {
+      type: "button",
+      class: "tmh-news-artist-card",
+      onclick: () => openArtistDetailModal(ctx, art),
+    },
+      el("div", { class: "tmh-news-artist-card__media" },
+        art.avatar_url
+          ? el("img", {
+            src: art.avatar_url,
+            alt: art.name,
+            loading: "lazy",
+            onerror: (e) => {
+              const img = e.currentTarget;
+              if (img && img.parentElement) img.replaceWith(posterFallbackNode(el, { title: art.name, source_name: art.sub_type || art.category }, false));
+            },
+          })
+          : posterFallbackNode(el, { title: art.name, source_name: art.sub_type || art.category }, false),
+        el("span", { class: "tmh-news-badge tmh-news-artist-card__role", text: (art.sub_type || art.category || "artist").toUpperCase() }),
+        isFollowed ? el("span", { class: "tmh-news-badge tmh-news-badge--ok tmh-news-artist-card__follow", text: "Following" }) : null
+      ),
+      el("div", { class: "tmh-news-artist-card__body" },
+        spotLabel ? el("span", { class: "tmh-news-artist-card__spot", text: spotLabel }) : null,
+        el("strong", { class: "tmh-news-artist-card__name", text: art.name }),
+        altText ? el("span", { class: "tmh-news-artist-card__alt", text: altText }) : null,
+        el("span", { class: "tmh-news-artist-card__meta", text: subBits || "Click to view works" })
+      )
+    );
+  };
+
+  const grid = el("div", { class: "tmh-news-artists-grid" },
+    ...aState.items.map(renderArtistCard)
   );
 
   const pageNum = Math.floor(aState.offset / aState.limit) + 1;
@@ -1967,7 +2175,7 @@ function buildArtistsDirectorySection(ctx) {
     )
     : null;
 
-  return el("section", { class: "tmh-news-section" }, toolbar, grid, pager);
+  return el("section", { class: "tmh-news-section" }, toolbar, spotlightBar, grid, pager);
 }
 
 function renderNewsResults(container, ctx) {
@@ -2144,7 +2352,7 @@ function renderNewsResults(container, ctx) {
             ),
             el("div", { class: "tmh-news-side-card__body" },
               el("span", { class: "tmh-news-side-card__eyebrow", text: art.badge_label || "Critics Desk" }),
-              el("h3", { class: "tmh-news-side-card__title", text: art.title }),
+              el("h2", { class: "tmh-news-side-card__title", text: art.title }),
               el("div", { class: "tmh-news-side-card__foot" },
                 el("span", { class: "tmh-news-side-card__meta", text: [art.source_name, art.published_at].filter(Boolean).join(" · ") }),
                 el("span", { class: `tmh-news-badge ${statusCls}`, text: statusLabel })

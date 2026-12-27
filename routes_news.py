@@ -330,6 +330,14 @@ def api_news_agent_watch_delete(watch_key: str):
     return jsonify({"ok": True, "deleted": deleted})
 
 
+@bp.route("/api/news/agent/watches/<watch_key>/ack", methods=["POST"])
+def api_news_agent_watch_ack(watch_key: str):
+    import smart_news_db as smart_db
+
+    acked = smart_db.ack_topic_watch(watch_key)
+    return jsonify({"ok": True, "acked": acked})
+
+
 @bp.route("/api/news/agent/watches/check", methods=["POST"])
 def api_news_agent_watches_check():
     import news_ai_agent as agent
@@ -338,12 +346,13 @@ def api_news_agent_watches_check():
     category = str(data.get("category") or "").strip().lower()
     clean_category = category if category in ("general", "adult") else None
     force = bool(data.get("force", False))
+    only_stale = bool(data.get("only_stale", False))
 
     def worker():
         def progress(current, total, message):
             TASK_MGR.update(current=current, total=total, message=message)
 
-        return agent.check_followed_topics(clean_category, force=force, progress=progress)
+        return agent.check_followed_topics(clean_category, force=force, only_stale=only_stale, progress=progress)
 
     return _start_news_task(
         "news_agent_watch_check",
@@ -371,6 +380,7 @@ def api_artists_list():
     category = str(request.args.get("category") or "").strip().lower()
     sub_type = str(request.args.get("sub_type") or "").strip().lower()
     q = str(request.args.get("q") or "").strip()
+    spotlight = str(request.args.get("spotlight") or "").strip().lower()
     limit = request.args.get("limit", default=80, type=int)
     offset = request.args.get("offset", default=0, type=int)
     return jsonify(
@@ -378,6 +388,7 @@ def api_artists_list():
             category=category,
             sub_type=sub_type,
             q=q,
+            spotlight=spotlight,
             limit=limit,
             offset=offset,
         )

@@ -214,6 +214,17 @@ class NewsAiAgentTests(unittest.TestCase):
             chk_resp = self.client.post("/api/news/agent/watches/check", json={"category": "general"})
             chk = wait_task_result(self.client, chk_resp)
             self.assertEqual(chk["total_new"], 1)
+            self.assertEqual(chk["watches"][0]["new_titles"][0]["title"], "The Road")
+
+            stale_resp = self.client.post("/api/news/agent/watches/check", json={"category": "general", "only_stale": True})
+            stale_chk = wait_task_result(self.client, stale_resp)
+            self.assertEqual(stale_chk["checked"], 0)
+
+        acked = self.client.post(f"/api/news/agent/watches/{watch['watch_key']}/ack").get_json()
+        self.assertTrue(acked["acked"])
+        listed_after_ack = self.client.get("/api/news/agent/watches?category=general").get_json()
+        self.assertEqual(listed_after_ack["watches"][0]["new_count"], 0)
+        self.assertEqual(listed_after_ack["watches"][0]["new_titles"], [])
 
         avail = self.client.post(
             "/api/news/agent/availability",

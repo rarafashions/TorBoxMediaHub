@@ -1288,6 +1288,7 @@ def check_followed_topics(
     *,
     limit: Optional[int] = None,
     force: bool = False,
+    only_stale: bool = False,
     progress=None,
 ) -> Dict[str, Any]:
     """Re-run followed topic watches and count newly discovered titles.
@@ -1299,6 +1300,8 @@ def check_followed_topics(
     watches = smart_db.list_topic_watches(category if category in ("general", "adult") else None)
     limit = _watch_check_limit() if limit is None else max(1, min(25, int(limit)))
     selected = watches[:limit]
+    if only_stale and not force:
+        selected = [w for w in selected if _watch_needs_refresh(w, force=False)]
     total = len(selected)
     checked = 0
     total_new = 0
@@ -1333,9 +1336,47 @@ def check_followed_topics(
                 progress(idx, total, f"Watch failed: {w.get('label') or w.get('prompt') or ''}")
             continue
         checked += 1
-        picks = res.get("picks") or []
+        picks = list(res.get("picks") or [])
+        person_name = str((w.get("plan") or {}).get("person_name") or "").strip()
+        if person_name and cat == "adult":
+            try:
+                import artists_service
+                detail = artists_service.get_artist_detail(person_name, limit=25)
+                if detail.get("ok"):
+                    existing_low = {str(p.get("title") or "").strip().lower() for p in picks if p.get("title")}
+                    for wk in detail.get("works") or []:
+                        wt = str(wk.get("code") or wk.get("title") or "").strip()
+                        if wt and wt.lower() not in existing_low:
+                            existing_low.add(wt.lower())
+                            picks.append({
+                                "title": wt,
+                                "code": str(wk.get("code") or ""),
+                                "year": wk.get("year") or "",
+                                "cover_url": str(wk.get("poster_url") or ""),
+                                "source": str(wk.get("source") or "Artist Works"),
+                                "in_library": bool(wk.get("in_library")),
+                            })
+            except Exception:
+                pass
+
         current_titles = [str(p.get("title") or "").strip().lower() for p in picks if p.get("title")]
         new_hits = [t for t in current_titles if t not in prev_seen]
+        new_picks_payload: List[Dict[str, Any]] = []
+        seen_new_keys = set()
+        for p in picks:
+            t_raw = str(p.get("title") or "").strip()
+            t_low = t_raw.lower()
+            if not t_low or t_low in prev_seen or t_low in seen_new_keys:
+                continue
+            seen_new_keys.add(t_low)
+            new_picks_payload.append({
+                "title": t_raw[:160],
+                "code": str(p.get("code") or "")[:40],
+                "year": p.get("year") or "",
+                "cover_url": str(p.get("cover_url") or "")[:500],
+                "source": str(p.get("source") or "")[:80],
+                "in_library": bool(p.get("in_library")),
+            })
         merged_seen = list(dict.fromkeys(list(prev_seen) + current_titles))[:150]
         total_new += len(new_hits)
         saved = smart_db.upsert_topic_watch(
@@ -1347,6 +1388,7 @@ def check_followed_topics(
             seen_titles=merged_seen,
             last_count=len(picks),
             new_count=len(new_hits),
+            new_titles=new_picks_payload[:12],
         )
         updated.append(saved)
         if progress:

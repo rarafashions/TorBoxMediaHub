@@ -662,11 +662,48 @@ def scrape_javword_actor_detail(artist_id: int) -> Dict[str, Any]:
     return {"ok": True, "artist_id": artist_id, "works_synced": added}
 
 
+AWARD_RECOGNIZED_ARTISTS = {
+    "angela white", "blake blossom", "vanna bardot", "maitland ward", "anna claire clouds",
+    "emily willis", "gianna dior", "autumn falls", "kenzie reeves", "kira noir",
+    "yua mikami", "remu suzumori", "aika yumeno", "ayaka kawakita", "shoko takahashi",
+    "minami aizawa", "tsukasa aoi", "arisa shinozaki", "sakura momo", "kanna seto",
+    "christopher nolan", "bong joon-ho", "denis villeneuve", "park chan-wook",
+    "akira kurosawa", "sean baker", "justine triet", "brady corbet",
+    "joko anwar", "yandy laurens", "kamila andini", "edwin",
+    "mikha tambayong", "reza rahadian", "marissa anita", "diana nasution",
+    "mikey madison", "adrien brody", "ralph fiennes", "nicole kidman",
+}
+
+
+def _classify_artist_spotlight(row: Dict[str, Any]) -> Tuple[str, str]:
+    """Return (spotlight_tag, spotlight_label) for a performer/artist row."""
+    norm = str(row.get("normalized_name") or _normalize_name(str(row.get("name") or ""))).strip().lower()
+    media_cnt = int(row.get("media_count") or 0)
+    works_cnt = int(row.get("works_count") or 0)
+    pop = int(row.get("popularity_score") or 0)
+    if norm in AWARD_RECOGNIZED_ARTISTS:
+        return "award_winner", "Award Winner"
+    if media_cnt > 0:
+        return "in_library", "Top in Library"
+    if pop >= 80 or works_cnt >= 10:
+        return "top_week", "Top of the Week"
+    return "fan_favorite", "Fan Favorite"
+
+
+def sync_artists_safe() -> None:
+    """Non-blocking wrapper to refresh artists from Library after enrich/import."""
+    try:
+        sync_artists_from_library()
+    except Exception:
+        pass
+
+
 def list_artists(
     *,
     category: str = "",
     sub_type: str = "",
     q: str = "",
+    spotlight: str = "",
     limit: int = 80,
     offset: int = 0,
 ) -> Dict[str, Any]:
@@ -693,25 +730,65 @@ def list_artists(
             params.extend([like, like])
 
     sql_where = ("WHERE " + " AND ".join(where)) if where else ""
+    spot = str(spotlight or "").strip().lower()
     with db.get_connection() as conn:
-        total = conn.execute(f"SELECT COUNT(*) FROM artists {sql_where}", params).fetchone()[0]
-        rows = conn.execute(
+        all_rows = conn.execute(
             f"""
             SELECT * FROM artists
             {sql_where}
             ORDER BY media_count DESC, (CASE WHEN length(avatar_url) > 0 THEN 0 ELSE 1 END) ASC, works_count DESC, name ASC
-            LIMIT ? OFFSET ?
             """,
-            [*params, max(1, min(int(limit), 200)), max(0, int(offset))],
+            params,
         ).fetchall()
 
-    items = []
-    for r in rows:
+    enriched_rows: List[Dict[str, Any]] = []
+    spotlight_counts = {"all": 0, "top_week": 0, "award_winner": 0, "fan_favorite": 0, "in_library": 0}
+    for r in all_rows:
         d = dict(r)
         d["alt_names"] = db._safe_json_loads(d.pop("alt_names_json", "[]"), [])
         d["bio_meta"] = db._safe_json_loads(d.pop("bio_meta_json", "{}"), {})
-        items.append(d)
-    return {"ok": True, "total": total, "artists": items}
+        s_tag, s_label = _classify_artist_spotlight(d)
+        d["spotlight_tag"] = s_tag
+        d["spotlight_label"] = s_label
+        spotlight_counts["all"] += 1
+        if s_tag in spotlight_counts:
+            spotlight_counts[s_tag] += 1
+        # Award winners and in-library artists also qualify for Top of the Week when they have strong works/popularity.
+        if s_tag != "top_week" and (int(d.get("works_count") or 0) >= 8 or int(d.get("popularity_score") or 0) >= 80):
+            spotlight_counts["top_week"] += 1
+        enriched_rows.append(d)
+
+    if spot in ("award_winner", "in_library", "fan_favorite"):
+        filtered = [d for d in enriched_rows if d["spotlight_tag"] == spot]
+    elif spot == "top_week":
+        filtered = [
+            d for d in enriched_rows
+            if d["spotlight_tag"] == "top_week"
+            or int(d.get("works_count") or 0) >= 8
+            or int(d.get("popularity_score") or 0) >= 80
+        ]
+        filtered.sort(
+            key=lambda d: (
+                1 if d.get("avatar_url") else 0,
+                int(d.get("works_count") or 0),
+                int(d.get("popularity_score") or 0),
+                int(d.get("media_count") or 0),
+            ),
+            reverse=True,
+        )
+    else:
+        filtered = enriched_rows
+
+    safe_limit = max(1, min(int(limit), 200))
+    safe_offset = max(0, int(offset))
+    page_items = filtered[safe_offset : safe_offset + safe_limit]
+    return {
+        "ok": True,
+        "total": len(filtered),
+        "spotlight": spot or "all",
+        "spotlight_counts": spotlight_counts,
+        "artists": page_items,
+    }
 
 
 def get_artist_detail(artist_id: int, *, fetch_if_empty: bool = True) -> Dict[str, Any]:
