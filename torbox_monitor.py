@@ -5,10 +5,11 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import database_manager as db
+import job_registry
 import metadata_engine as meta_eng
 from download_service import normalize_poster_promise
 from roxxy_module import invalidate_library_index
-from task_state import TASK_MGR
+from task_state import TASK_MGR, task_label
 from torbox_api import TORBOX_API_BASE
 
 # TorBox disurvei hanya selama ada item yang dipantau. Sepuluh detik cukup untuk
@@ -287,6 +288,109 @@ class TorboxDownloadMonitor:
             "newly_imported": imported,
         }
 
+    def _requeue_completed_entries(self, completed_entries: List[Dict[str, Any]]) -> None:
+        """Put completed downloads back in the watch list after a failed start."""
+        done_keys = {entry["key"] for entry in completed_entries}
+        with self._lock:
+            for entry in completed_entries:
+                clean = {key: value for key, value in entry.items() if key != "_remote"}
+                self.watched_items[clean["key"]] = clean
+            self.syncing_items = [
+                item for item in self.syncing_items if item["key"] not in done_keys
+            ]
+
+    def _dispatch_auto_import(self, completed_entries: List[Dict[str, Any]]) -> bool:
+        """Start auto-import as a tracked background job without blocking the loop."""
+        label = task_label("auto_import_torbox")
+        message = f"Auto-importing {len(completed_entries)} completed TorBox download(s)..."
+        if not TASK_MGR.start("auto_import_torbox", message, label=label):
+            # Never bypass the shared task lock. Re-queue completed items so
+            # they can be imported after the foreground task finishes.
+            self._requeue_completed_entries(completed_entries)
+            return False
+        try:
+            job_registry.spawn(
+                "auto_import_torbox",
+                self._run_auto_import,
+                (completed_entries,),
+                label=label,
+            )
+        except Exception as exc:
+            TASK_MGR.finish(f"Failed to start automatic import: {exc}")
+            self._requeue_completed_entries(completed_entries)
+            return False
+        return True
+
+    def _run_auto_import(self, completed_entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Import completed downloads in the spawned job thread and publish state."""
+        imported_successfully = False
+        skipped_items: Dict[str, Any] = {}
+        done_keys = {entry["key"] for entry in completed_entries}
+        try:
+            if _sync_worker is None or _delete_media_physical is None:
+                raise RuntimeError("TorBox import runtime is not configured.")
+            sync_result = _sync_worker(
+                auto_enrich=False,
+                incremental_entries=completed_entries,
+            ) or {}
+            skipped_items = sync_result.get("skipped") or {}
+            imported_successfully = True
+            for entry in completed_entries:
+                rep_id = entry.get("replace_media_id")
+                if rep_id:
+                    try:
+                        _delete_media_physical(
+                            int(rep_id),
+                            delete_local=True,
+                            delete_remote=bool(entry.get("delete_remote_on_replace", True)),
+                            require_physical=False,
+                        )
+                    except Exception as del_exc:
+                        print(
+                            f"[TorboxDownloadMonitor] Replace delete error for #{rep_id}: {del_exc}"
+                        )
+            return {
+                "imported": len(completed_entries),
+                "skipped": sorted(skipped_items.keys()),
+            }
+        finally:
+            if imported_successfully:
+                with self._lock:
+                    self.syncing_items = [
+                        item for item in self.syncing_items if item["key"] not in done_keys
+                    ]
+                    imported_at = time.time()
+                    for imported_entry in completed_entries:
+                        imported_entry.pop("_remote", None)
+                        skip_info = skipped_items.get(imported_entry["key"]) or {}
+                        if skip_info:
+                            imported_entry["skipped"] = True
+                            imported_entry["library_stage"] = "skipped"
+                            imported_entry["library_message"] = (
+                                skip_info.get("message")
+                                or "No supported video files; not imported into Library."
+                            )
+                        imported_entry["imported_at"] = imported_at
+                    self.recently_imported.extend(completed_entries)
+                TASK_MGR.update(
+                    message=(
+                        f"Auto-import finished: {len(completed_entries)} "
+                        "TorBox download(s) processed."
+                    )
+                )
+                # Hint sudah dipakai impor ini; salinan persisten di DB
+                # (get_torbox_import_hint) tetap tersedia untuk impor ulang.
+                _forget_import_hints(done_keys)
+                # Judul yang baru masuk Library harus langsung tampil
+                # sebagai IN LIBRARY pada pengecekan badge berikutnya.
+                if any(not entry.get("skipped") for entry in completed_entries):
+                    invalidate_library_index()
+            else:
+                with self._lock:
+                    self.syncing_items = [
+                        item for item in self.syncing_items if item["key"] not in done_keys
+                    ]
+
     def _loop(self) -> None:
         while True:
             time.sleep(TORBOX_WATCH_POLL_SECONDS)
@@ -363,85 +467,9 @@ class TorboxDownloadMonitor:
                     )
 
             if completed_entries:
-                imported_successfully = False
-                skipped_items: Dict[str, Any] = {}
-                try:
-                    for _ in range(60):
-                        if not TASK_MGR.running:
-                            break
-                        time.sleep(2)
-
-                    started = TASK_MGR.start(
-                        "auto_import_torbox",
-                        f"Auto-importing {len(completed_entries)} completed TorBox download(s)...",
-                    )
-                    if not started:
-                        # Never bypass the shared task lock. Re-queue completed items
-                        # so they can be imported after the foreground task finishes.
-                        with self._lock:
-                            for entry in completed_entries:
-                                self.watched_items[entry["key"]] = entry
-                        continue
-
-                    try:
-                        if _sync_worker is None or _delete_media_physical is None:
-                            raise RuntimeError("TorBox import runtime is not configured.")
-                        sync_result = _sync_worker(
-                            auto_enrich=False,
-                            incremental_entries=completed_entries,
-                        ) or {}
-                        skipped_items = sync_result.get("skipped") or {}
-                        imported_successfully = True
-                    except Exception as exc:
-                        TASK_MGR.finish(f"Auto-import error: {exc}")
-
-                    if imported_successfully:
-                        for entry in completed_entries:
-                            rep_id = entry.get("replace_media_id")
-                            if rep_id:
-                                try:
-                                    _delete_media_physical(
-                                        int(rep_id),
-                                        delete_local=True,
-                                        delete_remote=bool(entry.get("delete_remote_on_replace", True)),
-                                        require_physical=False,
-                                    )
-                                except Exception as del_exc:
-                                    print(f"[TorboxDownloadMonitor] Replace delete error for #{rep_id}: {del_exc}")
-                except Exception as exc:
-                    print(f"[TorboxDownloadMonitor] Sync error: {exc}")
-                finally:
-                    done_keys = {e["key"] for e in completed_entries}
-                    if imported_successfully:
-                        with self._lock:
-                            self.syncing_items = [
-                                s for s in self.syncing_items if s["key"] not in done_keys
-                            ]
-                            imported_at = time.time()
-                            for imported_entry in completed_entries:
-                                imported_entry.pop("_remote", None)
-                                skip_info = skipped_items.get(imported_entry["key"]) or {}
-                                if skip_info:
-                                    imported_entry["skipped"] = True
-                                    imported_entry["library_stage"] = "skipped"
-                                    imported_entry["library_message"] = (
-                                        skip_info.get("message")
-                                        or "No supported video files; not imported into Library."
-                                    )
-                                imported_entry["imported_at"] = imported_at
-                            self.recently_imported.extend(completed_entries)
-                        # Hint sudah dipakai impor ini; salinan persisten di DB
-                        # (get_torbox_import_hint) tetap tersedia untuk impor ulang.
-                        _forget_import_hints(done_keys)
-                        # Judul yang baru masuk Library harus langsung tampil
-                        # sebagai IN LIBRARY pada pengecekan badge berikutnya.
-                        if any(not entry.get("skipped") for entry in completed_entries):
-                            invalidate_library_index()
-                    else:
-                        with self._lock:
-                            self.syncing_items = [
-                                s for s in self.syncing_items if s["key"] not in done_keys
-                            ]
+                # Spawn the import as a tracked job; the monitor loop keeps
+                # polling TorBox and never waits for the import to finish.
+                self._dispatch_auto_import(completed_entries)
 
 
 TORBOX_MONITOR = TorboxDownloadMonitor()

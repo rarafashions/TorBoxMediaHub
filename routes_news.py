@@ -4,7 +4,7 @@ from flask import Blueprint, jsonify, request
 
 import job_registry
 import smart_news_service as news_svc
-from task_state import TASK_MGR
+from task_state import TASK_MGR, task_label
 
 bp = Blueprint("news", __name__)
 
@@ -111,7 +111,8 @@ def _clean_approved_plan(raw):
     return plan
 
 
-def _start_news_task(task_type, message, label, worker, *args, **kwargs):
+def _start_news_task(task_type, message, worker, *args, **kwargs):
+    label = task_label(task_type)
     if not TASK_MGR.start(task_type, message, label=label):
         active = TASK_MGR.active_conflict(task_type) or TASK_MGR.status()
         return jsonify({
@@ -147,7 +148,6 @@ def api_news_refresh():
     return _start_news_task(
         "news_refresh",
         f"Starting News refresh ({category})...",
-        "News refresh",
         worker,
     )
 
@@ -173,7 +173,6 @@ def api_news_explore():
     return _start_news_task(
         "news_explore",
         "Starting topic exploration...",
-        "News topic explore",
         worker,
     )
 
@@ -194,7 +193,6 @@ def api_news_agent_chat():
     return _start_news_task(
         "news_agent_chat",
         "Preparing AI plan...",
-        "News AI chat",
         worker,
     )
 
@@ -230,7 +228,6 @@ def api_news_agent_ask():
     return _start_news_task(
         "news_agent_ask",
         "Running AI Curator search...",
-        "News AI Curator",
         worker,
     )
 
@@ -266,7 +263,6 @@ def api_news_agent_taste_refresh():
     return _start_news_task(
         "news_taste_refresh",
         "Refreshing taste profile...",
-        "News taste refresh",
         worker,
     )
 
@@ -348,7 +344,6 @@ def api_news_agent_watches_check():
     return _start_news_task(
         "news_agent_watch_check",
         "Checking followed topics...",
-        "News watch check",
         worker,
     )
 

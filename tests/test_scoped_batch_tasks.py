@@ -78,7 +78,7 @@ class ScopedBatchTaskRouteTests(unittest.TestCase):
         start.assert_called_once()
         spawn.assert_called_once_with(
             "batch_enrich", library_workers._batch_enrich_worker, (True, [2, 5]),
-            label="Metadata enrichment",
+            label="Enrich metadata",
         )
 
     def test_batch_subtitle_accepts_scoped_ids_and_returns_the_task(self):
@@ -94,7 +94,7 @@ class ScopedBatchTaskRouteTests(unittest.TestCase):
         self.assertIn("task", payload)
         spawn.assert_called_once_with(
             "batch_subtitle", library_workers._batch_subtitle_worker, ([4],),
-            label="Batch subtitle search",
+            label="Search subtitles",
         )
 
     def test_global_task_still_works_without_media_ids(self):
@@ -106,7 +106,7 @@ class ScopedBatchTaskRouteTests(unittest.TestCase):
         lookup.assert_not_called()
         spawn.assert_called_once_with(
             "batch_enrich", library_workers._batch_enrich_worker, (False, None),
-            label="Metadata enrichment",
+            label="Enrich metadata",
         )
 
     def test_running_task_rejects_a_second_scoped_request(self):

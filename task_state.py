@@ -54,7 +54,7 @@ HEAVY_TASK_TYPES = frozenset({
     "subtitle_quality_audit",
     "promo_ads_scan",
     "create_playlist",
-    "update_playlist",
+    "append_playlist",
     "library_maintenance",
 })
 
@@ -63,6 +63,7 @@ HEAVY_TASK_TYPES = frozenset({
 # loop/step boundaries, otherwise the UI would show "Stopping..." forever.
 CANCELLABLE_TASK_TYPES = frozenset({
     "sync_torbox",
+    "auto_import_torbox",
     "scan_local",
     "retry_builtin_cloud",
     "classify_pending",
@@ -89,13 +90,51 @@ MAX_RESULT_BYTES = 200_000
 _ACTIVE_STATUSES = frozenset({"queued", "running", "cancelling"})
 _ESTIMATE_TASK_TYPES = frozenset({"sync_torbox", "auto_import_torbox", "batch_subtitle"})
 
+# Canonical human-readable labels (NC-04). Route spawn labels, task records and
+# the GUI's task buttons all read this catalog (or use task_label()) so the same
+# job never appears under two different names or wrong brand casing.
+TASK_LABELS: Dict[str, str] = {
+    "sync_torbox": "Sync TorBox Cloud",
+    "auto_import_torbox": "Auto-import TorBox downloads",
+    "scan_local": "Scan local folders",
+    "retry_builtin_cloud": "Retry cloud inspection",
+    "classify_pending": "Reclassify pending",
+    "batch_reclassify": "Reclassify pending",
+    "batch_enrich": "Enrich metadata",
+    "batch_enrich_film_adult": "Enrich film-adult",
+    "batch_subtitle": "Search subtitles",
+    "sync_ds_catalog": "Sync DrunkenSlug catalog",
+    "sync_selected_keywords": "Sync Selected keywords",
+    "subtitle_quality_audit": "Subtitle quality audit",
+    "promo_ads_scan": "Promo/ad scan",
+    "create_playlist": "Create playlist",
+    "append_playlist": "Add to playlist",
+    "library_maintenance": "Library maintenance",
+    "news_refresh": "News refresh",
+    "news_explore": "News topic explore",
+    "news_agent_chat": "News AI chat",
+    "news_agent_ask": "News AI Curator",
+    "news_agent_watch_check": "News watch check",
+    "news_watch_check": "News watch check",
+    "news_taste_refresh": "News taste refresh",
+}
+
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def task_label(task_type: str) -> str:
+    """Canonical label for a task type, with a brand-safe fallback."""
+    key = str(task_type or "").strip()
+    if key in TASK_LABELS:
+        return TASK_LABELS[key]
+    label = key.replace("_", " ").strip().title()
+    return label.replace("Torbox", "TorBox") or "Background task"
+
+
 def _label_for(task_type: str) -> str:
-    return str(task_type or "task").replace("_", " ").strip().title() or "Background task"
+    return task_label(task_type)
 
 
 def _limit_result(result: Any) -> Any:

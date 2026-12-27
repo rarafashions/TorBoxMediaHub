@@ -3732,7 +3732,7 @@ class GuiV6ContractTests(unittest.TestCase):
             "async function refreshAfterTask(finishedTask)",
             "state.taskSeen",
             "for (const item of finished) await refreshAfterTask(item);",
-            "const data = await api(\"/api/task/status\");",
+            "const data = await api(\"/api/tasks\");",
             "tasks running",
             'type === "promo_ads_scan"',
             'type.startsWith("news_")',

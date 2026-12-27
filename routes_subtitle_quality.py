@@ -3,7 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from flask import Blueprint, jsonify, request
 from media_payloads import _get_item_subtitle_tracks
-from task_state import TASK_MGR, TaskCancelled
+from task_state import TASK_MGR, TaskCancelled, task_label
 from typing import Any, Dict, List, Optional
 import database_manager as db
 import job_registry
@@ -153,7 +153,7 @@ def api_subtitle_quality_audit_visible():
         _SUBTITLE_AUDIT_BATCH_SUMMARY = {}
     job_registry.spawn(
         "subtitle_quality_audit", _subtitle_quality_audit_worker, (media_ids,),
-        label="Subtitle quality audit",
+        label=task_label("subtitle_quality_audit"),
     )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 

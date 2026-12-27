@@ -91,7 +91,7 @@ export async function loadDownloadsView(ctx) {
   const prevKey = state.downloads.snapshotKey || "";
   const jobs = await Promise.allSettled([
     api("/api/torbox/watch-status?consume_imported=0"),
-    api("/api/task/status"),
+    api("/api/tasks"),
     api("/api/roxxy/local/queue"),
     api("/api/roxxy/library-queue"),
   ]);
@@ -379,7 +379,7 @@ function taskStatusText(task) {
 }
 
 function buildTaskMonitorPanel(ctx) {
-  const { state, el, panel, progressBar, pct, numberLabel, api, jsonBody, toast, loadDownloads } = ctx;
+  const { state, el, panel, pill, progressBar, pct, numberLabel, api, jsonBody, toast, loadDownloads } = ctx;
   const task = state.task || {};
   const active = Array.isArray(task.tasks) && task.tasks.length
     ? task.tasks
@@ -541,7 +541,7 @@ export function renderDownloadsView(host, ctx) {
             onclick: async (event) => {
               event.currentTarget.disabled = true;
               try {
-                const result = await api(task.task_id ? `/api/tasks/${encodeURIComponent(task.task_id)}/cancel` : "/api/tasks/cancel", jsonBody({}));
+                const result = await api(`/api/tasks/${encodeURIComponent(task.task_id)}/cancel`, jsonBody({}));
                 state.task = result.task || state.task;
                 await loadDownloads();
               } catch (error) {

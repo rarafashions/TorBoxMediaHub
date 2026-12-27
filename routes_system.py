@@ -721,9 +721,9 @@ def api_intelligence_promo_ads():
 def api_intelligence_promo_ads_scan():
     """Scan existing catalog rows and quarantine bundled promo/ad videos."""
     import job_registry
-    from task_state import TASK_MGR
+    from task_state import TASK_MGR, task_label
 
-    if not TASK_MGR.start("promo_ads_scan", "Starting promo/ad scan...", label="Promo/ad scan"):
+    if not TASK_MGR.start("promo_ads_scan", "Starting promo/ad scan...", label=task_label("promo_ads_scan")):
         active = TASK_MGR.active_conflict("promo_ads_scan") or TASK_MGR.status()
         return jsonify({
             "ok": False,
@@ -745,7 +745,7 @@ def api_intelligence_promo_ads_scan():
         }
 
     try:
-        job_registry.spawn("promo_ads_scan", worker, label="Promo/ad scan")
+        job_registry.spawn("promo_ads_scan", worker, label=task_label("promo_ads_scan"))
     except Exception:
         TASK_MGR.finish("Failed to start promo/ad scan.")
         raise

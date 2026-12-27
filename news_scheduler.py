@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 import job_registry
 import smart_news_db as smart_db
 import smart_news_service as news_svc
-from task_state import TASK_MGR
+from task_state import TASK_MGR, task_label
 
 LOGGER = logging.getLogger("app")
 
@@ -52,7 +52,7 @@ def _stale_categories(categories: List[str] | tuple[str, ...]) -> List[str]:
 
 
 def _start_refresh_task(category: str, *, scheduler: bool = True) -> Optional[str]:
-    label = "News scheduled refresh" if scheduler else "News refresh"
+    label = "News scheduled refresh" if scheduler else task_label("news_refresh")
     if not TASK_MGR.start(
         "news_refresh",
         f"Starting News refresh ({category})...",

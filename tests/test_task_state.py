@@ -6,7 +6,15 @@ import unittest
 from unittest.mock import patch
 
 import job_registry
-from task_state import BackgroundTaskManager, TaskCancelled
+from task_state import (
+    BackgroundTaskManager,
+    CANCELLABLE_TASK_TYPES,
+    HEAVY_TASK_TYPES,
+    LIGHT_TASK_TYPES,
+    TASK_LABELS,
+    TaskCancelled,
+    task_label,
+)
 
 
 class TaskRegistryTests(unittest.TestCase):
@@ -82,6 +90,30 @@ class TaskRegistryTests(unittest.TestCase):
         self.mgr.finish("Done")
         task = self.mgr.recent_tasks()[0]
         self.assertTrue(task["result"]["truncated"])
+
+
+class TaskLabelCatalogTests(unittest.TestCase):
+    def test_policy_task_types_have_canonical_labels(self):
+        for task_type in LIGHT_TASK_TYPES | HEAVY_TASK_TYPES | CANCELLABLE_TASK_TYPES:
+            with self.subTest(task_type=task_type):
+                label = task_label(task_type)
+                self.assertIn(task_type, TASK_LABELS)
+                self.assertEqual(label, TASK_LABELS[task_type])
+                self.assertTrue(label.strip())
+                self.assertNotIn("Torbox", label)
+
+    def test_known_labels_match_gui_and_routes(self):
+        self.assertEqual(task_label("sync_torbox"), "Sync TorBox Cloud")
+        self.assertEqual(task_label("retry_builtin_cloud"), "Retry cloud inspection")
+        self.assertEqual(task_label("batch_subtitle"), "Search subtitles")
+        self.assertEqual(task_label("append_playlist"), "Add to playlist")
+
+    def test_unknown_task_type_fallback_keeps_brand_casing(self):
+        self.assertEqual(task_label("custom_torbox_task"), "Custom TorBox Task")
+        self.assertEqual(task_label(""), "Background task")
+
+    def test_auto_import_task_is_cancellable(self):
+        self.assertIn("auto_import_torbox", CANCELLABLE_TASK_TYPES)
 
 
 class JobRegistryTaskBindingTests(unittest.TestCase):

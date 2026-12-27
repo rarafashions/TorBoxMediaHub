@@ -2,7 +2,7 @@
 
 from flask import Blueprint, Response, jsonify, request
 from player_detection import launch_android_intent as _launch_android_intent, launch_player_process as _launch_player_process, resolve_player_binary as _resolve_player_binary
-from task_state import TASK_MGR
+from task_state import TASK_MGR, task_label
 import database_manager as db
 import dual_subtitle_engine as dual_subs
 import job_registry
@@ -28,7 +28,10 @@ def api_playlists():
     if not TASK_MGR.start("create_playlist", f"Preparing playlist '{name}' ({len(media_ids)} videos)..."):
         return jsonify({"ok": False, "error": "Another task is in progress. Please wait until 100% completed."}), 409
 
-    job_registry.spawn("create_playlist", _create_playlist_worker, (name, media_ids), label="Create playlist")
+    job_registry.spawn(
+        "create_playlist", _create_playlist_worker, (name, media_ids),
+        label=task_label("create_playlist"),
+    )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -42,10 +45,17 @@ def api_playlist_add_items(playlist_id: int):
     if not pl:
         return jsonify({"ok": False, "error": "Playlist not found."}), 404
 
-    if not TASK_MGR.start("update_playlist", f"Adding {len(media_ids)} videos to playlist '{pl['name']}'..."):
+    if not TASK_MGR.start(
+        "append_playlist",
+        f"Adding {len(media_ids)} videos to playlist '{pl['name']}'...",
+        label=task_label("append_playlist"),
+    ):
         return jsonify({"ok": False, "error": "Another task is in progress. Please wait until 100% completed."}), 409
 
-    job_registry.spawn("append_playlist", _append_playlist_worker, (playlist_id, media_ids), label="Add to playlist")
+    job_registry.spawn(
+        "append_playlist", _append_playlist_worker, (playlist_id, media_ids),
+        label=task_label("append_playlist"),
+    )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
