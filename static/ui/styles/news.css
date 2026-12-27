@@ -9,7 +9,7 @@
   --news-accent-strong: #1d4ed8;
   --news-gold: #eab308;
   --news-text: #f8fafc;
-  --news-muted: #94a3b8;
+  --news-muted: #a8b9d0;
   --news-serif: "Newsreader", "Playfair Display", Georgia, "Times New Roman", serif;
   width: 100%;
   max-width: none;
@@ -30,7 +30,7 @@
   --news-accent-strong: #be123c;
   --news-gold: #f59e0b;
   --news-text: #fdf2f8;
-  --news-muted: #cfaec8;
+  --news-muted: #d7b9d1;
 }
 
 .tmh-news-results {
@@ -126,6 +126,11 @@
   outline: none;
 }
 
+.tmh-news-search:focus-visible {
+  outline: 2px solid var(--news-accent);
+  outline-offset: 2px;
+}
+
 .tmh-news-search::placeholder {
   color: var(--news-muted);
 }
@@ -178,6 +183,11 @@
   outline: none;
 }
 
+.tmh-news-curator__input:focus-visible {
+  outline: 2px solid var(--news-accent);
+  outline-offset: 2px;
+}
+
 .tmh-news-curator__input::placeholder {
   color: var(--news-muted);
 }
@@ -209,7 +219,8 @@
   border: 1px solid var(--news-border);
   background: rgba(255, 255, 255, 0.04);
   color: var(--news-muted);
-  padding: 4px 10px;
+  min-height: 30px;
+  padding: 5px 12px;
   border-radius: 6px;
   font-size: 11.5px;
   font-weight: 500;
@@ -491,7 +502,8 @@
   border: 1px solid var(--news-border);
   background: var(--news-surface);
   color: var(--news-muted);
-  padding: 5px 12px;
+  min-height: 34px;
+  padding: 6px 14px;
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
@@ -702,6 +714,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 34px;
   padding: 6px 13px;
   border-radius: 999px;
   border: 1px solid var(--news-border);
@@ -794,6 +807,10 @@
 .tmh-news-badge {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 3px 8px;
   border-radius: 6px;
   font-size: 10px;
@@ -1020,6 +1037,20 @@
   font-size: 11px;
   color: var(--news-muted);
   flex-wrap: wrap;
+}
+
+.tmh-news-artist-card__follow {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+}
+
+.tmh-news-artist-card__spot {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--news-accent, #7dd3fc);
 }
 
 .tmh-news-card__meta {
@@ -1467,13 +1498,25 @@
 
 .tmh-news-watch-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   padding: 12px 14px;
   border-radius: 14px;
   background: var(--news-surface);
   border: 1px solid var(--news-border);
+}
+
+.tmh-news-watch-card--has-new {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.tmh-news-watch-card__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .tmh-news-watch-card__info {
@@ -1481,6 +1524,54 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  flex: 1 1 180px;
+}
+
+.tmh-news-watch-new {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.tmh-news-watch-new__label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--news-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.tmh-news-watch-new__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--news-text);
+  font-size: 0.76rem;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition-property: background-color, border-color;
+  transition-duration: 0.15s;
+}
+
+.tmh-news-watch-new__chip:hover {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(16, 185, 129, 0.6);
+}
+
+.tmh-news-watch-new__chip:focus-visible {
+  outline: 2px solid var(--news-accent);
+  outline-offset: 2px;
 }
 
 .tmh-news-batchbar[hidden] {
@@ -1900,6 +1991,14 @@
 .tmh-news-badge--qual {
   color: #38bdf8;
   border-color: rgba(56, 189, 248, 0.45);
+}
+
+.tmh-news-poster-card__media img,
+.tmh-news-pick__poster img,
+.tmh-news-card__cover img,
+.tmh-news-artist-card__media img {
+  outline: 1px solid rgba(255, 255, 255, 0.08);
+  outline-offset: -1px;
 }
 
 @media (max-width: 1240px) {

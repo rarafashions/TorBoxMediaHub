@@ -291,14 +291,14 @@ class PruneAndEscapeTests(Phase3NewsBase):
         smart_db.init_smart_db()
         with smart_db.get_connection() as conn:
             versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version").fetchall()]
-            self.assertEqual(versions, [1, 2])
+            self.assertEqual(versions, [1, 2, 3])
             indexes = {r["name"] for r in conn.execute("PRAGMA index_list('smart_curated_picks')").fetchall()}
             self.assertIn("idx_smart_picks_cat_updated", indexes)
             indexes = {r["name"] for r in conn.execute("PRAGMA index_list('smart_scrape_cache')").fetchall()}
             self.assertIn("idx_smart_scrape_cache_expires", indexes)
             indexes = {r["name"] for r in conn.execute("PRAGMA index_list('smart_sync_runs')").fetchall()}
             self.assertIn("idx_smart_sync_runs_cat_finished", indexes)
-            self.assertGreaterEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 2)
+            self.assertGreaterEqual(int(conn.execute("PRAGMA user_version").fetchone()[0]), 3)
 
 
 class SeedAndCleanupTests(Phase3NewsBase):

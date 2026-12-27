@@ -194,6 +194,7 @@ def init_smart_db() -> None:
                 seen_titles_json TEXT NOT NULL DEFAULT '[]',
                 last_count INTEGER DEFAULT 0,
                 new_count INTEGER DEFAULT 0,
+                new_titles_json TEXT NOT NULL DEFAULT '[]',
                 last_checked_at TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
@@ -226,6 +227,7 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
     migrations = [
         (1, "smart_app_initial"),
         (2, "smart_app_pruning_indexes"),
+        (3, "smart_topic_watches_new_titles"),
     ]
     applied = {
         int(row[0])
@@ -244,6 +246,15 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_smart_sync_runs_cat_finished "
             "ON smart_sync_runs(category, finished_at)"
         )
+    if 3 not in applied:
+        cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(smart_topic_watches)").fetchall()
+        }
+        if "new_titles_json" not in cols:
+            conn.execute(
+                "ALTER TABLE smart_topic_watches ADD COLUMN new_titles_json TEXT NOT NULL DEFAULT '[]'"
+            )
     for version, name in migrations:
         if version in applied:
             continue
@@ -818,17 +829,19 @@ def upsert_topic_watch(
     seen_titles: Optional[List[str]] = None,
     last_count: int = 0,
     new_count: int = 0,
+    new_titles: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     init_smart_db()
     cat = "adult" if str(category or "").lower() == "adult" else "general"
     now = datetime.now().isoformat(timespec="seconds")
+    clean_new_titles = list(new_titles or [])[:12]
     with get_connection() as conn:
         conn.execute(
             """
             INSERT INTO smart_topic_watches (
                 watch_key, category, label, prompt, plan_json, seen_titles_json,
-                last_count, new_count, last_checked_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                last_count, new_count, new_titles_json, last_checked_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(watch_key) DO UPDATE SET
                 label = excluded.label,
                 prompt = excluded.prompt,
@@ -836,6 +849,7 @@ def upsert_topic_watch(
                 seen_titles_json = excluded.seen_titles_json,
                 last_count = excluded.last_count,
                 new_count = excluded.new_count,
+                new_titles_json = excluded.new_titles_json,
                 last_checked_at = excluded.last_checked_at
             """,
             (
@@ -847,6 +861,7 @@ def upsert_topic_watch(
                 json.dumps(list(seen_titles or [])[:150]),
                 int(last_count),
                 int(new_count),
+                json.dumps(clean_new_titles),
                 now,
                 now,
             ),
@@ -859,6 +874,7 @@ def upsert_topic_watch(
         "prompt": prompt,
         "last_count": last_count,
         "new_count": new_count,
+        "new_titles": clean_new_titles,
         "last_checked_at": now,
     }
 
@@ -880,8 +896,20 @@ def list_topic_watches(category: Optional[str] = None) -> List[Dict[str, Any]]:
         item = dict(row)
         item["plan"] = _safe_json_loads(item.pop("plan_json", "{}"), {})
         item["seen_titles"] = _safe_json_loads(item.pop("seen_titles_json", "[]"), [])
+        item["new_titles"] = _safe_json_loads(item.pop("new_titles_json", "[]"), [])
         out.append(item)
     return out
+
+
+def ack_topic_watch(watch_key: str) -> bool:
+    init_smart_db()
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE smart_topic_watches SET new_count = 0, new_titles_json = '[]' WHERE watch_key = ?",
+            (str(watch_key),),
+        )
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def delete_topic_watch(watch_key: str) -> bool:

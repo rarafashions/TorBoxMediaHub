@@ -325,7 +325,7 @@ h1, h2, h3, h4 {
 }
 
 .v6-btn--sm {
-  min-height: 30px;
+  min-height: 34px;
 }
 
 .v6-nav__btn:hover {
@@ -530,12 +530,13 @@ h1, h2, h3, h4 {
   cursor: pointer;
 }
 
-.v6-search__toggle { flex: 0 0 auto; width: 28px; height: 28px; margin-left: -6px; }
+.v6-search__toggle { flex: 0 0 auto; width: 34px; height: 34px; margin-left: -4px; }
 .v6-search__toggle:hover { color: var(--v6-text); }
 .v6-search__cancel { display: none; }
 
 .v6-search input {
   width: 100%;
+  min-height: 32px;
   background: transparent;
   border: 0;
   color: var(--v6-text);
@@ -2628,9 +2629,14 @@ h1, h2, h3, h4 {
 }
 
 .v6-star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  min-height: 28px;
   border: none;
   background: none;
-  padding: 0 2px;
+  padding: 4px;
   font-size: var(--v6-text-xl);
   line-height: 1;
   color: rgba(255, 255, 255, 0.22);
@@ -5471,7 +5477,9 @@ button.v6-taste__bar--link:hover {
   font-size: var(--v6-text-xs);
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition-property: transform, background-color, border-color, box-shadow, color, opacity;
+  transition-duration: 0.15s;
+  transition-timing-function: ease;
 }
 
 .v6-sd-season:hover { border-color: var(--v6-border-strong); color: var(--v6-text); }

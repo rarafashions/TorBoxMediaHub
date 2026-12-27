@@ -1942,12 +1942,12 @@ import {
     for (let i = 1; i <= 5; i += 1) {
       const star = el("button", {
         class: "v6-star" + (i <= current ? " is-on" : ""),
-        type: "button", "aria-label": `${i} stars`, text: "★",
+        type: "button", "aria-label": `${i} ${i === 1 ? "star" : "stars"}`, text: "★",
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
           const res = await api(`/api/media/${item.id}/rating`, jsonBody({ rating_star: i }));
           Object.assign(item, res.item || {});
           [...row.children].forEach((child, idx) => child.classList.toggle("is-on", idx < i));
-          toast(`Rating ${i} stars saved`);
+          toast(`Rating ${i} ${i === 1 ? "star" : "stars"} saved`);
           if (onSaved) onSaved(i);
         }, { busyText: "Saving..." }).catch((err) => toast(err.message)),
       });
@@ -4200,7 +4200,11 @@ import {
       text: "\u203A",
     });
     tabsWrap.append(scrollPrev, tabs, scrollNext);
-    host.append(tabsWrap);
+    host.append(
+      el("h1", { class: "v6-sr-only", text: "Discovery" }),
+      tabsWrap,
+      el("h2", { class: "v6-sr-only", text: "Discovery results" })
+    );
     initChannelTabScroller(tabs);
     if (d.tab === "adult") {
       renderAdultDiscover(host);
@@ -13398,7 +13402,10 @@ function selectCuratedSub(subId) {
       ticking = false;
       const dashScrolled = Array.from(document.querySelectorAll(".v6-dash"))
         .some((node) => node.scrollTop > 200);
-      button.classList.toggle("is-visible", window.scrollY > 600 || dashScrolled);
+      const visible = window.scrollY > 600 || dashScrolled;
+      button.classList.toggle("is-visible", visible);
+      button.hidden = !visible;
+      button.setAttribute("aria-hidden", visible ? "false" : "true");
     };
     // Scroll events do not bubble, so listen in the capture phase to also hear
     // the dashboard's inner scroller.
