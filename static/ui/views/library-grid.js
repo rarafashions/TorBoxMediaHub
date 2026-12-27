@@ -370,7 +370,7 @@ export function renderLibraryContent(host, ctx) {
 
   appendAll(host,
     el("div", { class: "v6-section-head v6-page-header film-header" },
-      el("h2", {class:"v6-section-title"}, "Catalog", el("span",{text:numberLabel(filteredHeaderCount)})),
+      el("h1", {class:"v6-section-title"}, "Catalog", el("span",{text:numberLabel(filteredHeaderCount)})),
       el("button",{class:"v6-btn v6-btn--sm",type:"button",text:"Overview","aria-controls":"film-stats",
         "aria-expanded":String(!!state.library.statsOpen), onclick:e=>{
           state.library.statsOpen=!state.library.statsOpen;
@@ -421,6 +421,7 @@ export function renderLibraryContent(host, ctx) {
         })
       )
       : null,
+    el("h2", { class: "v6-sr-only", text: "Catalog items" }),
     catalogPick(ctx,list),
     renderLibraryFilters(ctx),
     chips.childElementCount ? chips : null,
