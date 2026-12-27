@@ -1,0 +1,1046 @@
+{
+  "catalog_version": 1,
+  "blocked_terms": [
+    "czech casting",
+    "asian sex diary",
+    "filipina sex diary",
+    "globetwatters",
+    "uu nomor 44",
+    "uu nomor 1 tahun 2024",
+    "uu nomor 1 tahun 2026"
+  ],
+  "negative_reality_terms": [
+    "rbk-088",
+    "sacrifice death game",
+    "生贄デス・ゲーム"
+  ],
+  "excluded_adult_terms": [
+    "gay",
+    "homosexual",
+    "homoseksual",
+    "lgbt",
+    "lgbtq",
+    "lgbtq+",
+    "yaoi",
+    "bara",
+    "gay porn",
+    "gay male"
+  ],
+  "downrank_adult_terms": [
+    "hardcore",
+    "bdsm",
+    "anal",
+    "bondage",
+    "fisting"
+  ],
+  "strong_adult_preferences": [
+    "Variety Show",
+    "game show",
+    "Cash-Offer Reality-Style",
+    "Amateur / Documentary-Style",
+    "Casting or Audition Reality-Style",
+    "Couple Relationship Reality-Style",
+    "Social Experiment Reality-Style",
+    "Couple Swap",
+    "Monitoring / social experiment candidate",
+    "Drama; theme involves Javanese cultural teaching about sexuality",
+    "Party / social-setting series",
+    "Challenge / Escape-Game Format",
+    "Apartment / slice-of-life series",
+    "Workplace / contest / variety",
+    "Scripted Game-Show Drama",
+    "Street / Variety / Social Experiment",
+    "Couple / User-Submitted Reality-Style",
+    "Amateur tour / travel documentary-style",
+    "Workplace / ensemble documentary-style series",
+    "Backstage / documentary-style",
+    "Behind-the-Scenes / Documentary-Style",
+    "Real-world challenge / game",
+    "Game / Roleplay / Reality-Style",
+    "Household / Slice-of-Life Reality-Style",
+    "Ensemble / shared-house series",
+    "Parody / Pseudo-Reality",
+    "Relationship Documentary",
+    "Couple documentary",
+    "Workplace / Relationship Reality-Style",
+    "Dating / romance reality documentary",
+    "Relationship / workplace reality-style",
+    "Contest / workplace variety",
+    "Hidden-camera / street-variety social experiment",
+    "Monitoring / Social Experiment",
+    "Workplace variety / recurring compilation",
+    "Workplace variety / compilation",
+    "Game Show / Party Game",
+    "Awards Feature Showcase",
+    "Story-Driven Drama",
+    "Cinema Erotica Feature",
+    "Narrative Feature",
+    "softcore"
+  ],
+  "disambiguation_rules": [
+    {
+      "trigger": "wife swap",
+      "category": "adult",
+      "hint": "Use exact franchise installments instead of generic 'wife swap': Swingers Wife Swap 5: The Pajama Party, Swingers Wife Swap 6: The Newbies, TS Wife Swap 1-4, or Czech Wife Swap.",
+      "suggested_queries": [
+        "\"Swingers Wife Swap 5\" \"The Pajama Party\"",
+        "\"Swingers Wife Swap 6\" \"The Newbies\"",
+        "\"TS Wife Swap\" TransSensual",
+        "\"Czech Wife Swap\" \"Czech AV\""
+      ]
+    },
+    {
+      "trigger": "sdmm|mirror car|magic mirror|ミラー号",
+      "category": "adult",
+      "hint": "Pair SDMM prefix with Mirror Car / ミラー号 / マジックミラー号 alias for higher precision.",
+      "suggested_queries": [
+        "SDMM ミラー号",
+        "SDMM-103"
+      ]
+    },
+    {
+      "trigger": "sdjs|sod|office|workplace|女子社員",
+      "category": "adult",
+      "hint": "Combine SOD女子社員 with SDJS prefix (e.g. SDJS-347); keep SDDM and SDMT prefixes distinct.",
+      "suggested_queries": [
+        "SDJS SOD女子社員",
+        "SDJS-347",
+        "SDDM-927",
+        "SDMT-198"
+      ]
+    },
+    {
+      "trigger": "public agent|cash",
+      "category": "adult",
+      "hint": "Public Agent is staged/pseudo-reality ('Reality Reimagined'); search by series + episode phrase.",
+      "suggested_queries": [
+        "\"Public Agent\" \"Really Useful\"",
+        "\"Married blonde takes cash for sex\" \"Public Agent\""
+      ]
+    },
+    {
+      "trigger": "4k|uhd|criterion|arrow|restoration|dolby",
+      "category": "general",
+      "hint": "Track boutique 4K UHD restorations (Criterion, Arrow) and weekly digital/PVOD drops separately from CAM/TS leaks.",
+      "suggested_queries": [
+        "Seven Samurai",
+        "Paris, Texas",
+        "Dune: Part Two",
+        "Oppenheimer"
+      ]
+    },
+    {
+      "trigger": "oscar|cannes|venice|sundance|tiff|bafta|festival|palme",
+      "category": "general",
+      "hint": "Ground festival & awards selections via official Cannes/Venice/AMPAS/BAFTA/TIFF slates and TMDB metadata.",
+      "suggested_queries": [
+        "Anora",
+        "Anatomy of a Fall",
+        "Poor Things",
+        "The Brutalist",
+        "Conclave",
+        "Past Lives"
+      ]
+    },
+    {
+      "trigger": "korea|korean|japan|japanese|indonesia|indonesian|world cinema|hidden gem",
+      "category": "general",
+      "hint": "Keep live-action Japanese features separate from anime series; preserve original titles and LSF/festival context.",
+      "suggested_queries": [
+        "Decision to Leave",
+        "Exhuma",
+        "Godzilla Minus One",
+        "Jatuh Cinta Seperti di Film-Film",
+        "Siksa Kubur"
+      ]
+    }
+  ],
+  "adult": {
+    "series": [
+      {
+        "title": "AVN Awards Feature & Performer Winners",
+        "lane": "awards_showcase",
+        "series_type": "AWARDS_CYCLE",
+        "theme": "Awards & Feature Showcase",
+        "priority": "P1",
+        "example_title": "AVN Movie of the Year Showcase",
+        "source_url": "https://avn.com/awards",
+        "tags": ["avn", "awards", "winners", "feature"]
+      },
+      {
+        "title": "XBIZ Awards Studio & Feature Slate",
+        "lane": "awards_showcase",
+        "series_type": "AWARDS_CYCLE",
+        "theme": "Awards & Feature Showcase",
+        "priority": "P1",
+        "example_title": "XBIZ Feature Movie of the Year",
+        "source_url": "https://xbizawards.xbiz.com/",
+        "tags": ["xbiz", "awards", "feature", "cinematography"]
+      },
+      {
+        "title": "FANZA Weekly JAV Top Charts & Debuts",
+        "lane": "jav_charts",
+        "series_type": "EDITORIAL_SLATE",
+        "theme": "JAV Charts & Debut Watch",
+        "priority": "P1",
+        "example_title": "S1 / Moodyz / IdeaPocket Monthly Debuts",
+        "source_url": "https://www.dmm.co.jp/",
+        "tags": ["jav", "fanza", "dmm", "s1", "moodyz", "ideapocket", "debut"]
+      },
+      {
+        "title": "XConfessions Anthology",
+        "lane": "cinema_erotica",
+        "series_type": "STUDIO_SLATE",
+        "theme": "Cinema Erotica / Arthouse",
+        "priority": "P1",
+        "example_title": "XConfessions Vol. 1-30 Anthology Reference",
+        "source_url": "https://erikalust.com/",
+        "tags": ["xconfessions", "erika lust", "cinema erotica", "arthouse", "european"]
+      },
+      {
+        "title": "Pure Taboo Narrative Features",
+        "lane": "cinema_erotica",
+        "series_type": "STUDIO_SLATE",
+        "theme": "Narrative Drama / Awards",
+        "priority": "P1",
+        "example_title": "Pure Taboo Flagship Narrative Anthology",
+        "source_url": "https://www.puretaboo.com/",
+        "tags": ["pure taboo", "narrative", "drama", "story", "adult time"]
+      },
+      {
+        "title": "Vixen Media Group 4K Glamour Showcase",
+        "lane": "cinema_erotica",
+        "series_type": "STUDIO_SLATE",
+        "theme": "4K Glamour Cinematography",
+        "priority": "P2",
+        "example_title": "Vixen / Blacked / Deeper / Slayed 4K",
+        "source_url": "https://www.slayed.com/",
+        "tags": ["vixen", "blacked", "deeper", "slayed", "4k", "glamour"]
+      },
+      {
+        "title": "WIFEY",
+        "lane": "reality_style",
+        "series_type": "REALITY_SERIES",
+        "theme": "Relationship Documentary",
+        "priority": "P2",
+        "example_title": "WIFEY",
+        "source_url": "https://www.vixengroup.com/brands",
+        "tags": ["wifey", "documentary", "couple", "reality", "vixen"]
+      },
+      {
+        "title": "SOD女子社員 / Romance Reality Project",
+        "lane": "jav_charts",
+        "series_type": "SERIES_OR_BRAND",
+        "theme": "Workplace / Relationship Reality-Style",
+        "priority": "P1",
+        "example_title": "SDJS-347",
+        "source_url": "https://www.avbase.net/works/sodcreate%3ASDJS-347",
+        "tags": ["jav", "sod", "sdjs", "workplace", "romance", "reality"]
+      },
+      {
+        "title": "ミラー号 (Magic Mirror Car)",
+        "lane": "jav_charts",
+        "series_type": "SERIES_OR_BRAND",
+        "theme": "Street / Variety / Social Experiment",
+        "priority": "P1",
+        "example_title": "SDMM-103",
+        "source_url": "https://av-wiki.net/sdmm-103/",
+        "tags": ["jav", "sdmm", "mirror car", "magic mirror", "sod", "variety"]
+      },
+      {
+        "title": "王様ゲーム (King's Game)",
+        "lane": "jav_charts",
+        "series_type": "SERIES_OR_BRAND",
+        "theme": "Game Show / Party Game",
+        "priority": "P1",
+        "example_title": "SDDM-927 / SDMT-713",
+        "source_url": "https://sod-female.com/item/detail/398",
+        "tags": ["jav", "sod", "sddm", "sdmt", "game", "party"]
+      },
+      {
+        "title": "Swingers Wife Swap",
+        "lane": "reality_style",
+        "series_type": "SERIES_OR_BRAND",
+        "theme": "Couple / Relationship Reality-Style",
+        "priority": "P1",
+        "example_title": "Swingers Wife Swap 5: The Pajama Party (2018)",
+        "source_url": "https://www.xbiz.com/news/233999/adam-eve-debuts-swingers-wife-swap-5-the-pajama-party",
+        "tags": ["wife swap", "swingers", "adam & eve", "couple"]
+      },
+      {
+        "title": "TS Wife Swap",
+        "lane": "reality_style",
+        "series_type": "SERIES_OR_BRAND",
+        "theme": "Couple / Swap Format",
+        "priority": "P1",
+        "example_title": "TS Wife Swap 4 (2023)",
+        "source_url": "https://www.xbiz.com/news/274201/emma-rose-gracie-jane-headline-ts-wife-swap-4",
+        "tags": ["ts wife swap", "wife swap", "transsensual", "series"]
+      },
+      {
+        "title": "Public Agent",
+        "lane": "reality_style",
+        "series_type": "SERIES_OR_BRAND",
+        "theme": "Street / Cash-Offer Reality-Style",
+        "priority": "P1",
+        "example_title": "Married blonde takes cash for sex (2016)",
+        "source_url": "https://publicepisode.com/",
+        "tags": ["public agent", "cash", "street", "pseudo-reality"]
+      },
+      {
+        "title": "Czech Streets",
+        "lane": "reality_style",
+        "series_type": "SERIES_OR_BRAND",
+        "theme": "Street / Cash-Offer Reality-Style",
+        "priority": "P1",
+        "example_title": "Nikola and the homeless (S1E67, 2013)",
+        "source_url": "https://xbrunch.com/networks/czech-av",
+        "tags": ["czech streets", "european", "street", "reality-style"]
+      }
+    ],
+    "releases": [
+      {
+        "title": "IPVR-415",
+        "display_title": "IPVR-415 — VR Reality Impression Showcase",
+        "year": 2025,
+        "lane": "jav_charts",
+        "format_type": "VR 8K / Reality Showcase",
+        "source_name": "ThePornDB",
+        "source_url": "https://theporndb.net/",
+        "search_query": "IPVR-415",
+        "tags": ["jav", "vr", "8k", "ideapocket"]
+      },
+      {
+        "title": "MUDR-374",
+        "display_title": "MUDR-374 — Behind The Scenes Romantic Drama",
+        "year": 2025,
+        "lane": "jav_charts",
+        "format_type": "Story-Driven Drama",
+        "source_name": "ThePornDB",
+        "source_url": "https://theporndb.net/",
+        "search_query": "MUDR-374",
+        "tags": ["jav", "drama", "muku", "story"]
+      },
+      {
+        "title": "SDJS-347",
+        "display_title": "SOD女子社員 SDJS-347",
+        "year": 2024,
+        "lane": "jav_charts",
+        "format_type": "Workplace / Romance Reality-Style",
+        "source_name": "AVBase · SOD",
+        "source_url": "https://www.avbase.net/works/sodcreate%3ASDJS-347",
+        "search_query": "SDJS-347",
+        "tags": ["jav", "sod", "sdjs", "reality"]
+      },
+      {
+        "title": "SDMM-103",
+        "display_title": "Magic Mirror Car 25th Anniversary (SDMM-103)",
+        "year": 2022,
+        "lane": "jav_charts",
+        "format_type": "Challenge / Variety Format",
+        "source_name": "AV Wiki · SOD",
+        "source_url": "https://av-wiki.net/sdmm-103/",
+        "search_query": "SDMM-103",
+        "tags": ["jav", "sdmm", "mirror car", "sod"]
+      },
+      {
+        "title": "SDMT-198",
+        "display_title": "Game the Real (SDMT-198)",
+        "year": 2010,
+        "lane": "jav_charts",
+        "format_type": "Game / Reality-Style",
+        "source_name": "SOD Catalogue",
+        "source_url": "https://sod-female.com/item/detail/116",
+        "search_query": "SDMT-198",
+        "tags": ["jav", "sod", "game", "sdmt"]
+      },
+      {
+        "title": "SDDM-927",
+        "display_title": "King's Game SOD New Graduates (SDDM-927)",
+        "year": 2006,
+        "lane": "jav_charts",
+        "format_type": "Game Show / Party Game",
+        "source_name": "SOD Catalogue",
+        "source_url": "https://sod-female.com/item/detail/398",
+        "search_query": "SDDM-927",
+        "tags": ["jav", "sod", "sddm", "game"]
+      },
+      {
+        "title": "XConfessions Vol. 1-30",
+        "display_title": "XConfessions Anthology (Erika Lust)",
+        "year": 2024,
+        "lane": "cinema_erotica",
+        "format_type": "Cinema Erotica Feature",
+        "source_name": "Erika Lust",
+        "source_url": "https://erikalust.com/",
+        "search_query": "XConfessions",
+        "tags": ["cinema erotica", "arthouse", "erika lust", "european"]
+      },
+      {
+        "title": "Pure Taboo",
+        "display_title": "Pure Taboo Flagship Narrative Anthology",
+        "year": 2025,
+        "lane": "cinema_erotica",
+        "format_type": "Narrative Feature",
+        "source_name": "Pure Taboo",
+        "source_url": "https://www.puretaboo.com/",
+        "search_query": "Pure Taboo",
+        "tags": ["pure taboo", "narrative", "drama", "awards"]
+      },
+      {
+        "title": "Swingers Wife Swap 5: The Pajama Party",
+        "display_title": "Swingers Wife Swap 5: The Pajama Party (2018)",
+        "year": 2018,
+        "lane": "reality_style",
+        "format_type": "Adult Feature Series",
+        "source_name": "XBIZ",
+        "source_url": "https://www.xbiz.com/news/233999/adam-eve-debuts-swingers-wife-swap-5-the-pajama-party",
+        "search_query": "Swingers Wife Swap 5 The Pajama Party",
+        "tags": ["wife swap", "swingers", "feature"]
+      },
+      {
+        "title": "Swingers Wife Swap 6: The Newbies",
+        "display_title": "Swingers Wife Swap 6: The Newbies (2019)",
+        "year": 2019,
+        "lane": "reality_style",
+        "format_type": "Adult Feature Series",
+        "source_name": "XBIZ · IMDb",
+        "source_url": "https://www.imdb.com/title/tt13006600/",
+        "search_query": "Swingers Wife Swap 6 The Newbies",
+        "tags": ["wife swap", "swingers", "feature"]
+      },
+      {
+        "title": "TS Wife Swap 4",
+        "display_title": "TS Wife Swap 4 (2023)",
+        "year": 2023,
+        "lane": "reality_style",
+        "format_type": "Adult Feature Series",
+        "source_name": "XBIZ",
+        "source_url": "https://www.xbiz.com/news/274201/emma-rose-gracie-jane-headline-ts-wife-swap-4",
+        "search_query": "TS Wife Swap 4",
+        "tags": ["ts wife swap", "wife swap", "transsensual"]
+      },
+      {
+        "title": "Sex and Zen",
+        "display_title": "Sex and Zen (1991)",
+        "year": 1991,
+        "lane": "archive_cinema",
+        "format_type": "HK Category III Erotic Cinema",
+        "source_name": "Hong Kong Film Archive",
+        "source_url": "https://www.youtube.com/watch?v=tVmThjLON1Y",
+        "search_query": "Sex and Zen 1991",
+        "tags": ["hong kong", "category iii", "classic", "erotic"]
+      },
+      {
+        "title": "Erotic Ghost Story",
+        "display_title": "Erotic Ghost Story (1990)",
+        "year": 1990,
+        "lane": "archive_cinema",
+        "format_type": "HK Category III Fantasy",
+        "source_name": "Hong Kong Film Archive",
+        "source_url": "https://www.youtube.com/watch?v=tVmThjLON1Y",
+        "search_query": "Erotic Ghost Story 1990",
+        "tags": ["hong kong", "category iii", "classic", "fantasy"]
+      },
+      {
+        "title": "Viva Erotica",
+        "display_title": "Viva Erotica (1996)",
+        "year": 1996,
+        "lane": "archive_cinema",
+        "format_type": "HK Category III Drama",
+        "source_name": "Hong Kong Film Archive",
+        "source_url": "https://www.filmarchive.gov.hk/en/web/hkfa/pe-event-2018-13-1-31.html",
+        "search_query": "Viva Erotica 1996",
+        "tags": ["hong kong", "category iii", "classic", "golden harvest"]
+      }
+    ],
+    "search_seeds": [
+      {
+        "query_id": "ADD-QX-001",
+        "target_label": "AVN Awards Spotlight",
+        "query_text": "AVN Awards Movie of the Year Best Director Performer of the Year winners",
+        "lane": "awards_showcase",
+        "priority": "P1",
+        "guardrail": "Verify official AVN winner list; route titles to Manual Finder."
+      },
+      {
+        "query_id": "ADD-QX-002",
+        "target_label": "XBIZ Awards Spotlight",
+        "query_text": "XBIZ Awards Feature Movie of the Year Best Cinematography winners",
+        "lane": "awards_showcase",
+        "priority": "P1",
+        "guardrail": "Verify official XBIZ trade coverage; metadata only."
+      },
+      {
+        "query_id": "ADD-QX-005",
+        "target_label": "Weekly JAV Top Charts",
+        "query_text": "FANZA DMM weekly top JAV releases S1 Moodyz IdeaPocket Prestige",
+        "lane": "jav_charts",
+        "priority": "P1",
+        "guardrail": "Verify exact maker code via TPDB; never invent codes."
+      },
+      {
+        "query_id": "ADD-QX-007",
+        "target_label": "Story-Driven & Eng Sub Picks",
+        "query_text": "story-driven drama JAV English subtitles Madonna Attackers Muku",
+        "lane": "jav_charts",
+        "priority": "P1",
+        "guardrail": "Tag subtitle availability separately from Library status."
+      },
+      {
+        "query_id": "ADD-QX-008",
+        "target_label": "JAV VR 4K/8K Showcase",
+        "query_text": "high bitrate 8K VR JAV releases IdeaPocket S1 Moodyz IPVR SIVR",
+        "lane": "jav_charts",
+        "priority": "P2",
+        "guardrail": "Verify VR format tag via TPDB metadata."
+      },
+      {
+        "query_id": "ADD-QX-009",
+        "target_label": "Cinema Erotica Spotlight",
+        "query_text": "Erika Lust XConfessions Bellesa Films acclaimed cinema erotica 2024 2026",
+        "lane": "cinema_erotica",
+        "priority": "P1",
+        "guardrail": "Highlight director and cinematography; public metadata only."
+      },
+      {
+        "query_id": "ADD-QX-010",
+        "target_label": "Narrative Feature Picks",
+        "query_text": "Pure Taboo Adult Time Wicked Pictures award-winning narrative features",
+        "lane": "cinema_erotica",
+        "priority": "P1",
+        "guardrail": "Cross-check studio & release year via TPDB/IAFD."
+      },
+      {
+        "query_id": "ADD-QX-011",
+        "target_label": "4K Glamour Cinematography",
+        "query_text": "Vixen Blacked Tushy Deeper Slayed 4K showcase releases",
+        "lane": "cinema_erotica",
+        "priority": "P2",
+        "guardrail": "Apply Frosted Privacy Veil on all preview artwork."
+      },
+      {
+        "query_id": "Q-002",
+        "target_label": "SOD女子社員 SDJS",
+        "query_text": "SDJS SOD女子社員",
+        "lane": "jav_charts",
+        "priority": "P1",
+        "guardrail": "Combine prefix and Japanese label."
+      },
+      {
+        "query_id": "QX-018",
+        "target_label": "Magic Mirror Car SDMM",
+        "query_text": "SDMM ミラー号 OR マジックミラー号",
+        "lane": "jav_charts",
+        "priority": "P1",
+        "guardrail": "Do not ingest by SDMM prefix without matching series alias."
+      },
+      {
+        "query_id": "Q-011",
+        "target_label": "WIFEY Documentary",
+        "query_text": "WIFEY Vixen Media Group documentary",
+        "lane": "reality_style",
+        "priority": "P1",
+        "guardrail": "Official brand describes documentary-style unscripted format."
+      }
+    ],
+    "sources": [
+      {
+        "source_title": "AVN Awards Official Portal",
+        "url": "https://avn.com/awards",
+        "source_type": "AWARDS_OFFICIAL"
+      },
+      {
+        "source_title": "XBIZ Awards & Trade News",
+        "url": "https://xbizawards.xbiz.com/",
+        "source_type": "AWARDS_OFFICIAL"
+      },
+      {
+        "source_title": "ThePornDB Public API",
+        "url": "https://theporndb.net/",
+        "source_type": "OFFICIAL_API"
+      },
+      {
+        "source_title": "DMM / FANZA Official Catalog",
+        "url": "https://www.dmm.co.jp/",
+        "source_type": "OFFICIAL_CATALOG"
+      },
+      {
+        "source_title": "IAFD Public Database",
+        "url": "https://www.iafd.com/",
+        "source_type": "METADATA_REFERENCE"
+      },
+      {
+        "source_title": "AVBase",
+        "url": "https://www.avbase.net/",
+        "source_type": "METADATA_REFERENCE"
+      }
+    ]
+  },
+  "general": {
+    "series": [
+      {
+        "title": "Weekly 4K Digital & PVOD Drops",
+        "lane": "digital_4k_drops",
+        "series_type": "EDITORIAL_SLATE",
+        "theme": "Digital & 4K Release Calendar",
+        "priority": "P1",
+        "example_title": "Dune: Part Two (4K WEB-DL)",
+        "source_url": "https://www.whentostream.com/",
+        "tags": ["4k", "digital", "pvod", "vod", "weekly"]
+      },
+      {
+        "title": "Criterion 4K UHD Collection",
+        "lane": "boutique_4k_vault",
+        "series_type": "BOUTIQUE_LINE",
+        "theme": "4K Restoration Vault",
+        "priority": "P1",
+        "example_title": "Seven Samurai (4K UHD)",
+        "source_url": "https://www.criterion.com/",
+        "tags": ["criterion", "4k", "uhd", "restoration", "classics"]
+      },
+      {
+        "title": "Arrow Video 4K Cult & Genre Vault",
+        "lane": "boutique_4k_vault",
+        "series_type": "BOUTIQUE_LINE",
+        "theme": "4K Restoration Vault",
+        "priority": "P2",
+        "example_title": "Crimson Peak / Classic Giallo 4K",
+        "source_url": "https://www.arrowvideo.com/",
+        "tags": ["arrow", "4k", "cult", "horror", "giallo"]
+      },
+      {
+        "title": "Oscars Best Picture & Craft Race",
+        "lane": "festival_awards",
+        "series_type": "AWARDS_CYCLE",
+        "theme": "Awards Season Radar",
+        "priority": "P1",
+        "example_title": "98th Academy Awards Slate",
+        "source_url": "https://www.oscars.org/",
+        "tags": ["oscars", "academy awards", "best picture", "awards"]
+      },
+      {
+        "title": "Cannes Palme d'Or Competition",
+        "lane": "festival_awards",
+        "series_type": "FESTIVAL_SLATE",
+        "theme": "Festival Radar",
+        "priority": "P1",
+        "example_title": "Cannes Competition",
+        "source_url": "https://www.festival-cannes.com/",
+        "tags": ["cannes", "palme d'or", "festival", "auteur"]
+      },
+      {
+        "title": "Venice Golden Lion Competition",
+        "lane": "festival_awards",
+        "series_type": "FESTIVAL_SLATE",
+        "theme": "Festival Radar",
+        "priority": "P1",
+        "example_title": "Venice Competition",
+        "source_url": "https://www.labiennale.org/en/cinema",
+        "tags": ["venice", "golden lion", "festival"]
+      },
+      {
+        "title": "A24 Modern Horror & Sci-Fi Slate",
+        "lane": "auteur_watch",
+        "series_type": "STUDIO_SLATE",
+        "theme": "Auteur Genre Cinema",
+        "priority": "P1",
+        "example_title": "Everything Everywhere All at Once",
+        "source_url": "https://a24films.com/",
+        "tags": ["a24", "horror", "sci-fi", "indie"]
+      },
+      {
+        "title": "NEON Festival Acquisitions",
+        "lane": "auteur_watch",
+        "series_type": "STUDIO_SLATE",
+        "theme": "Festival / Arthouse",
+        "priority": "P1",
+        "example_title": "Anora / Anatomy of a Fall",
+        "source_url": "https://neonrated.com/",
+        "tags": ["neon", "festival", "arthouse", "palme d'or"]
+      },
+      {
+        "title": "Korean Neo-Noir & Thriller Wave",
+        "lane": "world_cinema",
+        "series_type": "REGIONAL_WAVE",
+        "theme": "World Cinema / Thriller",
+        "priority": "P1",
+        "example_title": "Decision to Leave / Exhuma",
+        "source_url": "https://www.cjenm.com/",
+        "tags": ["korea", "korean", "thriller", "neo-noir", "occult"]
+      },
+      {
+        "title": "Indonesian New Wave & Piala Citra",
+        "lane": "indonesian_cinema",
+        "series_type": "REGIONAL_WAVE",
+        "theme": "Southeast Asian Cinema",
+        "priority": "P2",
+        "example_title": "Siksa Kubur / Jatuh Cinta Seperti di Film-Film",
+        "source_url": "https://festivalfilm.id/",
+        "tags": ["indonesia", "indonesian", "ffi", "piala citra", "horror"]
+      },
+      {
+        "title": "Metacritic Must-See & Letterboxd Hidden Gems",
+        "lane": "critics_desk",
+        "series_type": "CURATED_LIST",
+        "theme": "Critics' Desk & Hidden Gems",
+        "priority": "P1",
+        "example_title": "Metacritic 81+ Must-See Slate",
+        "source_url": "https://www.metacritic.com/browse/movie/",
+        "tags": ["metacritic", "letterboxd", "critics", "hidden gems"]
+      },
+      {
+        "title": "Studio Ghibli & Prestige Animation",
+        "lane": "animation_features",
+        "series_type": "STUDIO_SLATE",
+        "theme": "Prestige Anime Feature",
+        "priority": "P2",
+        "example_title": "The Boy and the Heron (2023)",
+        "source_url": "https://www.ghibli.jp/",
+        "tags": ["ghibli", "anime", "animation", "spider-verse"]
+      }
+    ],
+    "releases": [
+      {
+        "title": "Dune: Part Two",
+        "year": 2024,
+        "lane": "digital_4k_drops",
+        "format_type": "4K UHD / Dolby Vision",
+        "source_name": "TMDB",
+        "source_url": "https://www.themoviedb.org/movie/693134",
+        "tags": ["sci-fi", "imax", "4k", "dolby vision"]
+      },
+      {
+        "title": "Oppenheimer",
+        "year": 2023,
+        "lane": "festival_awards",
+        "format_type": "4K UHD / IMAX Aspect",
+        "source_name": "TMDB · Oscars",
+        "source_url": "https://www.themoviedb.org/movie/872585",
+        "tags": ["oscar", "nolan", "imax", "drama"]
+      },
+      {
+        "title": "Anora",
+        "year": 2024,
+        "lane": "festival_awards",
+        "format_type": "4K Digital / Criterion 4K",
+        "source_name": "Cannes · Oscars",
+        "source_url": "https://www.themoviedb.org/movie/1064213",
+        "tags": ["cannes", "oscar", "neon", "drama"]
+      },
+      {
+        "title": "Anatomy of a Fall",
+        "year": 2023,
+        "lane": "festival_awards",
+        "format_type": "Criterion / 4K Digital",
+        "source_name": "Cannes · NEON",
+        "source_url": "https://www.themoviedb.org/movie/915935",
+        "tags": ["cannes", "courtroom", "thriller", "french"]
+      },
+      {
+        "title": "Poor Things",
+        "year": 2023,
+        "lane": "festival_awards",
+        "format_type": "4K Digital / Blu-ray",
+        "source_name": "Venice · Oscars",
+        "source_url": "https://www.themoviedb.org/movie/792307",
+        "tags": ["venice", "oscar", "sci-fi", "comedy"]
+      },
+      {
+        "title": "The Brutalist",
+        "year": 2024,
+        "lane": "festival_awards",
+        "format_type": "4K Digital / VistaVision",
+        "source_name": "Venice · A24",
+        "source_url": "https://www.themoviedb.org/movie/549509",
+        "tags": ["venice", "a24", "drama", "epic"]
+      },
+      {
+        "title": "Conclave",
+        "year": 2024,
+        "lane": "festival_awards",
+        "format_type": "4K UHD / Digital",
+        "source_name": "BAFTA · TMDB",
+        "source_url": "https://www.themoviedb.org/movie/974576",
+        "tags": ["bafta", "thriller", "mystery", "oscar"]
+      },
+      {
+        "title": "Everything Everywhere All at Once",
+        "year": 2022,
+        "lane": "auteur_watch",
+        "format_type": "4K UHD / Digital",
+        "source_name": "A24 · Oscars",
+        "source_url": "https://www.themoviedb.org/movie/545611",
+        "tags": ["a24", "sci-fi", "multiverse", "oscar"]
+      },
+      {
+        "title": "Past Lives",
+        "year": 2023,
+        "lane": "auteur_watch",
+        "format_type": "4K Digital / Blu-ray",
+        "source_name": "A24 · Sundance",
+        "source_url": "https://www.themoviedb.org/movie/666277",
+        "tags": ["a24", "sundance", "romance", "korean"]
+      },
+      {
+        "title": "Civil War",
+        "year": 2024,
+        "lane": "digital_4k_drops",
+        "format_type": "4K UHD / Dolby Atmos",
+        "source_name": "A24 · TMDB",
+        "source_url": "https://www.themoviedb.org/movie/929590",
+        "tags": ["a24", "action", "thriller", "dolby atmos"]
+      },
+      {
+        "title": "Nosferatu",
+        "year": 2024,
+        "lane": "digital_4k_drops",
+        "format_type": "4K UHD / Extended Cut",
+        "source_name": "TMDB",
+        "source_url": "https://www.themoviedb.org/movie/426063",
+        "tags": ["horror", "gothic", "4k", "eggars"]
+      },
+      {
+        "title": "Parasite",
+        "year": 2019,
+        "lane": "world_cinema",
+        "format_type": "4K UHD / Criterion",
+        "source_name": "Cannes · Oscars",
+        "source_url": "https://www.themoviedb.org/movie/496243",
+        "tags": ["korea", "thriller", "oscar", "criterion"]
+      },
+      {
+        "title": "Decision to Leave",
+        "year": 2022,
+        "lane": "world_cinema",
+        "format_type": "4K Digital / MUBI",
+        "source_name": "Cannes · MUBI",
+        "source_url": "https://www.themoviedb.org/movie/705996",
+        "tags": ["korea", "neo-noir", "thriller", "mystery"]
+      },
+      {
+        "title": "Exhuma",
+        "year": 2024,
+        "lane": "world_cinema",
+        "format_type": "4K Digital / Blu-ray",
+        "source_name": "TMDB",
+        "source_url": "https://www.themoviedb.org/movie/1034541",
+        "tags": ["korea", "horror", "occult", "mystery"]
+      },
+      {
+        "title": "Godzilla Minus One",
+        "year": 2023,
+        "lane": "world_cinema",
+        "format_type": "4K UHD / Minus Color",
+        "source_name": "Toho · Oscars",
+        "source_url": "https://www.themoviedb.org/movie/940721",
+        "tags": ["japan", "sci-fi", "kaiju", "vfx"]
+      },
+      {
+        "title": "Seven Samurai",
+        "year": 1954,
+        "lane": "boutique_4k_vault",
+        "format_type": "Criterion 4K UHD Restoration",
+        "source_name": "Criterion Collection",
+        "source_url": "https://www.criterion.com/films/165-seven-samurai",
+        "tags": ["criterion", "4k", "classic", "japan"]
+      },
+      {
+        "title": "Paris, Texas",
+        "year": 1984,
+        "lane": "boutique_4k_vault",
+        "format_type": "Criterion 4K UHD Restoration",
+        "source_name": "Criterion Collection",
+        "source_url": "https://www.criterion.com/films/1502-paris-texas",
+        "tags": ["criterion", "4k", "classic", "cannes"]
+      },
+      {
+        "title": "Spider-Man: Across the Spider-Verse",
+        "year": 2023,
+        "lane": "animation_features",
+        "format_type": "4K UHD / Dolby Vision",
+        "source_name": "TMDB",
+        "source_url": "https://www.themoviedb.org/movie/569094",
+        "tags": ["animation", "sci-fi", "4k", "superhero"]
+      },
+      {
+        "title": "The Wild Robot",
+        "year": 2024,
+        "lane": "animation_features",
+        "format_type": "4K UHD / Digital",
+        "source_name": "TMDB",
+        "source_url": "https://www.themoviedb.org/movie/1184918",
+        "tags": ["animation", "sci-fi", "family"]
+      },
+      {
+        "title": "The Boy and the Heron",
+        "year": 2023,
+        "lane": "animation_features",
+        "format_type": "4K UHD / Dolby Vision",
+        "source_name": "Ghibli · Oscars",
+        "source_url": "https://www.themoviedb.org/movie/508883",
+        "tags": ["anime", "ghibli", "animation", "oscar"]
+      },
+      {
+        "title": "Jatuh Cinta Seperti di Film-Film",
+        "year": 2023,
+        "lane": "indonesian_cinema",
+        "format_type": "Digital / Black & White",
+        "source_name": "FFI Piala Citra",
+        "source_url": "https://festivalfilm.id/",
+        "tags": ["indonesia", "romance", "comedy", "ffi"]
+      },
+      {
+        "title": "Siksa Kubur",
+        "year": 2024,
+        "lane": "indonesian_cinema",
+        "format_type": "Digital / Theatrical",
+        "source_name": "TMDB",
+        "source_url": "https://www.themoviedb.org/",
+        "tags": ["indonesia", "horror", "psychological"]
+      },
+      {
+        "title": "Before, Now & Then",
+        "year": 2022,
+        "lane": "indonesian_cinema",
+        "format_type": "Festival / Digital",
+        "source_name": "Berlinale · FFI",
+        "source_url": "https://www.themoviedb.org/",
+        "tags": ["indonesia", "drama", "festival"]
+      },
+      {
+        "title": "Vengeance Is Mine, All Others Pay Cash",
+        "year": 2021,
+        "lane": "indonesian_cinema",
+        "format_type": "Festival / Digital",
+        "source_name": "Locarno · FFI",
+        "source_url": "https://www.themoviedb.org/",
+        "tags": ["indonesia", "action", "drama", "festival"]
+      }
+    ],
+    "search_seeds": [
+      {
+        "query_id": "GQX-001",
+        "target_label": "Weekly Digital Drops",
+        "query_text": "new digital VOD PVOD movie releases this week 4K",
+        "lane": "digital_4k_drops",
+        "priority": "P1",
+        "guardrail": "Verify official digital release date; exclude CAM/TS leaks."
+      },
+      {
+        "query_id": "GQX-002",
+        "target_label": "4K UHD Physical Drops",
+        "query_text": "new 4K UHD Blu-ray releases this week Dolby Vision Atmos",
+        "lane": "digital_4k_drops",
+        "priority": "P1",
+        "guardrail": "Include HDR/Atmos metadata when confirmed."
+      },
+      {
+        "query_id": "GQX-006",
+        "target_label": "Metacritic Must-See",
+        "query_text": "Metacritic Must-See movies 2025 2026 score 81+",
+        "lane": "critics_desk",
+        "priority": "P1",
+        "guardrail": "Cite exact Metascore and critic count."
+      },
+      {
+        "query_id": "GQX-007",
+        "target_label": "Letterboxd Acclaimed",
+        "query_text": "Letterboxd highest rated narrative feature films 2025 2026",
+        "lane": "critics_desk",
+        "priority": "P1",
+        "guardrail": "Exclude concert films and short films unless requested."
+      },
+      {
+        "query_id": "GQX-011",
+        "target_label": "Cannes Radar",
+        "query_text": "Cannes Film Festival Palme d'Or competition winners reviews",
+        "lane": "festival_awards",
+        "priority": "P1",
+        "guardrail": "Separate In Competition from Out of Competition."
+      },
+      {
+        "query_id": "GQX-015",
+        "target_label": "Oscars Radar",
+        "query_text": "Academy Awards Oscars Best Picture Best Director Best Cinematography contenders",
+        "lane": "festival_awards",
+        "priority": "P1",
+        "guardrail": "Avoid rumor blogs; use AMPAS/IndieWire/THR."
+      },
+      {
+        "query_id": "GQX-017",
+        "target_label": "Korean Thriller Picks",
+        "query_text": "acclaimed South Korean thriller neo-noir movies 2023 2026",
+        "lane": "world_cinema",
+        "priority": "P1",
+        "guardrail": "Include original Korean title alias and director."
+      },
+      {
+        "query_id": "GQX-022",
+        "target_label": "Criterion 4K Announcements",
+        "query_text": "Criterion Collection new 4K UHD announcements monthly releases",
+        "lane": "boutique_4k_vault",
+        "priority": "P1",
+        "guardrail": "Include Criterion spine number when available."
+      },
+      {
+        "query_id": "GQX-034",
+        "target_label": "FFI Piala Citra Radar",
+        "query_text": "Festival Film Indonesia Piala Citra nominasi pemenang film terbaik",
+        "lane": "indonesian_cinema",
+        "priority": "P1",
+        "guardrail": "Preserve LSF classification (SU/R13/D17/D21) as metadata."
+      },
+      {
+        "query_id": "GQX-037",
+        "target_label": "Cerebral Sci-Fi Preset",
+        "query_text": "mind-bending cerebral sci-fi movies 2020-2026 TMDB rating >= 7.5",
+        "lane": "critics_desk",
+        "priority": "P1",
+        "guardrail": "Exclude titles already in Library when user toggles hide."
+      }
+    ],
+    "sources": [
+      {
+        "source_title": "TMDB API v3",
+        "url": "https://developer.themoviedb.org/docs",
+        "source_type": "OFFICIAL_API"
+      },
+      {
+        "source_title": "Trakt API v2",
+        "url": "https://trakt.docs.apiary.io/",
+        "source_type": "OFFICIAL_API"
+      },
+      {
+        "source_title": "WhenToStream Digital Calendar",
+        "url": "https://www.whentostream.com/",
+        "source_type": "RELEASE_TRACKER"
+      },
+      {
+        "source_title": "Blu-ray.com 4K UHD Calendar",
+        "url": "https://www.blu-ray.com/4k/",
+        "source_type": "RELEASE_TRACKER"
+      },
+      {
+        "source_title": "The Criterion Collection New Releases",
+        "url": "https://www.criterion.com/shop/browse?sort=newest",
+        "source_type": "BOUTIQUE_CATALOG"
+      },
+      {
+        "source_title": "Letterboxd Journal & Lists",
+        "url": "https://letterboxd.com/journal/",
+        "source_type": "EDITORIAL_PUBLICATION"
+      },
+      {
+        "source_title": "Metacritic Must-See Movies",
+        "url": "https://www.metacritic.com/browse/movie/",
+        "source_type": "AGGREGATOR"
+      },
+      {
+        "source_title": "FFI Official Archive",
+        "url": "https://festivalfilm.id/",
+        "source_type": "AWARDS_OFFICIAL"
+      }
+    ]
+  }
+}

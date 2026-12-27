@@ -1468,7 +1468,7 @@ import {
       // again, so the background task never blocks on an unused client.
       if (document.hidden) return;
       try {
-        const data = await api("/api/task/status");
+        const data = await api("/api/tasks");
         state.task = data.task || null;
         if (data.stats) state.stats = data.stats;
         const active = activeTaskList(state.task);
@@ -13054,7 +13054,7 @@ function selectCuratedSub(subId) {
       runAsyncAction,
       openModal,
       adultGateApproved,
-      renderAdultGatePanel: (message) => adultGatePanel(message || "Unlock 18+ content."),
+      renderAdultGatePanel: (message) => adultGateNode(message || "Adults 18+ News"),
       syncNewsRoute: (cat) => syncRoute("news", cat, "push"),
       openCatalogSearch: (query) => {
         state.q = String(query || "").trim();

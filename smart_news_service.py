@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import database_manager as db
 import metadata_engine as meta_eng
+import reference_catalog_service as ref_cat
 import smart_news_db as smart_db
 from task_state import TASK_MGR, TaskCancelled
 
@@ -442,7 +443,7 @@ def _sync_local_discovery_picks(category: str, conn: Any) -> int:
                 ).fetchall()
                 for idx, row in enumerate(rows, start=1):
                     title = str(row["title"] or "").strip()
-                    if not title:
+                    if not title or ref_cat.is_blocked_reference(title) or ref_cat.is_excluded_adult_content(title):
                         continue
                     smart_db.upsert_pick(
                         {
@@ -469,7 +470,7 @@ def _sync_local_discovery_picks(category: str, conn: Any) -> int:
                 ).fetchall()
                 for idx, row in enumerate(rows, start=1):
                     title = str(row["title"] or "").strip()
-                    if not title:
+                    if not title or ref_cat.is_blocked_reference(title) or ref_cat.is_excluded_adult_content(title):
                         continue
                     grabs = int(row["grabs"] or 0)
                     smart_db.upsert_pick(

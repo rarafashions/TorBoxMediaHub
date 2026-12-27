@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 import ai_llm_client as llm_client
 import database_manager as db
 import news_scraper_engine as scraper
+import reference_catalog_service as ref_cat
 import smart_news_db as smart_db
 import smart_news_service as news_svc
 import taste_profile_service as taste_svc
@@ -22,6 +23,24 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
     """Deterministic fallback intent parser when no external LLM is configured or reachable."""
     q = str(prompt or "").strip()
     low = q.lower()
+    ref_ctx = ref_cat.query_reference_context(category, q, limit=5)
+    if ref_ctx.get("blocked") or ref_ctx.get("excluded_adult"):
+        return {
+            "search_query": "",
+            "person_name": "",
+            "recommended_titles": [],
+            "adult_search_queries": [],
+            "reference_hints": ["Excluded per Adults 18+ preference guardrails."],
+            "year_min": None,
+            "year_max": None,
+            "target_sources": [],
+            "agent_note": (
+                "Excluded per Adults 18+ preference guardrails (Gay/Homosexual/LGBT content is disabled)."
+                if ref_ctx.get("excluded_adult")
+                else "This topic is on metadata hold and excluded from discovery feeds."
+            ),
+        }
+
     years = [int(y) for y in re.findall(r"\b(19\d{2}|20\d{2})\b", low)]
     year_min = min(years) if years else None
     year_max = max(years) if len(years) >= 2 else None
@@ -55,18 +74,50 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
     )
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-") or q
 
+    hints = [h["hint"] for h in (ref_ctx.get("disambiguation_hints") or []) if h.get("hint")]
+    suggested_queries: List[str] = []
+    for h in ref_ctx.get("disambiguation_hints") or []:
+        for sq in h.get("suggested_queries") or []:
+            if sq not in suggested_queries:
+                suggested_queries.append(sq)
+    for seed in ref_ctx.get("search_seeds") or []:
+        qt = str(seed.get("query_text") or "").strip()
+        if qt and qt not in suggested_queries:
+            suggested_queries.append(qt)
+
+    rec_titles: List[Dict[str, Any]] = []
+    jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
+    for rel in (ref_ctx.get("releases") or [])[:4]:
+        r_title = str(rel.get("title") or "").strip()
+        if not r_title:
+            continue
+        if category == "adult" and not jav_code_re.search(r_title.upper()):
+            continue
+        rec_titles.append(
+            {
+                "title": r_title,
+                "year": rel.get("year") if isinstance(rel.get("year"), int) else None,
+                "media_type": "movie",
+                "reason": str(rel.get("format_type") or "Verified reference pick"),
+            }
+        )
+
     profile = (taste_record or {}).get("profile") or {}
     top_genres = [g["name"] for g in (profile.get("top_genres") or [])[:2]]
     note = f"Searching TMDB for '{person_name or cleaned}'"
     if target_sources:
         note += f" and {', '.join(target_sources)}"
-    if top_genres:
+    if hints:
+        note += f" · {hints[0]}"
+    elif top_genres:
         note += f", weighted toward your {', '.join(top_genres)} taste."
 
     return {
         "search_query": cleaned,
         "person_name": person_name,
-        "recommended_titles": [],
+        "recommended_titles": rec_titles,
+        "adult_search_queries": suggested_queries[:5] if category == "adult" else [],
+        "reference_hints": hints,
         "year_min": year_min,
         "year_max": year_max,
         "target_sources": target_sources[:2],
@@ -85,6 +136,8 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
         sys_prompt = (
             "You are an adult/JAV media curation planner for TorBoxMediaHub. "
             "CRITICAL: NEVER invent, translate, or fabricate English movie titles (such as 'Street Scouting Survival' or 'Audition Trap'). "
+            "NEVER recommend Gay, homosexual, or LGBT titles. "
+            "Deprioritize hardcore, BDSM, and anal content; strongly prefer softcore, story-driven drama, cinema erotica, narrative features, reality-style, variety/game-show, and documentary-style formats. "
             "NEVER use generic studio prefixes (such as 'MIGD', 'SSIS', 'MIDV', 'IPZZ', 'STARS') for thematic/story requests because studio prefixes return unrelated movies. "
             "Only use a series prefix if the series itself IS the requested theme (e.g. 'SDMM' for Magic Mirror). "
             "For story/theme prompts (e.g. 'jebakan suami istri', 'cheating wife', 'office'), put 3-5 concise ENGLISH thematic keywords that appear in ThePornDB titles/descriptions in adult_search_queries (e.g. ['cheating wife', 'married woman', 'husband', 'blackmail', 'ntr']). "
@@ -111,10 +164,34 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
             f"target_sources (array of 0-2 keys from {allowed_sources}; only include if the user asks for awards/editorial lists, otherwise []), "
             "agent_note (1 short English sentence explaining the curation)."
         )
+    ref_ctx = ref_cat.query_reference_context(category, prompt, limit=4)
+    if ref_ctx.get("blocked") or ref_ctx.get("excluded_adult"):
+        blocked_plan = _heuristic_plan(category, prompt, taste_record or {})
+        return {
+            "plan": blocked_plan,
+            "provider": "reference_guard",
+            "model": "",
+            "fallback": False,
+            "degraded": False,
+            "llm_error": "",
+        }
+    ref_lines: List[str] = []
+    if ref_ctx.get("matched_preferences"):
+        ref_lines.append("Strong-signal preferred themes: " + ", ".join(ref_ctx["matched_preferences"][:6]))
+    if ref_ctx.get("releases"):
+        ref_titles = ", ".join(str(r.get("title") or "") for r in ref_ctx["releases"][:5] if r.get("title"))
+        if ref_titles:
+            ref_lines.append(f"Verified reference titles/codes: {ref_titles}")
+    for h in ref_ctx.get("disambiguation_hints") or []:
+        if h.get("hint"):
+            ref_lines.append(f"Disambiguation rule: {h['hint']}")
+    if ref_ctx.get("negative_reality"):
+        ref_lines.append("Guardrail: Sacrifice Death Game (RBK-088) is scripted drama, NOT reality.")
     user_prompt = (
         f"Category: {category}\n"
         f"User prompt: {prompt}\n"
         + (f"Learned user taste: {taste_summary}\n" if taste_summary else "")
+        + ("\n".join(ref_lines) + "\n" if ref_lines else "")
         + "Output JSON only."
     )
     res = llm_client.generate_json(
@@ -308,8 +385,13 @@ def ask_news_agent(
 
     def _push_pick(row: Dict[str, Any]) -> None:
         title = str(row.get("title") or "").strip()
-        if not title or title.lower() in seen_titles:
+        if not title or ref_cat.is_blocked_reference(title) or title.lower() in seen_titles:
             return
+        if cat == "adult":
+            hay = f"{title} {row.get('reason') or ''} {' '.join(str(g) for g in (row.get('genres') or []))}"
+            if ref_cat.is_excluded_adult_content(hay):
+                return
+            row["_pref_delta"] = ref_cat.adult_preference_score_delta(hay)
         seen_titles.add(title.lower())
         combined.append(row)
 
