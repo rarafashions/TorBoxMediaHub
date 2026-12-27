@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ from typing import Any, Dict, List, Optional
 
 import database_manager as db
 import metadata_engine as meta_eng
+import news_scraper_engine as scraper_eng
 import reference_catalog_service as ref_cat
 import smart_news_db as smart_db
 from task_state import TASK_MGR, TaskCancelled
@@ -326,11 +328,12 @@ def ensure_seeded() -> None:
 
 
 def _attach_library_matches(picks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Mark curated picks that match Library items and backfill missing poster URLs from local cache."""
+    """Mark curated picks that match Library items and backfill missing poster URLs from local caches."""
     if not picks:
         return picks
     title_map: Dict[str, Dict[str, Any]] = {}
     curated_posters: Dict[str, str] = {}
+    jav_code_re = re.compile(r"\b([A-Z]{2,6}-\d{2,5})\b")
     try:
         with db.get_connection() as conn:
             for row in conn.execute(
@@ -352,16 +355,52 @@ def _attach_library_matches(picks: List[Dict[str, Any]]) -> List[Dict[str, Any]]
                 norm = str(row["title"] or "").strip().lower()
                 if norm and norm not in curated_posters:
                     curated_posters[norm] = str(row["poster_url"])
+            try:
+                for row in conn.execute(
+                    "SELECT code_id, title, poster_url FROM jav_local_catalog WHERE poster_url IS NOT NULL AND TRIM(poster_url) <> ''"
+                ).fetchall():
+                    purl = str(row["poster_url"] or "").strip()
+                    for key in (row["code_id"], row["title"]):
+                        norm = str(key or "").strip().lower()
+                        if norm and norm not in curated_posters:
+                            curated_posters[norm] = purl
+            except Exception:
+                pass
     except Exception:
         return picks
 
+    try:
+        with smart_db.get_connection() as sconn:
+            for row in sconn.execute(
+                "SELECT title, poster_url FROM smart_curated_picks WHERE poster_url IS NOT NULL AND TRIM(poster_url) <> ''"
+            ).fetchall():
+                raw_title = str(row["title"] or "").strip()
+                purl = str(row["poster_url"] or "").strip()
+                norm = raw_title.lower()
+                if norm and norm not in curated_posters:
+                    curated_posters[norm] = purl
+                code_m = jav_code_re.search(raw_title.upper())
+                if code_m:
+                    code_norm = code_m.group(1).lower()
+                    if code_norm not in curated_posters:
+                        curated_posters[code_norm] = purl
+    except Exception:
+        pass
+
     for pick in picks:
-        norm = str(pick.get("title") or "").strip().lower()
+        raw_title = str(pick.get("title") or "").strip()
+        norm = raw_title.lower()
         info = title_map.get(norm)
         pick["in_library"] = info is not None
         pick["media_id"] = info["id"] if info else None
         if not pick.get("poster_url"):
-            pick["poster_url"] = (info["poster"] if info else "") or curated_posters.get(norm, "")
+            code_m = jav_code_re.search(raw_title.upper())
+            code_norm = code_m.group(1).lower() if code_m else ""
+            pick["poster_url"] = (
+                (info["poster"] if info else "")
+                or curated_posters.get(norm, "")
+                or (curated_posters.get(code_norm, "") if code_norm else "")
+            )
     return picks
 
 
@@ -371,6 +410,26 @@ def _clean_html_snippet(raw: str, limit: int = 240) -> str:
     if len(text) > limit:
         return text[: limit - 1].rstrip() + "…"
     return text
+
+
+def _extract_rss_image(item: ET.Element, raw_desc: str = "") -> str:
+    """Extract an image URL from RSS media:content, media:thumbnail, enclosure, or inline <img>."""
+    for child in item.iter():
+        tag_low = str(child.tag or "").lower()
+        if tag_low.endswith("content") or tag_low.endswith("thumbnail"):
+            url = _safe_source_url(child.attrib.get("url"))
+            if url:
+                return url
+        if tag_low.endswith("enclosure"):
+            mime = str(child.attrib.get("type") or "").lower()
+            if not mime or mime.startswith("image/"):
+                url = _safe_source_url(child.attrib.get("url"))
+                if url:
+                    return url
+    img_m = re.search(r'<img[^>]+src=["\'](https?://[^"\']+)["\']', str(raw_desc or ""), re.IGNORECASE)
+    if img_m:
+        return _safe_source_url(img_m.group(1))
+    return ""
 
 
 def _fetch_rss_articles(
@@ -383,7 +442,7 @@ def _fetch_rss_articles(
     limit: int = 5,
     conn: Any = None,
 ) -> int:
-    """Fetch live editorial articles from an RSS/Atom feed with graceful fallback."""
+    """Fetch live editorial articles from an RSS/Atom feed and enrich shallow stories via article scraper."""
     try:
         resp = meta_eng.HTTP_SESSION.get(feed_url, timeout=6)
         if resp.status_code != 200 or not resp.text:
@@ -397,7 +456,9 @@ def _fetch_rss_articles(
     for idx, item in enumerate(items, start=1):
         title = str(item.findtext("title") or "").strip()
         link = str(item.findtext("link") or "").strip()
-        desc = _clean_html_snippet(item.findtext("description") or "")
+        raw_desc = str(item.findtext("description") or "")
+        desc = _clean_html_snippet(raw_desc)
+        cover_url = _extract_rss_image(item, raw_desc)
         pub_raw = str(item.findtext("pubDate") or "").strip()
         pub_date = datetime.now().strftime("%Y-%m-%d")
         if pub_raw:
@@ -408,6 +469,25 @@ def _fetch_rss_articles(
                 pass
         if not title:
             continue
+
+        body_text = desc
+        safe_link = _safe_source_url(link)
+        if safe_link and (len(desc) < 140 or not cover_url):
+            scraped = scraper_eng.scrape_article_content(
+                safe_link,
+                source_name=source_name,
+                category=category,
+                timeout_s=6.0,
+                conn=conn,
+            )
+            if scraped.get("ok"):
+                if not cover_url and scraped.get("cover_url"):
+                    cover_url = _safe_source_url(scraped["cover_url"])
+                if len(desc) < 140 and scraped.get("description"):
+                    desc = _clean_html_snippet(scraped["description"], limit=280)
+                if scraped.get("body_text"):
+                    body_text = str(scraped["body_text"])
+
         key_slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:48]
         smart_db.upsert_article(
             {
@@ -416,10 +496,11 @@ def _fetch_rss_articles(
                 "article_type": article_type,
                 "title": title,
                 "subtitle": f"Live from {source_name}",
-                "summary": desc or f"Latest editorial update from {source_name}.",
-                "body_text": desc or f"Read the full story at {source_name}.",
+                "summary": desc or f"Editorial feature from {source_name}.",
+                "body_text": body_text or desc or f"Read the full story at {source_name}.",
                 "source_name": source_name,
-                "source_url": _safe_source_url(link) or _safe_source_url(feed_url),
+                "source_url": safe_link or _safe_source_url(feed_url),
+                "cover_url": cover_url,
                 "badge_label": badge_label,
                 "published_at": pub_date,
                 "featured": 1 if idx == 1 else 0,
@@ -498,36 +579,116 @@ def _sync_local_discovery_picks(category: str, conn: Any) -> int:
 
 ARTICLE_BRIEF_POINTS: Dict[str, List[Dict[str, str]]] = {
     "gen_popular_30_rt": [
-        {"heading": "Why it's trending", "text": "Driven by fresh theatrical-to-digital releases and strong word-of-mouth on Letterboxd & Rotten Tomatoes."},
-        {"heading": "Critics & consensus", "text": "Titles here maintain strong Tomatometer and Metascore consensus, avoiding algorithmic filler."},
-        {"heading": "Who should watch", "text": "Ideal for tonight's main feature — check 4K Digital Ready and Library badges before sending to Discovery."},
+        {"heading": "Theatrical & streaming momentum", "text": "Led by Dune: Part Two (92% Tomatometer) and Cannes screenplay winner The Substance (89% Tomatometer)."},
+        {"heading": "Critics & audience consensus", "text": "Balances high-velocity streaming debuts with Metacritic Must-See theatrical holdovers."},
+        {"heading": "4K & Dolby Vision availability", "text": "Prioritizes verified digital and UHD releases with strong home-theater audio/video transfers."},
     ],
     "gen_tmdb_top_rated": [
-        {"heading": "Festival & Awards Radar", "text": "Tracks Oscar, Cannes Palme d'Or, Venice Golden Lion, and Sundance breakout winners."},
-        {"heading": "Enduring craft", "text": "Selected for standout directing, cinematography, and screenplay craft with high rewatch value."},
-        {"heading": "Discovery tip", "text": "Click any title below to launch a high-bitrate REMUX or 4K WEB-DL search in Discovery."},
+        {"heading": "Modern & all-time benchmarks", "text": "Pairs Best Picture winners Parasite (99% Tomatometer, 96 Metascore) and Oppenheimer (93% Tomatometer) with enduring IMDb Top 250 staples."},
+        {"heading": "Craft & longevity", "text": "Selected for standout directing, cinematography, and screenplay craft with high rewatch value."},
+        {"heading": "Awards pedigree", "text": "Draws from TMDB Top Rated and Academy Award / Palme d'Or / Golden Lion laureates."},
     ],
     "gen_taste_mood_picks": [
-        {"heading": "Mood & atmosphere", "text": "Built around neo-noir tension, nonlinear sci-fi puzzles, and character-driven psychological twists."},
-        {"heading": "Critics pick", "text": "Includes hidden gems under the radar that consistently over-deliver on pacing and sound design."},
-        {"heading": "Watchlist fit", "text": "Great for late-night viewing when you want smart storytelling over generic blockbusters."},
+        {"heading": "Nonlinear sci-fi & neo-noir", "text": "Anchored by Christopher Nolan's Interstellar (8.7 IMDb) and Denis Villeneuve's Prisoners (8.2 IMDb, 81% Tomatometer)."},
+        {"heading": "Tension & pacing", "text": "Focuses on rain-soaked mysteries, moral labyrinths, and character-driven psychological twists."},
+        {"heading": "Community-curated mood", "text": "Reflects top viewer search intents on Taste.io and Letterboxd for late-night atmospheric cinema."},
     ],
     "adult_avn_awards_spotlight": [
-        {"heading": "Movie of the Year", "text": "Flagship narrative feature winners recognized for production value, cinematography, and editing."},
-        {"heading": "Best Director", "text": "Spotlight on auteur studio directors leading high-budget parody and dramatic feature productions."},
-        {"heading": "Performer of the Year", "text": "Top-honored male and female performers — click any category below to query Manual Finder directly."},
+        {"heading": "Feature Productions", "text": "Highlights full-length narrative features honored by AVN & XBIZ for screenplay, cinematography, and editing."},
+        {"heading": "Director & Studio Craft", "text": "Covers flagship studio releases from Vixen Media Group, Pure Taboo, and Wicked Pictures."},
+        {"heading": "Awards Roster", "text": "Focuses on official AVN and XBIZ feature winners and nominees."},
     ],
     "adult_erotic_cinema_2026": [
-        {"heading": "Festival & crossover", "text": "Mainstream and arthouse erotic thrillers from Venice, Cannes, and IMDb 18+ curated lists."},
-        {"heading": "Narrative focus", "text": "Balances European romance cinema with high-tension adult thrillers and award-winning series."},
-        {"heading": "Finder ready", "text": "Send any title straight to Manual Finder to check cached torrents or NZB releases."},
+        {"heading": "Festival & crossover cinema", "text": "Led by Venice Best Actress winner Babygirl (2024, 79 Metascore) and Palme d'Or & Oscar winner Anora (2024, 93% Tomatometer)."},
+        {"heading": "Arthouse & romantic drama", "text": "Bridges mainstream theatrical erotic thrillers with European romance cinema and IMDb 18+ curated lists."},
+        {"heading": "Critical acclaim", "text": "Titles selected for strong performances, direction, and festival recognition."},
     ],
     "adult_performers_studios_news": [
-        {"heading": "Western & European", "text": "Tracks trending studio packs and multi-part European series across Vixen, Brazzers, and Czech labels."},
-        {"heading": "JAV & Fanza trends", "text": "Covers top S1 No.1 Style, Moodyz, Madonna, and VR releases with clean product codes."},
-        {"heading": "Subtitle ready", "text": "Look for JAV code badges (e.g. SDMM, IPVR, MUDR) and Eng Sub indicators before queueing."},
+        {"heading": "European & boutique series", "text": "Tracks multi-part European studio productions and trending performer showcases indexed on IAFD and ADE."},
+        {"heading": "Studio & performer spotlights", "text": "Covers high-demand studio packs from Vixen, Brazzers, and Czech labels with release metadata."},
+    ],
+    "gen_digital_4k_drops": [
+        {"heading": "Conclave (2024 — 4K PVOD)", "text": "Edward Berger's papal thriller (93% Tomatometer, Oscar Winner for Adapted Screenplay) arrives on 4K Digital following its theatrical run."},
+        {"heading": "Nosferatu (2024 — Dolby Vision)", "text": "Robert Eggers' gothic horror (85% Tomatometer) transitions to 4K Digital and UHD Blu-ray with Dolby Vision mastering."},
+        {"heading": "The Wild Robot (2024 — 4K & Atmos)", "text": "Chris Sanders' acclaimed animation (97% Tomatometer, 85 Metascore) brings reference-grade HDR color and Dolby Atmos audio home."},
+    ],
+    "gen_boutique_4k_vault": [
+        {"heading": "Seven Samurai (1954 — Criterion 4K)", "text": "Akira Kurosawa's landmark epic receives a flagship 4K UHD restoration from The Criterion Collection."},
+        {"heading": "Archival & cult restorations", "text": "Tracks monthly 4K UHD upgrades from Criterion and Arrow Video, including Paris, Texas and classic world cinema."},
+        {"heading": "Transfer provenance", "text": "Focuses on native 4K camera-negative scans, Dolby Vision grades, and restored original mono/surround tracks."},
+    ],
+    "gen_festival_awards_radar": [
+        {"heading": "Anatomy of a Fall (Palme d'Or)", "text": "Justine Triet's courtroom drama (96% Tomatometer, 86 Metascore) anchors recent Cannes competition standouts."},
+        {"heading": "The Brutalist (Venice Best Director)", "text": "Brady Corbet's 2024 epic (93% Tomatometer, 90 Metascore) leads Venice and Academy Award craft contenders."},
+        {"heading": "Verified competition slate", "text": "Follows official winners and nominees from Cannes, Venice, Sundance, TIFF, BAFTA, and the Oscars."},
+    ],
+    "gen_world_cinema_gems": [
+        {"heading": "Decision to Leave & Korean Neo-Noir", "text": "Park Chan-wook's Cannes Best Director thriller (94% Tomatometer) alongside Exhuma and Korean genre standouts."},
+        {"heading": "Godzilla Minus One (Japan Live-Action)", "text": "Toho's Oscar-winning VFX triumph (99% Tomatometer) — kept distinct from anime series catalogs."},
+        {"heading": "Indonesian New Wave (FFI Piala Citra)", "text": "Spotlight on FFI Best Picture winner Jatuh Cinta Seperti di Film-Film (2023) and acclaimed regional cinema."},
+    ],
+    "gen_tmdb_weekly_trending": [
+        {"heading": "Live weekly momentum", "text": "Pulled directly from the TMDB Trending Movies API to reflect what global audiences are watching this week."},
+        {"heading": "Cross-checked with Library", "text": "Matches trending theatrical and streaming titles against your local and cloud Library."},
+        {"heading": "6-hour freshness cycle", "text": "Automatically updates when the feed is older than 6 hours or on manual News refresh."},
+    ],
+    "adult_fanza_jav_charts": [
+        {"heading": "IPVR-415 (IdeaPocket VR 8K)", "text": "8K VR showcase release tracked with ThePornDB metadata."},
+        {"heading": "MUDR-374 (Muku Narrative)", "text": "Story-driven JAV feature from Muku."},
+    ],
+    "adult_cinema_erotica_features": [
+        {"heading": "XConfessions Vol. 1-30", "text": "Erika Lust's director-led arthouse anthology series focusing on cinematography, consent-forward storytelling, and mood."},
+        {"heading": "Pure Taboo & Vixen 4K", "text": "Pairs dramatic narrative adult features with high-production 4K glamour showcases."},
+        {"heading": "Feature-length focus", "text": "Curated for cohesive narrative productions rather than unindexed clip compilations."},
+    ],
+    "adult_reality_variety_guide": [
+        {"heading": "SOD女子社員 (SDJS-347) & Magic Mirror (SDMM-103)", "text": "Pairs JAV workplace/variety codes with Japanese aliases while keeping SDDM and SDMT distinct."},
+        {"heading": "Swingers Wife Swap 5: The Pajama Party", "text": "Disambiguates generic franchise searches into exact Adam & Eve and Czech installments."},
+        {"heading": "Scripted vs reality separation", "text": "Excludes scripted drama misclassifications (such as RBK-088) and HOLD_METADATA_ONLY entries."},
+    ],
+    "adult_hk_erotic_cinema_archive": [
+        {"heading": "Sex and Zen (1991)", "text": "Landmark Hong Kong Category III fantasy-erotica classic preserved via Hong Kong Film Archive provenance."},
+        {"heading": "Erotic Ghost Story (1990) & Viva Erotica (1996)", "text": "Completes the 1990s HK Category III archival triad, kept separate from modern AV feeds."},
+        {"heading": "Historical cinema context", "text": "Preserves original release years and Hong Kong Film Archive references."},
     ],
 }
+
+
+def _build_dynamic_brief_points(article: Dict[str, Any], related_picks: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """Build substantive, article-specific brief points from scraped paragraphs, list items, and linked picks."""
+    source = str(article.get("source_name") or "Editorial").strip()
+    summary = str(article.get("summary") or "").strip()
+    body_text = str(article.get("body_text") or "").strip()
+    pub_at = str(article.get("published_at") or "").strip()
+
+    raw_blocks = [b.strip() for b in body_text.split("\n\n") if b.strip()]
+    featured_line = next((b for b in raw_blocks if b.startswith("Featured in this guide:")), "")
+    prose_blocks = [b for b in raw_blocks if not b.startswith("Featured in this guide:")]
+
+    points: List[Dict[str, str]] = []
+    lead = prose_blocks[0] if prose_blocks else summary
+    if lead:
+        points.append({"heading": f"{source} story overview", "text": lead})
+    if len(prose_blocks) > 1:
+        points.append({"heading": "Key details", "text": prose_blocks[1]})
+    if featured_line:
+        points.append({"heading": "Titles & sections covered", "text": featured_line.replace("Featured in this guide:", "").strip()})
+    elif related_picks:
+        preview = ", ".join(
+            f"{p.get('title')} ({p.get('year')})" if p.get("year") else str(p.get("title") or "")
+            for p in related_picks[:4]
+            if p.get("title")
+        )
+        if preview:
+            points.append({"heading": "Matched titles", "text": preview})
+    if len(points) < 2:
+        points.append(
+            {
+                "heading": "Publication details",
+                "text": f"Published by {source}" + (f" on {pub_at}." if pub_at else "."),
+            }
+        )
+    return points[:3]
 
 CURATED_RUBRICS: Dict[str, Dict[str, Any]] = {
     "general": {
@@ -578,12 +739,51 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
             p["segment"] = "jav"
         else:
             p["segment"] = "western"
+    picks_by_article: Dict[int, List[Dict[str, Any]]] = {}
+    for p in picks:
+        aid = p.get("article_id")
+        if aid:
+            picks_by_article.setdefault(aid, []).append(p)
     for art in data.get("articles") or []:
         key = art.get("article_key") or ""
-        art["brief_points"] = ARTICLE_BRIEF_POINTS.get(
-            key,
-            ARTICLE_BRIEF_POINTS["adult_avn_awards_spotlight" if art.get("category") == "adult" else "gen_popular_30_rt"],
-        )
+        rel_picks = picks_by_article.get(art.get("id"), [])
+        if not art.get("cover_url"):
+            art["cover_url"] = next((p.get("poster_url") for p in rel_picks if p.get("poster_url")), "") or ""
+        art["brief_points"] = ARTICLE_BRIEF_POINTS.get(key) or _build_dynamic_brief_points(art, rel_picks)
+
+        src_url = _safe_source_url(art.get("source_url"))
+        src_name = str(art.get("source_name") or "source").strip()
+        scrape_status = "unscraped"
+        source_notice = ""
+        if src_url:
+            cache_key = "article:" + hashlib.sha1(src_url.encode("utf-8")).hexdigest()[:16]
+            cached = smart_db.get_scrape_cache(cache_key)
+            if cached:
+                c_status = str(cached.get("status") or "").lower()
+                c_payload = cached.get("payload") if isinstance(cached.get("payload"), dict) else {}
+                if c_status == "ok" and c_payload.get("ok"):
+                    scrape_status = "ok"
+                else:
+                    scrape_status = c_status or "error"
+                    reason = str(c_payload.get("note") or c_status or "blocked or unreachable").strip()
+                    source_notice = (
+                        f"Live data could not be retrieved from {src_name} ({reason}). "
+                        "Showing related imagery and curated titles only — visit the source link below to read the original page."
+                    )
+            elif str(key).startswith("rss_") and len(str(art.get("body_text") or "")) < 140:
+                scrape_status = "unavailable"
+                source_notice = (
+                    f"Full article text could not be retrieved from {src_name}. "
+                    "Showing the feed summary and related imagery only — visit the source link below."
+                )
+            elif not str(key).startswith("rss_") and key != "gen_tmdb_weekly_trending":
+                scrape_status = "unscraped"
+                source_notice = (
+                    f"Live page content from {src_name} has not been fetched yet (or is not directly scrapable). "
+                    "Showing related imagery and curated titles — visit the source link below."
+                )
+        art["scrape_status"] = scrape_status
+        art["source_notice"] = source_notice
     data["picks"] = picks
     cat = "adult" if str(category or "").lower() == "adult" else "general"
     data["curated_extras"] = CURATED_RUBRICS.get(cat, {})
@@ -644,6 +844,48 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                 articles_upserted += avn_count
                 notes.append(f"AVN News ({avn_count} stories)")
             TASK_MGR.raise_if_cancelled()
+
+        # Enrich any existing RSS articles missing cover_url or with shallow body_text (< 140 chars).
+        try:
+            cat_filter = ("general", "adult") if cat == "all" else (cat,)
+            placeholders = ",".join("?" for _ in cat_filter)
+            stale_rows = conn.execute(
+                f"SELECT * FROM smart_news_articles WHERE category IN ({placeholders}) "
+                "AND article_key LIKE 'rss\\_%' ESCAPE '\\' "
+                "AND source_url != '' AND (cover_url = '' OR LENGTH(body_text) < 140) LIMIT 6",
+                cat_filter,
+            ).fetchall()
+            for row in stale_rows:
+                TASK_MGR.raise_if_cancelled()
+                src_url = _safe_source_url(row["source_url"])
+                if not src_url:
+                    continue
+                scraped = scraper_eng.scrape_article_content(
+                    src_url,
+                    source_name=str(row["source_name"] or ""),
+                    category=str(row["category"] or "general"),
+                    timeout_s=6.0,
+                    conn=conn,
+                )
+                if not scraped.get("ok"):
+                    continue
+                new_cover = _safe_source_url(scraped.get("cover_url")) or str(row["cover_url"] or "")
+                new_summary = str(row["summary"] or "")
+                if len(new_summary) < 140 and scraped.get("description"):
+                    new_summary = _clean_html_snippet(scraped["description"], limit=280)
+                new_body = str(row["body_text"] or "")
+                if len(new_body) < 140 and scraped.get("body_text"):
+                    new_body = str(scraped["body_text"])
+                if new_cover != row["cover_url"] or new_body != row["body_text"] or new_summary != row["summary"]:
+                    conn.execute(
+                        "UPDATE smart_news_articles SET cover_url = ?, summary = ?, body_text = ? WHERE id = ?",
+                        (new_cover, new_summary, new_body, row["id"]),
+                    )
+                    articles_upserted += 1
+        except TaskCancelled:
+            raise
+        except Exception:
+            pass
 
         if cat in ("general", "all") and tmdb_key:
             sources_checked += 1
@@ -717,6 +959,39 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
                 notes.append("TMDB live refresh skipped (offline/unavailable)")
             if tmdb_refreshed:
                 smart_db.delete_trending_picks_except(tmdb_keep_keys, conn=conn)
+            # Backfill missing posters on general curated picks using TMDB search.
+            try:
+                missing_gen = conn.execute(
+                    "SELECT id, title, year FROM smart_curated_picks "
+                    "WHERE category = 'general' AND (poster_url IS NULL OR poster_url = '') "
+                    "ORDER BY rank_order ASC LIMIT 16"
+                ).fetchall()
+                for mrow in missing_gen:
+                    TASK_MGR.raise_if_cancelled()
+                    q_title = str(mrow["title"] or "").strip()
+                    if not q_title:
+                        continue
+                    s_params: Dict[str, Any] = {"api_key": tmdb_key, "query": q_title, "language": "en-US"}
+                    if mrow["year"]:
+                        s_params["year"] = int(mrow["year"])
+                    s_resp = meta_eng.HTTP_SESSION.get(
+                        "https://api.themoviedb.org/3/search/movie",
+                        params=s_params,
+                        timeout=6,
+                    )
+                    if s_resp.status_code == 200:
+                        hits = (s_resp.json() or {}).get("results") or []
+                        poster = next((h.get("poster_path") for h in hits if h.get("poster_path")), None)
+                        if poster:
+                            conn.execute(
+                                "UPDATE smart_curated_picks SET poster_url = ? WHERE id = ?",
+                                (f"https://image.tmdb.org/t/p/w342{poster}", mrow["id"]),
+                            )
+                            picks_upserted += 1
+            except TaskCancelled:
+                raise
+            except Exception:
+                pass
             TASK_MGR.raise_if_cancelled()
         conn.commit()
 
@@ -1028,7 +1303,7 @@ def explore_topic(
             "SELECT * FROM smart_curated_picks WHERE category = ? "
             "AND (LOWER(keywords_json) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\'"
             " OR LOWER(source_name) LIKE ? ESCAPE '\\') "
-            "ORDER BY rank_order ASC, id DESC LIMIT 18",
+            "ORDER BY rank_order ASC, id DESC LIMIT 72",
             (cat, tag_pattern, query_pattern, query_pattern),
         ).fetchall()
         if not final_rows:
@@ -1038,10 +1313,18 @@ def explore_topic(
             ).fetchall()
 
     picks = []
+    seen_titles = set()
     for row in final_rows:
         d = dict(row)
+        norm_title = str(d.get("title") or "").strip().lower()
+        if norm_title:
+            if norm_title in seen_titles:
+                continue
+            seen_titles.add(norm_title)
         d["genres"] = smart_db._safe_json_loads(d.pop("genres_json", "[]"), [])
         d["keywords"] = smart_db._safe_json_loads(d.pop("keywords_json", "[]"), [])
         picks.append(d)
+        if len(picks) >= 18:
+            break
     picks = _attach_library_matches(picks)
     return {"ok": True, "category": cat, "label": topic_label, "query": q, "picks": picks}

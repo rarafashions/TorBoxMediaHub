@@ -379,7 +379,7 @@ function taskStatusText(task) {
 }
 
 function buildTaskMonitorPanel(ctx) {
-  const { state, el, panel, progressBar, pct, numberLabel, api, jsonBody, toast, loadDownloads } = ctx;
+  const { state, el, panel, pill, progressBar, pct, numberLabel, api, jsonBody, toast, loadDownloads } = ctx;
   const task = state.task || {};
   const active = Array.isArray(task.tasks) && task.tasks.length
     ? task.tasks
