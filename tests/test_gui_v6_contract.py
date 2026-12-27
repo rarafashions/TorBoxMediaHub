@@ -4191,9 +4191,12 @@ class PagePrimitiveTests(unittest.TestCase):
             source = (ROOT / "static" / "ui" / "views" / view).read_text(encoding="utf-8")
             with self.subTest(view=view):
                 self.assertIn("v6-section-head v6-page-header", source)
-        # Discovery has no duplicate page head; the channel tabs are its header.
+        # Discovery has no duplicate visible page head; the channel tabs are its
+        # header. The sr-only h1/h2 keep heading order accessible without adding
+        # a visible page head.
         discover = self.js.split("function renderDiscover(host)", 1)[1].split("\n  function ", 1)[0]
-        self.assertNotIn('text: "Discovery"', discover)
+        self.assertNotIn("v6-page-header", discover)
+        self.assertIn('el("h1", { class: "v6-sr-only", text: "Discovery" })', discover)
         self.assertIn('class: "v6-section-head v6-page-header"', self.js)
 
     def test_network_panel_separates_dns_from_the_egress_ip(self):
