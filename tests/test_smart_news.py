@@ -100,6 +100,153 @@ class TestSmartNewsApp(unittest.TestCase):
         self.assertEqual(data["category"], "general")
         self.assertTrue(all(a["article_type"] == "awards" for a in data["articles"]))
 
+    def test_brief_points_are_article_specific_and_not_generic_fallback(self):
+        with mock.patch("metadata_engine.HTTP_SESSION.get", side_effect=OSError("offline")):
+            gen = smart_svc.get_news_payload("general")
+            adult = smart_svc.get_news_payload("adult")
+
+        gen_by_key = {a["article_key"]: a for a in gen["articles"]}
+        adult_by_key = {a["article_key"]: a for a in adult["articles"]}
+
+        self.assertNotEqual(
+            gen_by_key["gen_digital_4k_drops"]["brief_points"],
+            gen_by_key["gen_popular_30_rt"]["brief_points"],
+        )
+        self.assertNotEqual(
+            gen_by_key["gen_boutique_4k_vault"]["brief_points"],
+            gen_by_key["gen_popular_30_rt"]["brief_points"],
+        )
+        self.assertNotEqual(
+            adult_by_key["adult_fanza_jav_charts"]["brief_points"],
+            adult_by_key["adult_avn_awards_spotlight"]["brief_points"],
+        )
+        self.assertNotEqual(
+            adult_by_key["adult_hk_erotic_cinema_archive"]["brief_points"],
+            adult_by_key["adult_avn_awards_spotlight"]["brief_points"],
+        )
+
+        # Verify gen_digital_4k_drops has linked picks in the feed.
+        drops_id = gen_by_key["gen_digital_4k_drops"]["id"]
+        linked_titles = {p["title"] for p in gen["picks"] if p.get("article_id") == drops_id}
+        self.assertIn("Conclave", linked_titles)
+
+        # Dynamic RSS article gets source-specific brief points instead of fallback.
+        smart_db.upsert_article(
+            {
+                "article_key": "rss_general_custom_story",
+                "category": "general",
+                "article_type": "hot_news",
+                "title": "Custom Indie Spotlight",
+                "subtitle": "Live from IndieWire",
+                "summary": "Festival breakout coverage from IndieWire.",
+                "source_name": "IndieWire",
+                "tags": ["indie", "festival"],
+            }
+        )
+        with mock.patch("metadata_engine.HTTP_SESSION.get", side_effect=OSError("offline")):
+            gen2 = smart_svc.get_news_payload("general")
+        custom = next(a for a in gen2["articles"] if a["article_key"] == "rss_general_custom_story")
+        self.assertIn("IndieWire", custom["brief_points"][0]["heading"])
+        self.assertNotEqual(custom["brief_points"], gen_by_key["gen_popular_30_rt"]["brief_points"])
+
+    def test_news_feed_deduplicates_duplicate_titles(self):
+        smart_svc.ensure_seeded()
+        smart_db.upsert_pick(
+            {
+                "pick_key": "topic_dup_interstellar_1",
+                "category": "general",
+                "title": "Interstellar",
+                "year": 2014,
+                "score_label": "8.4 TMDB",
+                "source_name": "TMDB",
+                "rank_order": 50,
+            }
+        )
+        smart_db.upsert_pick(
+            {
+                "pick_key": "curated_dup_interstellar_2",
+                "category": "general",
+                "title": "interstellar",
+                "year": 2014,
+                "score_label": "Rank #3",
+                "source_name": "Curated",
+                "rank_order": 51,
+            }
+        )
+        smart_db.upsert_article(
+            {
+                "article_key": "rss_general_dup_title",
+                "category": "general",
+                "article_type": "hot_news",
+                "title": "Weekly 4K Digital, PVOD & Dolby Vision Drops",
+                "summary": "Duplicate title test",
+                "source_name": "Test",
+            }
+        )
+        with mock.patch("metadata_engine.HTTP_SESSION.get", side_effect=OSError("offline")):
+            gen = smart_svc.get_news_payload("general")
+        interstellar_count = sum(1 for p in gen["picks"] if p["title"].strip().lower() == "interstellar")
+        self.assertEqual(interstellar_count, 1)
+        drops_count = sum(
+            1 for a in gen["articles"] if a["title"].strip().lower() == "weekly 4k digital, pvod & dolby vision drops"
+        )
+        self.assertEqual(drops_count, 1)
+
+    def test_article_content_scraper_enriches_shallow_rss_and_extracts_cover(self):
+        import news_scraper_engine as scraper_eng
+
+        article_html = (
+            "<html><head>"
+            "<meta property='og:image' content='https://cdn.example.com/shows-cover.jpg'/>"
+            "<meta property='og:description' content='Severance and The White Lotus lead streaming charts this week.'/>"
+            "</head><body><article>"
+            "<p>Cookies and privacy policy notice that should be ignored by the scraper.</p>"
+            "<p>Severance Season 2 and The White Lotus Season 3 dominate streaming viewership across major platforms this week.</p>"
+            "<p>Critics also highlight Adolescence and Daredevil: Born Again as top breakout performers.</p>"
+            "<h2>1. Severance</h2><h2>2. The White Lotus</h2>"
+            "</article></body></html>"
+        )
+        extracted = scraper_eng.extract_article_content_from_html(
+            article_html,
+            source_url="https://editorial.rottentomatoes.com/article/25-popular-tv",
+            source_name="Rotten Tomatoes",
+        )
+        self.assertTrue(extracted["ok"])
+        self.assertEqual(extracted["cover_url"], "https://cdn.example.com/shows-cover.jpg")
+        self.assertEqual(len(extracted["paragraphs"]), 2)
+        self.assertIn("1. Severance", extracted["list_items"])
+        self.assertIn("Featured in this guide:", extracted["body_text"])
+
+        rss_xml = (
+            "<?xml version='1.0' encoding='UTF-8'?>"
+            "<rss version='2.0'><channel><title>RT</title>"
+            "<item><title>25 Most Popular TV Shows Right Now</title>"
+            "<link>https://editorial.rottentomatoes.com/article/25-popular-tv</link>"
+            "<description>See who tops the list this week!</description>"
+            "</item></channel></rss>"
+        )
+        rss_resp = mock.MagicMock(status_code=200, text=rss_xml)
+        with mock.patch("metadata_engine.HTTP_SESSION.get", return_value=rss_resp), \
+             mock.patch("news_scraper_engine.scrape_article_content", return_value=extracted):
+            with smart_db.get_connection() as conn:
+                count = smart_svc._fetch_rss_articles(
+                    "https://editorial.rottentomatoes.com/feed/",
+                    category="general",
+                    article_type="hot_news",
+                    source_name="Rotten Tomatoes",
+                    badge_label="Live Editorial",
+                    limit=4,
+                    conn=conn,
+                )
+                conn.commit()
+        self.assertEqual(count, 1)
+        with mock.patch("metadata_engine.HTTP_SESSION.get", side_effect=OSError("offline")):
+            gen = smart_svc.get_news_payload("general")
+        art = next(a for a in gen["articles"] if a["title"] == "25 Most Popular TV Shows Right Now")
+        self.assertEqual(art["cover_url"], "https://cdn.example.com/shows-cover.jpg")
+        self.assertIn("Severance", art["summary"])
+        self.assertTrue(any("Severance" in pt["text"] for pt in art["brief_points"]))
+
 
 if __name__ == "__main__":
     unittest.main()

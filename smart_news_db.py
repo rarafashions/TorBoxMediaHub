@@ -558,8 +558,14 @@ def get_news_feed(category: str, *, article_type: str = "all", query: str = "") 
             params.extend([like, like, like, like])
         art_sql += " ORDER BY featured DESC, published_at DESC, id DESC"
         articles = []
+        seen_article_titles = set()
         for row in conn.execute(art_sql, params).fetchall():
             d = dict(row)
+            norm_title = str(d.get("title") or "").strip().lower()
+            if norm_title:
+                if norm_title in seen_article_titles:
+                    continue
+                seen_article_titles.add(norm_title)
             d["tags"] = _safe_json_loads(d.pop("tags_json", "[]"), [])
             articles.append(d)
 
@@ -572,12 +578,25 @@ def get_news_feed(category: str, *, article_type: str = "all", query: str = "") 
             )
             like = _like_contains(q)
             pick_params.extend([like, like, like, like])
-        pick_sql += " ORDER BY rank_order ASC, id DESC LIMIT 60"
+        pick_sql += " ORDER BY rank_order ASC, id DESC LIMIT 240"
         picks = []
+        seen_pick_idx: Dict[str, int] = {}
         for row in conn.execute(pick_sql, pick_params).fetchall():
             d = dict(row)
             d["genres"] = _safe_json_loads(d.pop("genres_json", "[]"), [])
             d["keywords"] = _safe_json_loads(d.pop("keywords_json", "[]"), [])
+            norm_title = str(d.get("title") or "").strip().lower()
+            if norm_title and norm_title in seen_pick_idx:
+                existing = picks[seen_pick_idx[norm_title]]
+                if not existing.get("poster_url") and d.get("poster_url"):
+                    existing["poster_url"] = d["poster_url"]
+                if not existing.get("article_id") and d.get("article_id"):
+                    existing["article_id"] = d["article_id"]
+                continue
+            if len(picks) >= 60:
+                continue
+            if norm_title:
+                seen_pick_idx[norm_title] = len(picks)
             picks.append(d)
 
         keywords = [
@@ -715,10 +734,13 @@ def reset_taste_data(category: Optional[str] = None) -> None:
         conn.commit()
 
 
-def get_scrape_cache(cache_key: str) -> Optional[Dict[str, Any]]:
-    init_smart_db()
-    with get_connection() as conn:
-        row = conn.execute(
+def get_scrape_cache(cache_key: str, *, conn: Optional[sqlite3.Connection] = None) -> Optional[Dict[str, Any]]:
+    own = conn is None
+    if own:
+        init_smart_db()
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
+        row = active.execute(
             "SELECT * FROM smart_scrape_cache WHERE cache_key = ?",
             (str(cache_key),),
         ).fetchone()
@@ -743,16 +765,20 @@ def set_scrape_cache(
     scraper_tier: str = "tier1",
     status: str = "ok",
     ttl_minutes: int = 180,
+    conn: Optional[sqlite3.Connection] = None,
 ) -> None:
     from datetime import timedelta
 
-    init_smart_db()
+    own = conn is None
+    if own:
+        init_smart_db()
     cat = "adult" if str(category or "").lower() == "adult" else "general"
     now_dt = datetime.now()
     now = now_dt.isoformat(timespec="seconds")
     expires = (now_dt + timedelta(minutes=max(1, int(ttl_minutes)))).isoformat(timespec="seconds")
-    with get_connection() as conn:
-        conn.execute(
+    ctx = get_connection() if own else contextlib.nullcontext(conn)
+    with ctx as active:
+        active.execute(
             """
             INSERT INTO smart_scrape_cache (
                 cache_key, category, source_name, payload_json, scraper_tier, status, expires_at, updated_at
@@ -777,7 +803,8 @@ def set_scrape_cache(
                 now,
             ),
         )
-        conn.commit()
+        if own:
+            active.commit()
 
 
 

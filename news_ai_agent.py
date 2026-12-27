@@ -63,8 +63,13 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
         if "metacritic" in low:
             target_sources.append("metacritic_movies")
 
-    person_match = re.search(r"(?:starring|featuring|with|by|actor|actress|director)\s+([A-Za-z0-9 .'-]{2,40})", q, flags=re.IGNORECASE)
+    person_match = re.search(r"\b(?:starring|featuring|with|by|actor|actress|director)\s+([A-Za-z0-9 .'-]{2,40})", q, flags=re.IGNORECASE)
     person_name = person_match.group(1).strip(" .") if person_match else ""
+    if person_name.lower() in (
+        "subtitles", "subtitle", "eng sub", "english", "english subtitles",
+        "4k", "hdr", "dolby vision", "atmos", "archive", "cinema", "erotic", "historical",
+    ):
+        person_name = ""
 
     cleaned = re.sub(
         r"\b(cari|carikan|buatkan|daftar|film|movies?|television|projects?|starring|featuring|emphasizing|recent|yang|belum ada di library|not in library|top \d+|best|terbaik|tolong)\b",
@@ -75,36 +80,144 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-") or q
 
     hints = [h["hint"] for h in (ref_ctx.get("disambiguation_hints") or []) if h.get("hint")]
+    is_hk_archive = category == "adult" and any(
+        w in low for w in ("hong kong", "category iii", "category 3", "historical erotic", "erotic cinema archive")
+    )
+    is_reality_variety = category == "adult" and any(
+        w in low for w in ("reality-style", "reality style", "variety", "disambiguated", "sdjs", "sdmm", "wife swap", "wifey", "magic mirror", "sod")
+    )
+    is_fanza_jav = category == "adult" and not is_reality_variety and any(
+        w in low for w in ("fanza", "dmm", "vr 8k", "ipvr", "mudr", "jav chart")
+    )
+    is_european_studio = category == "adult" and any(
+        w in low for w in ("european", "czech", "iafd", "performer", "performers")
+    )
+    is_avn_xbiz = category == "adult" and not is_reality_variety and any(
+        w in low for w in ("avn", "xbiz", "awards", "winners", "nominees")
+    )
+    is_cinema_erotica = category == "adult" and (
+        is_hk_archive
+        or any(w in low for w in ("cinema erotica", "erotic cinema", "erotic romance", "steamy thriller", "arthouse"))
+    )
+
     suggested_queries: List[str] = []
-    for h in ref_ctx.get("disambiguation_hints") or []:
-        for sq in h.get("suggested_queries") or []:
-            if sq not in suggested_queries:
-                suggested_queries.append(sq)
-    for seed in ref_ctx.get("search_seeds") or []:
-        qt = str(seed.get("query_text") or "").strip()
-        if qt and qt not in suggested_queries:
-            suggested_queries.append(qt)
+    if is_hk_archive:
+        suggested_queries = [
+            "Sex and Zen",
+            "Erotic Ghost Story",
+            "Viva Erotica",
+            "Naked Killer",
+            "Hong Kong Category III",
+        ]
+    elif is_reality_variety:
+        suggested_queries = [
+            "WIFEY Vixen Media Group documentary",
+            "SDJS SOD女子社員",
+            "SDMM Magic Mirror Car",
+            "Swingers Wife Swap 5",
+            "Czech Wife Swap",
+        ]
+    elif is_fanza_jav:
+        suggested_queries = [
+            "IPVR-415",
+            "MUDR-374",
+            "FANZA DMM weekly top JAV releases S1 Moodyz IdeaPocket",
+            "high bitrate 8K VR JAV releases IdeaPocket S1 Moodyz",
+            "story-driven drama JAV English subtitles Muku Attackers",
+        ]
+    elif is_european_studio:
+        suggested_queries = [
+            "Czech",
+            "European Studio",
+            "Marc Dorcel",
+            "Private",
+            "SexArt",
+        ]
+    elif is_avn_xbiz:
+        suggested_queries = [
+            "AVN Awards Movie of the Year Best Director winners",
+            "XBIZ Awards Feature Movie of the Year Best Cinematography",
+            "Pure Taboo Wicked Pictures award-winning narrative features",
+        ]
+    elif is_cinema_erotica:
+        suggested_queries = [
+            "Babygirl",
+            "Anora",
+            "XConfessions",
+            "Pure Taboo",
+            "Erotic Romance",
+        ]
+    else:
+        for h in ref_ctx.get("disambiguation_hints") or []:
+            for sq in h.get("suggested_queries") or []:
+                if sq not in suggested_queries:
+                    suggested_queries.append(sq)
+        # Only pull ref_ctx search_seeds if the prompt actually matched a series/seed, not generic P1 fallback.
+        if ref_ctx.get("series") or ref_ctx.get("releases"):
+            for seed in ref_ctx.get("search_seeds") or []:
+                qt = str(seed.get("query_text") or "").strip()
+                if qt and qt not in suggested_queries:
+                    suggested_queries.append(qt)
+        if not suggested_queries and cleaned:
+            suggested_queries = [cleaned]
 
     rec_titles: List[Dict[str, Any]] = []
     jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
-    for rel in (ref_ctx.get("releases") or [])[:4]:
-        r_title = str(rel.get("title") or "").strip()
-        if not r_title:
-            continue
-        if category == "adult" and not jav_code_re.search(r_title.upper()):
-            continue
-        rec_titles.append(
-            {
-                "title": r_title,
-                "year": rel.get("year") if isinstance(rel.get("year"), int) else None,
-                "media_type": "movie",
-                "reason": str(rel.get("format_type") or "Verified reference pick"),
-            }
-        )
+    if is_hk_archive:
+        rec_titles = [
+            {"title": "Sex and Zen", "year": 1991, "media_type": "movie", "reason": "HK Category III Archive"},
+            {"title": "Erotic Ghost Story", "year": 1990, "media_type": "movie", "reason": "HK Category III Archive"},
+            {"title": "Viva Erotica", "year": 1996, "media_type": "movie", "reason": "HK Category III Archive"},
+            {"title": "Naked Killer", "year": 1992, "media_type": "movie", "reason": "HK Category III Classic"},
+            {"title": "A Chinese Torture Chamber Story", "year": 1994, "media_type": "movie", "reason": "HK Category III Archive"},
+            {"title": "Lust, Caution", "year": 2007, "media_type": "movie", "reason": "Historical Erotic Drama"},
+        ]
+    elif is_reality_variety:
+        rec_titles = [
+            {"title": "SDJS-347", "year": 2024, "media_type": "movie", "reason": "SOD女子社員 Reality-Style"},
+            {"title": "SDMM-103", "year": 2022, "media_type": "movie", "reason": "Magic Mirror Car Variety"},
+            {"title": "Swingers Wife Swap 5: The Pajama Party", "year": 2018, "media_type": "movie", "reason": "Exact Franchise Title"},
+        ]
+    elif is_fanza_jav:
+        rec_titles = [
+            {"title": "IPVR-415", "year": 2025, "media_type": "movie", "reason": "IdeaPocket 8K VR"},
+            {"title": "MUDR-374", "year": 2025, "media_type": "movie", "reason": "Muku Story-Driven JAV"},
+            {"title": "SDJS-347", "year": 2024, "media_type": "movie", "reason": "SOD女子社員"},
+        ]
+    elif is_cinema_erotica:
+        rec_titles = [
+            {"title": "Babygirl", "year": 2024, "media_type": "movie", "reason": "Venice Best Actress Erotic Thriller"},
+            {"title": "Anora", "year": 2024, "media_type": "movie", "reason": "Palme d'Or & Oscar Winner"},
+            {"title": "XConfessions Vol. 1-30", "year": 2024, "media_type": "movie", "reason": "Erika Lust Cinema Erotica"},
+            {"title": "Pure Taboo", "year": 2024, "media_type": "movie", "reason": "Narrative Adult Feature"},
+        ]
+    elif category == "general" and any(w in low for w in ("30 most popular", "streaming", "in theaters")):
+        rec_titles = [
+            {"title": "Dune: Part Two", "year": 2024, "media_type": "movie", "reason": "92% Tomatometer · Streaming Hit"},
+            {"title": "The Substance", "year": 2024, "media_type": "movie", "reason": "Cannes Best Screenplay"},
+            {"title": "Conclave", "year": 2024, "media_type": "movie", "reason": "Oscar Winner · 4K PVOD"},
+            {"title": "Nosferatu", "year": 2024, "media_type": "movie", "reason": "85% Tomatometer · Dolby Vision"},
+        ]
+
+    if not rec_titles:
+        for rel in (ref_ctx.get("releases") or [])[:4]:
+            r_title = str(rel.get("title") or "").strip()
+            if not r_title:
+                continue
+            if category == "adult" and not is_cinema_erotica and not jav_code_re.search(r_title.upper()):
+                continue
+            rec_titles.append(
+                {
+                    "title": r_title,
+                    "year": rel.get("year") if isinstance(rel.get("year"), int) else None,
+                    "media_type": "movie",
+                    "reason": str(rel.get("format_type") or "Verified reference pick"),
+                }
+            )
 
     profile = (taste_record or {}).get("profile") or {}
     top_genres = [g["name"] for g in (profile.get("top_genres") or [])[:2]]
-    note = f"Searching TMDB for '{person_name or cleaned}'"
+    note = f"Searching {'curated archive & TMDB' if is_cinema_erotica else 'TMDB'} for '{person_name or cleaned}'"
     if target_sources:
         note += f" and {', '.join(target_sources)}"
     if hints:
@@ -112,9 +225,16 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
     elif top_genres:
         note += f", weighted toward your {', '.join(top_genres)} taste."
 
+    if is_cinema_erotica:
+        content_hint = "cinema_archive"
+    elif is_fanza_jav or ("jav" in low and not is_reality_variety and not is_european_studio):
+        content_hint = "jav"
+    else:
+        content_hint = "all"
     return {
         "search_query": cleaned,
         "person_name": person_name,
+        "content_hint": content_hint,
         "recommended_titles": rec_titles,
         "adult_search_queries": suggested_queries[:5] if category == "adult" else [],
         "reference_hints": hints,
@@ -222,8 +342,8 @@ def _heuristic_chat_narrow(category: str, messages: List[Dict[str, str]], taste_
     plan = _heuristic_plan(category, last_user, taste_record)
     low = last_user.lower()
     if category == "adult":
-        is_jav = "jav" in low
-        plan["content_hint"] = "jav" if is_jav else "all"
+        if not plan.get("content_hint"):
+            plan["content_hint"] = "jav" if "jav" in low else "all"
         if any(w in low for w in ("suami", "istri", "wife", "husband", "jebak", "trap", "ntr", "selingkuh")):
             plan["adult_search_queries"] = ["cheating wife", "married woman", "husband", "blackmail"]
             plan["search_query"] = "cheating wife married woman"
@@ -342,6 +462,185 @@ def chat_narrow_down(
     }
 
 
+def _search_local_jav_catalog(
+    queries: List[str],
+    *,
+    keywords_tag: str = "",
+    limit: int = 35,
+) -> List[Dict[str, Any]]:
+    """Query jav_local_catalog first by release code, title, actress, genre, studio, or general popularity."""
+    clean_queries = [str(q or "").strip() for q in queries if str(q or "").strip()]
+    if not clean_queries:
+        return []
+    joined_low = " ".join(clean_queries).lower()
+    wants_sub = any(w in joined_low for w in ("sub", "subtitle", "subtitles", "eng-sub", "eng sub"))
+    jav_code_re = re.compile(r"\b([A-Z]{2,6}-\d{2,5})\b")
+    target_codes = {
+        m.group(1).upper()
+        for q in clean_queries
+        for m in jav_code_re.finditer(q.upper())
+    }
+    stopwords = {
+        "jav", "the", "and", "with", "for", "adult", "movie", "movies", "releases", "release",
+        "popular", "watched", "recommend", "recommended", "sub", "subtitle", "subtitles",
+        "eng", "best", "top", "latest", "new", "from", "japanese", "only", "titles",
+    }
+    tokens = {
+        tok
+        for q in clean_queries
+        for tok in re.findall(r"[a-z0-9]{3,}", q.lower())
+        if tok not in stopwords
+    }
+
+    rows: List[Dict[str, Any]] = []
+    try:
+        with db.get_connection() as main_conn:
+            rows = [
+                dict(r)
+                for r in main_conn.execute(
+                    "SELECT * FROM jav_local_catalog "
+                    "ORDER BY (CASE WHEN poster_url IS NOT NULL AND TRIM(poster_url) != '' THEN 0 ELSE 1 END), "
+                    "COALESCE(rating, 0) DESC, fetched_at DESC"
+                ).fetchall()
+            ]
+    except Exception:
+        return []
+
+    scored: List[tuple[int, int, float, Dict[str, Any]]] = []
+    general_discovery = not target_codes and not tokens
+    for row in rows:
+        code_id = str(row.get("code_id") or "").strip().upper()
+        title = str(row.get("title") or "").strip()
+        if not code_id and not title:
+            continue
+        exact_code = 1 if code_id in target_codes else 0
+        hay = " ".join(
+            [
+                code_id.lower(),
+                title.lower(),
+                str(row.get("studio") or "").lower(),
+                str(row.get("series") or "").lower(),
+                str(row.get("actresses_json") or "").lower(),
+                str(row.get("genres_json") or "").lower(),
+            ]
+        )
+        tok_hits = sum(1 for tok in tokens if tok in hay)
+        if not general_discovery and not exact_code and tok_hits == 0:
+            continue
+        has_poster = 1 if str(row.get("poster_url") or "").strip() else 0
+        sub_boost = 1 if (wants_sub and row.get("has_sub")) else 0
+        rating_val = float(row.get("rating") or 0.0)
+        scored.append((exact_code * 100 + tok_hits * 10 + sub_boost * 5 + has_poster * 2, has_poster, rating_val, row))
+
+    scored.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    results: List[Dict[str, Any]] = []
+    for idx, (_score, _hp, _rat, row) in enumerate(scored[:limit]):
+        code_id = str(row["code_id"] or "").strip().upper()
+        title = str(row["title"] or "").strip()
+        display_title = f"{code_id} {title}".strip() if (code_id and code_id.lower() not in title.lower()) else (title or code_id)
+        rdate = str(row.get("release_date") or "")
+        year = int(rdate[:4]) if len(rdate) >= 4 and rdate[:4].isdigit() else None
+        genres = smart_db._safe_json_loads(row.get("genres_json") or "[]", [])
+        actresses = smart_db._safe_json_loads(row.get("actresses_json") or "[]", [])
+        pick_key = "javloc_" + hashlib.sha1(f"{code_id}|{display_title.lower()}".encode("utf-8")).hexdigest()[:14]
+        results.append(
+            {
+                "pick_key": pick_key,
+                "category": "adult",
+                "title": display_title,
+                "release_code": code_id,
+                "year": year,
+                "score_label": f"★ {row['rating']}" if row.get("rating") else (str(row.get("studio") or "JAV Local")),
+                "award_status": "SUB" if row.get("has_sub") else "JAV Local",
+                "genres": genres[:4] if isinstance(genres, list) else [],
+                "keywords": [keywords_tag] if keywords_tag else [],
+                "poster_url": str(row.get("poster_url") or "").strip(),
+                "source_name": "JAV Local",
+                "source_url": str(row.get("source_url") or ""),
+                "rank_order": idx + 1,
+                "taste_reason": f"Featuring {', '.join(actresses[:2])}" if isinstance(actresses, list) and actresses else "",
+            }
+        )
+    return results
+
+
+def _ensure_jav_covers(
+    picks: List[Dict[str, Any]],
+    *,
+    allow_provider_fetch: bool = True,
+    max_provider_lookups: int = 6,
+) -> List[Dict[str, Any]]:
+    """Ensure JAV/adult picks have browser-loadable posters via local + configured providers, or mark unavailable."""
+    jav_code_re = re.compile(r"\b([A-Z]{2,6}-\d{2,5})\b")
+    local_posters: Dict[str, str] = {}
+    try:
+        with db.get_connection() as main_conn:
+            for r in main_conn.execute(
+                "SELECT code_id, poster_url FROM jav_local_catalog WHERE poster_url IS NOT NULL AND TRIM(poster_url) != ''"
+            ).fetchall():
+                local_posters[str(r["code_id"] or "").strip().upper()] = str(r["poster_url"] or "").strip()
+    except Exception:
+        pass
+
+    provider_lookups = 0
+    for pick in picks:
+        cur_poster = str(pick.get("poster_url") or "").strip()
+        # drunkenslug.com cover URLs require DS session/auth and fail in browser <img> tags.
+        if "drunkenslug.com" in cur_poster.lower():
+            cur_poster = ""
+            pick["poster_url"] = ""
+        if cur_poster:
+            pick["cover_status"] = "available"
+            pick["cover_note"] = ""
+            continue
+        code = str(pick.get("release_code") or "").strip().upper()
+        if not code:
+            m = jav_code_re.search(str(pick.get("title") or "").upper())
+            if m:
+                code = m.group(1)
+        if code and local_posters.get(code):
+            pick["poster_url"] = local_posters[code]
+            pick["cover_status"] = "available"
+            pick["cover_note"] = ""
+            continue
+        if allow_provider_fetch and code and provider_lookups < max_provider_lookups:
+            provider_lookups += 1
+            poster = ""
+            try:
+                import javword_catalog_service as jav_cat
+
+                res = jav_cat.get_or_fetch_jav(code)
+                if isinstance(res, dict) and res.get("poster_url"):
+                    poster = str(res["poster_url"]).strip()
+            except Exception:
+                poster = ""
+            if not poster:
+                try:
+                    import adult_catalog
+
+                    if adult_catalog.configured():
+                        cat_res = adult_catalog.search(query=code, content="jav", per_page=1)
+                        hits = cat_res.get("items") or []
+                        if hits and hits[0].get("poster_url"):
+                            poster = str(hits[0]["poster_url"]).strip()
+                except Exception:
+                    poster = ""
+            if poster and "drunkenslug.com" not in poster.lower():
+                pick["poster_url"] = poster
+                try:
+                    if pick.get("pick_key"):
+                        smart_db.upsert_pick(pick)
+                except Exception:
+                    pass
+        if pick.get("poster_url"):
+            pick["cover_status"] = "available"
+            pick["cover_note"] = ""
+        else:
+            pick["cover_status"] = "unavailable"
+            pick["cover_note"] = "Cover not available at sources"
+    return picks
+
+
 def ask_news_agent(
     category: str,
     prompt: str,
@@ -409,6 +708,40 @@ def ask_news_agent(
             if cat == "adult":
                 # Never surface unverified invented English phrases as clickable Adult/JAV titles.
                 has_jav_code = bool(_jav_code_re.search(rec_title.upper()))
+                if str(plan.get("content_hint") or "") == "cinema_archive" and not has_jav_code:
+                    resolved_cinema = (
+                        news_svc.tmdb_lookup_title(rec_title, tmdb_key, year=rec_year, media_type="movie")
+                        if tmdb_key
+                        else None
+                    )
+                    pick_row = {
+                        "pick_key": "cinema_" + hashlib.sha1(f"{rec_title.lower()}|{rec_year or ''}".encode("utf-8")).hexdigest()[:14],
+                        "category": "adult",
+                        "title": resolved_cinema["title"] if resolved_cinema else rec_title,
+                        "year": resolved_cinema.get("year") if resolved_cinema else rec_year,
+                        "score_label": resolved_cinema.get("score_label", "") if resolved_cinema else (rec_reason or "Archive Cinema"),
+                        "award_status": rec_reason[:60] if rec_reason else "Archive Cinema",
+                        "genres": ["Classic", "Cinema Erotica"],
+                        "keywords": [clean_prompt],
+                        "poster_url": resolved_cinema.get("poster_url", "") if resolved_cinema else "",
+                        "source_name": "TMDB · Archive" if resolved_cinema else "Archive Cinema",
+                        "source_url": "",
+                        "rank_order": idx + 1,
+                        "taste_reason": rec_reason,
+                    }
+                    smart_db.upsert_pick(pick_row)
+                    _push_pick(pick_row)
+                    continue
+                # Prioritize JAV Local catalog first, then supplement with configured providers.
+                local_jav_hits = _search_local_jav_catalog([rec_title], keywords_tag=clean_prompt, limit=1)
+                if local_jav_hits:
+                    pick_row = dict(local_jav_hits[0])
+                    pick_row["rank_order"] = idx + 1
+                    if rec_reason and not pick_row.get("taste_reason"):
+                        pick_row["taste_reason"] = rec_reason
+                    smart_db.upsert_pick(pick_row)
+                    _push_pick(pick_row)
+                    continue
                 verified_adult: Optional[Dict[str, Any]] = None
                 try:
                     import adult_catalog
@@ -424,6 +757,29 @@ def ask_news_agent(
                 except Exception:
                     verified_adult = None
                 if not verified_adult and not has_jav_code:
+                    if str(plan.get("content_hint") or "") == "cinema_archive":
+                        resolved_cinema = (
+                            news_svc.tmdb_lookup_title(rec_title, tmdb_key, year=rec_year, media_type="movie")
+                            if tmdb_key
+                            else None
+                        )
+                        pick_row = {
+                            "pick_key": "cinema_" + hashlib.sha1(f"{rec_title.lower()}|{rec_year or ''}".encode("utf-8")).hexdigest()[:14],
+                            "category": "adult",
+                            "title": resolved_cinema["title"] if resolved_cinema else rec_title,
+                            "year": resolved_cinema.get("year") if resolved_cinema else rec_year,
+                            "score_label": resolved_cinema.get("score_label", "") if resolved_cinema else (rec_reason or "Archive Cinema"),
+                            "award_status": rec_reason[:60] if rec_reason else "Archive Cinema",
+                            "genres": ["Classic", "Cinema Erotica"],
+                            "keywords": [clean_prompt],
+                            "poster_url": resolved_cinema.get("poster_url", "") if resolved_cinema else "",
+                            "source_name": "TMDB · Archive" if resolved_cinema else "Archive Cinema",
+                            "source_url": "",
+                            "rank_order": idx + 1,
+                            "taste_reason": rec_reason,
+                        }
+                        smart_db.upsert_pick(pick_row)
+                        _push_pick(pick_row)
                     continue
                 if verified_adult:
                     v_title = str(verified_adult.get("title") or rec_title).strip()
@@ -541,116 +897,131 @@ def ask_news_agent(
     except Exception:
         pass
 
-    # 1b. Adult real-time lookup via ThePornDB (JAV / English Adult) using LLM-planned search queries.
+    # 1b. Adult lookup: prioritize JAV Local catalog + local ds_catalog_items first,
+    # then supplement with configured external providers (ThePornDB / JavWord).
     if cat == "adult":
         low_prompt = clean_prompt.lower()
         content_hint = str(plan.get("content_hint") or ("jav" if "jav" in low_prompt else "all")).strip().lower()
-        if content_hint not in ("jav", "english_adult", "all"):
+        if content_hint not in ("jav", "english_adult", "cinema_archive", "all"):
             content_hint = "jav" if "jav" in low_prompt else "all"
         adult_queries = [str(x).strip() for x in (plan.get("adult_search_queries") or []) if str(x).strip()]
         if search_query and search_query not in adult_queries:
             adult_queries.append(search_query)
-        try:
-            import adult_catalog
-            if adult_catalog.configured():
-                theme_tokens = {
-                    tok
-                    for q_item in adult_queries
-                    for tok in re.findall(r"[a-z0-9]{3,}", q_item.lower())
-                    if tok not in ("jav", "the", "and", "with", "for")
-                }
-                for q_idx, aq in enumerate(adult_queries[:4]):
+
+        if content_hint == "cinema_archive":
+            # Keep cinema_archive results strictly on-topic (TMDB + curated archive picks, no clip-site noise).
+            pass
+        else:
+            if content_hint in ("jav", "all"):
+                local_jav_picks = _search_local_jav_catalog(adult_queries or [clean_prompt], keywords_tag=clean_prompt, limit=30)
+                for l_pick in local_jav_picks:
                     if len(combined) >= 100:
                         break
-                    cat_res = adult_catalog.search(query=aq, content=content_hint, per_page=25)
-                    for r_idx, item in enumerate(cat_res.get("items") or []):
-                        v_title = str(item.get("title") or "").strip()
-                        v_code = str(item.get("code_id") or "").strip()
-                        display_title = f"{v_code} {v_title}".strip() if (v_code and v_code.lower() not in v_title.lower()) else v_title
-                        if not display_title:
+                    smart_db.upsert_pick(l_pick)
+                    _push_pick(l_pick)
+
+            # Local ds_catalog_items (5,000+ indexed 18+/JAV releases) + ds_browse/selected enrichment.
+            wants_hardcore = any(w in low_prompt for w in ("anal", "bdsm", "hardcore", "tushy"))
+            try:
+                terms = [
+                    tok
+                    for aq in adult_queries[:4]
+                    for tok in re.findall(r"[a-z0-9]{3,}", aq.lower())
+                    if tok not in ("jav", "the", "and", "with", "for", "adult", "movie", "movies")
+                ]
+                if not terms and search_query:
+                    terms = [t for t in re.findall(r"[a-z0-9]{3,}", search_query.lower()) if t != "jav"]
+                if terms:
+                    with db.get_connection() as main_conn:
+                        cat_rows = main_conn.execute(
+                            "SELECT guid, title, cover_url, release_url, category, grabs, site_id FROM ds_catalog_items "
+                            "UNION ALL "
+                            "SELECT guid, title, cover_url, release_url, category, grabs, '' AS site_id FROM ds_browse_items "
+                            "ORDER BY grabs DESC LIMIT 1200"
+                        ).fetchall()
+                    scored_local: List[tuple[int, int, Dict[str, Any]]] = []
+                    for row in cat_rows:
+                        t_str = str(row["title"] or "").strip()
+                        if not t_str:
                             continue
-                        hay = f"{display_title} {item.get('description') or ''} {item.get('site') or ''}".lower()
-                        theme_hits = sum(1 for tok in theme_tokens if tok in hay)
-                        pick_key = "tpdb_" + hashlib.sha1(display_title.lower().encode("utf-8")).hexdigest()[:14]
+                        low_row = f"{t_str} {row['site_id'] or ''}".lower()
+                        if not wants_hardcore and any(bad in low_row for bad in ("anal", "tushy", "bdsm")):
+                            continue
+                        if content_hint == "jav":
+                            if not _jav_code_re.search(t_str.upper()) and "jav" not in str(row["category"] or "").lower():
+                                continue
+                        hay = f"{t_str} {row['site_id'] or ''} {row['category'] or ''}".lower()
+                        hits = sum(1 for tok in set(terms) if tok in hay)
+                        if hits > 0:
+                            scored_local.append((hits, int(row["grabs"] or 0), dict(row)))
+                    scored_local.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                    for idx, (hits, grabs, row) in enumerate(scored_local[:35]):
+                        if len(combined) >= 100:
+                            break
+                        t_str = str(row["title"] or "").strip()
+                        site_label = str(row.get("site_id") or "").replace("_", " ").strip()
+                        pick_key = "dscat_" + hashlib.sha1(f"{row.get('guid') or t_str.lower()}".encode("utf-8")).hexdigest()[:14]
                         pick_row = {
                             "pick_key": pick_key,
                             "category": "adult",
-                            "title": display_title,
-                            "year": item.get("year"),
-                            "score_label": item.get("site") or ("JAV" if content_hint == "jav" else "ThePornDB"),
-                            "award_status": "Verified Release",
-                            "genres": [],
-                            "keywords": [clean_prompt, aq],
-                            "poster_url": item.get("poster_url") or "",
-                            "source_name": "ThePornDB",
-                            "source_url": "",
-                            "rank_order": max(1, 30 - theme_hits * 5) + q_idx * 6 + r_idx,
-                            "_theme_hits": theme_hits,
+                            "title": t_str,
+                            "year": None,
+                            "score_label": f"{grabs} grabs" if grabs else "Catalog Release",
+                            "award_status": "Adults Index",
+                            "genres": [str(row.get("category") or "Adult")],
+                            "keywords": [clean_prompt],
+                            "poster_url": row.get("cover_url") or "",
+                            "source_name": site_label.title() if site_label else "Adults Index",
+                            "source_url": row.get("release_url") or "",
+                            "rank_order": max(1, 28 - hits * 4) + idx,
                         }
                         smart_db.upsert_pick(pick_row)
                         _push_pick(pick_row)
-                # Prefer items that actually match the thematic keywords when available.
-                matched_theme = [p for p in combined if int(p.get("_theme_hits") or 0) > 0]
-                if len(matched_theme) >= 4:
-                    combined[:] = matched_theme + [p for p in combined if int(p.get("_theme_hits") or 0) == 0][:10]
-        except Exception:
-            pass
+            except Exception:
+                pass
 
-        # 1c. Local ds_catalog_items (5,000+ indexed 18+/JAV releases) + ds_browse/selected enrichment.
-        try:
-            terms = [
-                tok
-                for aq in adult_queries[:4]
-                for tok in re.findall(r"[a-z0-9]{3,}", aq.lower())
-                if tok not in ("jav", "the", "and", "with", "for", "adult", "movie", "movies")
-            ]
-            if not terms and search_query:
-                terms = [t for t in re.findall(r"[a-z0-9]{3,}", search_query.lower()) if t != "jav"]
-            if terms:
-                with db.get_connection() as main_conn:
-                    cat_rows = main_conn.execute(
-                        "SELECT guid, title, cover_url, release_url, category, grabs, site_id FROM ds_catalog_items "
-                        "UNION ALL "
-                        "SELECT guid, title, cover_url, release_url, category, grabs, '' AS site_id FROM ds_browse_items "
-                        "ORDER BY grabs DESC LIMIT 1200"
-                    ).fetchall()
-                scored_local: List[tuple[int, int, Dict[str, Any]]] = []
-                for row in cat_rows:
-                    t_str = str(row["title"] or "").strip()
-                    if not t_str:
-                        continue
-                    if content_hint == "jav":
-                        if not _jav_code_re.search(t_str.upper()) and "jav" not in str(row["category"] or "").lower():
-                            continue
-                    hay = f"{t_str} {row['site_id'] or ''} {row['category'] or ''}".lower()
-                    hits = sum(1 for tok in set(terms) if tok in hay)
-                    if hits > 0:
-                        scored_local.append((hits, int(row["grabs"] or 0), dict(row)))
-                scored_local.sort(key=lambda x: (x[0], x[1]), reverse=True)
-                for idx, (hits, grabs, row) in enumerate(scored_local[:35]):
-                    if len(combined) >= 100:
-                        break
-                    t_str = str(row["title"] or "").strip()
-                    site_label = str(row.get("site_id") or "").replace("_", " ").strip()
-                    pick_key = "dscat_" + hashlib.sha1(f"{row.get('guid') or t_str.lower()}".encode("utf-8")).hexdigest()[:14]
-                    pick_row = {
-                        "pick_key": pick_key,
-                        "category": "adult",
-                        "title": t_str,
-                        "year": None,
-                        "score_label": f"{grabs} grabs" if grabs else "Catalog Release",
-                        "award_status": "Adults Index",
-                        "genres": [str(row.get("category") or "Adult")],
-                        "keywords": [clean_prompt],
-                        "poster_url": row.get("cover_url") or "",
-                        "source_name": site_label.title() if site_label else "Adults Index",
-                        "source_url": row.get("release_url") or "",
-                        "rank_order": max(1, 28 - hits * 4) + idx,
+            # Supplement with external configured provider (ThePornDB) after local JAV results.
+            try:
+                import adult_catalog
+                if adult_catalog.configured() and len(combined) < 40:
+                    theme_tokens = {
+                        tok
+                        for q_item in adult_queries
+                        for tok in re.findall(r"[a-z0-9]{3,}", q_item.lower())
+                        if tok not in ("jav", "the", "and", "with", "for")
                     }
-                    smart_db.upsert_pick(pick_row)
-                    _push_pick(pick_row)
-        except Exception:
-            pass
+                    for q_idx, aq in enumerate(adult_queries[:4]):
+                        if len(combined) >= 100:
+                            break
+                        cat_res = adult_catalog.search(query=aq, content=content_hint, per_page=25)
+                        for r_idx, item in enumerate(cat_res.get("items") or []):
+                            v_title = str(item.get("title") or "").strip()
+                            v_code = str(item.get("code_id") or "").strip()
+                            display_title = f"{v_code} {v_title}".strip() if (v_code and v_code.lower() not in v_title.lower()) else v_title
+                            if not display_title:
+                                continue
+                            hay = f"{display_title} {item.get('description') or ''} {item.get('site') or ''}".lower()
+                            theme_hits = sum(1 for tok in theme_tokens if tok in hay)
+                            pick_key = "tpdb_" + hashlib.sha1(display_title.lower().encode("utf-8")).hexdigest()[:14]
+                            pick_row = {
+                                "pick_key": pick_key,
+                                "category": "adult",
+                                "title": display_title,
+                                "year": item.get("year"),
+                                "score_label": item.get("site") or ("JAV" if content_hint == "jav" else "ThePornDB"),
+                                "award_status": "Verified Release",
+                                "genres": [],
+                                "keywords": [clean_prompt, aq],
+                                "poster_url": item.get("poster_url") or "",
+                                "source_name": "ThePornDB",
+                                "source_url": "",
+                                "rank_order": max(10, 35 - theme_hits * 5) + q_idx * 6 + r_idx,
+                                "_theme_hits": theme_hits,
+                            }
+                            smart_db.upsert_pick(pick_row)
+                            _push_pick(pick_row)
+            except Exception:
+                pass
 
     # 2. Person / Actor / Director credits on TMDB (e.g. "starring Agnez Mo").
     person_name = str(plan.get("person_name") or "").strip()
@@ -676,7 +1047,7 @@ def ask_news_agent(
 
     # 3. Topic / Discover / Local catalog fallback when more picks are needed.
     TASK_MGR.raise_if_cancelled()
-    if len(combined) < 40:
+    if len(combined) < 40 and str(plan.get("content_hint") or "") != "cinema_archive":
         topic_res = news_svc.explore_topic(
             cat,
             search_query,
@@ -754,6 +1125,7 @@ def ask_news_agent(
             combined = filtered
 
     combined = news_svc._attach_library_matches(combined)
+    combined = _ensure_jav_covers(combined, allow_provider_fetch=(cat == "adult"))
     if exclude_in_library:
         combined = [p for p in combined if not p.get("in_library")]
 

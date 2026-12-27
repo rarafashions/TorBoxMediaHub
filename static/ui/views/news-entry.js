@@ -8,7 +8,15 @@ export const NEWS_DOMAIN = Object.freeze({ name: "news", status: "migrated" });
 let newsSearchTimer = null;
 
 async function runNewsTask(path, body, opts = {}) {
-  const res = await runMonitoredTask(path, body, opts);
+  let payload = body;
+  if (payload && typeof payload === "object" && typeof payload.body === "string" && payload.method) {
+    try {
+      payload = JSON.parse(payload.body);
+    } catch {
+      payload = body;
+    }
+  }
+  const res = await runMonitoredTask(path, payload, opts);
   if (res && (res.status === "failed" || res.status === "cancelled")) {
     throw new Error(res.error || res.message || "News task did not finish.");
   }
@@ -156,7 +164,7 @@ function buildWatchesSection(ctx) {
         class: "v6-btn v6-btn--sm",
         text: "Check updates",
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          const res = await runNewsTask("/api/news/agent/watches/check", jsonBody({ category: cat }));
+          const res = await runNewsTask("/api/news/agent/watches/check", { category: cat });
           toast(res.total_new ? `Found ${res.total_new} new title(s) across followed topics.` : "All watched topics are up to date.");
           await loadWatches(ctx, true);
         }, { busyText: "Checking..." }),
@@ -228,7 +236,7 @@ export async function refreshNewsFeed(ctx, { auto = false } = {}) {
   n.autoRefreshCategory = n.category || "general";
   setNewsRefreshStatus(ctx, auto ? "Refreshing news feed in the background..." : "Starting news refresh...");
   try {
-    const res = await runNewsTask("/api/news/refresh", jsonBody({ category: n.category || "general" }), {
+    const res = await runNewsTask("/api/news/refresh", { category: n.category || "general" }, {
       onUpdate: (task) => {
         n.refreshTaskId = task.task_id || "";
         const progress = task.total ? ` (${task.current}/${task.total})` : "";
@@ -264,8 +272,33 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   const batchBar = el("div", { class: "tmh-news-batchbar", hidden: true });
   const gridHost = el("div", { class: "tmh-news-showcase__grid" });
   const pagerHost = el("div", { class: "tmh-news-pager" });
-  const scrollBody = el("div", { class: "tmh-news-showcase__body" }, batchBar, gridHost, pagerHost);
+  const foldContent = el("div", { class: "tmh-news-showcase__fold-body" }, batchBar, gridHost, pagerHost);
+  const foldToggleBtn = el("button", {
+    type: "button",
+    class: "v6-btn v6-btn--sm",
+    "aria-expanded": "true",
+    text: "Fold results",
+    onclick: () => {
+      const folded = foldContent.hidden;
+      foldContent.hidden = !folded;
+      foldToggleBtn.setAttribute("aria-expanded", String(folded));
+      foldToggleBtn.textContent = folded
+        ? "Fold results"
+        : `Show results (${currentPicks.length})`;
+    },
+  });
+  const foldHeader = el("div", { class: "tmh-news-showcase__fold-head", hidden: true },
+    el("span", { class: "tmh-news-showcase__fold-label", text: "Curated results" }),
+    foldToggleBtn
+  );
+  const sourcePanel = el("section", { class: "tmh-news-source-panel", hidden: true, "aria-label": "Inline source search & queue" });
+  const scrollBody = el("div", { class: "tmh-news-showcase__body" }, foldHeader, foldContent, sourcePanel);
   const selectedTitles = new Set();
+  const sourceResultsMap = new Map();
+  const selectedCandidateKeys = new Set();
+  let sourceSearching = false;
+  let sourceProgressText = "";
+  let sourceProgressPct = 0;
   let currentPicks = [];
   let currentPage = 1;
   let currentOnNavigate = null;
@@ -313,8 +346,292 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   );
   document.body.append(overlay);
 
+  const formatSizeMb = (bytesVal) => {
+    const n = Number(bytesVal || 0);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    const gb = n / (1024 * 1024 * 1024);
+    if (gb >= 1) return `${gb.toFixed(2)} GB`;
+    const mb = n / (1024 * 1024);
+    return `${mb.toFixed(0)} MB`;
+  };
+
+  const candKey = (pickTitle, cand, idx) => `${pickTitle}::${cand.info_hash || cand.magnet || cand.nzb_url || cand.title || idx}`;
+
+  const submitCandidateToQueue = async (pick, cand) => {
+    const isUsenet = cand.kind === "usenet" || Boolean(cand.nzb_url);
+    const catName = isAdult
+      ? (pick && pick.release_code ? "jav" : "english_adult")
+      : "general_movie";
+    const payload = {
+      kind: isUsenet ? "usenet" : "torrent",
+      cache_mode: cand.cached ? "cached" : "uncached",
+      magnet: cand.magnet || "",
+      nzb_url: cand.nzb_url || "",
+      title: cand.title || (pick && pick.title) || "",
+      category: catName,
+    };
+    return api("/api/download/submit", jsonBody(payload));
+  };
+
+  const renderSourcePanel = () => {
+    if (!sourceSearching && sourceResultsMap.size === 0) {
+      sourcePanel.hidden = true;
+      sourcePanel.replaceChildren();
+      return;
+    }
+    sourcePanel.hidden = false;
+    const entries = Array.from(sourceResultsMap.values());
+    const readyCount = selectedCandidateKeys.size;
+    const queueBtn = el("button", {
+      type: "button",
+      class: "v6-btn v6-btn--sm v6-btn--primary",
+      disabled: readyCount === 0 || sourceSearching,
+      text: readyCount ? `Send selected to Queue (${readyCount})` : "Select sources to queue",
+      onclick: async (e) => {
+        const btn = e.currentTarget;
+        const chosenPairs = [];
+        for (const entry of entries) {
+          (entry.candidates || []).forEach((c, idx) => {
+            const k = candKey(entry.pick.title, c, idx);
+            if (selectedCandidateKeys.has(k) && !c._queued) {
+              chosenPairs.push({ entry, cand: c, key: k });
+            }
+          });
+        }
+        if (!chosenPairs.length) return;
+        await runAsyncAction(btn, async () => {
+          let okCount = 0;
+          let failCount = 0;
+          for (let i = 0; i < chosenPairs.length; i += 1) {
+            const { entry, cand, key } = chosenPairs[i];
+            btn.textContent = `Queueing ${i + 1}/${chosenPairs.length}...`;
+            try {
+              const res = await submitCandidateToQueue(entry.pick, cand);
+              if (res && res.ok !== false) {
+                cand._queued = true;
+                cand._queueError = "";
+                selectedCandidateKeys.delete(key);
+                okCount += 1;
+              } else {
+                cand._queueError = (res && res.error) || "Queue failed";
+                failCount += 1;
+              }
+            } catch (err) {
+              cand._queueError = (err && err.message) || "Queue failed";
+              failCount += 1;
+            }
+          }
+          renderSourcePanel();
+          if (okCount && !failCount) toast(`Queued ${okCount} release(s) to TorBox.`);
+          else if (okCount) toast(`Queued ${okCount} release(s); ${failCount} failed.`, "warning");
+          else toast(`Failed to queue selected release(s).`, "error");
+        }, { busyText: "Queueing..." });
+      },
+    });
+
+    const head = el("div", { class: "tmh-news-source-panel__head" },
+      el("div", {},
+        el("h3", { class: "tmh-news-source-panel__title", text: "Inline Source Search & Queue" }),
+        el("p", {
+          class: "tmh-news-source-panel__sub",
+          text: sourceSearching
+            ? sourceProgressText
+            : `Checked ${entries.length} title(s) — select cached/verified releases to send directly to TorBox Queue.`,
+        })
+      ),
+      el("div", { class: "v6-inline" },
+        queueBtn,
+        el("button", {
+          type: "button",
+          class: "v6-btn v6-btn--sm",
+          disabled: sourceSearching,
+          text: "Clear sources",
+          onclick: () => {
+            sourceResultsMap.clear();
+            selectedCandidateKeys.clear();
+            renderSourcePanel();
+          },
+        })
+      )
+    );
+
+    const progressNode = sourceSearching
+      ? el("div", { class: "tmh-news-source-progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(sourceProgressPct) },
+        el("div", { class: "tmh-news-source-progress__bar", style: `width:${sourceProgressPct}%` })
+      )
+      : null;
+
+    const groups = entries.map((entry) => {
+      const cands = entry.candidates || [];
+      const notices = entry.notices || [];
+      return el("div", { class: "tmh-news-source-group" },
+        el("div", { class: "tmh-news-source-group__head" },
+          el("div", { class: "v6-inline" },
+            entry.pick.release_code ? el("span", { class: "tmh-news-badge", text: entry.pick.release_code }) : null,
+            el("strong", { text: entry.pick.year ? `${entry.pick.title} (${entry.pick.year})` : entry.pick.title }),
+            entry.status === "searching"
+              ? el("span", { class: "tmh-news-badge", text: "Searching..." })
+              : (entry.error
+                ? el("span", { class: "tmh-news-badge tmh-news-badge--warn", text: entry.error })
+                : el("span", {
+                  class: `tmh-news-badge ${cands.some((c) => c.cached) ? "tmh-news-badge--ok" : ""}`,
+                  text: cands.length
+                    ? `${cands.length} source(s) · ${cands.filter((c) => c.cached).length} cached`
+                    : "No sources found",
+                }))
+          ),
+          el("button", {
+            type: "button",
+            class: "v6-btn v6-btn--sm",
+            text: isAdult ? "Open in Manual Finder" : "Open in Discovery",
+            title: "Opens in a new tab",
+            onclick: () => {
+              const q = String(entry.pick.release_code || entry.pick.title || "").trim();
+              const params = new URLSearchParams({
+                finder_q: q,
+                finder_mode: isAdult ? "manual" : "mainstream",
+              });
+              window.open(`/discover?${params.toString()}`, "_blank", "noopener,noreferrer");
+            },
+          })
+        ),
+        notices.length
+          ? el("p", { class: "tmh-news-source-group__notice", text: notices[0] })
+          : null,
+        cands.length
+          ? el("div", { class: "tmh-news-source-list" },
+            ...cands.slice(0, 6).map((cand, idx) => {
+              const key = candKey(entry.pick.title, cand, idx);
+              const checked = selectedCandidateKeys.has(key);
+              const sizeStr = formatSizeMb(cand.size_bytes || cand.size);
+              const metaParts = [
+                cand.cached ? "Cached" : "Uncached",
+                (cand.kind || "torrent").toUpperCase(),
+                cand.source_name || cand.provider || "",
+                sizeStr,
+                cand.seeders ? `${cand.seeders} seeders` : "",
+              ].filter(Boolean);
+              return el("div", { class: `tmh-news-source-row${cand._queued ? " is-queued" : ""}` },
+                el("label", { class: "tmh-news-source-row__check" },
+                  el("input", {
+                    type: "checkbox",
+                    checked,
+                    disabled: Boolean(cand._queued),
+                    onchange: (e) => {
+                      if (e.target.checked) selectedCandidateKeys.add(key);
+                      else selectedCandidateKeys.delete(key);
+                      renderSourcePanel();
+                    },
+                  })
+                ),
+                el("div", { class: "tmh-news-source-row__main" },
+                  el("div", { class: "tmh-news-source-row__title", text: cand.title || entry.pick.title }),
+                  el("div", { class: "tmh-news-source-row__meta" },
+                    el("span", {
+                      class: `tmh-news-badge ${cand.cached ? "tmh-news-badge--ok" : ""}`,
+                      text: cand.cached ? "Cached" : (cand.kind || "torrent").toUpperCase(),
+                    }),
+                    el("span", { text: metaParts.slice(1).join(" · ") }),
+                    cand._queueError ? el("span", { class: "tmh-news-badge tmh-news-badge--warn", text: cand._queueError }) : null
+                  )
+                ),
+                el("button", {
+                  type: "button",
+                  class: `v6-btn v6-btn--sm ${cand._queued ? "" : "v6-btn--primary"}`,
+                  disabled: Boolean(cand._queued),
+                  text: cand._queued ? "Queued ✓" : "Send to Queue",
+                  onclick: async (e) => {
+                    const b = e.currentTarget;
+                    await runAsyncAction(b, async () => {
+                      const res = await submitCandidateToQueue(entry.pick, cand);
+                      if (res && res.ok !== false) {
+                        cand._queued = true;
+                        cand._queueError = "";
+                        selectedCandidateKeys.delete(key);
+                        toast(`Queued '${cand.title || entry.pick.title}' to TorBox.`);
+                      } else {
+                        cand._queueError = (res && res.error) || "Queue failed";
+                        toast(cand._queueError, "error");
+                      }
+                      renderSourcePanel();
+                    }, { busyText: "Queueing..." });
+                  },
+                })
+              );
+            })
+          )
+          : null
+      );
+    });
+
+    sourcePanel.replaceChildren(...[head, progressNode, ...groups].filter(Boolean));
+  };
+
+  const findSourcesInline = async (picksList) => {
+    const targets = (picksList || []).filter((p) => p && p.title).slice(0, 10);
+    if (!targets.length || sourceSearching) return;
+    sourceSearching = true;
+    sourceProgressPct = 5;
+    sourceProgressText = `Searching sources for ${targets.length} title(s)...`;
+    targets.forEach((p) => {
+      sourceResultsMap.set(p.title.toLowerCase(), {
+        pick: p,
+        status: "searching",
+        candidates: [],
+        notices: [],
+        error: "",
+      });
+    });
+    renderSourcePanel();
+    sourcePanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+    for (let i = 0; i < targets.length; i += 1) {
+      const p = targets[i];
+      const mapKey = p.title.toLowerCase();
+      sourceProgressText = `Searching ${i + 1}/${targets.length}: ${p.release_code || p.title}`;
+      sourceProgressPct = Math.round(((i + 0.5) / targets.length) * 100);
+      renderSourcePanel();
+
+      const discCategory = isAdult ? (p.release_code ? "jav" : "english_adult") : "general_movie";
+      const searchQuery = p.release_code || p.title;
+      try {
+        const res = await api("/api/discover/search-cache", jsonBody({
+          query: searchQuery,
+          category: discCategory,
+          year: p.year || null,
+          stage: "fast",
+        }));
+        const cands = Array.isArray(res.results) ? res.results : [];
+        if (cands.length) {
+          const bestIdx = Math.max(0, cands.findIndex((c) => c.cached));
+          const bestCand = cands[bestIdx];
+          if (bestCand) {
+            selectedCandidateKeys.add(candKey(p.title, bestCand, bestIdx));
+          }
+        }
+        sourceResultsMap.set(mapKey, {
+          pick: p,
+          status: "done",
+          candidates: cands,
+          notices: Array.isArray(res.provider_notices) ? res.provider_notices : [],
+          error: res.ok === false ? (res.error || "Search failed") : "",
+        });
+      } catch (err) {
+        sourceResultsMap.set(mapKey, {
+          pick: p,
+          status: "error",
+          candidates: [],
+          notices: [],
+          error: (err && err.message) || "Source search failed",
+        });
+      }
+    }
+    sourceSearching = false;
+    sourceProgressPct = 100;
+    renderSourcePanel();
+  };
+
   const syncBatchBar = (slice) => {
-    const { runDiscoveryQuery } = ctx;
     if (!selectedTitles.size) {
       batchBar.hidden = true;
       batchBar.replaceChildren();
@@ -322,6 +639,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     }
     batchBar.hidden = false;
     const chosen = Array.from(selectedTitles);
+    const chosenPicks = currentPicks.filter((p) => p.title && selectedTitles.has(p.title));
     batchBar.replaceChildren(
       el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: `${chosen.length} selected` }),
       el("button", {
@@ -345,16 +663,9 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
       el("button", {
         type: "button",
         class: "v6-btn v6-btn--sm v6-btn--primary",
-        text: isAdult ? "Send selected to Manual Finder" : "Send selected to Discovery",
+        text: `Find sources inline (${Math.min(chosenPicks.length, 10)})`,
         onclick: () => {
-          if (chosen.length > 1 && navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(chosen.join("\n")).catch(() => {});
-          }
-          if (currentOnNavigate) currentOnNavigate();
-          runDiscoveryQuery(chosen[0], category);
-          if (chosen.length > 1) {
-            toast(`Opened '${chosen[0]}' and copied ${chosen.length} selected titles to clipboard.`);
-          }
+          findSourcesInline(chosenPicks);
         },
       })
     );
@@ -387,6 +698,10 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     currentPicks = picks;
     currentOnNavigate = onNavigate;
     const total = picks.length;
+    foldHeader.hidden = total === 0;
+    if (foldContent.hidden) {
+      foldToggleBtn.textContent = `Show results (${total})`;
+    }
     const totalPages = Math.max(1, Math.ceil(total / SHOWCASE_PAGE_SIZE));
     const safePage = Math.min(Math.max(1, page), totalPages);
     currentPage = safePage;
@@ -443,7 +758,8 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
               openCatalogSearch,
               runDiscoveryQuery,
               onNavigate,
-              (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`)
+              (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`),
+              (p) => findSourcesInline([p])
             )
           )
         )
@@ -492,7 +808,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     }
   };
 
-  return { close, metaRow, statusNote, scrollBody, gridHost, pagerHost, renderPage };
+  return { close, metaRow, statusNote, scrollBody, foldHeader, gridHost, pagerHost, renderPage };
 }
 
 function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false, initialPlan = null } = {}) {
@@ -589,7 +905,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       executeBtn
     )
   );
-  showcase.scrollBody.insertBefore(chatBox, showcase.gridHost);
+  showcase.scrollBody.insertBefore(chatBox, showcase.foldHeader || showcase.scrollBody.firstChild);
 
   const renderThread = () => {
     chatThread.replaceChildren(
@@ -629,11 +945,11 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     showcase.statusNote.textContent = "AI Agent is analyzing your request and preparing a narrow-down plan...";
     executeBtn.disabled = true;
     try {
-      const res = await runNewsTask("/api/news/agent/chat", jsonBody({
+      const res = await runNewsTask("/api/news/agent/chat", {
         category,
         prompt: initialPrompt,
         messages: chatHistory,
-      }), {
+      }, {
         onUpdate: (task) => {
           if (task.message) showcase.statusNote.textContent = task.message;
         },
@@ -673,14 +989,14 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       ? "Running fresh live scrape & context ranking (up to 100 titles)..."
       : "Executing approved plan based on your prompt context (up to 100 titles)...";
     try {
-      const res = await runNewsTask("/api/news/agent/ask", jsonBody({
+      const res = await runNewsTask("/api/news/agent/ask", {
         category,
         prompt: initialPrompt,
         use_playwright: usePlaywright,
         exclude_in_library: excludeInLibrary,
         refresh,
         approved_plan: proposedPlan,
-      }), {
+      }, {
         onUpdate: (task) => {
           if (task.message) showcase.statusNote.textContent = task.message;
         },
@@ -713,8 +1029,6 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         return;
       }
       showcase.renderPage(picks, 1);
-      collapsedSummary.textContent = `Plan executed · ${picks.length} results`;
-      chatBox.classList.add("is-collapsed");
     } catch (err) {
       showcase.statusNote.textContent = err.message || "AI Curator failed.";
     }
@@ -799,7 +1113,7 @@ function buildForYouSection(ctx) {
             class: "tmh-news-inline-link",
             text: "Refresh taste",
             onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-              const res = await runNewsTask("/api/news/agent/taste/refresh", jsonBody({ category: n.category || "general" }));
+              const res = await runNewsTask("/api/news/agent/taste/refresh", { category: n.category || "general" });
               n.forYou = res;
               n.forYouCategory = n.category || "general";
               toast("Taste profile updated from your library.");
@@ -846,9 +1160,12 @@ function libraryBadgeNode(el, pick) {
 }
 
 function posterFallbackNode(el, pick, showSource = true) {
+  const coverNote = pick && (pick.cover_note || (pick.cover_status === "unavailable" ? "Cover not available at sources" : ""));
   return el("div", { class: "tmh-news-pick__fallback" },
     el("span", { class: "tmh-news-pick__monogram", text: initialsFor(pick.title) }),
-    showSource ? el("span", { class: "tmh-news-pick__src", text: pick.source_name || "Curated" }) : null
+    coverNote
+      ? el("span", { class: "tmh-news-pick__cover-note", text: coverNote })
+      : (showSource ? el("span", { class: "tmh-news-pick__src", text: pick.source_name || "Curated" }) : null)
   );
 }
 
@@ -861,7 +1178,7 @@ function posterVisual(el, pick, { showSource = true } = {}) {
       onerror: (e) => {
         const img = e.currentTarget;
         if (img && img.parentElement) {
-          img.replaceWith(posterFallbackNode(el, pick, showSource));
+          img.replaceWith(posterFallbackNode(el, { ...pick, cover_note: "Cover not available at sources" }, showSource));
         }
       },
     });
@@ -884,13 +1201,13 @@ function isConcreteMediaPick(pick, category) {
   if (category === "adult") {
     const hasCode = Boolean(pick.release_code || /\b[A-Z]{2,6}-\d{2,5}\b/.test(title.toUpperCase()));
     const src = String(pick.source_name || "").toLowerCase();
-    const fromRealCatalog = src.includes("theporndb") || src.includes("drunkenslug") || src.includes("adults index");
+    const fromRealCatalog = src.includes("theporndb") || src.includes("drunkenslug") || src.includes("adults index") || src.includes("jav local") || src.includes("javword");
     if (!hasCode && !fromRealCatalog && !pick.year) return false;
   }
   return true;
 }
 
-function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQuery, onNavigate, onExplore) {
+function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQuery, onNavigate, onExplore, onFindSources = null) {
   if (pick.in_library) {
     return el("button", {
       type: "button",
@@ -913,13 +1230,26 @@ function pickActionButton(el, pick, category, openCatalogSearch, runDiscoveryQue
       },
     });
   }
+  if (typeof onFindSources === "function") {
+    return el("button", {
+      type: "button",
+      class: "v6-btn v6-btn--sm v6-btn--primary",
+      text: "Find sources",
+      onclick: () => onFindSources(pick),
+    });
+  }
   return el("button", {
     type: "button",
     class: "v6-btn v6-btn--sm v6-btn--primary",
     text: category === "adult" ? "Find in Manual Finder" : "Find in Discovery",
+    title: "Opens in a new tab",
     onclick: () => {
-      if (onNavigate) onNavigate();
-      runDiscoveryQuery(pick.title, category);
+      const q = String(pick.release_code || pick.title || "").trim();
+      const params = new URLSearchParams({
+        finder_q: q,
+        finder_mode: category === "adult" ? "manual" : "mainstream",
+      });
+      window.open(`/discover?${params.toString()}`, "_blank", "noopener,noreferrer");
     },
   });
 }
@@ -953,13 +1283,13 @@ function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
   const loadTopic = async (refresh = false) => {
     showcase.statusNote.textContent = refresh ? "Scraping fresh titles & covers..." : "Loading curated titles and covers...";
     try {
-      const res = await runNewsTask("/api/news/explore", jsonBody({
+      const res = await runNewsTask("/api/news/explore", {
         category,
         query,
         label,
         keyword_key: keywordKey,
         refresh,
-      }), {
+      }, {
         onUpdate: (task) => {
           if (task.message) showcase.statusNote.textContent = task.message;
         },
@@ -978,8 +1308,6 @@ function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
         ? `${picks.length} curated 18+ titles ready — pick one to send to Manual Finder.`
         : `${picks.length} curated titles ready — pick one to search in Discovery.`;
       showcase.renderPage(picks, 1);
-      collapsedSummary.textContent = `Plan executed · ${picks.length} results`;
-      chatBox.classList.add("is-collapsed");
     } catch (err) {
       showcase.statusNote.textContent = err.message || "Could not load topic picks.";
     }
@@ -994,13 +1322,41 @@ function openArticleReader(ctx, article, relatedPicks) {
     if (activeModal && typeof activeModal.close === "function") activeModal.close();
   };
   const briefPoints = Array.isArray(article.brief_points) ? article.brief_points : [];
+  const briefCover = safeHref(article.cover_url) || (relatedPicks[0] && safeHref(relatedPicks[0].poster_url)) || "";
   const body = el("div", { class: "tmh-news-brief" },
+    briefCover
+      ? el("div", { class: "tmh-news-brief__cover" },
+        el("img", {
+          src: briefCover,
+          alt: article.title || "Brief cover",
+          loading: "lazy",
+          onerror: (e) => {
+            const box = e.currentTarget && e.currentTarget.parentElement;
+            if (box) box.remove();
+          },
+        })
+      )
+      : null,
     el("div", { class: "tmh-news-hero__meta" },
       article.badge_label ? el("span", { class: "tmh-news-badge", text: article.badge_label }) : null,
       el("span", { text: [article.source_name || "Editorial", article.published_at].filter(Boolean).join(" · ") })
     ),
     article.subtitle ? el("p", { class: "v6-panel__note", style: "margin:0", text: article.subtitle }) : null,
     el("p", { style: "margin:0;line-height:1.65;max-width:68ch", text: article.body_text || article.summary || "" }),
+    article.source_notice
+      ? el("div", { class: "tmh-news-brief__notice", role: "status" },
+        el("span", { text: article.source_notice }),
+        safeHref(article.source_url)
+          ? el("a", {
+            class: "tmh-news-brief__notice-link",
+            href: safeHref(article.source_url),
+            target: "_blank",
+            rel: "noopener noreferrer",
+            text: safeHref(article.source_url),
+          })
+          : null
+      )
+      : null,
     briefPoints.length
       ? el("div", { class: "tmh-news-brief__editorial" },
         ...briefPoints.map((pt) => el("div", { class: "tmh-news-brief__point" },
@@ -1724,13 +2080,29 @@ function renderNewsResults(container, ctx) {
     return;
   }
 
-  const articleIds = new Set(n.articles.map((a) => a.id));
-  const visiblePicks = activeType === "all"
-    ? n.picks
-    : n.picks.filter((p) => !p.article_id || articleIds.has(p.article_id));
+  const dedupeByTitle = (items) => {
+    const out = [];
+    const seen = new Set();
+    for (const item of Array.isArray(items) ? items : []) {
+      const key = String((item && item.title) || "").trim().toLowerCase();
+      if (key) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      out.push(item);
+    }
+    return out;
+  };
 
-  const featured = n.articles[0] || null;
-  const sideArticles = n.articles.slice(1, 4);
+  const uniqueArticles = dedupeByTitle(n.articles);
+  const uniquePicks = dedupeByTitle(n.picks);
+  const articleIds = new Set(uniqueArticles.map((a) => a.id));
+  const visiblePicks = activeType === "all"
+    ? uniquePicks
+    : uniquePicks.filter((p) => !p.article_id || articleIds.has(p.article_id));
+
+  const featured = uniqueArticles[0] || null;
+  const sideArticles = uniqueArticles.slice(1, 4);
 
   if (featured) {
     const heroPicks = n.picks.filter((p) => p.article_id === featured.id);
@@ -2024,7 +2396,7 @@ function renderNewsResults(container, ctx) {
     );
   }
 
-  const remainingArticles = featured ? n.articles.slice(4) : n.articles;
+  const remainingArticles = featured ? uniqueArticles.slice(4) : uniqueArticles;
   if (remainingArticles.length) {
     const syncText = n.lastSync ? formatSyncTime(n.lastSync.finished_at || n.lastSync.started_at) : "";
     container.append(
@@ -2036,8 +2408,22 @@ function renderNewsResults(container, ctx) {
         el("div", { class: "tmh-news-articles-grid" },
           ...remainingArticles.map((art) => {
             const rel = n.picks.filter((p) => p.article_id === art.id);
+            const cardCover = safeHref(art.cover_url) || (rel[0] && safeHref(rel[0].poster_url)) || "";
             return el("article", { class: "tmh-news-card" },
               el("div", {},
+                el("div", { class: "tmh-news-card__cover" },
+                  cardCover
+                    ? el("img", {
+                      src: cardCover,
+                      alt: art.title || "Editorial brief",
+                      loading: "lazy",
+                      onerror: (e) => {
+                        const img = e.currentTarget;
+                        if (img && img.parentElement) img.replaceWith(posterFallbackNode(el, art, false));
+                      },
+                    })
+                    : posterFallbackNode(el, art, false)
+                ),
                 el("div", { class: "tmh-news-card__meta" },
                   el("span", { class: "tmh-news-badge", text: art.badge_label || "Editorial" }),
                   el("span", { text: [art.source_name, art.published_at].filter(Boolean).join(" · ") })

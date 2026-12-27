@@ -15,7 +15,7 @@ MAX_APPROVED_TITLES = 50
 _NEWS_CATEGORIES = ("general", "adult")
 _EVENT_TYPES = ("send_to_finder", "ai_prompt", "topic_open")
 _PLAN_TEXT_FIELDS = ("content_hint", "person_name", "search_query", "agent_note")
-_CONTENT_HINTS = ("jav", "english_adult", "all")
+_CONTENT_HINTS = ("jav", "english_adult", "cinema_archive", "all")
 
 
 def _clean_category(value, default="general", *, allow_all=False):

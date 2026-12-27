@@ -13590,6 +13590,7 @@ function selectCuratedSub(subId) {
     if (state.view === "discover") primeDiscoverTab(state.discover.tab);
     if (state.view === "news") loadNewsFeed(newsContext(), false);
     handleTraktReturn();
+    handleFinderQueryParams();
     if (state.view === "downloads" && hasActiveDownloadsWork(state.downloads, state.task)) startDownloadsPoll();
     if (state.view === "trakt" && traktConnected()) loadTraktFeed(true);
   }
@@ -13620,6 +13621,35 @@ function selectCuratedSub(subId) {
       loadTraktStatus().then(() => render());
     }
     // Drop the query string so a refresh does not repeat the toast.
+    try {
+      history.replaceState(null, "", location.pathname + location.hash);
+    } catch (_) { /* ignore */ }
+  }
+
+  function handleFinderQueryParams() {
+    let params;
+    try {
+      params = new URLSearchParams(location.search);
+    } catch (_) {
+      return;
+    }
+    const q = (params.get("finder_q") || "").trim();
+    const mode = (params.get("finder_mode") || "").trim().toLowerCase();
+    if (!q && !mode) return;
+    if (mode === "manual") {
+      state.discover.tab = "manual";
+      state.discover.finder.manual.open = true;
+      state.discover.finder.manual.q = q;
+      state.discover.finder.manual.requestKey = "";
+      showView("discover");
+      if (q.length >= 2) runManualAvailability(false);
+    } else if (q) {
+      state.discover.tab = "mainstream";
+      state.discover.cat = "general_movie";
+      state.discover.q = q;
+      showView("discover");
+      loadDiscover(true);
+    }
     try {
       history.replaceState(null, "", location.pathname + location.hash);
     } catch (_) { /* ignore */ }
