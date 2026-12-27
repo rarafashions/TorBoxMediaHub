@@ -95,6 +95,10 @@ class TitleLifecycleTests(unittest.TestCase):
                 library_workers.builtin,
                 "inspect_target",
                 return_value={"duration_seconds": 9780, "subtitles": [], "artwork": []},
+            ), patch.object(
+                library_workers,
+                "_inventory_post_enrichment",
+                return_value={"summary": "", "completed": True},
             ):
                 db.init_db()
                 db.save_settings({"local_scan_paths": json.dumps([media_dir])})

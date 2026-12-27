@@ -99,6 +99,7 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
 
     TASK_MGR.update(total=len(found_files), current=0, message=f"Found {len(found_files)} local videos...")
     ids: List[int] = []
+    new_ids: List[int] = []
     observed_paths: set[str] = set()
 
     # Probe in a bounded pool before opening the database write transaction.
@@ -221,6 +222,8 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
 
             mid = db.upsert_media_item(payload, conn=conn)
             ids.append(mid)
+            if not existing:
+                new_ids.append(mid)
             inspections[mid] = probe
             observed_paths.add(_normalized_local_path(norm_p))
             if idx % 25 == 0 or idx == len(found_files):
@@ -302,14 +305,164 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
 
     skipped_probe_count = sum(1 for probe in inspections.values() if probe.get("skipped_unchanged"))
     skipped_note = f" ({skipped_probe_count} unchanged skipped)" if skipped_probe_count else ""
+    classification_note = ""
+    auto_note = ""
+    classification_ok = False
+    if not TASK_MGR.cancellation_requested():
+        try:
+            classification = _run_classification_pass()
+            classification_ok = True
+            classification_note = (
+                f" {classification['classified']} classified, "
+                f"{classification['review']} needs review."
+            )
+        except Exception as exc:
+            logger.warning("Local scan classification failed: %s", type(exc).__name__)
+            scan_warnings.append("Some videos could not be classified.")
+    if classification_ok and not TASK_MGR.cancellation_requested():
+        auto_result = _inventory_post_enrichment(new_ids)
+        if auto_result.get("summary"):
+            auto_note = " " + str(auto_result["summary"])
     summary = (
         f"Local scan completed: {len(ids)} files processed{skipped_note}; "
-        f"{archived_missing_local} missing Library item(s) archived to history. "
-        "Use Enrich metadata and Search subtitles in Download monitor to find additional information."
+        f"{archived_missing_local} missing Library item(s) archived to history."
+        f"{classification_note}{auto_note}"
     )
     if scan_warnings:
         summary += " Warnings: " + " | ".join(scan_warnings[:3])
     TASK_MGR.finish(summary)
+
+
+def _run_classification_pass() -> Dict[str, int]:
+    """Record classifier verdicts for pending/stale rows without finishing the task.
+
+    This is the provider-free Naming & Classification phase shared by the
+    explicit ``classify_pending`` task and by inventory workers.
+    """
+    candidates = db.get_reclassify_candidates(limit=5000)
+    learned_rules = db.get_learned_classification_rules(limit=500)
+    total = len(candidates)
+    TASK_MGR.update(total=total, current=0, message=f"Reclassifying {total} items...")
+    classified_count = 0
+    review_count = 0
+    skipped_count = 0
+    for idx, item in enumerate(candidates, start=1):
+        if TASK_MGR.cancellation_requested() is True:
+            break
+        try:
+            # media_items stores provider evidence separately; feed it back so
+            # a reclassification does not lose studio/genre signals that the
+            # original import used.
+            metadata = {
+                "name": item.get("title") or "",
+                "studio": item.get("studio") or "",
+                "genres": item.get("genres") or [],
+                "description": item.get("plot") or "",
+                "year": item.get("year") or None,
+                "tmdb_id": item.get("tmdb_id") or None,
+            }
+            result = class_eng.classify_media(
+                item.get("file_name") or "",
+                item.get("parent_name") or "",
+                normalized_title=item.get("normalized_title") or item.get("title") or None,
+                metadata=metadata,
+                learned_rules=learned_rules,
+            )
+            old_category = str(item.get("content_category") or "uncategorized")
+            stored_code = str(item.get("code_id") or "").strip()
+            new_category = result.get("detected_category")
+            if old_category == "jav":
+                if item.get("classification_method") == "roxxy_source_jav":
+                    result = dict(result)
+                    result["classification_status"] = "classified"
+                    result["detected_category"] = "jav"
+                    result["classification_method"] = "roxxy_source_jav"
+                    result["signals"] = list(result.get("signals") or []) + ["roxxy_source:jav"]
+                    new_category = "jav"
+                keeps_jav = (
+                    result.get("classification_status") == "classified"
+                    and new_category == "jav"
+                )
+                if not keeps_jav:
+                    # The batch has no metadata provider, so it can neither
+                    # confirm nor refute a stored code. A code a provider
+                    # already validated is the evidence that put the row on
+                    # the JAV surface; a code parsed from the file name alone
+                    # still needs a human.
+                    code_source = str(item.get("metadata_source") or "").strip().lower()
+                    trusted_code = stored_code and code_source not in _JAV_FILENAME_ONLY_SOURCES
+                    result = dict(result)
+                    if trusted_code:
+                        result["classification_status"] = "classified"
+                        result["detected_category"] = "jav"
+                        result["classification_method"] = "stored_jav_code"
+                        result["signals"] = list(result.get("signals") or []) + [
+                            f"stored_jav_code:{stored_code}"
+                        ]
+                    else:
+                        result["classification_status"] = "needs_review"
+                        result["detected_category"] = None
+                        result["warnings"] = list(result.get("warnings") or []) + [
+                            "JAV without a verified production code; category kept for review."
+                        ]
+            result = _guard_adult_reclassification(item, result)
+            if _unmatched_movie_should_be_adult(item) and (
+                result.get("classification_status") != "classified"
+                or result.get("detected_category") == "general_movie"
+            ):
+                # No TMDb match, no JAV code, no Indo signal: the General Movie
+                # bucket was only holding adult scenes that no provider knows.
+                result = dict(result)
+                result["classification_status"] = "classified"
+                result["detected_category"] = "english_adult"
+                result["classification_method"] = "unmatched_adult_fallback"
+                result["signals"] = list(result.get("signals") or []) + [
+                    "no_provider_match", "no_indo_signal",
+                ]
+                result["warnings"] = list(result.get("warnings") or []) + [
+                    "No TMDb match and no Indo/JAV signal; categorized as English Adult."
+                ]
+            result = _preserve_evidence_backed_category(old_category, item, result)
+            # Record a verdict for every candidate. The category only moves
+            # when the bucket was provisional or an adult/episodic verdict is
+            # provable; provider-canonical titles are never replaced.
+            saved = db.save_classification_result(
+                int(item["id"]), result,
+                changed_by="classifier",
+                note="Batch reclassification",
+                apply_category=_reclassification_category_change_allowed(
+                    old_category, result, item
+                ),
+                apply_title=not bool(
+                    item.get("has_metadata") or item.get("title_is_manual")
+                ),
+            )
+            if saved:
+                if saved.get("classification_status") == "classified":
+                    classified_count += 1
+                else:
+                    review_count += 1
+            else:
+                skipped_count += 1
+        except PermissionError:
+            skipped_count += 1
+        except Exception as exc:
+            skipped_count += 1
+            TASK_MGR.update(log_line=f"Classification error for media #{item.get('id')}: {exc}")
+        TASK_MGR.update(
+            current=idx,
+            message=f"Classifying ({idx}/{total}) — classified {classified_count}, review {review_count}...",
+        )
+    try:
+        db.consolidate_series_groups()
+    except Exception:
+        pass
+    return {
+        "total": total,
+        "classified": classified_count,
+        "review": review_count,
+        "skipped": skipped_count,
+    }
 
 
 def _classify_pending_worker() -> None:
@@ -321,126 +474,10 @@ def _classify_pending_worker() -> None:
     when the evidence is provable (see ``_reclassification_category_change_allowed``).
     """
     try:
-        candidates = db.get_reclassify_candidates(limit=5000)
-        learned_rules = db.get_learned_classification_rules(limit=500)
-        total = len(candidates)
-        TASK_MGR.update(total=total, current=0, message=f"Reclassifying {total} items...")
-        classified_count = 0
-        review_count = 0
-        skipped_count = 0
-        for idx, item in enumerate(candidates, start=1):
-            if TASK_MGR.cancellation_requested() is True:
-                break
-            try:
-                # media_items stores provider evidence separately; feed it back so
-                # a reclassification does not lose studio/genre signals that the
-                # original import used.
-                metadata = {
-                    "name": item.get("title") or "",
-                    "studio": item.get("studio") or "",
-                    "genres": item.get("genres") or [],
-                    "description": item.get("plot") or "",
-                    "year": item.get("year") or None,
-                    "tmdb_id": item.get("tmdb_id") or None,
-                }
-                result = class_eng.classify_media(
-                    item.get("file_name") or "",
-                    item.get("parent_name") or "",
-                    normalized_title=item.get("normalized_title") or item.get("title") or None,
-                    metadata=metadata,
-                    learned_rules=learned_rules,
-                )
-                old_category = str(item.get("content_category") or "uncategorized")
-                stored_code = str(item.get("code_id") or "").strip()
-                new_category = result.get("detected_category")
-                if old_category == "jav":
-                    if item.get("classification_method") == "roxxy_source_jav":
-                        result = dict(result)
-                        result["classification_status"] = "classified"
-                        result["detected_category"] = "jav"
-                        result["classification_method"] = "roxxy_source_jav"
-                        result["signals"] = list(result.get("signals") or []) + ["roxxy_source:jav"]
-                        new_category = "jav"
-                    keeps_jav = (
-                        result.get("classification_status") == "classified"
-                        and new_category == "jav"
-                    )
-                    if not keeps_jav:
-                        # The batch has no metadata provider, so it can neither
-                        # confirm nor refute a stored code. A code a provider
-                        # already validated is the evidence that put the row on
-                        # the JAV surface; a code parsed from the file name alone
-                        # still needs a human.
-                        code_source = str(item.get("metadata_source") or "").strip().lower()
-                        trusted_code = stored_code and code_source not in _JAV_FILENAME_ONLY_SOURCES
-                        result = dict(result)
-                        if trusted_code:
-                            result["classification_status"] = "classified"
-                            result["detected_category"] = "jav"
-                            result["classification_method"] = "stored_jav_code"
-                            result["signals"] = list(result.get("signals") or []) + [
-                                f"stored_jav_code:{stored_code}"
-                            ]
-                        else:
-                            result["classification_status"] = "needs_review"
-                            result["detected_category"] = None
-                            result["warnings"] = list(result.get("warnings") or []) + [
-                                "JAV without a verified production code; category kept for review."
-                            ]
-                result = _guard_adult_reclassification(item, result)
-                if _unmatched_movie_should_be_adult(item) and (
-                    result.get("classification_status") != "classified"
-                    or result.get("detected_category") == "general_movie"
-                ):
-                    # No TMDb match, no JAV code, no Indo signal: the General Movie
-                    # bucket was only holding adult scenes that no provider knows.
-                    result = dict(result)
-                    result["classification_status"] = "classified"
-                    result["detected_category"] = "english_adult"
-                    result["classification_method"] = "unmatched_adult_fallback"
-                    result["signals"] = list(result.get("signals") or []) + [
-                        "no_provider_match", "no_indo_signal",
-                    ]
-                    result["warnings"] = list(result.get("warnings") or []) + [
-                        "No TMDb match and no Indo/JAV signal; categorized as English Adult."
-                    ]
-                result = _preserve_evidence_backed_category(old_category, item, result)
-                # Record a verdict for every candidate. The category only moves
-                # when the bucket was provisional or an adult/episodic verdict is
-                # provable; provider-canonical titles are never replaced.
-                saved = db.save_classification_result(
-                    int(item["id"]), result,
-                    changed_by="classifier",
-                    note="Batch reclassification",
-                    apply_category=_reclassification_category_change_allowed(
-                        old_category, result, item
-                    ),
-                    apply_title=not bool(
-                        item.get("has_metadata") or item.get("title_is_manual")
-                    ),
-                )
-                if saved:
-                    if saved.get("classification_status") == "classified":
-                        classified_count += 1
-                    else:
-                        review_count += 1
-                else:
-                    skipped_count += 1
-            except PermissionError:
-                skipped_count += 1
-            except Exception as exc:
-                skipped_count += 1
-                TASK_MGR.update(log_line=f"Classification error for media #{item.get('id')}: {exc}")
-            TASK_MGR.update(
-                current=idx,
-                message=f"Classifying ({idx}/{total}) — classified {classified_count}, review {review_count}...",
-            )
-        try:
-            db.consolidate_series_groups()
-        except Exception:
-            pass
+        result = _run_classification_pass()
         TASK_MGR.finish(
-            f"Classification completed: {classified_count} classified, {review_count} needs review, {skipped_count} skipped."
+            f"Classification completed: {result['classified']} classified, "
+            f"{result['review']} needs review, {result['skipped']} skipped."
         )
     except Exception as exc:
         TASK_MGR.finish(f"Classification failed: {exc}")
@@ -594,8 +631,16 @@ def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = N
         TASK_MGR.finish(f"Metadata enrichment finished: {count}/{len(ids)} selected items processed. Some may have no match; review the task log.")
 
 
-def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> None:
-    """Language-aware batch retrieval: scan first, fetch only missing targets."""
+def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+    """Language-aware subtitle batch: scan first, fetch only missing targets.
+
+    Returns a summary dict without finishing the shared task, so inventory
+    workers can run it as an automatic follow-on phase inside their own task.
+    """
+    result: Dict[str, Any] = {
+        "summary": "", "processed": 0, "downloaded": 0,
+        "total": 0, "indo_skipped": 0, "cancelled": False,
+    }
     settings = db.get_settings()
     prefs = db.get_subtitle_preferences()
     indonesian_enabled = prefs["indonesian_enabled"]
@@ -604,8 +649,8 @@ def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> None:
     else:
         all_targets = db.get_media_items_by_ids([int(mid) for mid in media_ids])
     if not all_targets:
-        TASK_MGR.finish("No media items available for subtitle processing.")
-        return
+        result["summary"] = "No media items available for subtitle processing."
+        return result
 
     # Indo videos intentionally do not enter any subtitle workflow: no subtitle
     # inventory scan, FFprobe, provider lookup, or download is performed.
@@ -620,15 +665,17 @@ def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> None:
         item for item in all_targets
         if (item.get("content_category") or "").lower() not in skip_categories
     ]
+    result["indo_skipped"] = indo_skipped
     if not targets:
-        TASK_MGR.finish(
+        result["summary"] = (
             f"Subtitle processing skipped: all {indo_skipped} media items are category Indo/IndonesiaMovies; "
             "subtitle search is disabled for these categories."
         )
-        return
+        return result
 
     db.verify_subtitle_files()
     total = len(targets)
+    result["total"] = total
     TASK_MGR.update(
         total=total, current=0,
         message=f"Checking subtitles for {total} eligible items; skipped {indo_skipped} Indo/IndonesiaMovies items..."
@@ -748,14 +795,142 @@ def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> None:
             future.result()
 
     stats = db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
+    result["processed"] = processed
+    result["downloaded"] = downloaded_count
     if TASK_MGR.cancellation_requested():
-        TASK_MGR.finish(
+        result["cancelled"] = True
+        result["summary"] = (
             f"Subtitle search stopped: {processed}/{total} selected items checked; "
             f"downloaded this run: {downloaded_count}. Saved changes remain in the library."
         )
-        return
-    TASK_MGR.finish(
+        return result
+    result["summary"] = (
         f"Dual-language subtitle scan completed. English-ready: {stats['ready'] + stats['complete']}; "
         f"Complete: {stats['complete']}; downloaded this run: {downloaded_count}; "
         f"Indo skipped: {indo_skipped}."
     )
+    return result
+
+
+def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> None:
+    result = _execute_subtitle_batch(media_ids)
+    TASK_MGR.finish(result.get("summary") or "Subtitle search finished.")
+
+
+def _auto_enrich_eligible(item: Dict[str, Any]) -> bool:
+    """Only confirmed categories enter automatic metadata/subtitle follow-ons."""
+    status = str(item.get("classification_status") or "").strip().lower()
+    category = str(item.get("content_category") or "").strip().lower()
+    if status not in ("classified", "manually_classified"):
+        return False
+    return bool(category and category not in ("uncategorized", "needs_review"))
+
+
+def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dict[str, Any]:
+    """Automatic enrich -> subtitle follow-on after a successful inventory.
+
+    * Fresh install (first-run marker absent): process the initial Library once,
+      then persist the marker so this never repeats.
+    * Later inventories: process only new videos discovered outside TMH
+      (``new_media_ids`` from Scan Local or full Sync Cloud).
+    * Auto-added downloads do not call this helper; they only use source hints.
+
+    Runs inside the inventory task lock and only touches confirmed categories,
+    preserving manual titles, categories, covers and subtitle choices.
+    """
+    result: Dict[str, Any] = {
+        "first_run": False,
+        "enriched": 0,
+        "subtitle_processed": 0,
+        "subtitle_downloaded": 0,
+        "completed": False,
+        "summary": "",
+    }
+    try:
+        first_run = not db.is_first_run_library_bootstrap_completed()
+    except Exception as exc:
+        logger.warning(
+            "Automatic inventory enrichment skipped; first-run marker unavailable (%s).",
+            type(exc).__name__,
+        )
+        return result
+    try:
+        if TASK_MGR.cancellation_requested():
+            return result
+        if first_run:
+            result["first_run"] = True
+            enrich_ids = [
+                int(item["id"])
+                for item in db.query_media_items(needs_enrichment=True)
+                if _auto_enrich_eligible(item)
+            ]
+            subtitle_ids = [
+                int(item["id"])
+                for item in db.query_media_items()
+                if _auto_enrich_eligible(item)
+            ]
+        else:
+            wanted: List[int] = []
+            seen = set()
+            for raw_id in new_media_ids or []:
+                try:
+                    media_id = int(raw_id)
+                except (TypeError, ValueError):
+                    continue
+                if media_id > 0 and media_id not in seen:
+                    seen.add(media_id)
+                    wanted.append(media_id)
+            if not wanted:
+                result["completed"] = True
+                return result
+            items = db.get_media_items_by_ids(wanted)
+            eligible = [int(item["id"]) for item in items if _auto_enrich_eligible(item)]
+            if not eligible:
+                result["completed"] = True
+                return result
+            enrich_ids = eligible
+            subtitle_ids = eligible
+
+        if enrich_ids:
+            TASK_MGR.update(
+                stage="Enrich metadata",
+                total=len(enrich_ids),
+                current=0,
+                message=(
+                    f"First-run library setup: enriching metadata for {len(enrich_ids)} item(s)..."
+                    if first_run else
+                    f"New videos: enriching metadata for {len(enrich_ids)} item(s)..."
+                ),
+            )
+            result["enriched"] = int(_enrich_ids_internal(enrich_ids) or 0)
+
+        sub_cancelled = False
+        if subtitle_ids and not TASK_MGR.cancellation_requested():
+            TASK_MGR.update(
+                stage="Search subtitles",
+                total=len(subtitle_ids),
+                current=0,
+                message=f"Checking subtitles for {len(subtitle_ids)} item(s)...",
+            )
+            sub_result = _execute_subtitle_batch(subtitle_ids)
+            result["subtitle_processed"] = int(sub_result.get("processed") or 0)
+            result["subtitle_downloaded"] = int(sub_result.get("downloaded") or 0)
+            sub_cancelled = bool(sub_result.get("cancelled"))
+
+        cancelled = bool(TASK_MGR.cancellation_requested()) or sub_cancelled
+        if first_run and not cancelled:
+            db.mark_first_run_library_bootstrap_completed()
+        result["completed"] = not cancelled
+        if not cancelled:
+            label = "First-run library setup" if first_run else "New videos"
+            parts = [f"{result['enriched']} metadata-enriched"]
+            if subtitle_ids:
+                parts.append(
+                    f"{result['subtitle_processed']} subtitle-checked, "
+                    f"{result['subtitle_downloaded']} subtitle(s) downloaded"
+                )
+            result["summary"] = f"{label}: " + ", ".join(parts) + "."
+    except Exception as exc:
+        logger.warning("Automatic inventory enrichment failed: %s", type(exc).__name__)
+        result["error"] = type(exc).__name__
+    return result

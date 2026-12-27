@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import builtin_inspection as builtin
 from typing import Any, Dict, List, Optional
 
+import classification_engine as class_eng
 import database_manager as db
 import metadata_engine as meta_eng
 import subtitle_engine as sub_eng
@@ -19,7 +20,11 @@ from import_policy import (
     _process_import_subtitles,
     normalize_media_entry_payload,
 )
-from library_workers import _enrich_ids_internal, _is_video_file
+from library_workers import (
+    _inventory_post_enrichment,
+    _is_video_file,
+    _run_classification_pass,
+)
 from roxxy_download_engine import attach_provided_subtitles, cache_library_poster
 from roxxy_module import invalidate_library_index, source_category
 from task_state import TASK_MGR, TaskCancelled
@@ -757,12 +762,11 @@ def _run_cloud_sync(
                 saved_item = _apply_roxxy_manifest_provenance(current_item, hint_metadata)
                 entry["content_category"] = saved_item.get("content_category") or declared_category
                 continue
-            if not hint_metadata:
-                continue
             source_cat = str(entry.get("content_category") or "").strip().lower()
-            if source_cat in ("general_movie", "tv_show", "anime", "donghua", "indo_movie", "jav"):
+            if source_cat in db.VALID_CATEGORIES and source_cat != "uncategorized":
                 # Source category from Discovery/addon is authoritative; preserve it
                 # instead of letting filename heuristics re-file Donghua/Anime/Movies.
+                # Applies per downloaded file, including hints without metadata.
                 try:
                     norm = str(hint_metadata.get("name") or "").strip()[:300]
                     verdict = {
@@ -774,16 +778,23 @@ def _run_cloud_sync(
                         "signals": [f"discovery_source:{source_cat}"],
                         "classifier_version": class_eng.CLASSIFIER_VERSION,
                     }
-                    db.save_classification_result(
+                    saved_item = db.save_classification_result(
                         mid,
                         verdict,
                         changed_by="discovery_source",
                         note=f"Discovery source category ({source_cat}) is authoritative.",
                         conn=classify_conn,
                     )
-                except Exception:
-                    pass
+                    if saved_item and saved_item.get("content_category"):
+                        entry["content_category"] = saved_item["content_category"]
+                except Exception as exc:
+                    logger.warning(
+                        "Source category classification failed: media_id=%s category=%s error=%s",
+                        mid, source_cat, type(exc).__name__,
+                    )
                 continue
+            # Per downloaded file: no upload hint still receives a deterministic
+            # filename/parent classification instead of staying uncategorized.
             verdict = _classify_import_hint(
                 hint_metadata,
                 entry.get("file_name") or "",
@@ -887,7 +898,7 @@ def _run_cloud_sync(
                 mid, key,
                 "metadata",
                 ("Metadata from supplied file inspected." if inspection.get("metadata") else
-                 (f"Metadata {metadata_source.upper()} saved." if metadata_source else "No supplied metadata found. Use Enrich metadata for provider details.")),
+                 (f"Metadata {metadata_source.upper()} saved." if metadata_source else "No supplied metadata found from download source.")),
                 "ok" if metadata_source or inspection.get("metadata") else "warn",
             )
             logger.info(
@@ -895,12 +906,11 @@ def _run_cloud_sync(
                 mid, source_label, category or "uncategorized", metadata_source or "none",
                 "yes" if entry.get("hint_metadata") else "no",
             )
-            if entry.get("hint_metadata"):
-                _report_library_stage(
-                    mid, key, "classification",
-                    f"Category: {category or 'not determined'}.",
-                    "ok" if category else "warn",
-                )
+            _report_library_stage(
+                mid, key, "classification",
+                f"Category: {category or 'not determined'}.",
+                "ok" if category else "warn",
+            )
             cover_ok = bool((db.get_media_item(mid) or {}).get("has_poster"))
             if inspection.get("artwork") and not cover_ok:
                 errors.append("Some supplied covers could not be displayed.")
@@ -965,7 +975,7 @@ def _run_cloud_sync(
             elif category == "indo_movie":
                 subtitle_note = subtitle_note or "subtitles follow the Roxxy manifest"
             elif not subtitle_note:
-                subtitle_note = "Automatic search skipped. Use Search subtitles in Download monitor."
+                subtitle_note = "Source subtitle check skipped."
             item = db.get_media_item(mid) or item or {}
             subtitle_rows = db.get_media_subtitles(mid)
             subtitle_languages = sorted({str(row.get("language") or "") for row in subtitle_rows if row.get("language")})
@@ -1005,6 +1015,21 @@ def _run_cloud_sync(
                     "ok",
                 )
 
+    auto_inventory_note = ""
+    if not incremental_entries and not TASK_MGR.cancellation_requested():
+        classification_ok = False
+        try:
+            _run_classification_pass()
+            classification_ok = True
+        except Exception as exc:
+            logger.warning("Cloud sync classification phase failed: %s", type(exc).__name__)
+            errors.append("Some videos could not be classified.")
+        if classification_ok and not TASK_MGR.cancellation_requested():
+            new_external_ids = [int(mid) for mid, _entry in new_import_targets]
+            auto_result = _inventory_post_enrichment(new_external_ids)
+            if auto_result.get("summary"):
+                auto_inventory_note = " " + str(auto_result["summary"])
+
     TASK_MGR.update(stage="Finalizing", message="Saving the sync report...")
     new_count = len(new_import_targets)
     existing_count = len(existing_targets)
@@ -1018,8 +1043,8 @@ def _run_cloud_sync(
         f"TorBox sync completed: {len(discovered)} video files checked "
         f"({counts_text}; Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
         f"WebDL {source_counts['webdl']}); "
-        f"{archived_missing_cloud} missing Library item(s) archived to history. "
-        "Use Enrich metadata and Search subtitles in Download monitor to find additional information."
+        f"{archived_missing_cloud} missing Library item(s) archived to history."
+        f"{auto_inventory_note}"
     )
     if needs_reclassify_count:
         TASK_MGR.update(
@@ -1033,7 +1058,7 @@ def _run_cloud_sync(
             "run Reclassify pending."
         )
     if provided_targets and not check_subtitles:
-        summary += " Automatic subtitle search skipped. Run Search subtitles in Download monitor when ready."
+        summary += " Source subtitle check skipped. Run Search subtitles in Download monitor when ready."
     if resumed_from_checkpoint:
         summary += " Resumed from a previous sync checkpoint."
     if errors:

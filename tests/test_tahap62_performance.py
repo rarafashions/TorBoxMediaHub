@@ -86,7 +86,11 @@ class TestTahap62Performance(unittest.TestCase):
                 "metadata": {},
             }
 
-        with mock.patch("builtin_inspection.inspect_target", side_effect=fake_inspect):
+        with mock.patch("builtin_inspection.inspect_target", side_effect=fake_inspect), \
+                mock.patch.object(
+                    library_workers, "_inventory_post_enrichment",
+                    return_value={"summary": "", "completed": True},
+                ):
             library_workers._scan_local_folders_worker()
             self.assertEqual(len(probe_calls), 1)
             # Second scan with identical file size and completed inspection must skip ffprobe.

@@ -3257,6 +3257,41 @@ def get_masked_settings() -> Dict[str, Any]:
     return masked
 
 
+FIRST_RUN_BOOTSTRAP_SETTING = "first_run_library_bootstrap_completed"
+
+
+def is_first_run_library_bootstrap_completed() -> bool:
+    """Whether the one-time initial-library enrich + subtitle pass finished.
+
+    The marker is stored in the settings table (without entering
+    ``DEFAULT_SETTINGS`` so ``save_settings`` can never overwrite it). A fresh
+    install has no row; after the first successful inventory follow-on the row
+    is written so later inventories only process newly discovered videos.
+    """
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (FIRST_RUN_BOOTSTRAP_SETTING,),
+            ).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    if not row:
+        return False
+    return bool(str(row["value"] or "").strip())
+
+
+def mark_first_run_library_bootstrap_completed() -> None:
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (FIRST_RUN_BOOTSTRAP_SETTING, now),
+        )
+        conn.commit()
+
+
 def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     with get_connection() as conn:
         for k, v in payload.items():
