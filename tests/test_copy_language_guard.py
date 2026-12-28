@@ -39,6 +39,7 @@ terbaru tersedia tidak tombol tutup ubah ulang unduh unduhan untuk wajib yang
 LANGUAGE_DATA_MODULES = frozenset({
     "adult_smart_finder.py",
     "indo_keyword_engine.py",
+    "reference_catalog_service.py",
     "subtitle_quality_audit.py",
     "taste_stopwords.py",
 })
