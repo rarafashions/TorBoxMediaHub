@@ -17,6 +17,9 @@ async function runNewsTask(path, body, opts = {}) {
     }
   }
   const res = await runMonitoredTask(path, payload, opts);
+  if (res && res.truncated) {
+    throw new Error(res.message || "The task result could not be displayed.");
+  }
   if (res && (res.status === "failed" || res.status === "cancelled")) {
     throw new Error(res.error || res.message || "News task did not finish.");
   }
@@ -386,11 +389,19 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   const { el, api, jsonBody, toast, runAsyncAction } = ctx;
   const isAdult = category === "adult";
   const metaRow = el("div", { class: "tmh-news-hero__meta" });
-  const statusNote = el("p", { class: "tmh-news-showcase__status", text: "Loading..." });
+  const statusSpinner = el("span", { class: "v6-spinner", "aria-hidden": "true", hidden: true });
+  const statusTextEl = el("span", { class: "tmh-news-showcase__status-text", text: "Loading..." });
+  const statusNote = el("p", { class: "tmh-news-showcase__status", role: "status", "aria-live": "polite" }, statusSpinner, statusTextEl);
+  const setStatus = (text, { busy = false } = {}) => {
+    statusSpinner.hidden = !busy;
+    statusNote.classList.toggle("is-busy", Boolean(busy));
+    statusTextEl.textContent = text || "";
+  };
   const batchBar = el("div", { class: "tmh-news-batchbar", hidden: true });
   const gridHost = el("div", { class: "tmh-news-showcase__grid" });
   const pagerHost = el("div", { class: "tmh-news-pager" });
-  const foldContent = el("div", { class: "tmh-news-showcase__fold-body" }, batchBar, gridHost, pagerHost);
+  const sourceFilterBar = el("div", { class: "tmh-news-source-filter", hidden: true });
+  const foldContent = el("div", { class: "tmh-news-showcase__fold-body" }, sourceFilterBar, batchBar, gridHost, pagerHost);
   const foldToggleBtn = el("button", {
     type: "button",
     class: "v6-btn v6-btn--sm",
@@ -415,9 +426,12 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   const sourceResultsMap = new Map();
   const selectedCandidateKeys = new Set();
   let sourceSearching = false;
+  let sourceSearchTimer = null;
   let sourceProgressText = "";
   let sourceProgressPct = 0;
   let currentPicks = [];
+  let visiblePicks = [];
+  let sourceFilter = "all";
   let currentPage = 1;
   let currentOnNavigate = null;
   let availabilityMap = {};
@@ -473,18 +487,37 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     return `${mb.toFixed(0)} MB`;
   };
 
-  const candKey = (pickTitle, cand, idx) => `${pickTitle}::${cand.info_hash || cand.magnet || cand.nzb_url || cand.title || idx}`;
+  const candKey = (pickTitle, cand, idx) => `${pickTitle}::${cand.kind || "torrent"}::${cand.hash || cand.info_hash || cand.magnet || cand.source_token || cand.nzb_item_id || cand.nzb_url || cand.title || idx}`;
+  const sourceName = (cand) => cand.source_name || cand.source || cand.indexer_label || cand.indexer || cand.provider || "";
+
+  // Evidence only: a similar release name is not proof that it is the same video.
+  const sourceMatch = (pick, cand) => {
+    const tokens = (value) => String(value || "").normalize("NFKD").toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+    const titleTokens = tokens(pick.release_code || pick.title).filter((t) => t.length > 1);
+    const releaseTokens = new Set(tokens(cand.title));
+    if (!titleTokens.length) return 0;
+    const matched = titleTokens.filter((t) => releaseTokens.has(t)).length;
+    const years = (String(cand.title || "").match(/\b(?:19|20)\d{2}\b/g) || []).map(Number);
+    if (pick.year && years.length && !years.includes(Number(pick.year))) return -1;
+    if (matched === titleTokens.length) return 2;
+    return matched / titleTokens.length >= 0.7 ? 1 : -1;
+  };
 
   const submitCandidateToQueue = async (pick, cand) => {
-    const isUsenet = cand.kind === "usenet" || Boolean(cand.nzb_url);
+    const isUsenet = cand.kind === "usenet" || Boolean(cand.nzb_url || cand.nzb_item_id);
     const catName = isAdult
       ? (pick && pick.release_code ? "jav" : "english_adult")
       : "general_movie";
+    if (cand.source_token) {
+      return api("/api/news/agent/direct-source/submit", jsonBody({ source_token: cand.source_token, category: catName }));
+    }
     const payload = {
       kind: isUsenet ? "usenet" : "torrent",
       cache_mode: cand.cached ? "cached" : "uncached",
       magnet: cand.magnet || "",
       nzb_url: cand.nzb_url || "",
+      nzb_indexer: cand.nzb_indexer || cand.indexer || "",
+      nzb_item_id: cand.nzb_item_id || "",
       title: cand.title || (pick && pick.title) || "",
       category: catName,
     };
@@ -554,7 +587,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
           class: "tmh-news-source-panel__sub",
           text: sourceSearching
             ? sourceProgressText
-            : `Checked ${entries.length} title(s) — select cached/verified releases to send directly to TorBox Queue.`,
+            : `Checked ${entries.length} title(s) — review each release before sending it to TorBox Queue.`,
         })
       ),
       el("div", { class: "v6-inline" },
@@ -595,7 +628,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                   class: `tmh-news-badge ${cands.some((c) => c.cached) ? "tmh-news-badge--ok" : ""}`,
                   text: cands.length
                     ? `${cands.length} source(s) · ${cands.filter((c) => c.cached).length} cached`
-                    : "No sources found",
+                    : entry.incomplete ? "Search incomplete" : "No sources found",
                 }))
           ),
           el("button", {
@@ -614,25 +647,29 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
           })
         ),
         notices.length
-          ? el("p", { class: "tmh-news-source-group__notice", text: notices[0] })
+          ? el("div", { class: "tmh-news-source-group__notice" }, ...notices.map((notice) => el("p", { text: notice })))
           : null,
         cands.length
           ? el("div", { class: "tmh-news-source-list" },
-            ...cands.slice(0, 6).map((cand, idx) => {
+            ...cands.map((cand, idx) => {
               const key = candKey(entry.pick.title, cand, idx);
               const checked = selectedCandidateKeys.has(key);
               const sizeStr = formatSizeMb(cand.size_bytes || cand.size);
+              const cacheLabel = cand.kind === "usenet" ? "NZB" : cand.cached === true ? "Cached" : cand.cached === false ? "Uncached" : "Cache unknown";
+              const match = sourceMatch(entry.pick, cand);
               const metaParts = [
-                cand.cached ? "Cached" : "Uncached",
+                cacheLabel,
                 (cand.kind || "torrent").toUpperCase(),
-                cand.source_name || cand.provider || "",
+                (cand._sourceNames || [sourceName(cand)]).filter(Boolean).join(" / "),
                 sizeStr,
                 cand.seeders ? `${cand.seeders} seeders` : "",
+                match === 2 ? "Title terms match — verify release" : match === 1 ? "Partial title match — verify release" : "Check title and year",
               ].filter(Boolean);
               return el("div", { class: `tmh-news-source-row${cand._queued ? " is-queued" : ""}` },
                 el("label", { class: "tmh-news-source-row__check" },
                   el("input", {
                     type: "checkbox",
+                    "aria-label": `Select source ${cand.title || entry.pick.title}`,
                     checked,
                     disabled: Boolean(cand._queued),
                     onchange: (e) => {
@@ -643,11 +680,11 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                   })
                 ),
                 el("div", { class: "tmh-news-source-row__main" },
-                  el("div", { class: "tmh-news-source-row__title", text: cand.title || entry.pick.title }),
+                  el("div", { class: "tmh-news-source-row__title", text: cand.title || entry.pick.title, title: cand.title || entry.pick.title }),
                   el("div", { class: "tmh-news-source-row__meta" },
                     el("span", {
-                      class: `tmh-news-badge ${cand.cached ? "tmh-news-badge--ok" : ""}`,
-                      text: cand.cached ? "Cached" : (cand.kind || "torrent").toUpperCase(),
+                      class: `tmh-news-badge ${cand.cached === true ? "tmh-news-badge--ok" : ""}`,
+                      text: cacheLabel,
                     }),
                     el("span", { text: metaParts.slice(1).join(" · ") }),
                     cand._queueError ? el("span", { class: "tmh-news-badge tmh-news-badge--warn", text: cand._queueError }) : null
@@ -685,13 +722,16 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     sourcePanel.replaceChildren(...[head, progressNode, ...groups].filter(Boolean));
   };
 
-  const findSourcesInline = async (picksList) => {
+  const findSourcesInline = async (picksList, { scroll = true } = {}) => {
     const targets = (picksList || []).filter((p) => p && p.title).slice(0, 10);
     if (!targets.length || sourceSearching) return;
     sourceSearching = true;
     sourceProgressPct = 5;
     sourceProgressText = `Searching sources for ${targets.length} title(s)...`;
     targets.forEach((p) => {
+      for (const key of selectedCandidateKeys) {
+        if (key.startsWith(`${p.title}::`)) selectedCandidateKeys.delete(key);
+      }
       sourceResultsMap.set(p.title.toLowerCase(), {
         pick: p,
         status: "searching",
@@ -701,9 +741,10 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
       });
     });
     renderSourcePanel();
-    sourcePanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (scroll) sourcePanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
     for (let i = 0; i < targets.length; i += 1) {
+      if (!overlay.isConnected) break;
       const p = targets[i];
       const mapKey = p.title.toLowerCase();
       sourceProgressText = `Searching ${i + 1}/${targets.length}: ${p.release_code || p.title}`;
@@ -712,41 +753,106 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
 
       const discCategory = isAdult ? (p.release_code ? "jav" : "english_adult") : "general_movie";
       const searchQuery = p.release_code || p.title;
-      try {
-        const res = await api("/api/discover/search-cache", jsonBody({
-          query: searchQuery,
-          category: discCategory,
-          year: p.year || null,
-          stage: "fast",
-        }));
-        const cands = Array.isArray(res.results) ? res.results : [];
-        if (cands.length) {
-          const bestIdx = Math.max(0, cands.findIndex((c) => c.cached));
-          const bestCand = cands[bestIdx];
-          if (bestCand) {
-            selectedCandidateKeys.add(candKey(p.title, bestCand, bestIdx));
-          }
-        }
+      const directSources = Array.isArray(p.direct_sources) ? p.direct_sources : [];
+      if (directSources.length) {
         sourceResultsMap.set(mapKey, {
           pick: p,
           status: "done",
-          candidates: cands,
-          notices: Array.isArray(res.provider_notices) ? res.provider_notices : [],
-          error: res.ok === false ? (res.error || "Search failed") : "",
+          candidates: directSources.map((source) => ({ ...source })),
+          notices: ["Source retained from the original search result. Review the release before queueing."],
+          error: "",
         });
-      } catch (err) {
+        renderSourcePanel();
+        continue;
+      }
+      const candidates = [];
+      const seen = new Map();
+      const notices = [];
+      let successfulStages = 0;
+      let incomplete = false;
+      let configuredStageAvailable = true;
+      for (const stage of (isAdult ? ["local", "configured"] : ["fast", "configured"])) {
+        if (!overlay.isConnected) break;
+        if (stage === "configured" && !configuredStageAvailable) break;
+        try {
+          const params = new URLSearchParams({ q: searchQuery, content: discCategory, stage });
+          const res = isAdult
+            ? await api(`/api/adult/availability/search?${params.toString()}`, { timeout: 120000, retry: false })
+            : await api("/api/discover/search-cache", {
+              ...jsonBody({ query: searchQuery, category: discCategory, year: p.year || null, stage }),
+              timeout: 60000, retry: false,
+            });
+          if (res.ok === false) throw new Error(res.error || "Search failed");
+          successfulStages += 1;
+          if (isAdult && stage === "local") configuredStageAvailable = Boolean(res.stage2 && res.stage2.configured);
+          const buckets = res.torrents || {};
+          const rows = isAdult
+            ? [...(buckets.cached || []), ...(buckets.uncached || []), ...(buckets.unknown || []), ...(res.nzb || [])]
+            : (Array.isArray(res.results) ? res.results : []);
+          for (const cand of rows) {
+            const key = candKey(p.title, cand, candidates.length);
+            const existing = seen.get(key);
+            if (existing) {
+              if (cand.cached === true) existing.cached = true;
+              else if (existing.cached == null && cand.cached === false) existing.cached = false;
+              const name = sourceName(cand);
+              if (name && !existing._sourceNames.includes(name)) existing._sourceNames.push(name);
+              continue;
+            }
+            cand._sourceNames = [sourceName(cand)].filter(Boolean);
+            seen.set(key, cand);
+            candidates.push(cand);
+          }
+          for (const notice of (Array.isArray(res.provider_notices) ? res.provider_notices : [])) {
+            if (!notices.includes(notice)) notices.push(notice);
+          }
+          if (!isAdult && Number(res.total_checked) > rows.length) {
+            notices.push(`${stage === "fast" ? "Public" : "Configured"} indexers returned more results than this search can display.`);
+          }
+          if (res.cache_check_ok === false && !notices.includes("TorBox cache status could not be verified.")) {
+            notices.push("TorBox cache status could not be verified.");
+          }
+          if (isAdult && res.search && ((res.search.errors || []).length ||
+            [...(res.search.torrent || []), ...(res.search.nzb || [])].some((state) => state.status === "error"))) {
+            incomplete = true;
+            notices.push("Some indexers could not be reached; results may be incomplete.");
+          }
+          if (isAdult && res.cache && res.cache.ok === false) notices.push("TorBox cache status could not be verified.");
+        } catch (err) {
+          incomplete = true;
+          notices.push(`${stage === "fast" || stage === "local" ? "Public indexers" : "Prowlarr/configured indexers"} unavailable: ${(err && err.message) || "Search failed"}`);
+        }
+        candidates.sort((a, b) => sourceMatch(p, b) - sourceMatch(p, a)
+          || (b.cached === true ? 1 : 0) - (a.cached === true ? 1 : 0));
+        if (candidates.some((cand) => cand.kind !== "usenet" && cand.cached == null) && !notices.includes("Cache status is unknown for some releases; they will be submitted as uncached.")) {
+          notices.push("Cache status is unknown for some releases; they will be submitted as uncached.");
+        }
         sourceResultsMap.set(mapKey, {
           pick: p,
-          status: "error",
-          candidates: [],
-          notices: [],
-          error: (err && err.message) || "Source search failed",
+          status: stage !== "configured" && configuredStageAvailable ? "searching" : "done",
+          candidates: [...candidates],
+          notices: [...notices],
+          incomplete,
+          error: (stage === "configured" || !configuredStageAvailable) && !successfulStages ? "Source searches failed" : "",
         });
+        renderSourcePanel();
       }
     }
     sourceSearching = false;
     sourceProgressPct = 100;
     renderSourcePanel();
+    scheduleSelectedSourceSearch();
+  };
+
+  const scheduleSelectedSourceSearch = () => {
+    if (sourceSearchTimer) clearTimeout(sourceSearchTimer);
+    sourceSearchTimer = setTimeout(async () => {
+      sourceSearchTimer = null;
+      if (sourceSearching || !overlay.isConnected) return;
+      const pending = currentPicks.filter((pick) => pick.title && selectedTitles.has(pick.title)
+        && !sourceResultsMap.has(pick.title.toLowerCase()));
+      if (pending.length) await findSourcesInline(pending, { scroll: false });
+    }, 350);
   };
 
   const syncBatchBar = (slice) => {
@@ -767,6 +873,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
         onclick: () => {
           slice.forEach((p) => { if (p.title) selectedTitles.add(p.title); });
           renderPage(currentPicks, currentPage, { onNavigate: currentOnNavigate });
+          scheduleSelectedSourceSearch();
         },
       }),
       el("button", {
@@ -790,7 +897,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   };
 
   const checkPageAvailability = async (btn) => {
-    const titles = currentPicks.slice((currentPage - 1) * SHOWCASE_PAGE_SIZE, currentPage * SHOWCASE_PAGE_SIZE)
+    const titles = visiblePicks.slice((currentPage - 1) * SHOWCASE_PAGE_SIZE, currentPage * SHOWCASE_PAGE_SIZE)
       .map((p) => p.title)
       .filter(Boolean);
     if (!titles.length) return;
@@ -815,8 +922,37 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     const { openCatalogSearch, runDiscoveryQuery } = ctx;
     currentPicks = picks;
     currentOnNavigate = onNavigate;
-    const total = picks.length;
-    foldHeader.hidden = total === 0;
+    const typesFor = (pick) => {
+      if (Array.isArray(pick.source_types) && pick.source_types.length) return pick.source_types;
+      const source = String(pick.source_name || "").toLowerCase();
+      const types = [];
+      if (source.includes("prowlarr")) types.push("prowlarr");
+      if (source.includes("theporndb")) types.push("theporndb");
+      if (source.replace(/[^a-z0-9]/g, "").includes("drunkenslug")) types.push("drunkenslug");
+      return types.length ? types : ["other"];
+    };
+    const types = new Set(picks.flatMap(typesFor));
+    if (sourceFilter !== "all" && !types.has(sourceFilter)) sourceFilter = "all";
+    sourceFilterBar.hidden = picks.length === 0;
+    sourceFilterBar.replaceChildren();
+    if (picks.length) {
+      const select = el("select", {
+        class: "v6-input tmh-news-source-filter__select",
+        "aria-label": "Filter search results by source",
+        onchange: (event) => {
+          sourceFilter = event.target.value;
+          renderPage(currentPicks, 1, { onNavigate: currentOnNavigate });
+        },
+      });
+      [["all", "All sources"], ["prowlarr", "Prowlarr"], ["drunkenslug", "DrunkenSlug"], ["theporndb", "ThePornDB"], ["other", "Other sources"]]
+        .filter(([key]) => key === "all" || types.has(key))
+        .forEach(([key, label]) => select.append(el("option", { value: key, text: label, selected: key === sourceFilter })));
+      sourceFilterBar.append(el("label", { class: "tmh-news-source-filter__label" }, el("span", { text: "Filter results by source" }), select));
+    }
+    visiblePicks = sourceFilter === "all" ? picks : picks.filter((pick) => typesFor(pick).includes(sourceFilter));
+    if (picks.length) sourceFilterBar.append(el("span", { class: "tmh-news-source-filter__count", text: `${visiblePicks.length} of ${picks.length} results` }));
+    const total = visiblePicks.length;
+    foldHeader.hidden = picks.length === 0;
     if (foldContent.hidden) {
       foldToggleBtn.textContent = `Show results (${total})`;
     }
@@ -824,7 +960,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     const safePage = Math.min(Math.max(1, page), totalPages);
     currentPage = safePage;
     const start = (safePage - 1) * SHOWCASE_PAGE_SIZE;
-    const slice = picks.slice(start, start + SHOWCASE_PAGE_SIZE);
+    const slice = visiblePicks.slice(start, start + SHOWCASE_PAGE_SIZE);
 
     syncBatchBar(slice);
     gridHost.replaceChildren();
@@ -838,6 +974,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
             el("label", { class: "tmh-news-pick__select", title: "Select for batch action" },
               el("input", {
                 type: "checkbox",
+                "aria-label": `Select ${pick.title || "title"} for source search`,
                 checked: isChecked,
                 onchange: (e) => {
                   if (!pick.title) return;
@@ -845,6 +982,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                   else selectedTitles.delete(pick.title);
                   syncBatchBar(slice);
                   e.target.closest(".tmh-news-pick")?.classList.toggle("is-selected", e.target.checked);
+                  if (e.target.checked) scheduleSelectedSourceSearch();
                 },
               })
             ),
@@ -891,7 +1029,23 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
         scrollBody.scrollTo({ top: 0, behavior: "smooth" });
       };
       const pagesWrap = el("div", { class: "tmh-news-pager__pages" });
-      for (let p = 1; p <= totalPages; p += 1) {
+      const pageNums = [];
+      if (totalPages <= 7) {
+        for (let p = 1; p <= totalPages; p += 1) pageNums.push(p);
+      } else {
+        pageNums.push(1);
+        const winStart = Math.max(2, safePage - 1);
+        const winEnd = Math.min(totalPages - 1, safePage + 1);
+        if (winStart > 2) pageNums.push("...");
+        for (let p = winStart; p <= winEnd; p += 1) pageNums.push(p);
+        if (winEnd < totalPages - 1) pageNums.push("...");
+        pageNums.push(totalPages);
+      }
+      pageNums.forEach((p) => {
+        if (p === "...") {
+          pagesWrap.append(el("span", { class: "tmh-news-pager__ellipsis", text: "…" }));
+          return;
+        }
         pagesWrap.append(el("button", {
           type: "button",
           class: `tmh-news-pager__btn${p === safePage ? " is-active" : ""}`,
@@ -899,7 +1053,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
           "aria-current": p === safePage ? "page" : null,
           onclick: () => goPage(p),
         }));
-      }
+      });
       pagerHost.append(
         el("span", {
           class: "tmh-news-pager__info",
@@ -926,7 +1080,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     }
   };
 
-  return { close, metaRow, statusNote, scrollBody, foldHeader, gridHost, pagerHost, renderPage };
+  return { close, metaRow, statusNote, setStatus, scrollBody, foldHeader, gridHost, pagerHost, renderPage };
 }
 
 function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false, initialPlan = null } = {}) {
@@ -934,7 +1088,9 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
   const category = (state.news && state.news.category) || "general";
   let showcase = null;
   let proposedPlan = initialPlan || null;
+  let excludeLibraryFilter = excludeInLibrary;
   let lastPickTitles = [];
+  let activeTaskId = "";
   const chatHistory = [{ role: "user", content: initialPrompt }];
 
   const followBtn = el("button", {
@@ -1003,6 +1159,22 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     })
   );
 
+  const cancelSearchBtn = el("button", {
+    type: "button",
+    class: "v6-btn v6-btn--sm v6-btn--danger",
+    text: "Cancel search",
+    hidden: true,
+    onclick: async () => {
+      if (!activeTaskId) return;
+      cancelSearchBtn.disabled = true;
+      showcase.setStatus("Cancelling search...", { busy: true });
+      try {
+        await api(`/api/tasks/${encodeURIComponent(activeTaskId)}/cancel`, { method: "POST" });
+      } catch {
+        // Task may have already finished; polling will settle state.
+      }
+    },
+  });
   const chatBox = el("section", { class: "tmh-news-chat" },
     collapsedBar,
     chatThread,
@@ -1020,7 +1192,8 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     },
       replyInput,
       el("button", { type: "submit", class: "v6-btn v6-btn--sm", text: "Refine" }),
-      executeBtn
+      executeBtn,
+      cancelSearchBtn
     )
   );
   showcase.scrollBody.insertBefore(chatBox, showcase.foldHeader || showcase.scrollBody.firstChild);
@@ -1049,6 +1222,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     if (plan.year_min || plan.year_max) {
       tags.push(`Years: ${plan.year_min || "any"}–${plan.year_max || "now"}`);
     }
+    if (excludeLibraryFilter) tags.push("Excluding titles in Library");
     if (tags.length) {
       planPreview.append(
         el("span", { class: "tmh-news-badge", text: "Proposed plan" }),
@@ -1060,8 +1234,11 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
   const sendChatTurn = async (userReply) => {
     if (userReply) chatHistory.push({ role: "user", content: userReply });
     renderThread();
-    showcase.statusNote.textContent = "AI Agent is analyzing your request and preparing a narrow-down plan...";
+    showcase.setStatus("Step 1/2: AI Agent is analyzing your request and preparing a narrow-down plan...", { busy: true });
     executeBtn.disabled = true;
+    activeTaskId = "";
+    cancelSearchBtn.hidden = true;
+    cancelSearchBtn.disabled = false;
     try {
       const res = await runNewsTask("/api/news/agent/chat", {
         category,
@@ -1069,7 +1246,11 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         messages: chatHistory,
       }, {
         onUpdate: (task) => {
-          if (task.message) showcase.statusNote.textContent = task.message;
+          if (task.task_id) {
+            activeTaskId = task.task_id;
+            cancelSearchBtn.hidden = false;
+          }
+          if (task.message) showcase.setStatus(task.message, { busy: true });
         },
       });
       showcase.metaRow.replaceChildren();
@@ -1091,32 +1272,57 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
           type: "button",
           class: "tmh-news-kw",
           text: chip,
-          onclick: () => sendChatTurn(chip),
+          onclick: () => {
+            if (String(chip).trim().toLowerCase() === "exclude titles in library") {
+              excludeLibraryFilter = true;
+              chatHistory.push({ role: "user", content: chip });
+              chatHistory.push({ role: "assistant", content: "Library titles will be excluded from this search." });
+              renderThread();
+              renderPlanSummary(proposedPlan);
+              return;
+            }
+            sendChatTurn(chip);
+          },
         }))
       );
       executeBtn.disabled = false;
-      showcase.statusNote.textContent = "Review the plan above, narrow down via chat, or click Approve & Execute Search.";
+      showcase.setStatus("Review the plan above, narrow down via chat, or click Approve & Execute Search.", { busy: false });
     } catch (err) {
-      showcase.statusNote.textContent = err.message || "Could not prepare AI plan.";
+      showcase.setStatus(err.message || "Could not prepare AI plan.", { busy: false });
       executeBtn.disabled = false;
+    } finally {
+      activeTaskId = "";
+      cancelSearchBtn.hidden = true;
+      cancelSearchBtn.disabled = false;
     }
   };
 
   const executePlan = async (refresh = false) => {
-      showcase.statusNote.textContent = refresh
-      ? "Running fresh live scrape & context ranking (up to 100 titles)..."
-      : "Executing approved plan based on your prompt context (up to 100 titles)...";
+    showcase.setStatus(
+      refresh
+        ? "Step 1/5: Running fresh live scrape & context ranking..."
+        : "Step 1/5: Executing approved plan based on your prompt context...",
+      { busy: true }
+    );
+    executeBtn.disabled = true;
+    activeTaskId = "";
+    cancelSearchBtn.hidden = true;
+    cancelSearchBtn.disabled = false;
     try {
       const res = await runNewsTask("/api/news/agent/ask", {
         category,
         prompt: initialPrompt,
         use_playwright: usePlaywright,
-        exclude_in_library: excludeInLibrary,
+        exclude_in_library: excludeLibraryFilter,
         refresh,
         approved_plan: proposedPlan,
       }, {
         onUpdate: (task) => {
-          if (task.message) showcase.statusNote.textContent = task.message;
+          if (task.task_id) {
+            activeTaskId = task.task_id;
+            cancelSearchBtn.hidden = false;
+          }
+          if (task.message) showcase.setStatus(task.message, { busy: true });
         },
       });
       refreshBtn.hidden = false;
@@ -1128,7 +1334,20 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         const pw = res.scraper_capabilities.playwright_available ? "Playwright + HTTP" : "HTTP / TMDB";
         showcase.metaRow.append(el("span", { class: "tmh-news-badge", text: `Scraper: ${pw}` }));
       }
-      const picks = Array.isArray(res.picks) ? res.picks : [];
+      let picks = Array.isArray(res.picks) ? res.picks : [];
+      if (res.result_token) {
+        picks = [];
+        let offset = 0;
+        do {
+          const page = await api(`/api/news/agent/results/${encodeURIComponent(res.result_token)}?offset=${offset}`);
+          if (!Array.isArray(page.items) || (page.next_offset !== null && (!Number.isInteger(page.next_offset) || page.next_offset <= offset))) {
+            throw new Error("Could not load all search results. Please try again.");
+          }
+          picks.push(...page.items);
+          offset = page.next_offset;
+        } while (offset !== null);
+        if (picks.length !== res.result_count) throw new Error("Search results were incomplete. Please try again.");
+      }
       lastPickTitles = picks.map((p) => p.title).filter(Boolean);
       const newCount = picks.filter((p) => !p.in_library).length;
       if (picks.length) {
@@ -1138,9 +1357,13 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         }
       }
       const parts = [res.agent_note, ...(res.scrape_notes || [])].filter(Boolean);
-      showcase.statusNote.textContent = parts.join(" · ") || (picks.length
-        ? `Found ${picks.length} verified titles (${newCount} not yet in your Library). Pick any title or click Refine chat.`
-        : "No matching picks found yet. Try clicking Refine chat with broader keywords.");
+      showcase.setStatus(
+        parts.join(" · ") || (picks.length
+          ? `Found ${picks.length} verified titles (${newCount} not yet in your Library). Pick any title or click Refine chat.`
+          : "No matching picks found yet. Try clicking Refine chat with broader keywords."),
+        { busy: false }
+      );
+      executeBtn.disabled = false;
       if (!picks.length) {
         showcase.gridHost.replaceChildren();
         showcase.pagerHost.replaceChildren();
@@ -1148,7 +1371,12 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       }
       showcase.renderPage(picks, 1);
     } catch (err) {
-      showcase.statusNote.textContent = err.message || "AI Curator failed.";
+      showcase.setStatus(err.message || "AI Curator failed.", { busy: false });
+      executeBtn.disabled = false;
+    } finally {
+      activeTaskId = "";
+      cancelSearchBtn.hidden = true;
+      cancelSearchBtn.disabled = false;
     }
   };
 
@@ -1306,6 +1534,7 @@ function posterVisual(el, pick, { showSource = true } = {}) {
 
 function isConcreteMediaPick(pick, category) {
   if (!pick || !pick.title) return false;
+  if (Array.isArray(pick.direct_sources) && pick.direct_sources.length) return true;
   if (pick.item_kind === "explore" || pick.is_explore) return false;
   const title = String(pick.title || "").trim();
   if (/\b(showcase|spotlight|awards?|winners?|nominees?|watchlist|collection|top\s+\d+|best\s+of|series\s+pack)\b/i.test(title)) {

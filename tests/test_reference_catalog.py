@@ -80,6 +80,25 @@ class ReferenceCatalogTests(unittest.TestCase):
         ctx = ref_cat.query_reference_context("adult", "softcore cinema erotica variety show")
         self.assertTrue(ctx["matched_preferences"])
 
+    def test_search_reference_index_covers_excel_workbooks_and_guardrails(self):
+        cat = ref_cat.load_reference_catalog()
+        self.assertGreaterEqual(len(cat["adult"]["series"]), 50)
+        self.assertGreaterEqual(len(cat["adult"]["releases"]), 80)
+        self.assertGreaterEqual(len(cat["adult"]["search_seeds"]), 150)
+        self.assertGreaterEqual(len(cat["adult"]["sources"]), 200)
+        self.assertGreaterEqual(len(cat["general"]["series"]), 20)
+        self.assertGreaterEqual(len(cat["general"]["releases"]), 25)
+        self.assertGreaterEqual(len(cat["general"]["search_seeds"]), 30)
+        self.assertGreaterEqual(len(cat["general"]["sources"]), 20)
+
+        idx_eu = ref_cat.search_reference_index("adult", "Czech European studio", limit=20)
+        self.assertIn("european", idx_eu["market_hints"])
+        self.assertFalse(idx_eu["blocked"])
+
+        idx_gen = ref_cat.search_reference_index("general", "4K Criterion restoration", limit=20)
+        self.assertTrue(idx_gen["suggested_queries"])
+        self.assertTrue(idx_gen["market_hints"])
+
 
 if __name__ == "__main__":
     unittest.main()

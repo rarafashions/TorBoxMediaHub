@@ -11,7 +11,7 @@ bp = Blueprint("news", __name__)
 MAX_PROMPT_CHARS = 2000
 MAX_MESSAGE_CHARS = 2000
 MAX_MESSAGES = 20
-MAX_APPROVED_TITLES = 50
+MAX_APPROVED_TITLES = 200
 _NEWS_CATEGORIES = ("general", "adult")
 _EVENT_TYPES = ("send_to_finder", "ai_prompt", "topic_open")
 _PLAN_TEXT_FIELDS = ("content_hint", "person_name", "search_query", "agent_note")
@@ -32,7 +32,8 @@ def _clean_messages(raw):
     if not isinstance(raw, list):
         return []
     messages = []
-    for item in raw[:MAX_MESSAGES]:
+    selected = raw if len(raw) <= MAX_MESSAGES else [raw[0], *raw[-(MAX_MESSAGES - 1):]]
+    for item in selected:
         if not isinstance(item, dict):
             continue
         content = _clean_text(item.get("content"), MAX_MESSAGE_CHARS)
@@ -106,7 +107,7 @@ def _clean_approved_plan(raw):
     queries = raw.get("adult_search_queries")
     if isinstance(queries, list):
         plan["adult_search_queries"] = [
-            _clean_text(item, 120) for item in queries[:8] if _clean_text(item, 120)
+            _clean_text(item, 120) for item in queries[:20] if _clean_text(item, 120)
         ]
     return plan
 
@@ -215,7 +216,7 @@ def api_news_agent_ask():
             return jsonify({"ok": False, "error": "approved_plan is not valid."}), 400
 
     def worker():
-        return agent.ask_news_agent(
+        result = agent.ask_news_agent(
             category,
             prompt,
             use_playwright=use_playwright,
@@ -224,12 +225,44 @@ def api_news_agent_ask():
             approved_plan=approved_plan,
             use_taste=use_taste,
         )
+        return agent.prepare_search_task_result(result)
 
     return _start_news_task(
         "news_agent_ask",
         "Running AI Curator search...",
         worker,
     )
+
+
+@bp.route("/api/news/agent/results/<token>", methods=["GET"])
+def api_news_agent_result_page(token):
+    import news_ai_agent as agent
+
+    try:
+        offset = int(request.args.get("offset", "0"))
+        page = agent.get_search_result_page(token, offset)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Invalid result offset."}), 400
+    if page is None:
+        return jsonify({"ok": False, "error": "Search results expired. Run the search again."}), 404
+    return jsonify({"ok": True, **page})
+
+
+@bp.route("/api/news/agent/direct-source/submit", methods=["POST"])
+def api_news_agent_direct_source_submit():
+    import news_ai_agent as agent
+    from routes_downloads import dispatch_submit
+
+    data = request.get_json(silent=True) or {}
+    token = str(data.get("source_token") or "").strip()
+    source = agent.get_direct_source(token)
+    if source is None:
+        return jsonify({"ok": False, "error": "Source expired. Search again before sending it to the queue."}), 404
+    category = str(data.get("category") or "").strip().lower()
+    if category not in ("jav", "english_adult"):
+        return jsonify({"ok": False, "error": "Invalid content category."}), 400
+    return dispatch_submit({"kind": "usenet", "cache_mode": "uncached", "nzb_indexer": "prowlarr",
+                            "nzb_item_id": source["nzb_item_id"], "title": source["title"], "category": category})
 
 
 @bp.route("/api/news/agent/for-you", methods=["GET"])

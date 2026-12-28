@@ -1114,7 +1114,7 @@ def tmdb_search_person_credits(person_name: str, tmdb_key: str, *, limit: int = 
         return []
 
 
-def _tmdb_discover_for_topic(query: str, tmdb_key: str, *, limit: int = 60) -> List[Dict[str, Any]]:
+def _tmdb_discover_for_topic(query: str, tmdb_key: str, *, limit: int = 120) -> List[Dict[str, Any]]:
     """Fetch topic-specific movies/TV from TMDB Discover/Search API (multi-page up to limit)."""
     if not tmdb_key:
         return []
@@ -1143,7 +1143,7 @@ def _tmdb_discover_for_topic(query: str, tmdb_key: str, *, limit: int = 60) -> L
         endpoint = "https://api.themoviedb.org/3/search/multi"
         params = {"api_key": tmdb_key, "language": "en-US", "query": query}
     collected: List[Dict[str, Any]] = []
-    max_pages = max(1, min(4, (max(1, int(limit)) + 19) // 20))
+    max_pages = max(1, min(6, (max(1, int(limit)) + 19) // 20))
     try:
         for page in range(1, max_pages + 1):
             page_params = {**params, "page": page}
@@ -1172,7 +1172,7 @@ def explore_topic(
     label: str = "",
     keyword_key: str = "",
     refresh: bool = False,
-    limit: int = 100,
+    limit: int = 250,
 ) -> Dict[str, Any]:
     """Scrape/fetch curated titles + covers for a News keyword/portal into smart_app.db."""
     ensure_seeded()
@@ -1199,7 +1199,8 @@ def explore_topic(
             settings = db.get_settings()
             tmdb_key = (settings.get("tmdb_api_key") or "").strip()
             if cat == "general" and tmdb_key and q:
-                for idx, movie in enumerate(_tmdb_discover_for_topic(q, tmdb_key), start=1):
+                tmdb_cap = max(60, min(120, int(limit or 120)))
+                for idx, movie in enumerate(_tmdb_discover_for_topic(q, tmdb_key, limit=tmdb_cap), start=1):
                     title = str(movie.get("title") or movie.get("name") or "").strip()
                     if not title:
                         continue
@@ -1240,7 +1241,7 @@ def explore_topic(
                                 t in f"{r['title'] or ''} {r['sub_category'] or ''} {r['overview'] or ''}".lower()
                                 for t in terms
                             )
-                        ][:10]
+                        ][:max(20, int(limit or 100))]
                         for idx, row in enumerate(matched, start=1):
                             smart_db.upsert_pick(
                                 {
@@ -1274,7 +1275,7 @@ def explore_topic(
                                 t in f"{r['title'] or ''} {r['category'] or ''} {r['site_id'] or ''}".lower()
                                 for t in terms
                             )
-                        ][:40]
+                        ][:max(40, int(limit or 100))]
                         for idx, row in enumerate(matched, start=1):
                             grabs = int(row["grabs"] or 0)
                             site_label = str(row["site_id"] or "").replace("_", " ").strip()
@@ -1303,8 +1304,8 @@ def explore_topic(
             "SELECT * FROM smart_curated_picks WHERE category = ? "
             "AND (LOWER(keywords_json) LIKE ? ESCAPE '\\' OR LOWER(title) LIKE ? ESCAPE '\\'"
             " OR LOWER(source_name) LIKE ? ESCAPE '\\') "
-            "ORDER BY rank_order ASC, id DESC LIMIT 72",
-            (cat, tag_pattern, query_pattern, query_pattern),
+            "ORDER BY rank_order ASC, id DESC LIMIT ?",
+            (cat, tag_pattern, query_pattern, query_pattern, max(20, int(limit or 250))),
         ).fetchall()
         if not final_rows:
             final_rows = conn.execute(
@@ -1324,7 +1325,7 @@ def explore_topic(
         d["genres"] = smart_db._safe_json_loads(d.pop("genres_json", "[]"), [])
         d["keywords"] = smart_db._safe_json_loads(d.pop("keywords_json", "[]"), [])
         picks.append(d)
-        if len(picks) >= 18:
+        if limit and len(picks) >= int(limit):
             break
     picks = _attach_library_matches(picks)
     return {"ok": True, "category": cat, "label": topic_label, "query": q, "picks": picks}

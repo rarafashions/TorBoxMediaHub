@@ -368,6 +368,7 @@ def search(
     page: Any = 1,
     per_page: Any = MAX_PER_PAGE,
     order: str = "recently_released",
+    pages: int = 1,
 ) -> Dict[str, Any]:
     """Search release metadata, optionally scoped to one registry site."""
     clean_query = " ".join(str(query or "").split())[:MAX_QUERY_LEN]
@@ -378,6 +379,10 @@ def search(
         clean_order = "recently_released"
     page_value = _page_number(page)
     per_page_value = _per_page(per_page)
+    try:
+        pages_value = max(1, min(5, int(pages or 1)))
+    except (TypeError, ValueError):
+        pages_value = 1
 
     site: Optional[Dict[str, Any]] = None
     if str(site_id or "").strip():
@@ -443,34 +448,46 @@ def search(
     slice_size = per_page_value if len(endpoints) == 1 else max(1, per_page_value // 2)
 
     def run_search(query_text: str) -> Dict[str, Any]:
-        """Run the fixed endpoint set once and merge normalized rows."""
+        """Run the fixed endpoint set once (or across bounded pages) and merge normalized rows."""
         rows: List[Dict[str, Any]] = []
         row_ids: set = set()
         run_errors: List[CatalogError] = []
         run_sources: List[Dict[str, Any]] = []
+        seen_sources: set = set()
         run_has_more = False
         run_totals = 0
         run_total_known = True
         for endpoint in endpoints:
-            try:
-                items, meta = _search_one(
-                    endpoint, None, query_text, page_value, slice_size, clean_order
-                )
-            except CatalogError as exc:
-                run_errors.append(exc)
-                continue
-            run_sources.append({"provider": "theporndb", "endpoint": endpoint})
-            run_has_more = run_has_more or bool(meta["has_more"])
-            if meta["total"]:
-                run_totals += int(meta["total"])
-            else:
-                run_total_known = False
-            for item in items:
-                key = item.get("id") or ""
-                if not key or key in row_ids:
-                    continue
-                row_ids.add(key)
-                rows.append(item)
+            ep_has_more = False
+            for p_offset in range(pages_value):
+                cur_page = page_value + p_offset
+                if cur_page > MAX_PAGE:
+                    break
+                try:
+                    items, meta = _search_one(
+                        endpoint, None, query_text, cur_page, slice_size, clean_order
+                    )
+                except CatalogError as exc:
+                    run_errors.append(exc)
+                    break
+                if endpoint not in seen_sources:
+                    seen_sources.add(endpoint)
+                    run_sources.append({"provider": "theporndb", "endpoint": endpoint})
+                ep_has_more = bool(meta["has_more"])
+                if p_offset == 0:
+                    if meta["total"]:
+                        run_totals += int(meta["total"])
+                    else:
+                        run_total_known = False
+                for item in items:
+                    key = item.get("id") or ""
+                    if not key or key in row_ids:
+                        continue
+                    row_ids.add(key)
+                    rows.append(item)
+                if not ep_has_more or not items:
+                    break
+            run_has_more = run_has_more or ep_has_more
         return {
             "items": rows,
             "errors": run_errors,
@@ -491,10 +508,12 @@ def search(
     if not merged and errors and len(errors) == len(endpoints):
         raise errors[0]
 
-    merged.sort(key=lambda item: (item.get("date") or "", item.get("title") or ""), reverse=True)
+    if clean_order != "most_relevant" or not clean_query:
+        merged.sort(key=lambda item: (item.get("date") or "", item.get("title") or ""), reverse=True)
+    max_items = per_page_value * pages_value if pages_value > 1 else per_page_value
     base.update(
         {
-            "items": merged[:per_page_value],
+            "items": merged[:max_items],
             "has_more": has_more,
             "total": totals if total_known else 0,
             "sources": sources,
