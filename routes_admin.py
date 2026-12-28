@@ -368,6 +368,17 @@ def _run_library_maintenance(operation, label):
             _MAINTENANCE_ACTIVE = False
 
 
+def _restore_backup_guarded(file_name):
+    """Restore a raw DB backup with mandatory pre-restore safety backup."""
+    backup = db.create_db_backup()
+    if not backup or not backup.get("backup_file"):
+        raise RuntimeError("Pre-restore backup failed; restore aborted.")
+    ok = db.restore_db_backup(file_name)
+    if not ok:
+        raise RuntimeError("Failed to restore database backup.")
+    return {"stats": db.get_telemetry_stats(), "pre_restore_backup": backup}
+
+
 @bp.route("/api/library-maintenance", methods=["GET"])
 def api_library_maintenance_status():
     import library_maintenance as maintenance
@@ -421,10 +432,13 @@ def api_db_backup():
 @bp.route("/api/db/restore", methods=["POST"])
 def api_db_restore():
     payload = request.get_json(silent=True) or {}
-    ok = db.restore_db_backup(payload.get("file_name") or "")
-    if not ok:
-        return jsonify({"ok": False, "error": "Failed to restore database backup."}), 400
-    return jsonify({"ok": True, "stats": db.get_telemetry_stats()})
+    file_name = (payload.get("file_name") or "").strip()
+    if not file_name:
+        return jsonify({"ok": False, "error": "Backup file name is required."}), 400
+    return _run_library_maintenance(
+        lambda: _restore_backup_guarded(file_name),
+        "Verifying and restoring database backup...",
+    )
 
 
 @bp.route("/api/db/maintenance", methods=["POST"])
@@ -435,11 +449,15 @@ def api_db_maintenance():
 
 @bp.route("/api/db/reset-metadata", methods=["POST"])
 def api_db_reset_metadata():
-    res = db.reset_all_metadata()
-    return jsonify({"ok": True, **res, "stats": db.get_telemetry_stats()})
+    return _run_library_maintenance(
+        db.reset_all_metadata,
+        "Backing up and resetting metadata...",
+    )
 
 
 @bp.route("/api/db/erase-all", methods=["POST"])
 def api_db_erase_all():
-    res = db.erase_all_media_data()
-    return jsonify({"ok": True, **res, "stats": db.get_telemetry_stats()})
+    return _run_library_maintenance(
+        db.erase_all_media_data,
+        "Backing up and erasing all library data...",
+    )

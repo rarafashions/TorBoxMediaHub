@@ -6342,10 +6342,9 @@ def restore_db_backup(file_name: str) -> bool:
         if not integrity or str(integrity[0]).lower() != "ok":
             return False
         if os.path.exists(DB_PATH):
-            try:
-                create_db_backup()
-            except Exception:
-                pass
+            backup = create_db_backup()
+            if not backup or not backup.get("backup_file"):
+                return False
         with get_connection() as dst_conn:
             src_conn.backup(dst_conn)
         if has_smart:
@@ -6419,10 +6418,25 @@ def _clear_cache_folders(clear_subtitles: bool = False) -> int:
 
 
 def reset_all_metadata() -> Dict[str, Any]:
+    # Mandatory verified backup before mass metadata reset — fail closed.
+    backup = create_db_backup()
+    if not backup or not backup.get("backup_file"):
+        raise RuntimeError("Pre-reset backup failed; metadata reset aborted.")
     now = datetime.now().isoformat(timespec="seconds")
+    # Only reset rows whose metadata came from a known automated provider.
+    # Manual / user-curated / discovery-sourced rows and locked items are
+    # left untouched.
+    _RESETTABLE_SOURCES = (
+        "tmdb", "tvmaze", "anilist", "theporndb", "theporndb_jav",
+        "javdatabase", "jav_provider", "adult_provider", "adult_scene_parser",
+        "filename_parser", "jav_code_parser", "anime_parser",
+        "indo_keyword_classifier", "unmatched_adult_fallback",
+        "provider_match_repair", "tmdb_unavailable",
+    )
+    marks = ",".join("?" for _ in _RESETTABLE_SOURCES)
     with get_connection() as conn:
         cur = conn.execute(
-            """
+            f"""
             UPDATE media_items SET
                 title = file_name,
                 series_title = NULL,
@@ -6440,8 +6454,10 @@ def reset_all_metadata() -> Dict[str, Any]:
                 tmdb_id = NULL,
                 anilist_id = NULL,
                 is_adult = 0,
-                poster_url = NULL,
-                local_poster_path = NULL,
+                poster_url = CASE WHEN poster_is_manual=1 OR poster_source='built_in'
+                                  THEN poster_url ELSE NULL END,
+                local_poster_path = CASE WHEN poster_is_manual=1 OR poster_source='built_in'
+                                         THEN local_poster_path ELSE NULL END,
                 samples_json = '[]',
                 actresses_json = '[]',
                 genres_json = '[]',
@@ -6449,8 +6465,11 @@ def reset_all_metadata() -> Dict[str, Any]:
                 has_metadata = 0,
                 metadata_source = 'none',
                 updated_at = ?
+            WHERE lower(coalesce(metadata_source,'none')) IN ({marks})
+              AND coalesce(title_is_manual,0)=0
+              AND coalesce(classification_locked,0)=0
             """,
-            (now,),
+            (now, *_RESETTABLE_SOURCES),
         )
         affected = cur.rowcount
         conn.execute("DELETE FROM series_season_cache")
@@ -6464,10 +6483,14 @@ def reset_all_metadata() -> Dict[str, Any]:
         pass
     cleared_cache = _clear_cache_folders(clear_subtitles=False)
     verify_subtitle_files()
-    return {"reset_items": affected, "cleared_cache_files": cleared_cache}
+    return {"reset_items": affected, "cleared_cache_files": cleared_cache, "backup": backup}
 
 
 def erase_all_media_data() -> Dict[str, Any]:
+    # Mandatory verified backup before full data wipe — fail closed.
+    backup = create_db_backup()
+    if not backup or not backup.get("backup_file"):
+        raise RuntimeError("Pre-erase backup failed; erase aborted.")
     with get_connection() as conn:
         deleted_media = conn.execute("DELETE FROM media_items").rowcount
         deleted_playlists = conn.execute("DELETE FROM playlists").rowcount
@@ -6507,6 +6530,7 @@ def erase_all_media_data() -> Dict[str, Any]:
         "deleted_tombstones": deleted_tombstones,
         "cleared_cache_files": cleared_cache,
         "smart_data_cleared": smart_data_cleared,
+        "backup": backup,
     }
 
 def delete_media_record_and_cache(media_id: int) -> Optional[Dict[str, Any]]:
