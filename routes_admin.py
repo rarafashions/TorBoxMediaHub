@@ -290,7 +290,17 @@ _ACTIVE_MUTATIONS = 0
 @bp.before_app_request
 def _guard_library_maintenance():
     global _ACTIVE_MUTATIONS
-    if request.method in ("GET", "HEAD", "OPTIONS") or str(request.endpoint or "").startswith("admin.api_library_maintenance_"):
+    _endpoint = str(request.endpoint or "")
+    if request.method in ("GET", "HEAD", "OPTIONS") or _endpoint.startswith("admin.api_library_maintenance_"):
+        return None
+    # Destructive DB routes now also go through _run_library_maintenance and
+    # must not count their own POST body as a concurrent mutation.
+    _MAINTENANCE_DB_ENDPOINTS = frozenset({
+        "admin.api_db_restore",
+        "admin.api_db_reset_metadata",
+        "admin.api_db_erase_all",
+    })
+    if _endpoint in _MAINTENANCE_DB_ENDPOINTS:
         return None
     from task_state import TASK_MGR
     with _MAINTENANCE_LOCK:
