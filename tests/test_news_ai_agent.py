@@ -236,6 +236,420 @@ class NewsAiAgentTests(unittest.TestCase):
         deleted = self.client.delete(f"/api/news/agent/watches/{watch['watch_key']}").get_json()
         self.assertTrue(deleted["deleted"])
 
+    def test_adult_thematic_query_balances_scenes_and_jav_without_jav_bias(self):
+        plan = agent._heuristic_plan("adult", "find for me a defloration theme videos", {})
+        self.assertEqual(plan["content_hint"], "all")
+        self.assertIn("defloration", plan["search_query"].lower())
+
+        calls = []
+
+        def fake_tpdb_search(query="", site_id="", content="all", page=1, per_page=24, order="recently_released", pages=1):
+            calls.append((query, content, order, pages))
+            if content == "english_adult":
+                return {
+                    "ok": True,
+                    "configured": True,
+                    "items": [
+                        {
+                            "id": "sc1",
+                            "title": "Czech Virgin Defloration Experience",
+                            "site": "Czech",
+                            "year": 2024,
+                            "description": "Defloration theme",
+                            "poster_url": "",
+                        },
+                        {
+                            "id": "sc2",
+                            "title": "First-Time Customer at Salon",
+                            "site": "Generic",
+                            "year": 2025,
+                            "description": "Customer",
+                            "poster_url": "",
+                        },
+                    ],
+                }
+            return {
+                "ok": True,
+                "configured": True,
+                "items": [
+                    {
+                        "id": "jv1",
+                        "code_id": "MUDR-999",
+                        "title": "Pure Defloration Story",
+                        "site": "Muku",
+                        "year": 2027,
+                        "description": "Defloration",
+                        "poster_url": "",
+                    }
+                ],
+            }
+
+        with patch("adult_catalog.configured", return_value=True), \
+             patch("adult_catalog.search", side_effect=fake_tpdb_search), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}):
+            res = agent.ask_news_agent("adult", "find for me a defloration theme videos")
+            self.assertTrue(res["ok"])
+            self.assertTrue(any(c[1] == "english_adult" and c[2] == "most_relevant" for c in calls))
+            self.assertTrue(any(c[1] == "jav" and c[2] == "most_relevant" for c in calls))
+            titles = [p["title"] for p in res["picks"]]
+            self.assertIn("Czech Virgin Defloration Experience", titles)
+            self.assertIn("MUDR-999 Pure Defloration Story", titles)
+            self.assertLess(
+                titles.index("Czech Virgin Defloration Experience"),
+                titles.index("First-Time Customer at Salon"),
+            )
+
+    def test_curator_removes_100_result_cap_for_general_and_adult(self):
+        many_general = [
+            {
+                "pick_key": f"gen_{i}",
+                "category": "general",
+                "title": f"General Film {i}",
+                "year": 2024,
+                "rank_order": i,
+            }
+            for i in range(135)
+        ]
+        with patch("smart_news_service.explore_topic", return_value={"picks": many_general}):
+            res_gen = agent.ask_news_agent("general", "world cinema gems")
+            self.assertGreaterEqual(res_gen["total"], 135)
+            self.assertEqual(res_gen["total"], len(res_gen["picks"]))
+
+        many_adult_items = [
+            {
+                "id": f"ad_{i}",
+                "title": f"Adult Scene {i}",
+                "site": "Vixen",
+                "year": 2024,
+                "description": "Glamour",
+                "poster_url": "",
+            }
+            for i in range(125)
+        ]
+        with patch("adult_catalog.configured", return_value=True), \
+             patch("adult_catalog.search", return_value={"ok": True, "configured": True, "items": many_adult_items}), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}):
+            res_ad = agent.ask_news_agent("adult", "couple romance drama")
+            self.assertGreaterEqual(res_ad["total"], 125)
+            self.assertEqual(res_ad["total"], len(res_ad["picks"]))
+
+    def test_chat_narrow_turn2_preserves_original_theme_without_p1_seed_pollution(self):
+        msgs = [
+            {"role": "user", "content": "find for me a defloration theme videos"},
+            {"role": "assistant", "content": "Apakah Anda lebih menyukai produksi Barat (English/European) atau gaya JAV (Jepang)?"},
+            {"role": "user", "content": "Barat / English Adult"},
+        ]
+        with patch("ai_llm_client.generate_json", return_value={"data": {}, "provider": "local_heuristic", "fallback": True}):
+            res = agent.chat_narrow_down("adult", "find for me a defloration theme videos", messages=msgs)
+        self.assertTrue(res["ok"])
+        plan = res["proposed_plan"]
+        self.assertEqual(plan["content_hint"], "english_adult")
+        self.assertIn("defloration", plan["search_query"].lower())
+        joined_q = " ".join(plan.get("adult_search_queries") or []).lower()
+        self.assertIn("defloration", joined_q)
+        self.assertNotIn("burlesque", joined_q)
+        self.assertNotIn("body art", joined_q)
+        self.assertNotIn("public agent", joined_q)
+
+    def test_defloration_search_and_library_refinement(self):
+        messages = [
+            {"role": "user", "content": "defloration"},
+            {"role": "assistant", "content": "I prepared a search plan."},
+            {"role": "user", "content": "Exclude titles in Library"},
+        ]
+        plan = agent._heuristic_chat_narrow("adult", messages, {})["proposed_plan"]
+        self.assertEqual(plan["search_query"], "defloration")
+        self.assertEqual(plan["adult_search_queries"], ["defloration"])
+
+        items = [
+            {"title": "Defloration Existing", "site": "Example", "year": 2024},
+            {"title": "Defloration New", "site": "Example", "year": 2024},
+        ]
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO media_items (unique_key, file_name, title, created_at, updated_at) VALUES (?, ?, ?, datetime('now'), datetime('now'))",
+                         ("existing", "existing.mp4", "Defloration Existing"))
+            conn.commit()
+        with patch("adult_catalog.configured", return_value=True), \
+             patch("adult_catalog.search", return_value={"items": items}) as search, \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("news_ai_agent._search_local_jav_catalog", return_value=[]), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            first = agent.ask_news_agent("adult", "defloration", approved_plan=plan)
+            second = agent.ask_news_agent("adult", "defloration", approved_plan=plan, exclude_in_library=True)
+        self.assertEqual({p["title"] for p in first["picks"]}, {"Defloration Existing", "Defloration New"})
+        self.assertEqual([p["title"] for p in second["picks"]], ["Defloration New"])
+        self.assertTrue(all(call.kwargs["query"] == "defloration" for call in search.call_args_list))
+
+    def test_invalid_llm_plan_reports_local_fallback(self):
+        with patch("ai_llm_client.generate_json", return_value={"data": {}, "provider": "gemini", "fallback": False}):
+            result = agent.chat_narrow_down("adult", "defloration")
+        self.assertEqual(result["provider"], "local_heuristic")
+        self.assertTrue(result["fallback"])
+        self.assertTrue(result["degraded"])
+
+    def test_short_theme_prompt_uses_theme_in_fallback(self):
+        messages = [{"role": "user", "content": "show me a defloration videos"}]
+        plan = agent._heuristic_chat_narrow("adult", messages, {})["proposed_plan"]
+        self.assertEqual(plan["search_query"], "defloration")
+        self.assertEqual(plan["adult_search_queries"], ["defloration"])
+        self.assertFalse(plan["recommended_titles"])
+
+    def test_large_ai_result_is_retrievable_across_pages(self):
+        picks = [{"title": f"Result {i}", "description": "x" * 1200} for i in range(250)]
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "total": len(picks), "picks": picks}):
+            response = self.client.post("/api/news/agent/ask", json={"category": "adult", "prompt": "defloration"})
+            result = wait_task_result(self.client, response)
+        self.assertNotIn("truncated", result)
+        self.assertEqual(result["result_count"], len(picks))
+        token = result["result_token"]
+        collected, offset, pages = [], 0, 0
+        while offset is not None:
+            response = self.client.get(f"/api/news/agent/results/{token}?offset={offset}")
+            self.assertEqual(response.status_code, 200)
+            body = response.get_json()
+            collected.extend(body["items"])
+            offset = body["next_offset"]
+            pages += 1
+        self.assertGreater(pages, 1)
+        self.assertEqual(collected, picks)
+        self.assertEqual(self.client.get(f"/api/news/agent/results/{token}?offset=-1").status_code, 400)
+        self.assertEqual(self.client.get("/api/news/agent/results/not-a-token").status_code, 404)
+        with agent._RESULT_LOCK:
+            agent._RESULT_CACHE[token] = (0, [])
+        self.assertEqual(self.client.get(f"/api/news/agent/results/{token}").status_code, 404)
+
+    def test_prowlarr_results_survive_theporndb_quota(self):
+        import adult_catalog
+        rows = [{"title": "Defloration Sample", "prowlarr_indexer": "Example", "kind": "nzb", "url": ""}]
+        cfg = {"prowlarr_url": "http://127.0.0.1:9696", "prowlarr_api_key": "test-key"}
+        plan = {"content_hint": "english_adult", "search_query": "defloration", "adult_search_queries": ["defloration"]}
+        with patch.object(db, "get_settings", return_value=cfg), \
+             patch("discovery_indexers.search_prowlarr", return_value=rows) as prowlarr, \
+             patch("adult_catalog.configured", return_value=True), \
+             patch("adult_catalog.search", side_effect=adult_catalog.CatalogError("rate limited", 429)) as tpdb, \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            result = agent.ask_news_agent("adult", "defloration", approved_plan=plan)
+        self.assertTrue(prowlarr.called)
+        self.assertEqual(tpdb.call_count, 1)
+        self.assertIn("Defloration Sample", [p["title"] for p in result["picks"]])
+        self.assertTrue(any("rate limit" in note for note in result["scrape_notes"]))
+
+    def test_drunkenslug_catalog_preserves_direct_nzb_reference(self):
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO ds_catalog_items (site_id, guid, title, created_at, updated_at) VALUES (?, ?, ?, datetime('now'), datetime('now'))",
+                         ("fixture", "fixture-guid", "Fixture discovery release"))
+            conn.commit()
+        plan = {"content_hint": "english_adult", "search_query": "discovery", "adult_search_queries": ["discovery"]}
+        with patch.object(db, "get_settings", return_value={}), \
+             patch("adult_catalog.configured", return_value=False), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            result = agent.ask_news_agent("adult", "discovery", approved_plan=plan)
+        pick = next(p for p in result["picks"] if p["title"] == "Fixture discovery release")
+        self.assertIn("drunkenslug", pick["source_types"])
+        source = pick["direct_sources"][0]
+        self.assertEqual((source["kind"], source["nzb_indexer"], source["nzb_item_id"]),
+                         ("usenet", "drunkenslug", "fixture-guid"))
+
+    def test_prowlarr_direct_reference_is_usable_and_drops_credentials(self):
+        magnet = agent._prowlarr_direct_source({"kind": "torrent", "title": "Fixture", "hash": "a" * 40,
+                                                "magnet": "magnet:?xt=urn:btih:" + "a" * 40 + "&tr=https://example.invalid/private"})
+        self.assertEqual(magnet["magnet"], "magnet:?xt=urn:btih:" + "a" * 40)
+        self.assertIsNone(magnet["cached"])
+        self.assertIsNone(agent._prowlarr_direct_source({"kind": "torrent", "title": "No hash"}))
+        nzb = agent._prowlarr_direct_source({"kind": "usenet", "title": "Fixture", "nzb_indexer": "prowlarr",
+                                             "nzb_item_id": "/api/v1/indexer/1/download?apikey=secret&id=123"})
+        self.assertNotIn("nzb_item_id", nzb)
+        self.assertIn("id=123", agent.get_direct_source(nzb["source_token"])["nzb_item_id"])
+        self.assertNotIn("secret", str(nzb))
+        self.assertIsNone(agent._prowlarr_direct_source({"kind": "usenet", "nzb_indexer": "prowlarr", "nzb_item_id": "https://example.invalid/"}))
+
+    def test_prowlarr_nzb_token_requires_user_submission_and_expires(self):
+        source = agent._prowlarr_direct_source({"kind": "usenet", "title": "Fixture", "nzb_indexer": "prowlarr",
+                                                "nzb_item_id": "/api/v1/indexer/1/download?id=123"})
+        token = source["source_token"]
+        with patch("routes_downloads.dispatch_submit", return_value={"ok": True}) as submit:
+            response = self.client.post("/api/news/agent/direct-source/submit", json={"source_token": token, "category": "english_adult"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(submit.call_args.args[0]["nzb_item_id"], "/api/v1/indexer/1/download?id=123")
+            self.assertEqual(submit.call_args.args[0]["cache_mode"], "uncached")
+            self.assertEqual(self.client.post("/api/news/agent/direct-source/submit", json={"source_token": token, "category": "general_movie"}).status_code, 400)
+            self.assertEqual(submit.call_count, 1)
+        with agent._DIRECT_SOURCE_LOCK:
+            agent._DIRECT_SOURCE_CACHE[token] = (0, {})
+        self.assertEqual(self.client.post("/api/news/agent/direct-source/submit", json={"source_token": token, "category": "english_adult"}).status_code, 404)
+
+    def test_prowlarr_duplicate_merges_sources_and_available_cover(self):
+        title = "Fixture Defloration Scene"
+        rows = [
+            {"kind": "torrent", "hash": "a" * 40, "title": title, "prowlarr_indexer": "Example"},
+            {"kind": "torrent", "hash": "b" * 40, "title": title, "prowlarr_indexer": "Example"},
+        ]
+        plan = {"content_hint": "english_adult", "search_query": "defloration", "adult_search_queries": ["defloration"]}
+        cfg = {"prowlarr_url": "http://127.0.0.1:9696", "prowlarr_api_key": "test-key"}
+        with patch.object(db, "get_settings", return_value=cfg), \
+             patch("discovery_indexers.search_prowlarr", return_value=rows), \
+             patch("adult_catalog.configured", return_value=True), \
+             patch("adult_catalog.search", return_value={"items": [{"title": title, "poster_url": "https://example.invalid/poster.jpg"}]}), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            result = agent.ask_news_agent("adult", "defloration", approved_plan=plan)
+        pick = next(p for p in result["picks"] if p["title"] == title)
+        self.assertEqual(set(pick["source_types"]), {"prowlarr", "theporndb"})
+        self.assertEqual(len(pick["direct_sources"]), 2)
+        self.assertEqual(pick["poster_url"], "https://example.invalid/poster.jpg")
+
+    def test_prowlarr_drunkenslug_result_keeps_both_filter_sources(self):
+        rows = [{"kind": "torrent", "hash": "a" * 40, "title": "Fixture discovery release",
+                 "prowlarr_indexer": "Drunken Slug"}]
+        plan = {"content_hint": "english_adult", "search_query": "discovery", "adult_search_queries": ["discovery"]}
+        cfg = {"prowlarr_url": "http://127.0.0.1:9696", "prowlarr_api_key": "test-key"}
+        with patch.object(db, "get_settings", return_value=cfg), \
+             patch("discovery_indexers.search_prowlarr", return_value=rows), \
+             patch("adult_catalog.configured", return_value=False), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            result = agent.ask_news_agent("adult", "discovery", approved_plan=plan)
+        pick = next(p for p in result["picks"] if p["title"] == "Fixture discovery release")
+        self.assertEqual(set(pick["source_types"]), {"prowlarr", "drunkenslug"})
+
+    def test_adult_search_falls_back_to_recently_released_if_most_relevant_fails(self):
+        calls = []
+
+        def fake_tpdb(query="", site_id="", content="all", page=1, per_page=24, order="recently_released", pages=1):
+            calls.append((query, content, order, pages))
+            if order == "most_relevant":
+                raise RuntimeError("ThePornDB returned HTTP 422.")
+            return {
+                "ok": True,
+                "configured": True,
+                "items": [
+                    {
+                        "id": "fb1",
+                        "title": "Defloration Story Fallback",
+                        "site": "Czech",
+                        "year": 2024,
+                        "description": "Defloration",
+                        "poster_url": "",
+                    }
+                ],
+            }
+
+        plan = {
+            "content_hint": "english_adult",
+            "adult_search_queries": ["defloration"],
+            "search_query": "defloration",
+        }
+        with patch("adult_catalog.configured", return_value=True), \
+             patch("adult_catalog.search", side_effect=fake_tpdb), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}):
+            res = agent.ask_news_agent("adult", "search for me a defloration theme videos", approved_plan=plan)
+        self.assertTrue(res["ok"])
+        self.assertTrue(any(c[2] == "most_relevant" for c in calls))
+        self.assertTrue(any(c[2] == "recently_released" for c in calls))
+        self.assertIn("Defloration Story Fallback", [p["title"] for p in res["picks"]])
+
+    def test_prowlarr_ai_curator_search_excludes_6060_imageset_and_6080_sd(self):
+        import discovery_indexers as disc_idx
+
+        captured_params = []
+
+        class FakeResp:
+            status_code = 200
+
+            def __init__(self, payload):
+                import json
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def iter_content(self, chunk_size=65536):
+                yield self._raw
+
+            def close(self):
+                pass
+
+        fake_releases = [
+            {
+                "title": "Defloration.HD.1080p.MP4",
+                "protocol": "torrent",
+                "infoHash": "a" * 40,
+                "seeders": 42,
+                "indexer": "MockIndexer",
+                "categories": [{"id": 6040, "name": "XXX/x264"}],
+            },
+            {
+                "title": "Defloration.Unhashed.Torrent.1080p",
+                "protocol": "torrent",
+                "downloadUrl": "http://127.0.0.1:9696/1/download?apikey=x&file=test",
+                "infoUrl": "https://example.invalid/release/123",
+                "seeders": 15,
+                "indexer": "MockIndexer",
+                "categories": [{"id": 6040, "name": "XXX/x264"}],
+            },
+            {
+                "title": "Defloration.Photo.Set.Imageset",
+                "protocol": "torrent",
+                "infoHash": "b" * 40,
+                "seeders": 99,
+                "indexer": "MockIndexer",
+                "categories": [{"id": 6060, "name": "XXX/ImageSet"}],
+            },
+            {
+                "title": "Defloration.SD.480p.XviD",
+                "protocol": "torrent",
+                "infoHash": "c" * 40,
+                "seeders": 50,
+                "indexer": "MockIndexer",
+                "categories": [{"id": 6080, "name": "XXX/SD"}],
+            },
+        ]
+
+        def fake_http_get(url, params=None, headers=None, timeout=None, stream=None):
+            captured_params.append(dict(params or {}))
+            return FakeResp(fake_releases)
+
+        disc_idx.clear_prowlarr_cache()
+        with patch.object(disc_idx.HTTP, "get", side_effect=fake_http_get):
+            rows = disc_idx.search_prowlarr(
+                "defloration",
+                category="english_adult",
+                limit=50,
+                base_url="http://127.0.0.1:9696",
+                api_key="test-prowlarr-key",
+                exclude_categories={6060, 6080},
+            )
+        self.assertTrue(captured_params)
+        sent_cats = captured_params[0].get("categories") or []
+        self.assertNotIn(6060, sent_cats)
+        self.assertNotIn(6080, sent_cats)
+        self.assertIn(6040, sent_cats)
+        row_titles = [r["title"] for r in rows]
+        self.assertEqual(row_titles, ["Defloration.HD.1080p.MP4"])
+
+        # Now verify ask_news_agent calls Prowlarr with exclude_categories={6060, 6080}
+        plan = {
+            "content_hint": "english_adult",
+            "adult_search_queries": ["defloration"],
+            "search_query": "defloration",
+        }
+        with patch.object(db, "get_settings", return_value={"prowlarr_url": "http://127.0.0.1:9696", "prowlarr_api_key": "test-prowlarr-key"}), \
+             patch("adult_catalog.configured", return_value=False), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch.object(disc_idx.HTTP, "get", side_effect=fake_http_get):
+            disc_idx.clear_prowlarr_cache()
+            res = agent.ask_news_agent("adult", "search for me a defloration theme videos", approved_plan=plan)
+        self.assertTrue(res["ok"])
+        pick_titles = [p["title"] for p in res["picks"]]
+        self.assertIn("Defloration.HD.1080p.MP4", pick_titles)
+        self.assertIn("Defloration.Unhashed.Torrent.1080p", pick_titles)
+        self.assertNotIn("Defloration.Photo.Set.Imageset", pick_titles)
+        self.assertNotIn("Defloration.SD.480p.XviD", pick_titles)
+
 
 if __name__ == "__main__":
     unittest.main()

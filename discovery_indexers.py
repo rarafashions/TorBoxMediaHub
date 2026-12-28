@@ -1680,6 +1680,9 @@ def search_prowlarr(
     season: Optional[int] = None,
     episode: Optional[int] = None,
     year: Optional[int] = None,
+    exclude_categories: Optional[Any] = None,
+    include_unhashed_torrents: bool = False,
+    timeout_s: Optional[float] = None,
 ) -> "ProviderRows":
     """Query a configured Prowlarr instance for torrent and Usenet releases."""
     clean_q = " ".join(str(query or "").split())[:160]
@@ -1692,15 +1695,30 @@ def search_prowlarr(
     want = str(want or "auto").lower()
     stype = _prowlarr_search_type(category, search_type, season, episode, year)
 
+    effective_cap = max(1, min(int(limit or 20), 500))
+    if timeout_s is None:
+        req_timeout = _CONFIGURED_TIMEOUT
+    elif float(timeout_s) <= 0:
+        req_timeout = (5, None)
+    else:
+        req_timeout = (5, max(10.0, float(timeout_s)))
     params: Dict[str, Any] = {
         "query": clean_q,
         "type": stype,
-        "limit": max(1, min(int(limit), _MAX_CONFIGURED_RESULTS)),
+        "limit": effective_cap,
         "offset": 0,
     }
+    excluded_cat_ids: set = set()
+    for raw_cat in (exclude_categories or []):
+        try:
+            excluded_cat_ids.add(int(raw_cat))
+        except (TypeError, ValueError):
+            continue
     cats = _PROWLARR_CAT_MAP.get(str(category or "").lower())
     if cats:
-        params["categories"] = cats
+        filtered_cats = [c for c in cats if c not in excluded_cat_ids] if excluded_cat_ids else list(cats)
+        if filtered_cats:
+            params["categories"] = filtered_cats
     if stype == "tvsearch":
         if season:
             params["season"] = int(season)
@@ -1724,7 +1742,7 @@ def search_prowlarr(
                     f"{base}/api/v1/search",
                     params=params,
                     headers={"X-Api-Key": key, "Accept": "application/json"},
-                    timeout=_CONFIGURED_TIMEOUT,
+                    timeout=req_timeout,
                     stream=True,
                 )
                 try:
@@ -1754,10 +1772,23 @@ def search_prowlarr(
     # collected, otherwise a page dominated by download-only hits hides every
     # usable row behind it.
     for release in releases:
-        if len(out) >= _MAX_CONFIGURED_RESULTS:
+        if len(out) >= effective_cap:
             break
         if not isinstance(release, dict):
             continue
+        if excluded_cat_ids:
+            rel_cats = release.get("categories") or []
+            rel_cat_ids: set = set()
+            if isinstance(rel_cats, list):
+                for rc in rel_cats:
+                    try:
+                        val = rc.get("id") if isinstance(rc, dict) else rc
+                        if val is not None:
+                            rel_cat_ids.add(int(val))
+                    except (TypeError, ValueError):
+                        continue
+            if rel_cat_ids & excluded_cat_ids:
+                continue
         indexer_name = str(
             release.get("indexer") or release.get("indexerName") or ""
         ).strip() or _CONFIGURE_LABELS["prowlarr"]
@@ -1775,7 +1806,27 @@ def search_prowlarr(
 
         if protocol == "torrent" or (protocol != "usenet" and info_hash):
             if not info_hash:
-                skipped_without_hash += 1
+                if not include_unhashed_torrents or want == "nzb":
+                    skipped_without_hash += 1
+                    continue
+                unhashed_url = str(release.get("infoUrl") or release.get("guid") or "")
+                dedupe_key = f"unhashed:{title.lower()}|{indexer_name.lower()}"
+                if dedupe_key in seen_hashes:
+                    continue
+                seen_hashes.add(dedupe_key)
+                out.append({
+                    "kind": "torrent",
+                    "source": "prowlarr",
+                    "indexer": _CONFIGURE_LABELS["prowlarr"],
+                    "title": title,
+                    "seeders": release.get("seeders") if isinstance(release.get("seeders"), int) else None,
+                    "leechers": release.get("leechers") if isinstance(release.get("leechers"), int) else None,
+                    "size_bytes": size,
+                    "url": unhashed_url,
+                    "published": published,
+                    "prowlarr_indexer": indexer_name,
+                })
+                used_by_indexer[indexer_name] = used_by_indexer.get(indexer_name, 0) + 1
                 continue
             if want == "nzb" or info_hash in seen_hashes:
                 continue

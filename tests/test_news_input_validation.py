@@ -70,9 +70,9 @@ class NewsInputValidationTests(unittest.TestCase):
             "year_max": 2024,
             "recommended_titles": [
                 {"title": f"Title {i}", "year": 2020, "media_type": "movie", "reason": "r", "extra": "x"}
-                for i in range(60)
+                for i in range(220)
             ] + [{"title": "", "year": 2020}],
-            "adult_search_queries": ["cheating wife"] * 12,
+            "adult_search_queries": ["cheating wife"] * 25,
             "unknown_field": "should be dropped",
         }
         with patch("news_ai_agent.ask_news_agent", return_value={"ok": True, "picks": []}) as ask:
@@ -88,9 +88,9 @@ class NewsInputValidationTests(unittest.TestCase):
         self.assertEqual(plan["target_sources"], ["imdb_curated", "rotten_tomatoes"])
         self.assertNotIn("year_min", plan)
         self.assertEqual(plan["year_max"], 2024)
-        self.assertEqual(len(plan["recommended_titles"]), 50)
+        self.assertEqual(len(plan["recommended_titles"]), 200)
         self.assertNotIn("extra", plan["recommended_titles"][0])
-        self.assertEqual(len(plan["adult_search_queries"]), 8)
+        self.assertEqual(len(plan["adult_search_queries"]), 20)
         self.assertNotIn("unknown_field", plan)
 
     def test_empty_or_malformed_approved_plan_is_rejected(self):
