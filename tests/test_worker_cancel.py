@@ -135,5 +135,32 @@ class BuiltinRetryCancelTests(_CancelledBeforeLoop):
         self.assertIn("cancelled", recent["message"].lower())
 
 
+class WorkerFailureStatusTests(_CancelledBeforeLoop):
+    """TB-02: caught worker errors finish as failed, not completed."""
+
+    def test_subtitle_audit_worker_error_marks_task_failed(self):
+        self._start("subtitle_quality_audit", "Subtitle audit")
+        with patch.object(
+            routes_subtitle_quality,
+            "_audit_one_media_item",
+            side_effect=RuntimeError("audit boom"),
+        ):
+            routes_subtitle_quality._subtitle_quality_audit_worker([11])
+        recent = TASK_MGR.recent_tasks()[0]
+        self.assertEqual(recent["status"], "failed")
+        self.assertIn("audit boom", recent["error"])
+        self.assertIn("Subtitle Quality Audit failed", recent["message"])
+
+    def test_builtin_retry_without_api_key_marks_task_failed(self):
+        self._start("retry_builtin_cloud", "Retry cloud inspections")
+        with patch.object(builtin_retry.db, "get_connection", return_value=_FakeRetryConnection()), \
+                patch.object(builtin_retry.db, "get_settings", return_value={}):
+            builtin_retry.retry_failed_cloud_inspections()
+        recent = TASK_MGR.recent_tasks()[0]
+        self.assertEqual(recent["status"], "failed")
+        self.assertIn("TorBox API key is not configured", recent["message"])
+        self.assertEqual(TASK_MGR.status().get("running"), False)
+
+
 if __name__ == "__main__":
     unittest.main()

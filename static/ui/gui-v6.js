@@ -140,7 +140,7 @@ import {
     sync: { path: "/api/tasks/sync-torbox", label: "Sync TorBox Cloud" },
     scan: { path: "/api/tasks/scan-local", label: "Scan local folders" },
     retryCloud: { path: "/api/tasks/retry-cloud-inspection", label: "Retry cloud inspection" },
-    classify: { path: "/api/tasks/classify-pending", label: "Reclassify pending" },
+    classify: { path: "/api/tasks/naming-classification", label: "Reclassify pending" },
     enrich: { path: "/api/tasks/batch-enrich", label: "Enrich metadata" },
     enrichFilmAdult: { path: "/api/tasks/batch-enrich-film-adult", label: "Enrich film-adult" },
     dsCatalog: { path: "/api/tasks/sync-drunkenslug-catalog", label: "Sync DrunkenSlug catalog" },
@@ -1410,6 +1410,56 @@ import {
     return Array.isArray(source) ? source : (task && task.running ? [task] : []);
   }
 
+  // ST-5: mirror the backend per-item conflict sets so matching actions are
+  // visibly disabled while a batch/inventory task owns the same domain.
+  const PER_ITEM_CONFLICT_TYPES = Object.freeze({
+    enrich: new Set(["batch_enrich", "batch_enrich_film_adult", "sync_torbox", "scan_local", "auto_import_torbox"]),
+    subtitle: new Set(["batch_subtitle", "sync_torbox", "scan_local", "auto_import_torbox"]),
+    task: null,
+  });
+
+  function activeTaskConflict(kind) {
+    const active = activeTaskList(state.task);
+    if (!active.length) return null;
+    const types = PER_ITEM_CONFLICT_TYPES[kind];
+    if (!types) {
+      return active.find((task) => task && task.task_type && !String(task.task_type).startsWith("news_")) || null;
+    }
+    return active.find((task) => task && types.has(String(task.task_type || ""))) || null;
+  }
+
+  function conflictGuardProps(kind, props) {
+    const guarded = Object.assign({}, props || {});
+    const task = kind ? activeTaskConflict(kind) : null;
+    if (!task) return guarded;
+    const label = task.label || task.task_type || "background task";
+    guarded.disabled = true;
+    guarded["aria-disabled"] = "true";
+    guarded["data-blocked-by"] = String(task.task_type || "");
+    guarded.title = `Wait for '${label}' to finish.`;
+    return guarded;
+  }
+
+  function adoptConflictTask(err, fallbackLabel) {
+    const data = (err && err.data) || {};
+    const active = (err && err.activeTask) || data.active_task || data.task || null;
+    if (!active || !active.task_id) return false;
+    const label = active.label || active.task_type || fallbackLabel || "Background task";
+    adoptTask(active, label);
+    toast(`Already running: ${label}`, "warn");
+    state.downloads.lastLoaded = 0;
+    showView("downloads");
+    loadDownloads();
+    return true;
+  }
+
+  function processStageGuard(stage) {
+    if (stage === "subtitle") return "subtitle";
+    if (stage === "metadata") return "enrich";
+    if (stage === "classification") return "task";
+    return "";
+  }
+
   async function refreshAfterTask(finishedTask) {
     const type = String((finishedTask && finishedTask.task_type) || "");
     const quiet = type.startsWith("news_");
@@ -1546,7 +1596,10 @@ import {
     const task = TASKS[kind];
     if (!task || taskStarting) return;
     if (state.task && state.task.running) {
-      toast("Another task is still running. Wait for it to finish.", "warn");
+      const active = activeTaskList(state.task)[0] || state.task;
+      if (!adoptConflictTask({ activeTask: active }, task.label)) {
+        toast("Another task is still running. Wait for it to finish.", "warn");
+      }
       return;
     }
     if (state.setup) {
@@ -1564,7 +1617,7 @@ import {
     taskStarting = true;
     syncTaskChip();
     try {
-      const payload = { auto_enrich: false };
+      const payload = {};
       if (kind === "sync") {
         payload.check_subtitles = true;
         payload.refresh_existing = Boolean(options && options.refresh_existing);
@@ -1579,7 +1632,7 @@ import {
       showView("downloads");
       loadDownloads();
     } catch (err) {
-      toast(err.message, "error");
+      if (!adoptConflictTask(err, task.label)) toast(err.message, "error");
     } finally {
       taskStarting = false;
       syncTaskChip();
@@ -1799,6 +1852,7 @@ import {
         return true;
       }, { busyText: "Searching..." });
     } catch (err) {
+      if (adoptConflictTask(err)) return false;
       // Fase 11.11: a failed lookup names the provider problem when there is one
       // (jeda setelah limit / error), so "tidak ditemukan" is not the only story.
       const providers = Array.isArray(err && err.data && err.data.providers) ? err.data.providers : [];
@@ -1855,7 +1909,7 @@ import {
       }
       await api(`/api/media/${item.id}/subtitle/${language}`, jsonBody({}));
     } else if (stage === "classification") {
-      const data = await api("/api/tasks/classify-pending", jsonBody({}));
+      const data = await api("/api/tasks/naming-classification", jsonBody({}));
       adoptTask(data, "Reclassify pending");
     }
     await refreshBootstrap(false);
@@ -1875,22 +1929,23 @@ import {
       const trailing = el("div", { class: "v6-inline" }, pill(status));
       if (retryable) {
         const language = String(event.language || "").toLowerCase();
+        const guard = processStageGuard(event.stage);
         if (event.stage === "subtitle" && !["en", "id"].includes(language)) {
           trailing.append(
-            el("button", {
+            el("button", conflictGuardProps(guard, {
               class: "v6-btn v6-btn--sm", type: "button", text: "Find EN",
               onclick: (e) => runStageRetry(item, event.stage, "en", onRefresh, e.currentTarget),
-            }),
-            el("button", {
+            })),
+            el("button", conflictGuardProps(guard, {
               class: "v6-btn v6-btn--sm", type: "button", text: "Find ID",
               onclick: (e) => runStageRetry(item, event.stage, "id", onRefresh, e.currentTarget),
-            })
+            }))
           );
         } else {
-          trailing.append(el("button", {
+          trailing.append(el("button", conflictGuardProps(guard, {
             class: "v6-btn v6-btn--sm", type: "button", text: "Try again",
             onclick: (e) => runStageRetry(item, event.stage, language, onRefresh, e.currentTarget),
-          }));
+          })));
         }
       }
       return row(
@@ -1906,7 +1961,9 @@ import {
       await retryProcessStage(item, stage, language, onRefresh);
     };
     const done = button ? runAsyncAction(button, run, { busyText: "Processing..." }) : run();
-    return done.catch((err) => toast(err.message));
+    return done.catch((err) => {
+      if (!adoptConflictTask(err)) toast(err.message);
+    });
   }
 
   function renderClassificationHistory(host, history) {
@@ -2151,31 +2208,33 @@ import {
         },
       });
     const subtitleActions = el("div",{class:"film-buttons"},
-      el("button", {
+      el("button", conflictGuardProps("subtitle", {
         class: "v6-btn", type: "button", text: "Find ID subtitle",
         onclick: async (e) => {
           if (await findSubtitle(item, "id", e.currentTarget)) paintSubtitleLine();
         },
-      }),
-      el("button", {
+      })),
+      el("button", conflictGuardProps("subtitle", {
         class: "v6-btn", type: "button", text: "Find EN subtitle",
         onclick: async (e) => {
           if (await findSubtitle(item, "en", e.currentTarget)) paintSubtitleLine();
         },
-      }),
+      })),
     );
     const actions = el(
       "div",
       { style: "display:flex;flex-wrap:wrap;gap:8px;margin-top:14px" },
-      el("button", {
+      el("button", conflictGuardProps("enrich", {
         class: "v6-btn", type: "button", text: "Enrich metadata",
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
           const res = await api(`/api/media/${item.id}/enrich`, jsonBody({}));
           Object.assign(item, res.item || {});
           toast("Metadata updated");
           reopen();
-        }, { busyText: "Processing..." }).catch((err) => toast(err.message)),
-      }),
+        }, { busyText: "Processing..." }).catch((err) => {
+          if (!adoptConflictTask(err, "Enrich metadata")) toast(err.message, "error");
+        }),
+      })),
       el("button", {
         class: "v6-btn", type: "button", text: "Search releases / Upgrade",
         onclick: () => openReleaseSearch(item, {
@@ -2517,7 +2576,9 @@ import {
                 await refreshBootstrap(false);
                 toast("Item added to playlist");
                 mountPlaylistTool();
-              }, { busyText: "Adding..." }).catch((err) => toast(err.message));
+              }, { busyText: "Adding..." }).catch((err) => {
+                if (!adoptConflictTask(err, "Adding item to playlist")) toast(err.message);
+              });
             },
           })
         ));
@@ -2537,7 +2598,7 @@ import {
               toast(`Playlist "${name.trim()}" is being created`);
               mountPlaylistTool();
             } catch (err) {
-              toast(err.message);
+              if (!adoptConflictTask(err, `Creating playlist ${name.trim()}`)) toast(err.message);
             }
           },
         })
@@ -3171,9 +3232,10 @@ import {
   }
 
   function adoptTask(data, label) {
-    if (!data || !data.task) return;
-    state.task = data.task;
-    state.taskLabel = label || "Tugas latar";
+    const task = data && data.task ? data.task : data;
+    if (!task || !task.task_id) return;
+    state.task = task;
+    state.taskLabel = label || task.label || "Background task";
     syncTaskChip();
     startTaskWatch();
   }
@@ -3183,7 +3245,7 @@ import {
   function libraryActionsContext() {
     return {
       state, el, api, jsonBody, refreshBootstrap, render, toast, numberLabel,
-      runAsyncAction, adoptTask, filteredItems, selectInput, row, panel,
+      runAsyncAction, adoptTask, adoptConflictTask, filteredItems, selectInput, row, panel,
       AUDIT_STATUS_LABEL,
     };
   }
@@ -3298,7 +3360,9 @@ import {
             await refreshBootstrap(false);
             toast("Item added to playlist");
             modal.close();
-          }, { busyText: "Adding..." }).catch((err) => toast(err.message)),
+          }, { busyText: "Adding..." }).catch((err) => {
+            if (!adoptConflictTask(err, "Adding item to playlist")) toast(err.message);
+          }),
         })
       ));
     } else if (!mine.length) {
@@ -3316,7 +3380,9 @@ import {
             await refreshBootstrap(false);
             toast(`Playlist "${name.trim()}" is being created`);
             modal.close();
-          } catch (err) { toast(err.message); }
+          } catch (err) {
+            if (!adoptConflictTask(err, `Creating playlist ${name.trim()}`)) toast(err.message);
+          }
         },
       })
     ));
@@ -12845,7 +12911,8 @@ function selectCuratedSub(subId) {
       state, api, el, emptyState, jsonBody, mountAll, toast, openModal,
       posterUrl, numberLabel, pct, pill, row, formatBytes, initials,
       qualityLabel, truthyFlag, render, openBrowserPlayer, playExternal, runAsyncAction,
-      openMediaDetail, confirmDialog, refreshBootstrap, adoptTask,
+      openMediaDetail, confirmDialog, refreshBootstrap, adoptTask, adoptConflictTask,
+      conflictGuardProps,
       CAT_LABELS, SERIES_CATEGORIES,
       adultSeriesApproved: adultGateApproved(),
       approveAdultSeriesGate,

@@ -9,16 +9,25 @@ import job_registry
 import metadata_engine as meta_eng
 from download_service import normalize_poster_promise
 from roxxy_module import invalidate_library_index
-from task_state import TASK_MGR, task_label
+from task_state import TASK_MGR, TaskCancelled, task_label
 from torbox_api import TORBOX_API_BASE
 
 # TorBox disurvei hanya selama ada item yang dipantau. Sepuluh detik cukup untuk
 # menampilkan progres tanpa membanjiri API dengan permintaan tiap 5 detik.
 TORBOX_WATCH_POLL_SECONDS = 10
+# ST-4: backoff setelah auto-import ditolak lock task atau gagal, supaya monitor
+# tidak melakukan requeue + fetch + dispatch berulang setiap poll.
+TORBOX_IMPORT_BACKOFF_SECONDS = 30
+TORBOX_IMPORT_BACKOFF_MAX_SECONDS = 300
 # Recently imported entries stay readable for the series panel (which dedupes by
 # key) without growing the in-memory monitor forever.
 TORBOX_RECENT_IMPORT_TTL_SECONDS = 900
 TORBOX_MONITOR_TIMEOUT_SECONDS = 15
+
+
+def _auto_import_retry_delay(attempts: int) -> float:
+    exponent = max(0, int(attempts) - 1)
+    return float(min(TORBOX_IMPORT_BACKOFF_MAX_SECONDS, TORBOX_IMPORT_BACKOFF_SECONDS * (2 ** exponent)))
 
 # Phase 8.4.0: preserve Discovery category and poster across WebDL completion/import.
 _TORBOX_IMPORT_HINTS: Dict[str, Dict[str, Any]] = {}
@@ -200,6 +209,7 @@ class TorboxDownloadMonitor:
                 pass
             hint_payload["series"] = series_hint
         with self._lock:
+            existing = self.watched_items.get(key) or {}
             self.watched_items[key] = {
                 "key": key,
                 "kind": kind,
@@ -220,6 +230,10 @@ class TorboxDownloadMonitor:
                 "library_message": "",
                 "stages": [],
                 "added_at": time.time(),
+                # Keep an active backoff schedule when the same key is tracked
+                # again (for example after a requeue) instead of resetting it.
+                "next_attempt_at": float(existing.get("next_attempt_at") or 0.0),
+                "retry_attempts": int(existing.get("retry_attempts") or 0),
             }
             with _TORBOX_IMPORT_HINTS_LOCK:
                 _TORBOX_IMPORT_HINTS[key] = {
@@ -288,12 +302,21 @@ class TorboxDownloadMonitor:
             "newly_imported": imported,
         }
 
-    def _requeue_completed_entries(self, completed_entries: List[Dict[str, Any]]) -> None:
+    def _requeue_completed_entries(
+        self,
+        completed_entries: List[Dict[str, Any]],
+        backoff: bool = False,
+    ) -> None:
         """Put completed downloads back in the watch list after a failed start."""
         done_keys = {entry["key"] for entry in completed_entries}
+        now = time.time()
         with self._lock:
             for entry in completed_entries:
                 clean = {key: value for key, value in entry.items() if key != "_remote"}
+                if backoff:
+                    attempts = int(clean.get("retry_attempts") or 0) + 1
+                    clean["retry_attempts"] = attempts
+                    clean["next_attempt_at"] = now + _auto_import_retry_delay(attempts)
                 self.watched_items[clean["key"]] = clean
             self.syncing_items = [
                 item for item in self.syncing_items if item["key"] not in done_keys
@@ -304,9 +327,9 @@ class TorboxDownloadMonitor:
         label = task_label("auto_import_torbox")
         message = f"Auto-importing {len(completed_entries)} completed TorBox download(s)..."
         if not TASK_MGR.start("auto_import_torbox", message, label=label):
-            # Never bypass the shared task lock. Re-queue completed items so
-            # they can be imported after the foreground task finishes.
-            self._requeue_completed_entries(completed_entries)
+            # Never bypass the shared task lock. Re-queue completed items with
+            # backoff so they can be imported after the foreground task finishes.
+            self._requeue_completed_entries(completed_entries, backoff=True)
             return False
         try:
             job_registry.spawn(
@@ -316,8 +339,8 @@ class TorboxDownloadMonitor:
                 label=label,
             )
         except Exception as exc:
-            TASK_MGR.finish(f"Failed to start automatic import: {exc}")
-            self._requeue_completed_entries(completed_entries)
+            TASK_MGR.fail(f"Failed to start automatic import: {exc}")
+            self._requeue_completed_entries(completed_entries, backoff=True)
             return False
         return True
 
@@ -330,7 +353,6 @@ class TorboxDownloadMonitor:
             if _sync_worker is None or _delete_media_physical is None:
                 raise RuntimeError("TorBox import runtime is not configured.")
             sync_result = _sync_worker(
-                auto_enrich=False,
                 incremental_entries=completed_entries,
             ) or {}
             skipped_items = sync_result.get("skipped") or {}
@@ -353,6 +375,17 @@ class TorboxDownloadMonitor:
                 "imported": len(completed_entries),
                 "skipped": sorted(skipped_items.keys()),
             }
+        except TaskCancelled:
+            # AA-02: cancellation keeps the completed entries in the watcher
+            # (with backoff) so a user-cancelled import is not lost until the
+            # next full sync.
+            self._requeue_completed_entries(completed_entries, backoff=True)
+            raise
+        except BaseException:
+            # AA-02: a failed auto-import returns the entries to the watcher with
+            # backoff instead of dropping them until the next full sync.
+            self._requeue_completed_entries(completed_entries, backoff=True)
+            raise
         finally:
             if imported_successfully:
                 with self._lock:
@@ -398,7 +431,19 @@ class TorboxDownloadMonitor:
                 if not self.watched_items:
                     self._thread_started = False
                     return
-                snapshot = dict(self.watched_items)
+            if TASK_MGR.has_active_heavy():
+                # ST-4: a heavy task owns the shared lock. Do not touch TorBox
+                # or retry dispatch every poll; try again after it finishes.
+                continue
+            with self._lock:
+                now = time.time()
+                snapshot = {
+                    key: entry
+                    for key, entry in self.watched_items.items()
+                    if float(entry.get("next_attempt_at") or 0.0) <= now
+                }
+            if not snapshot:
+                continue
 
             settings = db.get_settings()
             api_key = (settings.get("torbox_api_key") or "").strip()
@@ -416,6 +461,8 @@ class TorboxDownloadMonitor:
                     if time.time() - entry["added_at"] > 21600:
                         del self.watched_items[key]
                         _forget_import_hints(key)
+                        continue
+                    if key not in snapshot:
                         continue
 
                     remote = torbox_state.get(key)

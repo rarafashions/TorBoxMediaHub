@@ -36,6 +36,13 @@ LIGHT_TASK_TYPES = frozenset({
     "news_taste_refresh",
 })
 
+# Target task type is `naming_classification`; the legacy `classify_pending`
+# name stays accepted as an alias (route, start(), conflict checks) so existing
+# API clients and workers keep working during migration.
+TASK_TYPE_ALIASES: Dict[str, str] = {
+    "classify_pending": "naming_classification",
+}
+
 # Heavy tasks inspect or write the main library DB and must run one at a time.
 # Anything not listed as light is treated as heavy so a new endpoint cannot
 # accidentally run in parallel with a library scan.
@@ -44,8 +51,7 @@ HEAVY_TASK_TYPES = frozenset({
     "auto_import_torbox",
     "scan_local",
     "retry_builtin_cloud",
-    "classify_pending",
-    "batch_reclassify",
+    "naming_classification",
     "batch_enrich",
     "batch_enrich_film_adult",
     "batch_subtitle",
@@ -66,8 +72,7 @@ CANCELLABLE_TASK_TYPES = frozenset({
     "auto_import_torbox",
     "scan_local",
     "retry_builtin_cloud",
-    "classify_pending",
-    "batch_reclassify",
+    "naming_classification",
     "batch_enrich",
     "batch_enrich_film_adult",
     "batch_subtitle",
@@ -98,8 +103,9 @@ TASK_LABELS: Dict[str, str] = {
     "auto_import_torbox": "Auto-import TorBox downloads",
     "scan_local": "Scan local folders",
     "retry_builtin_cloud": "Retry cloud inspection",
+    "naming_classification": "Reclassify pending",
+    # Legacy alias label kept for compatibility with old callers/snapshots.
     "classify_pending": "Reclassify pending",
-    "batch_reclassify": "Reclassify pending",
     "batch_enrich": "Enrich metadata",
     "batch_enrich_film_adult": "Enrich film-adult",
     "batch_subtitle": "Search subtitles",
@@ -124,9 +130,15 @@ def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def canonical_task_type(task_type: str) -> str:
+    """Normalize legacy task-type aliases to the canonical task type."""
+    key = str(task_type or "").strip()
+    return TASK_TYPE_ALIASES.get(key, key)
+
+
 def task_label(task_type: str) -> str:
     """Canonical label for a task type, with a brand-safe fallback."""
-    key = str(task_type or "").strip()
+    key = canonical_task_type(task_type)
     if key in TASK_LABELS:
         return TASK_LABELS[key]
     label = key.replace("_", " ").strip().title()
@@ -296,6 +308,7 @@ class BackgroundTaskManager:
             self._thread.pending_task_id = None
 
     def _conflict(self, task_type: str) -> Optional[TaskDict]:
+        task_type = canonical_task_type(task_type)
         if any(task.get("task_type") == task_type for task in self._active.values()):
             return next(task for task in self._active.values() if task.get("task_type") == task_type)
         if task_type not in LIGHT_TASK_TYPES:
@@ -331,6 +344,7 @@ class BackgroundTaskManager:
         label: str = "",
         cancellable: Optional[bool] = None,
     ) -> bool:
+        task_type = canonical_task_type(task_type) or "task"
         with self._lock:
             conflict = self._conflict(task_type)
             if conflict is not None:
@@ -340,7 +354,7 @@ class BackgroundTaskManager:
             task_id = f"task-{int(time.time() * 1000)}-{uuid.uuid4().hex[:8]}"
             task: TaskDict = {
                 "task_id": task_id,
-                "task_type": str(task_type or "task"),
+                "task_type": task_type,
                 "label": str(label or _label_for(task_type)),
                 "cancellable": (
                     bool(task_type in CANCELLABLE_TASK_TYPES)
@@ -417,6 +431,29 @@ class BackgroundTaskManager:
                 return
             status = "cancelled" if task.get("cancel_requested") else "completed"
             self._finalize(task, status, str(message))
+
+    def fail(self, message: str) -> None:
+        """Finish the running task with status ``failed`` and an error message.
+
+        Workers that catch their own exception call this so the Task Monitor
+        shows a failed job instead of a successful one. Direct calls without a
+        started task only record the message on the compatibility record.
+        """
+        with self._lock:
+            task_id = getattr(self._thread, "task_id", None)
+            task = self._active.get(str(task_id)) if task_id else None
+            if task is None:
+                task = self._primary_active()
+            if task is None:
+                compat = self._compat
+                compat["message"] = str(message)
+                compat["error"] = str(message)
+                compat["_updated_mono"] = monotonic()
+                compat["updated_at"] = _now_iso()
+                _append_log(compat, str(message))
+                return
+            task["error"] = str(message or "Task failed.")
+            self._finalize(task, "failed", str(message or "Task failed."))
 
     def complete_if_active(self, task_id: str, message: Optional[str] = None) -> None:
         with self._lock:
@@ -620,7 +657,7 @@ class BackgroundTaskManager:
 
     def active_conflict(self, task_type: str) -> Optional[Dict[str, Any]]:
         with self._lock:
-            task = self._conflict(str(task_type))
+            task = self._conflict(canonical_task_type(task_type))
             return self._public_task(task) if task else None
 
     def has_active_heavy(self) -> bool:

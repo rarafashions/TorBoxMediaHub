@@ -17,9 +17,45 @@ import re
 import subtitle_engine as sub_eng
 import subtitle_timing
 from media_payloads import _public_item
+from task_state import TASK_MGR
 
 bp = Blueprint("media", __name__)
 logger = logging.getLogger("app")
+
+# ST-5: a per-item enrich/subtitle action must not race the matching batch or
+# an automatic inventory follow-on that performs the same provider work.
+_ENRICH_CONFLICT_TASK_TYPES = frozenset({
+    "batch_enrich",
+    "batch_enrich_film_adult",
+    "sync_torbox",
+    "scan_local",
+    "auto_import_torbox",
+})
+_SUBTITLE_CONFLICT_TASK_TYPES = frozenset({
+    "batch_subtitle",
+    "sync_torbox",
+    "scan_local",
+    "auto_import_torbox",
+})
+
+
+def _domain_conflict_response(conflict_types):
+    try:
+        active = TASK_MGR.active_tasks()
+    except Exception:
+        active = []
+    for task in active:
+        if str(task.get("task_type") or "") in conflict_types:
+            label = str(task.get("label") or task.get("task_type") or "background task")
+            return jsonify({
+                "ok": False,
+                "error": (
+                    f"Cannot run this action while '{label}' is running. "
+                    "Wait for it to finish or cancel it first."
+                ),
+                "active_task": TASK_MGR.status(),
+            }), 409
+    return None
 
 
 @bp.route("/api/media/<int:media_id>", methods=["GET"])
@@ -739,6 +775,9 @@ def api_media_enrich_single(media_id: int):
     item = db.get_media_item(media_id)
     if not item:
         return jsonify({"ok": False, "error": "Media not found."}), 404
+    conflict = _domain_conflict_response(_ENRICH_CONFLICT_TASK_TYPES)
+    if conflict:
+        return conflict
     try:
         # Keep the current poster until a replacement has been downloaded and validated.
         settings = db.get_settings()
@@ -850,6 +889,9 @@ def api_media_subtitle_language(media_id: int, language: str):
     item = db.get_media_item(media_id)
     if not item:
         return jsonify({"ok": False, "error": "Media not found."}), 404
+    conflict = _domain_conflict_response(_SUBTITLE_CONFLICT_TASK_TYPES)
+    if conflict:
+        return conflict
     item = _restore_roxxy_manifest_provenance(item)
 
     usable_existing = dual_subs.filter_usable_subtitle_tracks(db.get_media_subtitles(media_id), db.CACHE_DIR)
@@ -929,6 +971,9 @@ def api_media_subtitle_shift(media_id: int, language: str):
     item = db.get_media_item(media_id)
     if not item:
         return jsonify({"ok": False, "error": "Media not found."}), 404
+    conflict = _domain_conflict_response(_SUBTITLE_CONFLICT_TASK_TYPES)
+    if conflict:
+        return conflict
     payload = request.get_json(silent=True) or {}
     try:
         offset_ms = int(payload.get("offset_ms"))
@@ -978,6 +1023,9 @@ def api_media_subtitle_single(media_id: int):
     item = db.get_media_item(media_id)
     if not item:
         return jsonify({"ok": False, "error": "Media not found."}), 404
+    conflict = _domain_conflict_response(_SUBTITLE_CONFLICT_TASK_TYPES)
+    if conflict:
+        return conflict
     item = _restore_roxxy_manifest_provenance(item)
 
     settings = db.get_settings()

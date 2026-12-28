@@ -35,6 +35,29 @@ class TaskRegistryTests(unittest.TestCase):
         self.assertTrue(self.mgr.start("scan_local", "Scan"))
         self.assertFalse(self.mgr.start("sync_torbox", "Sync"))
 
+    def test_legacy_classify_pending_alias_is_canonicalized(self):
+        self.assertTrue(self.mgr.start("classify_pending", "Reclassify"))
+        active = self.mgr.active_tasks()[0]
+        self.assertEqual(active["task_type"], "naming_classification")
+        self.assertEqual(active["label"], "Reclassify pending")
+        self.assertFalse(self.mgr.start("naming_classification", "Duplicate"))
+        conflict = self.mgr.active_conflict("classify_pending")
+        self.assertEqual(conflict["task_type"], "naming_classification")
+
+    def test_batch_reclassify_is_not_in_the_task_catalog(self):
+        self.assertNotIn("batch_reclassify", HEAVY_TASK_TYPES)
+        self.assertNotIn("batch_reclassify", CANCELLABLE_TASK_TYPES)
+        self.assertNotIn("batch_reclassify", TASK_LABELS)
+
+    def test_fail_finalizes_the_active_task_as_failed(self):
+        self.assertTrue(self.mgr.start("naming_classification", "Reclassify"))
+        self.mgr.fail("Classification failed: boom")
+        self.assertFalse(self.mgr.running)
+        recent = self.mgr.recent_tasks()[0]
+        self.assertEqual(recent["status"], "failed")
+        self.assertIn("Classification failed: boom", recent["error"])
+        self.assertEqual(recent["message"], "Classification failed: boom")
+
     def test_light_task_runs_alongside_heavy_task(self):
         self.assertTrue(self.mgr.start("scan_local", "Scan"))
         self.assertTrue(self.mgr.start("news_refresh", "Refresh feed"))
@@ -166,6 +189,22 @@ class JobRegistryTaskBindingTests(unittest.TestCase):
         finished = manager.recent_tasks()[0]
         self.assertEqual(finished["status"], "failed")
         self.assertIn("RuntimeError", finished["error"])
+
+    def test_spawn_start_failure_marks_task_failed(self):
+        manager = BackgroundTaskManager()
+        manager.start("news_refresh", "Refresh")
+        with patch("job_registry.TASK_MGR", manager), patch("task_state.TASK_MGR", manager), \
+                patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")):
+            with self.assertRaises(RuntimeError):
+                job_registry.spawn("unit-fail-start", lambda: None)
+        self.assertFalse(manager.running)
+        failed = manager.recent_tasks()[0]
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("RuntimeError", failed["error"])
+        self.assertNotIn(
+            "unit-fail-start",
+            [job["name"] for job in job_registry.active_jobs()],
+        )
 
 
 if __name__ == "__main__":

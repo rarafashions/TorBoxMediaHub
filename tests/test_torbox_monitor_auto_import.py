@@ -101,7 +101,7 @@ class AutoImportDispatchTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertEqual(seen["thread"], "auto_import_torbox")
             self.assertIs(seen["kwargs"]["incremental_entries"], completed_entries)
-            self.assertFalse(seen["kwargs"]["auto_enrich"])
+            self.assertEqual(set(seen["kwargs"]), {"incremental_entries"})
 
             gate.set()
             finished = self._wait_for_recent()
@@ -158,6 +158,39 @@ class AutoImportDispatchTests(unittest.TestCase):
         self.assertIn("torrent:1", self.monitor.watched_items)
         self.assertNotIn("_remote", self.monitor.watched_items["torrent:1"])
 
+    def test_dispatch_requeue_sets_backoff_schedule(self):
+        self.assertTrue(self.manager.start("scan_local", "Scan"))
+        entry = self._entry()
+        entry["_remote"] = {"id": "1"}
+        self.monitor.syncing_items.append(dict(entry))
+        with patch.object(torbox_monitor, "TASK_MGR", self.manager), patch.object(
+            job_registry, "TASK_MGR", self.manager
+        ), patch.object(job_registry, "spawn") as spawn:
+            self.assertFalse(self.monitor._dispatch_auto_import([entry]))
+            requeued = self.monitor.watched_items["torrent:1"]
+            self.assertNotIn("_remote", requeued)
+            self.assertEqual(requeued["retry_attempts"], 1)
+            first_delay = requeued["next_attempt_at"] - time.time()
+            self.assertGreater(first_delay, torbox_monitor.TORBOX_IMPORT_BACKOFF_SECONDS - 5)
+            self.assertLessEqual(
+                first_delay,
+                torbox_monitor.TORBOX_IMPORT_BACKOFF_MAX_SECONDS,
+            )
+            # Simulate the dispatched entry coming back for another failed try:
+            # the delay grows until it is capped, and no thread is spawned.
+            retry_entry = dict(requeued)
+            retry_entry["_remote"] = {"id": "1"}
+            self.monitor.syncing_items.append(dict(retry_entry))
+            self.assertFalse(self.monitor._dispatch_auto_import([retry_entry]))
+            second = self.monitor.watched_items["torrent:1"]
+            self.assertEqual(second["retry_attempts"], 2)
+            self.assertGreater(second["next_attempt_at"], requeued["next_attempt_at"])
+            spawn.assert_not_called()
+        self.assertEqual(
+            torbox_monitor._auto_import_retry_delay(50),
+            torbox_monitor.TORBOX_IMPORT_BACKOFF_MAX_SECONDS,
+        )
+
     def test_dispatch_requeues_when_spawn_fails(self):
         entry = self._entry()
         self.monitor.syncing_items.append(dict(entry))
@@ -167,9 +200,11 @@ class AutoImportDispatchTests(unittest.TestCase):
             started = self.monitor._dispatch_auto_import([entry])
         self.assertFalse(started)
         self.assertIn("torrent:1", self.monitor.watched_items)
+        self.assertEqual(self.monitor.watched_items["torrent:1"]["retry_attempts"], 1)
         self.assertEqual(self.monitor.syncing_items, [])
         recent = self.manager.recent_tasks()
         self.assertTrue(recent)
+        self.assertEqual(recent[0]["status"], "failed")
         self.assertIn("Failed to start automatic import", recent[0]["message"])
 
     def test_worker_failure_marks_task_failed_and_clears_syncing(self):
@@ -183,6 +218,47 @@ class AutoImportDispatchTests(unittest.TestCase):
         self.assertIn("RuntimeError", finished["error"])
         self.assertEqual(self.monitor.syncing_items, [])
         self.assertEqual(self.monitor.recently_imported, [])
+        requeued = self.monitor.watched_items["torrent:1"]
+        self.assertNotIn("_remote", requeued)
+        self.assertEqual(requeued["retry_attempts"], 1)
+        self.assertGreater(requeued["next_attempt_at"], time.time())
+
+    def test_worker_cancel_requeues_with_backoff(self):
+        entry = self._entry()
+        self.monitor.syncing_items.append(dict(entry))
+        sync_worker = MagicMock(side_effect=torbox_monitor.TaskCancelled("cancelled"))
+        with self._runtime(sync_worker):
+            self.assertTrue(self.monitor._dispatch_auto_import([entry]))
+            finished = self._wait_for_recent()
+        self.assertEqual(finished["status"], "cancelled")
+        self.assertEqual(self.monitor.syncing_items, [])
+        requeued = self.monitor.watched_items["torrent:1"]
+        self.assertNotIn("_remote", requeued)
+        self.assertEqual(requeued["retry_attempts"], 1)
+
+    def _run_one_loop_pass(self, monkeypatch_sleep):
+        with patch.object(torbox_monitor.time, "sleep", side_effect=monkeypatch_sleep):
+            with self.assertRaises(StopIteration):
+                self.monitor._loop()
+
+    def test_loop_skips_fetch_while_heavy_task_is_active(self):
+        self.monitor.watched_items["torrent:1"] = self._entry()
+        self.assertTrue(self.manager.start("scan_local", "Scan"))
+        with patch.object(torbox_monitor, "TASK_MGR", self.manager), patch.object(
+            torbox_monitor, "_fetch_monitored_states"
+        ) as fetch:
+            self._run_one_loop_pass([None, StopIteration()])
+        fetch.assert_not_called()
+
+    def test_loop_respects_next_attempt_backoff(self):
+        entry = self._entry()
+        entry["next_attempt_at"] = time.time() + 300
+        self.monitor.watched_items["torrent:1"] = entry
+        with patch.object(torbox_monitor, "TASK_MGR", self.manager), patch.object(
+            torbox_monitor, "_fetch_monitored_states"
+        ) as fetch:
+            self._run_one_loop_pass([None, StopIteration()])
+        fetch.assert_not_called()
 
 
 if __name__ == "__main__":

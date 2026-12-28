@@ -123,7 +123,7 @@ def _start_news_task(task_type, message, worker, *args, **kwargs):
     try:
         job_registry.spawn(task_type, worker, args, kwargs=kwargs, label=label)
     except Exception:
-        TASK_MGR.finish(f"Failed to start {label.lower()}.")
+        TASK_MGR.fail(f"Failed to start {label.lower()}.")
         raise
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 

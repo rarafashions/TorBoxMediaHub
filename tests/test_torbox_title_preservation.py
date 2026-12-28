@@ -40,8 +40,12 @@ class CloudTitlePreservationTests(unittest.TestCase):
                     with patch.object(sync.sub_eng, "_get_torbox_temp_stream_url", return_value=None), \
                          patch.object(sync.builtin, "inspect_cloud",
                                       return_value=({"status": "complete", "subtitles": [], "artwork": []}, None)):
-                        sync._sync_torbox_cloud_worker(False, [
-                            {"kind": "torrent", "item_id": "123", "_remote": parent}], False, True)
+                        # ST-4 only bypasses the already-imported no-op when
+                        # the monitor explicitly replaces an item; this keeps
+                        # the existing-row upsert path under test.
+                        sync._sync_torbox_cloud_worker([
+                            {"kind": "torrent", "item_id": "123", "_remote": parent,
+                             "replace_media_id": 1}], False, True)
                     with db.get_connection() as conn:
                         row = conn.execute(
                             "SELECT title,cloud_relative_path FROM media_items WHERE unique_key=?",

@@ -224,11 +224,12 @@ class TestTahap62Performance(unittest.TestCase):
             with mock.patch("builtin_inspection.inspect_target") as m_target, mock.patch(
                 "builtin_inspection.inspect_cloud"
             ) as m_cloud:
-                sync._sync_torbox_cloud_worker(False, entries, False, True)
+                sync._sync_torbox_cloud_worker(entries, False, True)
             m_target.assert_not_called()
             m_cloud.assert_not_called()
             status = TASK_MGR.status()
-            self.assertIn("1 new, 1 existing skipped", status.get("message", ""))
+            # ST-4: an incremental entry already in the Library is a no-op.
+            self.assertIn("1 new, 1 already imported skipped", status.get("message", ""))
         finally:
             if TASK_MGR.status().get("running"):
                 TASK_MGR.finish("done")

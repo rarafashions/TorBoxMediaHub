@@ -119,7 +119,7 @@ class SyncDriftTests(_SyncDriftDbMixin, unittest.TestCase):
         with patch.object(torbox_sync.db, "sync_run_start", return_value=7), \
              patch.object(torbox_sync, "_run_cloud_sync", return_value={"ok": True}) as run:
             torbox_sync._sync_torbox_cloud_worker(refresh_existing=True)
-        run.assert_called_once_with(7, False, None, True, False, True)
+        run.assert_called_once_with(7, None, True, False, True)
 
 
 class PromoUpsertStabilityTests(_SyncDriftDbMixin, unittest.TestCase):

@@ -333,7 +333,6 @@ def _cache_import_hint_posters(discovered: List[Dict[str, Any]]) -> None:
 
 
 def _sync_torbox_cloud_worker(
-    auto_enrich: bool = False,
     incremental_entries: Optional[List[Dict[str, Any]]] = None,
     check_subtitles: bool = True,
     preserve_missing: bool = False,
@@ -343,7 +342,7 @@ def _sync_torbox_cloud_worker(
     try:
         run_id = db.sync_run_start(incremental=bool(incremental_entries))
         return _run_cloud_sync(
-            run_id, auto_enrich, incremental_entries, check_subtitles,
+            run_id, incremental_entries, check_subtitles,
             preserve_missing, refresh_existing,
         )
     except TaskCancelled:
@@ -363,13 +362,12 @@ def _sync_torbox_cloud_worker(
         finally:
             # The monitor owns error cleanup for automatic imports.
             if not incremental_entries:
-                TASK_MGR.finish(message)
+                TASK_MGR.fail(message)
         raise
 
 
 def _run_cloud_sync(
     run_id: int,
-    auto_enrich: bool,
     incremental_entries: Optional[List[Dict[str, Any]]],
     check_subtitles: bool,
     preserve_missing: bool,
@@ -384,7 +382,7 @@ def _run_cloud_sync(
             errors=["TorBox API Key is not configured in Settings."],
             summary="Failed: TorBox API Key is not configured in Settings.",
         )
-        TASK_MGR.finish("Failed: TorBox API Key is not configured in Settings.")
+        TASK_MGR.fail("Failed: TorBox API Key is not configured in Settings.")
         return {"skipped": {}}
 
     TASK_MGR.update(stage="Inventory", message="Reading TorBox inventory...")
@@ -566,6 +564,7 @@ def _run_cloud_sync(
             ):
                 valid_incremental = False
                 break
+            before = len(discovered)
             if not _collect_parent_entries(
                 kind,
                 parent,
@@ -576,12 +575,14 @@ def _run_cloud_sync(
             ):
                 valid_incremental = False
                 break
+            for child in discovered[before:]:
+                child["replace_media_id"] = entry.get("replace_media_id")
         if not valid_incremental:
             TASK_MGR.update(
                 log_line="Incremental auto-add snapshot incomplete; falling back to full sync."
             )
             return _run_cloud_sync(
-                run_id, auto_enrich, None, check_subtitles, preserve_missing,
+                run_id, None, check_subtitles, preserve_missing,
                 refresh_existing,
             )
         else:
@@ -599,17 +600,16 @@ def _run_cloud_sync(
             )
         )
 
+    # Capture the checked total before incremental no-op entries are filtered out
+    # so the summary still reports everything the auto-import inspected.
+    checked_count = len(discovered)
     TASK_MGR.update(
         stage="Preparing", total=0, current=0,
-        message=f"Checking {len(discovered)} videos against the library..."
+        message=f"Checking {checked_count} videos against the library..."
     )
-    tracked_keys = {f"{entry['kind']}:{entry['item_id']}" for entry in discovered}
-    if tracked_keys:
-        TORBOX_MONITOR.set_library_progress(
-            tracked_keys, "importing", "Importing to the TorBox Media Hub Library…"
-        )
     imported_pairs: List[Any] = []
     poster_updates: List[Any] = []
+    already_done_count = 0
     if discovered:
         with db.get_connection() as conn:
             for entry in discovered:
@@ -619,8 +619,36 @@ def _run_cloud_sync(
                     (ukey,),
                 ).fetchone()
                 entry["is_new_import"] = existing is None
+        if incremental_entries:
+            # ST-4: auto-import after a full sync is a no-op for entries already
+            # in the Library unless the monitor explicitly replaces an item.
+            pending_entries = []
+            for entry in discovered:
+                if not entry.get("is_new_import") and not entry.get("replace_media_id"):
+                    already_done_count += 1
+                    TORBOX_MONITOR.set_library_progress(
+                        f"{entry['kind']}:{entry['item_id']}",
+                        "auto_add",
+                        "Already imported by an earlier sync; skipped.",
+                        "ok",
+                    )
+                    continue
+                pending_entries.append(entry)
+            if already_done_count:
+                TASK_MGR.update(
+                    log_line=(
+                        f"Auto-import skipped {already_done_count} item(s) already in the Library; "
+                        "no upsert or provider work was performed."
+                    )
+                )
+            discovered = pending_entries
         _cache_import_hint_posters(discovered)
         # External provider cover lookups are reserved for explicit enrichment.
+    tracked_keys = {f"{entry['kind']}:{entry['item_id']}" for entry in discovered}
+    if tracked_keys:
+        TORBOX_MONITOR.set_library_progress(
+            tracked_keys, "importing", "Importing to the TorBox Media Hub Library…"
+        )
     TASK_MGR.update(stage="Import", current=0, total=len(discovered), message="Saving videos to the library...")
     with db.get_connection() as conn:
         for idx, entry in enumerate(discovered, start=1):
@@ -673,6 +701,24 @@ def _run_cloud_sync(
         # Re-evaluate grouping after all paths have been recorded.
         db.consolidate_series_groups(conn)
         conn.commit()
+
+    # Full Sync Cloud only: remember new outside-app imports until the automatic
+    # enrich -> subtitle follow-on completes. Incremental auto-add never queues
+    # or triggers this follow-on. A cancellation below or a failed chain leaves
+    # the ids queued for the next full inventory.
+    if not incremental_entries:
+        pending_new_ids = [
+            int(mid) for mid, entry in imported_pairs if entry.get("is_new_import")
+        ]
+        if pending_new_ids:
+            try:
+                db.add_inventory_followup_pending_ids(pending_new_ids)
+            except Exception as exc:
+                logger.warning(
+                    "Could not queue new cloud imports for automatic follow-on: %s",
+                    type(exc).__name__,
+                )
+                errors.append("New videos could not be queued for automatic enrichment.")
 
     TASK_MGR.raise_if_cancelled()
     TASK_MGR.update(stage="Reconcile", message="Checking covers and cloud availability...")
@@ -1033,14 +1079,15 @@ def _run_cloud_sync(
     TASK_MGR.update(stage="Finalizing", message="Saving the sync report...")
     new_count = len(new_import_targets)
     existing_count = len(existing_targets)
-    counts_text = (
-        f"{new_count} new, {existing_count} existing refreshed"
-        if refresh_existing
-        else f"{new_count} new, {existing_count} existing skipped"
-    )
+    if incremental_entries:
+        counts_text = f"{new_count} new, {already_done_count} already imported skipped"
+    elif refresh_existing:
+        counts_text = f"{new_count} new, {existing_count} existing refreshed"
+    else:
+        counts_text = f"{new_count} new, {existing_count} existing skipped"
     needs_reclassify_count = db.count_needs_reclassify()
     summary = (
-        f"TorBox sync completed: {len(discovered)} video files checked "
+        f"TorBox sync completed: {checked_count} video files checked "
         f"({counts_text}; Torrent {source_counts['torrent']}, Usenet {source_counts['usenet']}, "
         f"WebDL {source_counts['webdl']}); "
         f"{archived_missing_cloud} missing Library item(s) archived to history."
@@ -1078,7 +1125,7 @@ def _run_cloud_sync(
     db.sync_run_finish(
         run_id,
         "completed" if not errors else "warning",
-        discovered=len(discovered),
+        discovered=checked_count,
         source_counts=source_counts,
         skipped=len(skipped_items),
         archived=archived_missing_cloud,
@@ -1089,6 +1136,7 @@ def _run_cloud_sync(
     TASK_MGR.finish(summary)
     return {
         "skipped": skipped_items,
+        "already_done": already_done_count,
         "needs_reclassify_count": needs_reclassify_count,
         "refresh_existing": bool(refresh_existing),
     }

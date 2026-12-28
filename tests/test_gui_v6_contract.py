@@ -3749,6 +3749,40 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(css_rule=css_rule):
                 self.assertIn(css_rule, self.css)
 
+    def test_task_conflict_ui_adoption_and_per_item_guards(self):
+        # S12/ST-5: 409 payloads adopt the active task in the Task Monitor and
+        # per-item provider actions are visibly disabled during matching work.
+        api_client = (ROOT / "static" / "ui" / "core" / "v6-api-client.js").read_text(encoding="utf-8")
+        self.assertIn("error.activeTask = data.active_task || data.task || null;", api_client)
+        for needle in (
+            "function activeTaskConflict(kind)",
+            "function conflictGuardProps(kind, props)",
+            "function adoptConflictTask(err, fallbackLabel)",
+            "function processStageGuard(stage)",
+            'if (!adoptConflictTask(err, task.label)) toast(err.message, "error");',
+            'conflictGuardProps("subtitle", {',
+            'conflictGuardProps("enrich", {',
+            'conflictGuardProps(guard, {',
+            '"/api/tasks/naming-classification"',
+        ):
+            with self.subTest(ui=needle):
+                self.assertIn(needle, self.js)
+        self.assertNotIn("auto_enrich", self.js)
+        library_actions = (ROOT / "static" / "ui" / "views" / "library-actions.js").read_text(encoding="utf-8")
+        for needle in (
+            "adoptConflictTask(err)",
+            "adoptConflictTask({ activeTask: state.task })",
+        ):
+            with self.subTest(library_actions=needle):
+                self.assertIn(needle, library_actions)
+        series_entry = (ROOT / "static" / "ui" / "views" / "series-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            'ctx.conflictGuardProps("subtitle", props)',
+            "ctx.adoptConflictTask(err",
+        ):
+            with self.subTest(series_entry=needle):
+                self.assertIn(needle, series_entry)
+
     def test_v6_media_contract_fixture_and_normalization(self):
         contract = (ROOT / "static" / "ui" / "core" / "media-contract.js").read_text(encoding="utf-8")
         for needle in (

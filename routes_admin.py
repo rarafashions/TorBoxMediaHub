@@ -296,7 +296,11 @@ def _guard_library_maintenance():
     with _MAINTENANCE_LOCK:
         task = TASK_MGR.status()
         if _MAINTENANCE_ACTIVE or (task.get("running") and task.get("task_type") == "library_maintenance"):
-            return jsonify({"ok": False, "error": "Library maintenance is running. Please wait."}), 409
+            return jsonify({
+                "ok": False,
+                "error": "Library maintenance is running. Please wait.",
+                "active_task": task if task.get("running") else None,
+            }), 409
         _ACTIVE_MUTATIONS += 1
         g.maintenance_mutation_counted = True
     return None
@@ -333,19 +337,31 @@ def _run_library_maintenance(operation, label):
     from task_state import TASK_MGR
     with _MAINTENANCE_LOCK:
         if _MAINTENANCE_ACTIVE or _ACTIVE_MUTATIONS:
-            return jsonify({"ok": False, "error": "Another operation is running. Please wait."}), 409
+            return jsonify({
+                "ok": False,
+                "error": "Another operation is running. Please wait.",
+                "active_task": TASK_MGR.status() if TASK_MGR.running else None,
+            }), 409
         if not TASK_MGR.start("library_maintenance", label):
-            return jsonify({"ok": False, "error": "Another background task is running. Please wait."}), 409
+            return jsonify({
+                "ok": False,
+                "error": "Another background task is running. Please wait.",
+                "active_task": TASK_MGR.status(),
+            }), 409
         _MAINTENANCE_ACTIVE = True
     try:
         if not _maintenance_queues_idle():
-            TASK_MGR.finish("Library maintenance was not started: other work is active.")
-            return jsonify({"ok": False, "error": "Downloads or library tasks are active. Please wait."}), 409
+            TASK_MGR.fail("Library maintenance was not started: other work is active.")
+            return jsonify({
+                "ok": False,
+                "error": "Downloads or library tasks are active. Please wait.",
+                "active_task": TASK_MGR.status() if TASK_MGR.running else None,
+            }), 409
         result = operation()
         TASK_MGR.finish("Library maintenance completed.")
         return jsonify({"ok": True, **result})
     except Exception as exc:
-        TASK_MGR.finish("Library maintenance failed; see the error message.")
+        TASK_MGR.fail("Library maintenance failed; see the error message.")
         return jsonify({"ok": False, "error": str(exc) or "Library maintenance failed."}), 400
     finally:
         with _MAINTENANCE_LOCK:

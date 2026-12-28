@@ -66,7 +66,7 @@ def _start_refresh_task(category: str, *, scheduler: bool = True) -> Optional[st
     try:
         job_registry.spawn("news_refresh", worker, label=label)
     except Exception:
-        TASK_MGR.finish("Failed to start News refresh.")
+        TASK_MGR.fail("Failed to start News refresh.")
         raise
     task = next(
         (item for item in TASK_MGR.active_tasks() if item.get("task_type") == "news_refresh"),

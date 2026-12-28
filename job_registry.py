@@ -117,12 +117,20 @@ def spawn(
 ) -> threading.Thread:
     """Start a named daemon thread and register it before it begins work."""
     bound_task_id = str(task_id) if task_id else TASK_MGR.consume_pending_task_id()
-    thread = threading.Thread(
-        target=_wrap(name, target, bound_task_id),
-        args=tuple(args),
-        kwargs=dict(kwargs or {}),
-        daemon=daemon,
-    )
+    try:
+        thread = threading.Thread(
+            target=_wrap(name, target, bound_task_id),
+            args=tuple(args),
+            kwargs=dict(kwargs or {}),
+            daemon=daemon,
+        )
+    except BaseException as exc:
+        if bound_task_id:
+            TASK_MGR.mark_failed(
+                bound_task_id,
+                f"Background job could not be created: {type(exc).__name__}",
+            )
+        raise
     try:
         thread.name = name
     except (AttributeError, TypeError):
@@ -131,7 +139,20 @@ def spawn(
     if bound_task_id:
         # Keep the task discoverable from the job entry until the worker exits.
         _JOBS[name]["task_id"] = bound_task_id
-    thread.start()
+    try:
+        thread.start()
+    except BaseException as exc:
+        # A failed start must not leave the task registry stuck in "running".
+        if bound_task_id:
+            TASK_MGR.mark_failed(
+                bound_task_id,
+                f"Background job could not start: {type(exc).__name__}",
+            )
+        with _LOCK:
+            entry = _JOBS.get(name)
+            if entry is not None and entry.get("thread") is thread:
+                _JOBS.pop(name, None)
+        raise
     return thread
 
 

@@ -220,6 +220,62 @@ class InventoryPostEnrichmentTests(_TempDbMixin, unittest.TestCase):
         subtitles.assert_not_called()
         self.assertFalse(db.is_first_run_library_bootstrap_completed())
 
+    def test_cancelled_later_follow_on_keeps_pending_and_next_inventory_retries(self):
+        db.mark_first_run_library_bootstrap_completed()
+        new_id = self._insert_media("local:pending", "general_movie", "classified")
+        db.add_inventory_followup_pending_ids([new_id])
+        task = _FakeTaskManager()
+
+        def cancelling_subtitles(ids=None):
+            task.cancelled = True
+            return {
+                "processed": 0,
+                "downloaded": 0,
+                "cancelled": True,
+                "summary": "stopped",
+            }
+
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(
+                    library_workers,
+                    "_enrich_ids_internal",
+                    side_effect=lambda ids, force=False: len(ids),
+                ), \
+                patch.object(
+                    library_workers,
+                    "_execute_subtitle_batch",
+                    side_effect=cancelling_subtitles,
+                ):
+            first = library_workers._inventory_post_enrichment([])
+
+        self.assertFalse(first["completed"])
+        self.assertEqual(db.get_inventory_followup_pending_ids(), [new_id])
+
+        retry_task = _FakeTaskManager()
+        enrich_calls = []
+
+        def fake_enrich(ids, force=False):
+            enrich_calls.append(list(ids))
+            return len(ids)
+
+        def fake_subtitles(ids=None):
+            return {
+                "processed": len(ids or []),
+                "downloaded": 0,
+                "cancelled": False,
+                "summary": "ok",
+            }
+
+        with patch.object(library_workers, "TASK_MGR", retry_task), \
+                patch.object(library_workers, "_enrich_ids_internal", side_effect=fake_enrich), \
+                patch.object(library_workers, "_execute_subtitle_batch", side_effect=fake_subtitles):
+            second = library_workers._inventory_post_enrichment([])
+
+        self.assertTrue(second["completed"])
+        self.assertEqual(enrich_calls, [[new_id]])
+        self.assertEqual(db.get_inventory_followup_pending_ids(), [])
+        self.assertIn("New videos", second["summary"])
+
 
 class ScanLocalAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
     def test_scan_runs_classification_and_passes_only_new_ids(self):
@@ -306,6 +362,9 @@ class ScanLocalAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
         auto_follow.assert_not_called()
         self.assertFalse(db.is_first_run_library_bootstrap_completed())
         self.assertIn("Warnings:", task.message)
+        # The new local file stays queued so the next inventory retries the
+        # follow-on instead of treating the row as an unchanged file.
+        self.assertEqual(len(db.get_inventory_followup_pending_ids()), 1)
 
 
 class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
@@ -353,7 +412,6 @@ class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
                 patch.object(torbox_sync, "_run_classification_pass") as classification_pass, \
                 patch.object(torbox_sync, "_inventory_post_enrichment") as auto_follow:
             torbox_sync._sync_torbox_cloud_worker(
-                auto_enrich=False,
                 incremental_entries=[
                     {"kind": "torrent", "item_id": "555", "_remote": parent_with_hint},
                     {"kind": "torrent", "item_id": "556", "_remote": parent_without_hint},
@@ -362,6 +420,7 @@ class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
 
         classification_pass.assert_not_called()
         auto_follow.assert_not_called()
+        self.assertEqual(db.get_inventory_followup_pending_ids(), [])
         with db.get_connection() as conn:
             rows = {
                 row["file_name"]: dict(row)
@@ -408,7 +467,7 @@ class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
                     "_inventory_post_enrichment",
                     return_value=auto_result,
                 ) as auto_follow:
-            torbox_sync._sync_torbox_cloud_worker(auto_enrich=False)
+            torbox_sync._sync_torbox_cloud_worker()
 
         classification_pass.assert_called_once_with()
         auto_follow.assert_called_once()

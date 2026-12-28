@@ -747,7 +747,7 @@ def api_intelligence_promo_ads_scan():
     try:
         job_registry.spawn("promo_ads_scan", worker, label=task_label("promo_ads_scan"))
     except Exception:
-        TASK_MGR.finish("Failed to start promo/ad scan.")
+        TASK_MGR.fail("Failed to start promo/ad scan.")
         raise
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 

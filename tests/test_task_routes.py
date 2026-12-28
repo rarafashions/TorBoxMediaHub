@@ -106,6 +106,43 @@ class TaskRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(self.mgr.get_task(task_id)["cancel_requested"])
 
+    def test_task_start_conflicts_include_active_task(self):
+        self._start("sync_torbox")
+        for path, payload in (
+            ("/api/tasks/naming-classification", {}),
+            ("/api/tasks/classify-pending", {}),
+            ("/api/tasks/scan-local", {}),
+            ("/api/tasks/batch-enrich", {}),
+            ("/api/tasks/batch-subtitle", {}),
+            ("/api/tasks/retry-cloud-inspection", {}),
+        ):
+            with patch.object(routes_tasks, "TASK_MGR", self.mgr):
+                response = self.client.post(path, json=payload)
+            self.assertEqual(response.status_code, 409, path)
+            self.assertEqual(
+                response.get_json()["active_task"]["task_type"],
+                "sync_torbox",
+                path,
+            )
+
+    def test_playlist_conflicts_include_active_task(self):
+        self._start("batch_enrich")
+        with patch.object(routes_playlists, "TASK_MGR", self.mgr), patch.object(
+            routes_playlists.db,
+            "get_playlist_by_id",
+            return_value={"id": 7, "name": "Favorites", "items": []},
+        ):
+            response = self.client.post("/api/playlists/7/items", json={"media_ids": [1]})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["active_task"]["task_type"], "batch_enrich")
+
+    def test_library_maintenance_guard_conflict_includes_active_task_key(self):
+        import routes_admin
+        with patch.object(routes_admin, "_MAINTENANCE_ACTIVE", True):
+            response = self.client.post("/api/settings", json={})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("active_task", response.get_json())
+
     def test_canonical_and_legacy_status_payloads_match(self):
         task_id = self._start("news_refresh", "Refresh")
         with patch.object(routes_tasks, "TASK_MGR", self.mgr), patch.object(
@@ -141,6 +178,7 @@ class TaskRouteTests(unittest.TestCase):
             ("/api/tasks/sync-torbox", {}),
             ("/api/tasks/retry-cloud-inspection", {}),
             ("/api/tasks/scan-local", {}),
+            ("/api/tasks/naming-classification", {}),
             ("/api/tasks/classify-pending", {}),
             ("/api/tasks/batch-enrich", {}),
             ("/api/tasks/batch-enrich-film-adult", {}),
@@ -164,6 +202,52 @@ class TaskRouteTests(unittest.TestCase):
                 self.assertEqual(spawn.call_args.args[0], task["task_type"])
                 self.assertEqual(spawn.call_args.kwargs.get("label"), expected)
 
+    def test_legacy_classify_alias_starts_canonical_naming_task(self):
+        manager = BackgroundTaskManager()
+        with patch.object(routes_tasks, "TASK_MGR", manager), patch.object(
+            routes_tasks.job_registry, "spawn"
+        ) as spawn:
+            response = self.client.post("/api/tasks/classify-pending", json={})
+        self.assertEqual(response.status_code, 200)
+        task = response.get_json()["task"]
+        self.assertEqual(task["task_type"], "naming_classification")
+        self.assertEqual(task["label"], "Reclassify pending")
+        self.assertEqual(spawn.call_args.args[0], "naming_classification")
+        self.assertIs(
+            spawn.call_args.args[1],
+            routes_tasks._naming_classification_worker,
+        )
+
+    def test_worker_caught_errors_mark_task_failed(self):
+        # TB-02: workers that catch their own exceptions must finish as
+        # "failed" instead of "completed" with a warning message.
+        def run_inline(name, target, args=(), kwargs=None, *, label=""):
+            return target(*tuple(args or ()), **dict(kwargs or {}))
+
+        cases = (
+            ("/api/tasks/batch-enrich-film-adult", "curated_films", "bulk_enrich_film_adult",
+             RuntimeError("film catalog down")),
+            ("/api/tasks/sync-drunkenslug-catalog", "adult_ds_catalog", "sync_all",
+             {"ok": False, "error": "rate limited"}),
+        )
+        for path, module_name, function_name, outcome in cases:
+            with self.subTest(path=path):
+                manager = BackgroundTaskManager()
+                module = getattr(routes_tasks, module_name)
+                side_effect = outcome if isinstance(outcome, Exception) else None
+                return_value = None if side_effect else outcome
+                with patch.object(routes_tasks, "TASK_MGR", manager), patch.object(
+                    routes_tasks.job_registry, "spawn", side_effect=run_inline
+                ), patch.object(
+                    module, function_name, side_effect=side_effect, return_value=return_value
+                ):
+                    response = self.client.post(path, json={})
+                self.assertEqual(response.status_code, 200)
+                recent = manager.recent_tasks()
+                self.assertTrue(recent)
+                self.assertEqual(recent[0]["status"], "failed")
+                self.assertIn("failed", recent[0]["message"].lower())
+
 
 class TaskApiContractTests(unittest.TestCase):
     def test_gui_task_buttons_use_canonical_labels(self):
@@ -172,7 +256,7 @@ class TaskApiContractTests(unittest.TestCase):
             "/api/tasks/sync-torbox": "sync_torbox",
             "/api/tasks/scan-local": "scan_local",
             "/api/tasks/retry-cloud-inspection": "retry_builtin_cloud",
-            "/api/tasks/classify-pending": "classify_pending",
+            "/api/tasks/naming-classification": "naming_classification",
             "/api/tasks/batch-enrich": "batch_enrich",
             "/api/tasks/batch-enrich-film-adult": "batch_enrich_film_adult",
             "/api/tasks/sync-drunkenslug-catalog": "sync_ds_catalog",

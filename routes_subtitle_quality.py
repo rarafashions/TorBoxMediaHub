@@ -129,7 +129,7 @@ def _subtitle_quality_audit_worker(media_ids: List[int]) -> None:
         TASK_MGR.finish("Subtitle Quality Audit cancelled by user. Partial results were kept.")
         raise
     except Exception as exc:
-        TASK_MGR.finish(f"Subtitle Quality Audit failed: {exc}")
+        TASK_MGR.fail(f"Subtitle Quality Audit failed: {exc}")
 
 
 @bp.route("/api/subtitle-quality/audit-visible", methods=["POST"])
@@ -147,7 +147,11 @@ def api_subtitle_quality_audit_visible():
     if not media_ids:
         return jsonify({"ok": False, "error": "No valid media IDs were supplied."}), 400
     if not TASK_MGR.start("subtitle_quality_audit", "Starting Subtitle Quality Audit...", total=len(media_ids)):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
+        return jsonify({
+            "ok": False,
+            "error": "Another background task is already running.",
+            "active_task": TASK_MGR.status(),
+        }), 409
     with _SUBTITLE_AUDIT_BATCH_LOCK:
         _SUBTITLE_AUDIT_BATCH_RESULTS = []
         _SUBTITLE_AUDIT_BATCH_SUMMARY = {}

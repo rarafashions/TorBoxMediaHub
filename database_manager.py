@@ -3292,6 +3292,73 @@ def mark_first_run_library_bootstrap_completed() -> None:
         conn.commit()
 
 
+INVENTORY_FOLLOWUP_PENDING_SETTING = "inventory_followup_pending_ids"
+
+
+def get_inventory_followup_pending_ids() -> List[int]:
+    """New outside-app ids whose automatic inventory follow-on is still pending.
+
+    Stored outside ``DEFAULT_SETTINGS`` so normal settings saves never clear it.
+    A cancelled or failed inventory leaves the ids here; the next successful
+    inventory retries them before the queue is cleared.
+    """
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (INVENTORY_FOLLOWUP_PENDING_SETTING,),
+            ).fetchone()
+    except sqlite3.OperationalError:
+        return []
+    if not row:
+        return []
+    try:
+        raw = json.loads(str(row["value"] or "[]"))
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    pending: List[int] = []
+    for value in raw:
+        try:
+            media_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if media_id > 0 and media_id not in pending:
+            pending.append(media_id)
+    return pending
+
+
+def add_inventory_followup_pending_ids(media_ids: List[int]) -> int:
+    pending = get_inventory_followup_pending_ids()
+    seen = set(pending)
+    for value in media_ids or []:
+        try:
+            media_id = int(value)
+        except (TypeError, ValueError):
+            continue
+        if media_id > 0 and media_id not in seen:
+            pending.append(media_id)
+            seen.add(media_id)
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (INVENTORY_FOLLOWUP_PENDING_SETTING, json.dumps(pending)),
+        )
+        conn.commit()
+    return len(pending)
+
+
+def clear_inventory_followup_pending_ids() -> None:
+    with get_connection() as conn:
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?",
+            (INVENTORY_FOLLOWUP_PENDING_SETTING,),
+        )
+        conn.commit()
+
+
 def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     with get_connection() as conn:
         for k, v in payload.items():

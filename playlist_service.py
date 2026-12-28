@@ -219,7 +219,7 @@ def _create_playlist_worker(name: str, media_ids: List[int]) -> None:
     try:
         items = [it for it in (db.get_media_item(mid) for mid in media_ids) if it]
         if not items:
-            TASK_MGR.finish("Failed: No valid media selected.")
+            TASK_MGR.fail("Failed: No valid media selected.")
             return
         TASK_MGR.update(total=len(items), current=0, message=f"Creating playlist '{name}' ({len(items)} videos)...")
 
@@ -230,14 +230,14 @@ def _create_playlist_worker(name: str, media_ids: List[int]) -> None:
         db.create_playlist_record(name, os.path.basename(m3u_path), m3u_path, [it["id"] for it in items])
         TASK_MGR.finish(f"Playlist '{name}' ({len(items)} videos) created successfully.")
     except Exception as exc:
-        TASK_MGR.finish(f"Error creating playlist: {exc}")
+        TASK_MGR.fail(f"Error creating playlist: {exc}")
 
 
 def _append_playlist_worker(playlist_id: int, media_ids: List[int]) -> None:
     try:
         pl = db.add_items_to_playlist(playlist_id, media_ids)
         if not pl:
-            TASK_MGR.finish("Failed: Playlist not found.")
+            TASK_MGR.fail("Failed: Playlist not found.")
             return
         items = pl.get("items") or []
         TASK_MGR.update(total=len(items), current=0, message=f"Updating playlist '{pl['name']}'...")
@@ -248,4 +248,4 @@ def _append_playlist_worker(playlist_id: int, media_ids: List[int]) -> None:
         _generate_m3u_file(pl["name"], items, existing_file_path=pl["file_path"], progress_cb=_on_step)
         TASK_MGR.finish(f"Playlist '{pl['name']}' updated successfully ({len(items)} videos).")
     except Exception as exc:
-        TASK_MGR.finish(f"Error updating playlist: {exc}")
+        TASK_MGR.fail(f"Error updating playlist: {exc}")

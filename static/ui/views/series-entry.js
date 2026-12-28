@@ -768,7 +768,9 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
           toast(`Adding ${episodeCount(ctx, pendingIds.length)} to "${name}"`);
           await refreshSeriesState();
           renderPlaylistsPanel(`Queued ${episodeCount(ctx, pendingIds.length)} for "${name}". Refresh the list after the task finishes.`);
-        }, { busyText: "Adding..." }).catch((err) => toast(err.message)),
+        }, { busyText: "Adding..." }).catch((err) => {
+          if (typeof ctx.adoptConflictTask !== "function" || !ctx.adoptConflictTask(err)) toast(err.message);
+        }),
       });
       nodes.push(el("div", { class: "v6-inline" }, destination, addButton));
     } else {
@@ -786,7 +788,9 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
           toast(`Creating playlist "${name.trim()}" with ${episodeCount(ctx, ids.length)}`);
           await refreshSeriesState();
           renderPlaylistsPanel(`Playlist "${name.trim()}" is being created with ${episodeCount(ctx, ids.length)}. Refresh the list after the task finishes.`);
-        }, { busyText: "Creating..." }).catch((err) => toast(err.message));
+        }, { busyText: "Creating..." }).catch((err) => {
+          if (typeof ctx.adoptConflictTask !== "function" || !ctx.adoptConflictTask(err)) toast(err.message);
+        });
       },
     });
     nodes.push(el("div", { class: "v6-inline" }, createButton));
@@ -888,25 +892,30 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
       const shiftButton = el("button", {
         class: "v6-btn v6-btn--sm", type: "button", text: "Shift timing",
       });
-      const findButton = (label, language) => el("button", {
-        class: "v6-btn v6-btn--sm", type: "button", text: label,
-        onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-          statusNote.textContent = `Searching ${language.toUpperCase()} subtitle...`;
-          const res = await api(`/api/media/${ep.id}/subtitle/${language}`, jsonBody({}));
-          applySubtitleAvailability(ep, language, res);
-          statusNote.textContent = res.already_available
-            ? `${language.toUpperCase()} subtitle already available.`
-            : `${language.toUpperCase()} subtitle found.`;
-          refresh();
-          paintCoverage();
-          toast(res.already_available
-            ? `${episodeTag(ep) || "Episode"} already has ${language.toUpperCase()} subtitles`
-            : `${episodeTag(ep) || "Episode"} ${language.toUpperCase()} subtitle found`);
-        }, { busyText: "Searching..." }).catch((err) => {
-          statusNote.textContent = err.message;
-          toast(err.message);
-        }),
-      });
+      const findButton = (label, language) => {
+        const props = {
+          class: "v6-btn v6-btn--sm", type: "button", text: label,
+          onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            statusNote.textContent = `Searching ${language.toUpperCase()} subtitle...`;
+            const res = await api(`/api/media/${ep.id}/subtitle/${language}`, jsonBody({}));
+            applySubtitleAvailability(ep, language, res);
+            statusNote.textContent = res.already_available
+              ? `${language.toUpperCase()} subtitle already available.`
+              : `${language.toUpperCase()} subtitle found.`;
+            refresh();
+            paintCoverage();
+            toast(res.already_available
+              ? `${episodeTag(ep) || "Episode"} already has ${language.toUpperCase()} subtitles`
+              : `${episodeTag(ep) || "Episode"} ${language.toUpperCase()} subtitle found`);
+          }, { busyText: "Searching..." }).catch((err) => {
+            statusNote.textContent = err.message;
+            if (typeof ctx.adoptConflictTask !== "function" || !ctx.adoptConflictTask(err)) toast(err.message);
+          }),
+        };
+        return el("button", typeof ctx.conflictGuardProps === "function"
+          ? ctx.conflictGuardProps("subtitle", props)
+          : props);
+      };
       const refresh = () => {
         const languages = [...subtitleLanguagesOf(ep)].sort((a, b) => {
           const order = { id: 0, en: 1 };
@@ -953,7 +962,10 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
           const signed = `${res.offset_ms > 0 ? "+" : ""}${res.offset_ms}`;
           note.textContent = `Timing for ${String(res.language).toUpperCase()} shifted ${signed} ms. .bak backup: ${res.backup ? "yes" : "no"}.`;
           toast(`Timing for ${String(res.language).toUpperCase()} shifted ${signed} ms`);
-        }, { busyText: "Shifting..." }).catch((err) => { note.textContent = err.message; });
+        }, { busyText: "Shifting..." }).catch((err) => {
+          note.textContent = err.message;
+          if (typeof ctx.adoptConflictTask === "function") ctx.adoptConflictTask(err);
+        });
         shiftSlot.replaceChildren(note,
           el("div", { class: "v6-inline" },
             select,
@@ -1021,7 +1033,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
         toast(`Subtitle search started for ${episodeCount(ctx, ids.length)}`);
       } catch (err) {
         batchNote.textContent = err.message;
-        toast(err.message);
+        if (typeof ctx.adoptConflictTask !== "function" || !ctx.adoptConflictTask(err)) toast(err.message);
       } finally {
         batchButton.disabled = false;
       }
@@ -1219,7 +1231,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
         toast(`${label} started`);
       } catch (err) {
         setBulkNote(err.message);
-        toast(err.message);
+        if (typeof ctx.adoptConflictTask !== "function" || !ctx.adoptConflictTask(err)) toast(err.message);
       }
     };
     const enrichTaskButton = el("button", {

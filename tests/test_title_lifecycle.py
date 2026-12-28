@@ -102,7 +102,7 @@ class TitleLifecycleTests(unittest.TestCase):
             ):
                 db.init_db()
                 db.save_settings({"local_scan_paths": json.dumps([media_dir])})
-                library_workers._scan_local_folders_worker(auto_enrich=False, preserve_missing=True)
+                library_workers._scan_local_folders_worker(preserve_missing=True)
                 with db.get_connection() as conn:
                     row = dict(conn.execute("SELECT * FROM media_items LIMIT 1").fetchone())
                 self.assertEqual(row["title"], "Blade Runner 2049")

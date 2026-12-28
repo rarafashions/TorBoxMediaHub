@@ -43,7 +43,7 @@ export async function bulkSetWatched(ctx, value, btn) {
 }
 
 export async function bulkAddToPlaylist(ctx, btn) {
-  const { state, api, jsonBody, adoptTask, render, toast, runAsyncAction } = ctx;
+  const { state, api, jsonBody, adoptTask, adoptConflictTask, render, toast, runAsyncAction } = ctx;
   const target = Number(state.library.playlistTarget);
   const ids = Array.from(state.library.selection);
   if (!target) { toast("Choose a destination playlist first."); return; }
@@ -58,7 +58,7 @@ export async function bulkAddToPlaylist(ctx, btn) {
       state.library.selection.clear();
       toast(`Added to playlist ${playlist ? playlist.name : target}`);
     } catch (err) {
-      toast(err.message);
+      if (typeof adoptConflictTask !== "function" || !adoptConflictTask(err)) toast(err.message);
     } finally {
       state.library.busy = "";
       render();
@@ -72,7 +72,7 @@ export async function bulkAddToPlaylist(ctx, btn) {
 }
 
 export async function bulkCreatePlaylist(ctx, btn) {
-  const { state, api, jsonBody, adoptTask, render, toast, runAsyncAction } = ctx;
+  const { state, api, jsonBody, adoptTask, adoptConflictTask, render, toast, runAsyncAction } = ctx;
   const name = String(state.library.newPlaylistName || "").trim();
   const ids = Array.from(state.library.selection);
   if (!name) { toast("Enter a new playlist name first."); return; }
@@ -87,7 +87,7 @@ export async function bulkCreatePlaylist(ctx, btn) {
       state.library.selection.clear();
       toast(`Playlist "${name}" is being created`);
     } catch (err) {
-      toast(err.message);
+      if (typeof adoptConflictTask !== "function" || !adoptConflictTask(err)) toast(err.message);
     } finally {
       state.library.busy = "";
       render();
@@ -216,11 +216,12 @@ export async function loadSubtitleAuditResults(ctx) {
 }
 
 export async function startSubtitleAudit(ctx) {
-  const { state, api, jsonBody, filteredItems, adoptTask, toast, numberLabel, render } = ctx;
+  const { state, api, jsonBody, filteredItems, adoptTask, adoptConflictTask, toast, numberLabel, render } = ctx;
   const audit = state.library.audit;
   if (audit.busy) return;
   if (state.task && state.task.running) {
-    toast("Another task is still running. Wait for it to finish.");
+    if (typeof adoptConflictTask === "function") adoptConflictTask({ activeTask: state.task });
+    else toast("Another task is still running. Wait for it to finish.");
     return;
   }
   const ids = filteredItems().slice(0, 500).map((item) => Number(item.id)).filter((id) => id > 0);
@@ -237,7 +238,7 @@ export async function startSubtitleAudit(ctx) {
     toast(`${numberLabel(ids.length)} ${ids.length === 1 ? "item" : "items"} queued for subtitle audit.`);
   } catch (err) {
     audit.busy = false;
-    toast(err.message);
+    if (typeof adoptConflictTask !== "function" || !adoptConflictTask(err)) toast(err.message);
     render();
   }
 }

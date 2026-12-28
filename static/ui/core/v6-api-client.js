@@ -102,6 +102,10 @@ export function createV6ApiClient({ onBusy = () => {}, onActivity = () => {} } =
       error.data = data;
       error.code = "http_error";
       error.operationState = "failed";
+      if (response.status === 409) {
+        error.conflict = true;
+        error.activeTask = data.active_task || data.task || null;
+      }
       throw error;
     }
     return data;

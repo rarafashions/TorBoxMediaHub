@@ -1,7 +1,12 @@
 """Route handlers for the tasks surface."""
 
 from flask import Blueprint, jsonify, request
-from library_workers import _batch_enrich_worker, _batch_subtitle_worker, _classify_pending_worker, _scan_local_folders_worker
+from library_workers import (
+    _batch_enrich_worker,
+    _batch_subtitle_worker,
+    _naming_classification_worker,
+    _scan_local_folders_worker,
+)
 from task_state import TASK_MGR, TaskCancelled, task_label
 from torbox_sync import _sync_torbox_cloud_worker
 
@@ -57,6 +62,10 @@ def _validate_scoped_media_ids(payload):
     return found_ids, ignored, None, None
 
 
+# Backward-compatible import alias for callers that patched the old worker symbol.
+_classify_pending_worker = _naming_classification_worker
+
+
 def _task_snapshot():
     """One task payload for both the canonical and the legacy-compatible route."""
     task = TASK_MGR.status()
@@ -70,10 +79,31 @@ def _task_snapshot():
     }
 
 
+def _task_conflict(error: str):
+    """Uniform ST-3 conflict: 409 always carries the active task snapshot."""
+    return jsonify({
+        "ok": False,
+        "error": error,
+        "active_task": TASK_MGR.status(),
+    }), 409
+
+
+def _spawn_or_fail(task_type, worker, args=(), kwargs=None):
+    """Spawn a worker and mark the started task failed if launch explodes."""
+    label = task_label(task_type)
+    try:
+        if kwargs:
+            job_registry.spawn(task_type, worker, args, kwargs=kwargs, label=label)
+        else:
+            job_registry.spawn(task_type, worker, args, label=label)
+    except Exception:
+        TASK_MGR.fail(f"Failed to start {label.lower()}.")
+        raise
+
+
 @bp.route("/api/tasks/sync-torbox", methods=["POST"])
 def api_task_sync_torbox():
     payload = request.get_json(silent=True) or {}
-    auto_enrich = bool(payload.get("auto_enrich", False))
     if not TASK_MGR.start("sync_torbox", "Starting TorBox Cloud sync..."):
         active = TASK_MGR.status()
         return jsonify({
@@ -83,19 +113,16 @@ def api_task_sync_torbox():
         }), 409
     # Inventory always inspects supplied tracks. Provider enrichment is separate.
     check_subtitles = True
-    try:
-        job_registry.spawn(
-            "sync_torbox", _sync_torbox_cloud_worker,
-            (auto_enrich, None, check_subtitles),
-            kwargs={
-                "preserve_missing": payload.get("preserve_missing") is True,
-                "refresh_existing": payload.get("refresh_existing") is True,
-            },
-            label=task_label("sync_torbox"),
-        )
-    except Exception:
-        TASK_MGR.finish("Failed to start TorBox Cloud sync.")
-        raise
+    _spawn_or_fail(
+        "sync_torbox",
+        _sync_torbox_cloud_worker,
+        kwargs={
+            "incremental_entries": None,
+            "check_subtitles": check_subtitles,
+            "preserve_missing": payload.get("preserve_missing") is True,
+            "refresh_existing": payload.get("refresh_existing") is True,
+        },
+    )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -108,35 +135,43 @@ def api_task_retry_cloud_inspection():
         "Starting cloud inspection retry...",
         label=task_label("retry_builtin_cloud"),
     ):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    try:
-        job_registry.spawn("retry_builtin_cloud", retry_failed_cloud_inspections,
-                           kwargs={"metadata_only": payload.get("metadata_only") is True},
-                           label=task_label("retry_builtin_cloud"))
-    except Exception:
-        TASK_MGR.finish("Failed to start cloud inspection retry.")
-        raise
+        return _task_conflict("Another background task is already running.")
+    _spawn_or_fail(
+        "retry_builtin_cloud",
+        retry_failed_cloud_inspections,
+        kwargs={"metadata_only": payload.get("metadata_only") is True},
+    )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
 @bp.route("/api/tasks/scan-local", methods=["POST"])
 def api_task_scan_local():
     payload = request.get_json(silent=True) or {}
-    auto_enrich = bool(payload.get("auto_enrich", False))
     if not TASK_MGR.start("scan_local", "Starting local folder scan..."):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    job_registry.spawn("scan_local", _scan_local_folders_worker, (auto_enrich,),
-                       kwargs={"preserve_missing": payload.get("preserve_missing") is True},
-                       label=task_label("scan_local"))
+        return _task_conflict("Another background task is already running.")
+    _spawn_or_fail(
+        "scan_local",
+        _scan_local_folders_worker,
+        kwargs={"preserve_missing": payload.get("preserve_missing") is True},
+    )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
+@bp.route("/api/tasks/naming-classification", methods=["POST"])
 @bp.route("/api/tasks/classify-pending", methods=["POST"])
-def api_task_classify_pending():
-    if not TASK_MGR.start("classify_pending", "Starting classification of new uncategorized media..."):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    job_registry.spawn("classify_pending", _classify_pending_worker, label=task_label("classify_pending"))
+def api_task_naming_classification():
+    """Canonical Naming & Classification task; legacy path stays an alias."""
+    if not TASK_MGR.start(
+        "naming_classification",
+        "Starting naming and classification of pending media...",
+    ):
+        return _task_conflict("Another background task is already running.")
+    _spawn_or_fail("naming_classification", _naming_classification_worker)
     return jsonify({"ok": True, "task": TASK_MGR.status()})
+
+
+# Legacy endpoint function name kept for direct imports.
+api_task_classify_pending = api_task_naming_classification
 
 
 @bp.route("/api/tasks/cancel", methods=["POST"])
@@ -204,10 +239,9 @@ def api_task_batch_enrich():
         else "Starting metadata, poster & duration enrichment..."
     )
     if not TASK_MGR.start("batch_enrich", message):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    job_registry.spawn(
+        return _task_conflict("Another background task is already running.")
+    _spawn_or_fail(
         "batch_enrich", _batch_enrich_worker, (force, media_ids),
-        label=task_label("batch_enrich"),
     )
     result = {"ok": True, "task": TASK_MGR.status()}
     if media_ids is not None:
@@ -219,7 +253,7 @@ def api_task_batch_enrich():
 @bp.route("/api/tasks/batch-enrich-film-adult", methods=["POST"])
 def api_task_batch_enrich_film_adult():
     if not TASK_MGR.start("batch_enrich_film_adult", "Starting film-adult catalogue enrichment..."):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
+        return _task_conflict("Another background task is already running.")
 
     def worker():
         try:
@@ -228,12 +262,9 @@ def api_task_batch_enrich_film_adult():
         except TaskCancelled:
             raise
         except Exception as exc:
-            TASK_MGR.finish(f"film-adult enrichment failed: {exc}")
+            TASK_MGR.fail(f"film-adult enrichment failed: {exc}")
 
-    job_registry.spawn(
-        "batch_enrich_film_adult", worker,
-        label=task_label("batch_enrich_film_adult"),
-    )
+    _spawn_or_fail("batch_enrich_film_adult", worker)
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -249,10 +280,7 @@ def api_task_sync_drunkenslug_catalog():
         "sync_ds_catalog",
         "Starting DrunkenSlug Finder catalogue sync...",
     ):
-        return jsonify({
-            "ok": False,
-            "error": "Another background task is already running.",
-        }), 409
+        return _task_conflict("Another background task is already running.")
 
     def worker():
         try:
@@ -267,15 +295,15 @@ def api_task_sync_drunkenslug_catalog():
                     f"{stored} total release{'' if stored == 1 else 's'}."
                 )
             else:
-                TASK_MGR.finish(
+                TASK_MGR.fail(
                     f"DrunkenSlug catalog failed: {result.get('error') or 'unknown'}"
                 )
         except TaskCancelled:
             raise
         except Exception as exc:
-            TASK_MGR.finish(f"DrunkenSlug catalog failed: {exc}")
+            TASK_MGR.fail(f"DrunkenSlug catalog failed: {exc}")
 
-    job_registry.spawn("sync_ds_catalog", worker, label=task_label("sync_ds_catalog"))
+    _spawn_or_fail("sync_ds_catalog", worker)
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -297,10 +325,7 @@ def api_task_sync_selected_keywords():
         "sync_selected_keywords",
         "Starting Selected Adults Media keyword sync...",
     ):
-        return jsonify({
-            "ok": False,
-            "error": "Another background task is already running.",
-        }), 409
+        return _task_conflict("Another background task is already running.")
 
     def worker():
         try:
@@ -315,18 +340,15 @@ def api_task_sync_selected_keywords():
                     f"{stored} total release{'' if stored == 1 else 's'}."
                 )
             else:
-                TASK_MGR.finish(
+                TASK_MGR.fail(
                     f"Selected keywords failed: {result.get('error') or 'unknown'}"
                 )
         except TaskCancelled:
             raise
         except Exception as exc:
-            TASK_MGR.finish(f"Selected keywords failed: {exc}")
+            TASK_MGR.fail(f"Selected keywords failed: {exc}")
 
-    job_registry.spawn(
-        "sync_selected_keywords", worker,
-        label=task_label("sync_selected_keywords"),
-    )
+    _spawn_or_fail("sync_selected_keywords", worker)
     return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
@@ -346,11 +368,8 @@ def api_task_batch_subtitle():
         else "Starting batch subtitle search..."
     )
     if not TASK_MGR.start("batch_subtitle", message):
-        return jsonify({"ok": False, "error": "Another background task is already running."}), 409
-    job_registry.spawn(
-        "batch_subtitle", _batch_subtitle_worker, (media_ids,),
-        label=task_label("batch_subtitle"),
-    )
+        return _task_conflict("Another background task is already running.")
+    _spawn_or_fail("batch_subtitle", _batch_subtitle_worker, (media_ids,))
     result = {"ok": True, "task": TASK_MGR.status()}
     if media_ids is not None:
         result["media_ids"] = media_ids

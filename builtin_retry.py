@@ -36,7 +36,7 @@ def retry_failed_cloud_inspections(metadata_only=False):
                 candidates.append((row['id'], previous))
         key = (db.get_settings().get('torbox_api_key') or '').strip()
         if not key:
-            TASK_MGR.finish('Retry failed: TorBox API key is not configured.')
+            TASK_MGR.fail('Retry failed: TorBox API key is not configured.')
             return
         TASK_MGR.update(stage='Retrying cloud inspection', current=0, total=len(candidates),
                         message='Retrying previously unavailable built-in media data...')
@@ -126,4 +126,4 @@ def retry_failed_cloud_inspections(metadata_only=False):
         raise
     except Exception as exc:
         logger.warning('Built-in cloud retry failed: %s', type(exc).__name__)
-        TASK_MGR.finish('Retry failed. Previously saved library data was preserved.')
+        TASK_MGR.fail('Retry failed. Previously saved library data was preserved.')

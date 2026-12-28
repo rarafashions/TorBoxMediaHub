@@ -61,7 +61,7 @@ def _path_is_under_any_root(path: str, roots: List[str]) -> bool:
     return False
 
 
-def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool = False) -> None:
+def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
     settings = db.get_settings()
     try:
         paths = json.loads(settings.get("local_scan_paths") or "[]")
@@ -230,6 +230,17 @@ def _scan_local_folders_worker(auto_enrich: bool = False, preserve_missing: bool
                 TASK_MGR.update(current=idx, message=f"Local Scan ({idx}/{len(found_files)}): {fn}")
         conn.commit()
 
+    # Remember new local videos outside the app until their automatic
+    # enrich -> subtitle follow-on completes. If this inventory is cancelled or
+    # fails before the follow-on, the next inventory retries these rows instead
+    # of treating them as unchanged and losing the one-time provider work.
+    if new_ids:
+        try:
+            db.add_inventory_followup_pending_ids(new_ids)
+        except Exception as exc:
+            logger.warning("Could not queue new videos for automatic follow-on: %s", type(exc).__name__)
+            scan_warnings.append("New videos could not be queued for automatic enrichment.")
+
     missing_local_ids: List[int] = []
     if completed_roots:
         with db.get_connection() as conn:
@@ -337,7 +348,8 @@ def _run_classification_pass() -> Dict[str, int]:
     """Record classifier verdicts for pending/stale rows without finishing the task.
 
     This is the provider-free Naming & Classification phase shared by the
-    explicit ``classify_pending`` task and by inventory workers.
+    explicit ``naming_classification`` task (legacy alias ``classify_pending``)
+    and by inventory workers.
     """
     candidates = db.get_reclassify_candidates(limit=5000)
     learned_rules = db.get_learned_classification_rules(limit=500)
@@ -465,7 +477,7 @@ def _run_classification_pass() -> Dict[str, int]:
     }
 
 
-def _classify_pending_worker() -> None:
+def _naming_classification_worker() -> None:
     """Record a classifier verdict for rows whose category has no stored one.
 
     Import/enrich paths write ``content_category`` without touching the
@@ -480,7 +492,11 @@ def _classify_pending_worker() -> None:
             f"{result['review']} needs review, {result['skipped']} skipped."
         )
     except Exception as exc:
-        TASK_MGR.finish(f"Classification failed: {exc}")
+        TASK_MGR.fail(f"Classification failed: {exc}")
+
+
+# Legacy compatibility alias for callers/tests importing the old worker name.
+_classify_pending_worker = _naming_classification_worker
 
 
 def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
@@ -612,9 +628,27 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     return enriched_count
 
 
+def _batch_target_eligible(item: Dict[str, Any]) -> bool:
+    """Default batch targets skip needs_review/uncategorized rows.
+
+    Explicit ``media_ids`` selections bypass this gate because the caller chose
+    those items. Rows with a concrete category from an import path (status
+    ``pending``) remain eligible for backward compatibility.
+    """
+    status = str(item.get("classification_status") or "").strip().lower()
+    if status in ("needs_review", "uncategorized"):
+        return False
+    category = str(item.get("content_category") or "").strip().lower()
+    return bool(category and category not in ("needs_review", "uncategorized"))
+
+
 def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = None) -> None:
     if media_ids is None:
-        targets = db.query_media_items(needs_enrichment=not force)
+        targets = [
+            item
+            for item in db.query_media_items(needs_enrichment=not force)
+            if _batch_target_eligible(item)
+        ]
         if not targets:
             TASK_MGR.finish("All media already have complete metadata, posters & duration.")
             return
@@ -651,6 +685,7 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
     indonesian_enabled = prefs["indonesian_enabled"]
     if media_ids is None:
         all_targets = db.query_media_items(missing_subtitle_only=False)
+        all_targets = [item for item in all_targets if _batch_target_eligible(item)]
     else:
         all_targets = db.get_media_items_by_ids([int(mid) for mid in media_ids])
     if not all_targets:
@@ -860,6 +895,14 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
         )
         return result
     try:
+        pending_ids = db.get_inventory_followup_pending_ids()
+    except Exception as exc:
+        logger.warning(
+            "Automatic inventory enrichment could not read its pending queue (%s).",
+            type(exc).__name__,
+        )
+        pending_ids = []
+    try:
         if TASK_MGR.cancellation_requested():
             return result
         if first_run:
@@ -877,7 +920,7 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
         else:
             wanted: List[int] = []
             seen = set()
-            for raw_id in new_media_ids or []:
+            for raw_id in list(new_media_ids or []) + pending_ids:
                 try:
                     media_id = int(raw_id)
                 except (TypeError, ValueError):
@@ -886,11 +929,15 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
                     seen.add(media_id)
                     wanted.append(media_id)
             if not wanted:
+                if pending_ids:
+                    db.clear_inventory_followup_pending_ids()
                 result["completed"] = True
                 return result
             items = db.get_media_items_by_ids(wanted)
             eligible = [int(item["id"]) for item in items if _auto_enrich_eligible(item)]
             if not eligible:
+                if pending_ids:
+                    db.clear_inventory_followup_pending_ids()
                 result["completed"] = True
                 return result
             enrich_ids = eligible
@@ -923,8 +970,16 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
             sub_cancelled = bool(sub_result.get("cancelled"))
 
         cancelled = bool(TASK_MGR.cancellation_requested()) or sub_cancelled
-        if first_run and not cancelled:
-            db.mark_first_run_library_bootstrap_completed()
+        if not cancelled:
+            if first_run:
+                db.mark_first_run_library_bootstrap_completed()
+            try:
+                db.clear_inventory_followup_pending_ids()
+            except Exception as exc:
+                logger.warning(
+                    "Automatic inventory enrichment finished but its pending queue could not be cleared (%s).",
+                    type(exc).__name__,
+                )
         result["completed"] = not cancelled
         if not cancelled:
             label = "First-run library setup" if first_run else "New videos"

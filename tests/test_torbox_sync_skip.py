@@ -8,10 +8,17 @@ from torbox_sync import _unsupported_video_message
 
 
 class _FakeCursor:
+    def __init__(self, sql=""):
+        self.sql = sql
+
     def fetchall(self):
         return []
 
     def fetchone(self):
+        if "WHERE unique_key" in self.sql:
+            return (42,)
+        if "COUNT(*)" in self.sql:
+            return {"cnt": 0}
         return None
 
 
@@ -22,8 +29,8 @@ class _FakeConnection:
     def __exit__(self, *_exc):
         return False
 
-    def execute(self, *_args, **_kwargs):
-        return _FakeCursor()
+    def execute(self, sql, *_args, **_kwargs):
+        return _FakeCursor(str(sql))
 
     def commit(self):
         pass
@@ -107,7 +114,7 @@ class TorboxSyncWorkerSkipTests(unittest.TestCase):
                 patch.object(torbox_sync.db, "upsert_media_item") as upsert, \
                 patch.object(torbox_sync, "TASK_MGR", task_manager), \
                 patch.object(torbox_sync, "TORBOX_MONITOR", monitor):
-            result = torbox_sync._sync_torbox_cloud_worker(auto_enrich=False)
+            result = torbox_sync._sync_torbox_cloud_worker()
 
         self.assertIn("torrent:161610939", result["skipped"])
         self.assertIn(".exe", result["skipped"]["torrent:161610939"]["message"])
@@ -135,7 +142,6 @@ class TorboxSyncWorkerSkipTests(unittest.TestCase):
                 patch.object(torbox_sync, "TASK_MGR", task_manager), \
                 patch.object(torbox_sync, "TORBOX_MONITOR", monitor):
             result = torbox_sync._sync_torbox_cloud_worker(
-                auto_enrich=False,
                 incremental_entries=[{
                     "kind": "torrent",
                     "item_id": "987",
@@ -146,6 +152,55 @@ class TorboxSyncWorkerSkipTests(unittest.TestCase):
         http_get.assert_not_called()
         self.assertIn("torrent:987", result["skipped"])
         upsert.assert_not_called()
+
+    def test_incremental_entry_already_in_library_is_a_noop(self):
+        title = "Known Movie 2026 1080p"
+        remote = {
+            "id": 501,
+            "name": title,
+            "download_finished": True,
+            "download_present": True,
+            "files": [{"id": 2, "short_name": f"{title}.mp4", "size": 1000}],
+        }
+        task_manager = _FakeTaskManager()
+        monitor = MagicMock()
+        with patch.object(torbox_sync.db, "get_settings", return_value={"torbox_api_key": "KEY"}), \
+                patch.object(torbox_sync.meta_eng.HTTP_SESSION, "get") as http_get, \
+                patch.object(torbox_sync.db, "get_connection", return_value=_FakeConnection()), \
+                patch.object(torbox_sync.db, "archive_media_items", return_value=0), \
+                patch.object(torbox_sync.db, "upsert_media_item") as upsert, \
+                patch.object(torbox_sync.db, "consolidate_series_groups") as consolidate, \
+                patch.object(torbox_sync, "TASK_MGR", task_manager), \
+                patch.object(torbox_sync, "TORBOX_MONITOR", monitor):
+            result = torbox_sync._sync_torbox_cloud_worker(
+                incremental_entries=[{
+                    "kind": "torrent",
+                    "item_id": "501",
+                    "_remote": remote,
+                }],
+            )
+
+        http_get.assert_not_called()
+        upsert.assert_not_called()
+        consolidate.assert_called_once()
+        self.assertEqual(result["already_done"], 1)
+        self.assertEqual(result["skipped"], {})
+        self.assertIn("1 already imported skipped", task_manager.message)
+        self.assertIn("0 new", task_manager.message)
+        self.assertTrue(
+            any("no upsert or provider work" in line for line in task_manager.logs)
+        )
+        self.assertTrue(
+            any(
+                call.args == (
+                    "torrent:501",
+                    "auto_add",
+                    "Already imported by an earlier sync; skipped.",
+                    "ok",
+                )
+                for call in monitor.set_library_progress.call_args_list
+            )
+        )
 
 
 if __name__ == "__main__":

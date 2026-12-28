@@ -8,7 +8,7 @@ class SubtitleVariantsTests(unittest.TestCase):
  def setUp(self):
   self.tmp=tempfile.TemporaryDirectory(); self.old={k:getattr(db,k) for k in ('DB_DIR','DB_PATH','CACHE_DIR','BACKUP_DIR','PLAYLIST_DIR')}
   db.DB_DIR=self.tmp.name; db.DB_PATH=os.path.join(self.tmp.name,'library.db'); db.CACHE_DIR=os.path.join(self.tmp.name,'cache'); db.BACKUP_DIR=os.path.join(self.tmp.name,'backups'); db.PLAYLIST_DIR=os.path.join(self.tmp.name,'playlists'); os.makedirs(db.CACHE_DIR,exist_ok=True); db.init_db()
-  self.mid=db.upsert_media_item({'unique_key':'variant-test','file_name':'Example.mkv','title':'Example','source_type':'local'})
+  self.mid=db.upsert_media_item({'unique_key':'variant-test','file_name':'Example.mkv','title':'Example','source_type':'local','content_category':'general_movie','classification_status':'classified'})
   self.full=os.path.join(db.CACHE_DIR,'example.en.srt');Path(self.full).write_text('1\n00:00:01,000 --> 00:00:02,000\nHello world\n',encoding='utf8')
  def tearDown(self):
   for k,v in self.old.items():setattr(db,k,v)

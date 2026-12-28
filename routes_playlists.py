@@ -26,7 +26,11 @@ def api_playlists():
         return jsonify({"ok": False, "error": "Select at least 1 media item for the playlist."}), 400
 
     if not TASK_MGR.start("create_playlist", f"Preparing playlist '{name}' ({len(media_ids)} videos)..."):
-        return jsonify({"ok": False, "error": "Another task is in progress. Please wait until 100% completed."}), 409
+        return jsonify({
+            "ok": False,
+            "error": "Another task is in progress. Please wait until 100% completed.",
+            "active_task": TASK_MGR.status(),
+        }), 409
 
     job_registry.spawn(
         "create_playlist", _create_playlist_worker, (name, media_ids),
@@ -50,7 +54,11 @@ def api_playlist_add_items(playlist_id: int):
         f"Adding {len(media_ids)} videos to playlist '{pl['name']}'...",
         label=task_label("append_playlist"),
     ):
-        return jsonify({"ok": False, "error": "Another task is in progress. Please wait until 100% completed."}), 409
+        return jsonify({
+            "ok": False,
+            "error": "Another task is in progress. Please wait until 100% completed.",
+            "active_task": TASK_MGR.status(),
+        }), 409
 
     job_registry.spawn(
         "append_playlist", _append_playlist_worker, (playlist_id, media_ids),
