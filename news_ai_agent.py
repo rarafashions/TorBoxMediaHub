@@ -142,6 +142,71 @@ def get_direct_source(token: str) -> Optional[Dict[str, str]]:
         return dict(value)
 
 
+_CURATOR_INTENT_STOPWORDS = ref_cat._STOPWORDS | frozenset({
+    "the", "and", "for", "with", "from", "find", "show", "give", "please", "recommend",
+    "buatkan", "daftar", "video", "videos", "movie", "movies",
+    "film", "films", "theme", "themes", "adult", "western", "english", "european", "japanese", "jepang", "american",
+    "releases", "release", "only", "tahun", "between", "library", "exclude", "titles", "title",
+    "recent", "new", "latest", "top", "best", "popular", "look", "looking", "want", "showing", "jav",
+    "search", "instead", "ganti", "topik", "tema", "menjadi",
+})
+
+
+def _curator_intent_tokens(prompt: str) -> List[str]:
+    """Extract matching terms without treating presentation constraints as theme evidence."""
+    return list(dict.fromkeys(
+        token for token in re.findall(r"[a-z0-9]+", str(prompt or "").lower())
+        if len(token) >= 3 and token not in _CURATOR_INTENT_STOPWORDS and not re.fullmatch(r"(?:19|20)\d{2}", token)
+    ))[:32]
+
+
+def _curator_relevance(title: str, evidence: str, tokens: List[str]) -> tuple[int, str]:
+    """Return a comparable evidence tier, never a claim of semantic verification."""
+    if not tokens:
+        return 0, "Relevance unverified"
+    title_text = str(title or "").lower()
+    source_text = f"{title_text} {evidence or ''}".lower()
+    def has_token(text: str, token: str) -> bool:
+        return bool(re.search(r"(?<![a-z0-9])" + re.escape(token) + r"(?![a-z0-9])", text))
+    in_title = sum(has_token(title_text, token) for token in tokens)
+    in_source = sum(has_token(source_text, token) for token in tokens)
+    if in_title == len(tokens):
+        return 3, "Keywords in title"
+    if in_source == len(tokens):
+        return 2, "Keywords in source metadata"
+    if in_source:
+        return 1, "Partial keyword match"
+    return 0, "Relevance unverified"
+
+
+def _stabilize_short_theme_plan(plan: Dict[str, Any], original_prompt: str, category: str) -> Dict[str, Any]:
+    """Keep a short explicit theme when a model proposes unrelated queries."""
+    if category != "adult" or not isinstance(plan, dict):
+        return plan
+    tokens = _curator_intent_tokens(original_prompt)
+    if not 1 <= len(tokens) <= 3 or re.search(r"\b(?:[A-Za-z]{2,8}[-_]\d{2,6}|FC2[-_]PPV[-_]\d{3,})\b", original_prompt, re.IGNORECASE):
+        return plan
+    core = " ".join(tokens)
+    result = dict(plan)
+    query = str(result.get("search_query") or "").strip()
+    query = re.sub(r"^\s*ganti\s+(?:topik|tema)(?:\s+(?:menjadi|ke))?\s+", "", query, flags=re.IGNORECASE)
+    query = re.sub(r"^\s*(?:instead\s+)?(?:search(?:\s+for)?|look(?:\s+for)?|find|show(?:\s+me)?|give(?:\s+me)?)\s+", "", query, flags=re.IGNORECASE)
+    query = re.sub(r"\b(?:19\d{2}|20\d{2}|releases?|only)\b", " ", query, flags=re.IGNORECASE)
+    query = re.sub(r"[()\[\]–]", " ", query)
+    query = re.sub(r"\s+", " ", query).strip(" ,.-/")
+    result["search_query"] = query if set(tokens).issubset(_curator_intent_tokens(query)) else core
+    queries = result.get("adult_search_queries")
+    if isinstance(queries, list):
+        queries = [str(q).strip() for q in queries if str(q).strip()
+                   and str(q).strip().casefold() not in {"czech", "european", "western"}]
+        result["adult_search_queries"] = [core, *[q for q in queries if q.casefold() != core]][:20]
+    return result
+
+
+def _curator_topic_replacement(text: str) -> bool:
+    return bool(re.match(r"^\s*(?:instead\s+(?:search|find|show|look)\b|ganti\s+(?:topik|tema)\b)", str(text or ""), re.IGNORECASE))
+
+
 def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) -> Dict[str, Any]:
     """Deterministic fallback intent parser when no external LLM is configured or reachable."""
     q = str(prompt or "").strip()
@@ -195,18 +260,21 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
         person_name = ""
 
     search_request = re.sub(
-        r"^\s*(?:please\s+)?(?:show|give|recommend)(?:\s+me)?\s+",
+        r"^\s*(?:please\s+)?(?:instead\s+)?(?:show|give|find|recommend|search(?:\s+for)?|look(?:\s+for)?)(?:\s+me)?\s+",
         "",
         q,
         flags=re.IGNORECASE,
     )
+    search_request = re.sub(r"^\s*ganti\s+(?:topik|tema)(?:\s+(?:menjadi|ke))?\s+", "", search_request, flags=re.IGNORECASE)
     cleaned = re.sub(
         r"\b(cari|carikan|buatkan|daftar|film|movies?|videos?|theme|find|for|me|a|an|barat|english|adult|western|television|projects?|starring|featuring|emphasizing|recent|yang|belum ada di library|not in library|top \d+|best|terbaik|tolong)\b",
         " ",
         search_request,
         flags=re.IGNORECASE,
     )
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-") or q
+    cleaned = re.sub(r"\b(?:19\d{2}|20\d{2}|releases?|only)\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"[()\[\]]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.-–/") or q
 
     hints = [h["hint"] for h in (ref_ctx.get("disambiguation_hints") or []) if h.get("hint")]
     is_hk_archive = category == "adult" and any(
@@ -258,7 +326,7 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
         theme_only = re.sub(r"\b(european|czech|iafd|performers?|studios?)\b", " ", cleaned, flags=re.IGNORECASE)
         theme_only = re.sub(r"\s+", " ", theme_only).strip(" ,.-/")
         if theme_only:
-            suggested_queries = [theme_only, "Czech", "European"]
+            suggested_queries = [theme_only]
             cleaned = theme_only
         else:
             suggested_queries = [
@@ -362,7 +430,7 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
 
     if is_cinema_erotica:
         content_hint = "cinema_archive"
-    elif is_fanza_jav or ("jav" in low and not is_reality_variety and not is_european_studio):
+    elif is_fanza_jav or (re.search(r"\b(?:jav|japanese|jepang)\b", low) and not is_reality_variety and not is_european_studio):
         content_hint = "jav"
     elif is_european_studio and "jav" not in low:
         content_hint = "english_adult"
@@ -480,6 +548,10 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
 def _heuristic_chat_narrow(category: str, messages: List[Dict[str, str]], taste_record: Dict[str, Any]) -> Dict[str, Any]:
     user_msgs = [str(m.get("content") or "").strip() for m in messages if m.get("role") == "user" and str(m.get("content") or "").strip()]
     last_user = user_msgs[-1] if user_msgs else ""
+    for idx in range(len(user_msgs) - 1, -1, -1):
+        if _curator_topic_replacement(user_msgs[idx]):
+            user_msgs = user_msgs[idx:]
+            break
     combined_user = " ".join(m for m in user_msgs if m.casefold() != "exclude titles in library")
     plan = _heuristic_plan(category, combined_user or last_user, taste_record)
     low = (combined_user or last_user).lower()
@@ -594,6 +666,23 @@ def chat_narrow_down(
     if invalid_response:
         data = _heuristic_chat_narrow(cat, history, taste_record)
 
+    user_turns = [str(m.get("content") or "") for m in history if m.get("role") == "user"]
+    replacement_index = next((i for i in range(len(user_turns) - 1, -1, -1) if _curator_topic_replacement(user_turns[i])), 0)
+    active_turns = user_turns[replacement_index:]
+    first_user = active_turns[0] if active_turns else prompt
+    stabilized_plan = _stabilize_short_theme_plan(data.get("proposed_plan") or {}, first_user, cat)
+    if cat == "adult":
+        # Apply explicit refinements to the plan shown for approval, even when
+        # the model omitted them. Unknown market remains unknown at execution.
+        for turn in active_turns:
+            text = turn.lower()
+            western = bool(re.search(r"\b(?:western|european|barat|english adult)\b", text))
+            japanese = bool(re.search(r"\b(?:jav|japanese|jepang)\b", text))
+            if western != japanese:
+                stabilized_plan["content_hint"] = "english_adult" if western else "jav"
+            years = [int(y) for y in re.findall(r"\b(?:19\d{2}|20\d{2})\b", text)]
+            if len(years) >= 2:
+                stabilized_plan["year_min"], stabilized_plan["year_max"] = min(years), max(years)
     return {
         "ok": True,
         "category": cat,
@@ -604,7 +693,7 @@ def chat_narrow_down(
         "assistant_reply": str(data.get("assistant_reply") or ""),
         "suggested_refinements": list(data.get("suggested_refinements") or [])[:4],
         "ready_to_execute": bool(data.get("ready_to_execute", True)),
-        "proposed_plan": data.get("proposed_plan") or {},
+        "proposed_plan": stabilized_plan,
         "scraper_capabilities": scraper.get_scraper_capabilities(),
     }
 
@@ -703,6 +792,7 @@ def _search_local_jav_catalog(
                 "keywords": [keywords_tag] if keywords_tag else [],
                 "poster_url": str(row.get("poster_url") or "").strip(),
                 "source_name": "JAV Local",
+                "_source_market": "jav",
                 "source_url": str(row.get("source_url") or ""),
                 "rank_order": idx + 1,
                 "taste_reason": f"Featuring {', '.join(actresses[:2])}" if isinstance(actresses, list) and actresses else "",
@@ -824,17 +914,24 @@ def ask_news_agent(
     else:
         planned = _llm_plan(cat, clean_prompt, taste_record if use_taste else None)
     plan = planned["plan"]
+    if not approved_plan:
+        plan = _stabilize_short_theme_plan(plan, clean_prompt, cat)
     search_query = str(plan.get("search_query") or clean_prompt).strip()
     tmdb_key = str(db.get_settings().get("tmdb_api_key") or "").strip()
 
     combined: List[Dict[str, Any]] = []
     seen_titles: Dict[str, Dict[str, Any]] = {}
     raw_scrape_notes: List[str] = []
+    intent_tokens = _curator_intent_tokens(clean_prompt)
 
     def _push_pick(row: Dict[str, Any]) -> None:
         title = str(row.get("title") or "").strip()
         if not title or ref_cat.is_blocked_reference(title):
             return
+        evidence = str(row.pop("_relevance_source_text", "") or "")
+        tier, label = _curator_relevance(title, evidence, intent_tokens)
+        row["_relevance_tier"] = tier
+        row["relevance_label"] = label
         if cat == "adult":
             hay = f"{title} {row.get('reason') or ''} {' '.join(str(g) for g in (row.get('genres') or []))}"
             if ref_cat.is_excluded_adult_content(hay):
@@ -852,6 +949,13 @@ def ask_news_agent(
             source_types.append("other")
         existing = seen_titles.get(title.lower())
         if existing is not None:
+            if tier > existing.get("_relevance_tier", 0):
+                existing["_relevance_tier"] = tier
+                existing["relevance_label"] = label
+            incoming_market = row.get("_source_market")
+            existing_market = existing.get("_source_market")
+            if incoming_market != existing_market and (incoming_market or existing_market):
+                existing["_source_market"] = "ambiguous"
             types = existing.setdefault("source_types", [])
             for source_type in source_types:
                 if source_type not in types:
@@ -971,6 +1075,8 @@ def ask_news_agent(
                         "keywords": [clean_prompt],
                         "poster_url": verified_adult.get("poster_url") or "",
                         "source_name": "ThePornDB",
+                        "_source_market": "jav" if v_code else ("english_adult" if plan.get("content_hint") == "english_adult" else ""),
+                        "_relevance_source_text": str(verified_adult.get("description") or ""),
                         "source_url": "",
                         "rank_order": idx + 1,
                         "taste_reason": rec_reason,
@@ -1087,6 +1193,10 @@ def ask_news_agent(
         else:
             ref_idx = ref_cat.search_reference_index("adult", f"{clean_prompt} {search_query}", limit=20)
             for sq in (ref_idx.get("suggested_queries") or [])[:4]:
+                # Do not silently broaden a short explicit theme to a generic
+                # reference title or region that does not contain that theme.
+                if 1 <= len(intent_tokens) <= 3 and not set(intent_tokens).issubset(_curator_intent_tokens(str(sq))):
+                    continue
                 if sq not in adult_queries:
                     adult_queries.append(sq)
 
@@ -1332,6 +1442,8 @@ def ask_news_agent(
                                     "source_url": "",
                                     "rank_order": max(1, 40 - phrase_hit * 25 - core_hits * 12 - theme_hits * 2) + q_idx * 4 + (r_idx // 3),
                                     "_theme_hits": theme_hits + core_hits * 3 + phrase_hit * 5,
+                                    "_relevance_source_text": str(item.get("description") or ""),
+                                    "_source_market": sc_content,
                                 }
                                 smart_db.upsert_pick(pick_row)
                                 _push_pick(pick_row)
@@ -1439,11 +1551,38 @@ def ask_news_agent(
 
     year_min = plan.get("year_min")
     year_max = plan.get("year_max")
-    if isinstance(year_min, int):
-        filtered = [p for p in combined if not p.get("year") or int(p["year"]) >= year_min]
+    if isinstance(year_min, int) or isinstance(year_max, int):
+        filtered = []
+        for pick in combined:
+            try:
+                raw_year = pick.get("year")
+                year = int(raw_year) if raw_year and not isinstance(raw_year, bool) else None
+                if year is not None and not 1900 <= year <= 2100:
+                    year = None
+            except (TypeError, ValueError):
+                year = None
+            if year is None:
+                pick["year"] = None
+                pick["year_constraint_status"] = "unknown"
+            elif (isinstance(year_min, int) and year < year_min) or (isinstance(year_max, int) and year > year_max):
+                continue
+            else:
+                pick["year"] = year
+                pick["year_constraint_status"] = "matched"
+            filtered.append(pick)
         combined = filtered
-    if isinstance(year_max, int):
-        filtered = [p for p in combined if not p.get("year") or int(p["year"]) <= year_max]
+
+    requested_market = str(plan.get("content_hint") or "").lower()
+    if cat == "adult" and requested_market in ("jav", "english_adult"):
+        filtered = []
+        for pick in combined:
+            market = str(pick.get("_source_market") or "").lower()
+            if not market and str(pick.get("source_name") or "").lower() in ("jav local", "javword"):
+                market = "jav"
+            if market in ("jav", "english_adult") and market != requested_market:
+                continue
+            pick["market_constraint_status"] = "matched" if market == requested_market else "unknown"
+            filtered.append(pick)
         combined = filtered
 
     TASK_MGR.update(current=4, total=5, stage="enrich_covers", message="Step 4/5: Matching Library status & enriching covers...")
@@ -1481,11 +1620,87 @@ def ask_news_agent(
     TASK_MGR.update(current=5, total=5, stage="ranking", message="Step 5/5: Deduplicating & ranking final results...")
     combined.sort(
         key=lambda p: (
+            -int(p.get("_relevance_tier") or 0),
             1 if p.get("in_library") else 0,
             -(int(p.get("taste_score") or 0)) if use_taste else 0,
             int(p.get("rank_order") or 999),
         )
     )
+    # Many existing pick keys are hashes of titles, which cannot identify a
+    # release. Reuse a source identity only when one is already validated;
+    # otherwise isolate this observation and carry its key in watch payloads.
+    def source_association_key(pick: Dict[str, Any]) -> str:
+        for source in pick.get("direct_sources") or []:
+            if not isinstance(source, dict):
+                continue
+            infohash = str(source.get("hash") or "").lower()
+            if re.fullmatch(r"[0-9a-f]{40}", infohash):
+                return "torrent_" + infohash
+            guid = str(source.get("nzb_item_id") or "")
+            if str(source.get("nzb_indexer") or "").lower() == "drunkenslug" and re.fullmatch(r"[A-Za-z0-9._~-]{1,200}", guid):
+                return "ds_" + hashlib.sha256(guid.encode("utf-8")).hexdigest()
+        return "observation_" + secrets.token_hex(16)
+
+    if cat == "general":
+        for pick in combined:
+            pick["association_scope"] = "ai_curator_pick"
+            pick["association_key"] = source_association_key(pick)
+
+    # Retain only sources with an explicit market and a stable pick identity.
+    # Persistence is best-effort: a storage failure must not discard search results.
+    if cat == "adult":
+        import logging
+        import download_sources_service as source_store
+
+        batches: Dict[str, List[Dict[str, Any]]] = {"jav": [], "english_adult": []}
+        owners: Dict[str, List[Dict[str, Any]]] = {"jav": [], "english_adult": []}
+        for pick in combined:
+            market = str(pick.get("_source_market") or "").lower()
+            if pick.get("release_code"):
+                market = "jav"
+            pick_key = source_association_key(pick)
+            pick["association_scope"] = "ai_curator_pick"
+            pick["association_key"] = pick_key
+            if market not in batches:
+                continue
+            pick["search_category"] = market
+            for direct in pick.get("direct_sources") or []:
+                if not isinstance(direct, dict):
+                    continue
+                provider = str(direct.get("nzb_indexer") or ("prowlarr" if "prowlarr" in (pick.get("source_types") or []) else "drunkenslug")).lower()
+                batches[market].append({
+                    "provider_key": provider,
+                    "kind": direct.get("kind"),
+                    "hash": direct.get("hash"),
+                    "nzb_indexer": direct.get("nzb_indexer"),
+                    "nzb_item_id": direct.get("nzb_item_id"),
+                    "title": direct.get("title") or pick.get("title"),
+                    "size_bytes": direct.get("size_bytes"),
+                    "provider_indexer": direct.get("source"),
+                    "association_scope": "ai_curator_pick",
+                    "association_key": pick_key,
+                })
+                owners[market].append(pick)
+        for market, records in batches.items():
+            if not records:
+                continue
+            try:
+                outcome = source_store.upsert_download_sources_chunked(market, records)
+                for result in outcome.get("results") or []:
+                    index = result.get("index")
+                    source_id = result.get("source_id")
+                    if isinstance(index, int) and 0 <= index < len(owners[market]) and source_id:
+                        ids = owners[market][index].setdefault("source_ids", [])
+                        if source_id not in ids:
+                            ids.append(source_id)
+                if outcome.get("skipped"):
+                    logging.getLogger(__name__).warning("Some AI source observations could not be saved (count=%s)", outcome["skipped"])
+            except Exception:
+                logging.getLogger(__name__).warning("AI source observations could not be saved", exc_info=False)
+
+    for pick in combined:
+        pick.pop("_relevance_tier", None)
+        pick.pop("_source_market", None)
 
     return {
         "ok": True,
@@ -1695,11 +1910,15 @@ def check_followed_topics(
             seen_new_keys.add(t_low)
             new_picks_payload.append({
                 "title": t_raw[:160],
-                "code": str(p.get("code") or "")[:40],
+                "code": str(p.get("code") or p.get("release_code") or "")[:40],
                 "year": p.get("year") or "",
                 "cover_url": str(p.get("cover_url") or "")[:500],
                 "source": str(p.get("source") or "")[:80],
                 "in_library": bool(p.get("in_library")),
+                "association_scope": str(p.get("association_scope") or "")[:40],
+                "association_key": str(p.get("association_key") or "")[:200],
+                "source_ids": list(p.get("source_ids") or [])[:200],
+                "search_category": str(p.get("search_category") or "")[:40],
             })
         merged_seen = list(dict.fromkeys(list(prev_seen) + current_titles))[:150]
         total_new += len(new_hits)

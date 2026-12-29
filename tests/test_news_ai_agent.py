@@ -1,4 +1,5 @@
 import os
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -236,6 +237,44 @@ class NewsAiAgentTests(unittest.TestCase):
         deleted = self.client.delete(f"/api/news/agent/watches/{watch['watch_key']}").get_json()
         self.assertTrue(deleted["deleted"])
 
+    def test_watch_new_title_preserves_release_code_for_source_search(self):
+        follow = self.client.post("/api/news/agent/watches", json={
+            "category": "adult", "label": "Fixture watch", "prompt": "fixture", "seen_titles": [],
+        })
+        self.assertEqual(follow.status_code, 200)
+        picks = [{"title": "TEST-123 Fixture release", "release_code": "TEST-123", "year": 2024,
+                  "association_scope": "ai_curator_pick", "association_key": "fixture_pick",
+                  "source_ids": ["ds_fixture"], "search_category": "jav"}]
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": picks}):
+            response = self.client.post("/api/news/agent/watches/check", json={"category": "adult"})
+            result = wait_task_result(self.client, response)
+        self.assertEqual(result["watches"][0]["new_titles"][0]["code"], "TEST-123")
+        saved = self.client.get("/api/news/agent/watches?category=adult").get_json()
+        self.assertEqual(saved["watches"][0]["new_titles"][0]["code"], "TEST-123")
+        entry = saved["watches"][0]["new_titles"][0]
+        self.assertEqual((entry["association_scope"], entry["association_key"]), ("ai_curator_pick", "fixture_pick"))
+        self.assertEqual(entry["source_ids"], ["ds_fixture"])
+        self.assertEqual(entry["search_category"], "jav")
+
+    def test_jav_direct_source_persists_under_pick_association(self):
+        import download_sources_service as sources
+        with db.get_connection() as conn:
+            conn.execute("INSERT INTO ds_catalog_items (site_id, guid, title, created_at, updated_at) VALUES (?, ?, ?, datetime('now'), datetime('now'))",
+                         ("fixture", "fixture-jav-guid", "TEST-123 discovery release"))
+            conn.commit()
+        plan = {"content_hint": "jav", "search_query": "discovery", "adult_search_queries": ["discovery"]}
+        with patch.object(db, "get_settings", return_value={}), \
+             patch("adult_catalog.configured", return_value=False), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            result = agent.ask_news_agent("adult", "discovery", approved_plan=plan)
+        pick = next(p for p in result["picks"] if p["title"] == "TEST-123 discovery release")
+        rows = sources.lookup_download_sources("jav", association_scope=pick["association_scope"], association_key=pick["association_key"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(pick["source_ids"], [rows[0]["source_id"]])
+        self.assertEqual(sources.lookup_download_sources("english_adult", ids=pick["source_ids"]), [])
+
     def test_adult_thematic_query_balances_scenes_and_jav_without_jav_bias(self):
         plan = agent._heuristic_plan("adult", "find for me a defloration theme videos", {})
         self.assertEqual(plan["content_hint"], "all")
@@ -395,6 +434,112 @@ class NewsAiAgentTests(unittest.TestCase):
         self.assertEqual(plan["adult_search_queries"], ["defloration"])
         self.assertFalse(plan["recommended_titles"])
 
+    def test_fallback_refinements_keep_theme_out_of_region_and_year_query_noise(self):
+        for reply in ("Western Adult (English)", "2023–2026 releases only"):
+            messages = [{"role": "user", "content": "defloration"}, {"role": "user", "content": reply}]
+            plan = agent._heuristic_chat_narrow("adult", messages, {})["proposed_plan"]
+            self.assertEqual(plan["search_query"], "defloration")
+            self.assertEqual(plan["adult_search_queries"], ["defloration"])
+            if reply.startswith("2023"):
+                self.assertEqual((plan["year_min"], plan["year_max"]), (2023, 2026))
+            else:
+                self.assertEqual(plan["content_hint"], "english_adult")
+
+    def test_model_chat_plan_keeps_short_theme_and_explicit_constraints(self):
+        messages = [{"role": "user", "content": "defloration"},
+                    {"role": "user", "content": "Western Adult (English)"},
+                    {"role": "user", "content": "2023–2026 releases only"}]
+        payload = {"assistant_reply": "Plan ready", "proposed_plan": {
+            "search_query": "Czech", "adult_search_queries": ["Czech", "first time"], "content_hint": "all"}}
+        with patch("ai_llm_client.generate_json", return_value={"data": payload, "provider": "gemini", "fallback": False}):
+            plan = agent.chat_narrow_down("adult", "defloration", messages=messages)["proposed_plan"]
+        self.assertEqual(plan["search_query"], "defloration")
+        self.assertEqual(plan["adult_search_queries"], ["defloration", "first time"])
+        self.assertEqual(plan["content_hint"], "english_adult")
+        self.assertEqual((plan["year_min"], plan["year_max"]), (2023, 2026))
+
+    def test_model_plan_preserves_multiword_theme_and_original_jav_code(self):
+        bad_plan = {"search_query": "Czech", "adult_search_queries": ["Czech", "inexperienced"]}
+        plan = agent._stabilize_short_theme_plan(bad_plan, "first time", "adult")
+        self.assertEqual(plan["search_query"], "first time")
+        self.assertEqual(plan["adult_search_queries"], ["first time", "inexperienced"])
+        code_plan = {"search_query": "TEST-123", "adult_search_queries": ["TEST-123"]}
+        self.assertEqual(agent._stabilize_short_theme_plan(code_plan, "TEST-123", "adult"), code_plan)
+        fc2_plan = {"search_query": "FC2-PPV-123456", "adult_search_queries": ["FC2-PPV-123456"]}
+        self.assertEqual(agent._stabilize_short_theme_plan(fc2_plan, "FC2-PPV-123456", "adult"), fc2_plan)
+
+    def test_reference_expansion_does_not_add_unrelated_region_to_short_theme(self):
+        plan = {"content_hint": "english_adult", "search_query": "defloration", "adult_search_queries": ["defloration"]}
+        cfg = {"prowlarr_url": "http://127.0.0.1:9696", "prowlarr_api_key": "fixture"}
+        with patch.object(db, "get_settings", return_value=cfg), \
+             patch("reference_catalog_service.search_reference_index", return_value={"suggested_queries": ["Czech", "defloration classic"]}), \
+             patch("discovery_indexers.search_prowlarr", return_value=[]) as search, \
+             patch("adult_catalog.configured", return_value=False), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            agent.ask_news_agent("adult", "defloration", approved_plan=plan)
+        self.assertEqual([call.args[0] for call in search.call_args_list], ["defloration", "defloration classic"])
+
+    def test_explicit_new_topic_replaces_the_original_theme(self):
+        for reply in ("Instead search for thriller", "Instead find thriller", "Instead look for thriller", "Ganti tema menjadi thriller"):
+            with self.subTest(reply=reply):
+                messages = [{"role": "user", "content": "defloration"}, {"role": "user", "content": reply}]
+                with patch("ai_llm_client.generate_json", return_value={"data": {}, "provider": "local_heuristic", "fallback": True}):
+                    plan = agent.chat_narrow_down("adult", "defloration", messages=messages)["proposed_plan"]
+                self.assertEqual(plan["search_query"], "thriller")
+                self.assertNotIn("defloration", " ".join(plan["adult_search_queries"]))
+
+    def test_relevance_uses_token_boundaries(self):
+        self.assertEqual(agent._curator_relevance("A Virginia story", "", ["virgin"])[0], 0)
+        self.assertEqual(agent._curator_relevance("A virgin story", "", ["virgin"])[0], 3)
+        self.assertEqual(agent._curator_intent_tokens("Japanese defloration videos"), ["defloration"])
+        self.assertEqual(agent._heuristic_plan("adult", "Japanese defloration videos", {})["content_hint"], "jav")
+
+    def test_relevance_labeled_synthetic_cases(self):
+        path = os.path.join(os.path.dirname(__file__), "fixtures", "ai_curator_relevance_cases.json")
+        with open(path, encoding="utf-8") as fh:
+            cases = json.load(fh)
+        for case in cases:
+            with self.subTest(case=case["id"]):
+                tier, _ = agent._curator_relevance(case["title"], case["metadata"], case["tokens"])
+                self.assertEqual(tier, case["tier"])
+
+    def test_relevance_and_constraints_across_sources_show_unknown_honestly(self):
+        plan = {"content_hint": "english_adult", "search_query": "defloration",
+                "adult_search_queries": ["defloration", "first time"], "year_min": 2023, "year_max": 2026}
+        prow = [{"kind": "torrent", "title": "Fixture defloration exact", "hash": "a" * 40,
+                 "prowlarr_indexer": "Fixture"}]
+        catalog = {"items": [{"title": "Fixture metadata match", "description": "defloration", "year": 2024},
+                             {"title": "Fixture old defloration", "year": 2020},
+                             {"title": "Fixture unknown year", "year": "not-a-year"}]}
+        topic = {"picks": [{"title": "Fixture generic suggestion", "source_name": "Fixture",
+                            "keywords": ["defloration"], "year": 2024, "rank_order": 1},
+                           {"title": "Fixture known JAV", "source_name": "JAV Local", "year": 2024},
+                           {"title": "TEST-123 Fixture unclassified", "source_name": "Fixture", "year": 2024}]}
+        cfg = {"prowlarr_url": "http://127.0.0.1:9696", "prowlarr_api_key": "fixture"}
+        with patch.object(db, "get_settings", return_value=cfg), \
+             patch("discovery_indexers.search_prowlarr", return_value=prow), \
+             patch("adult_catalog.configured", return_value=True), \
+             patch("adult_catalog.search", return_value=catalog), \
+             patch("smart_news_service.explore_topic", return_value=topic), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            result = agent.ask_news_agent("adult", "defloration", approved_plan=plan)
+        picks = {p["title"]: p for p in result["picks"]}
+        self.assertNotIn("Fixture known JAV", picks)
+        self.assertNotIn("Fixture old defloration", picks)
+        self.assertEqual(picks["Fixture defloration exact"]["relevance_label"], "Keywords in title")
+        self.assertEqual(picks["Fixture defloration exact"]["year_constraint_status"], "unknown")
+        self.assertEqual(picks["Fixture defloration exact"]["market_constraint_status"], "unknown")
+        self.assertEqual(picks["Fixture metadata match"]["relevance_label"], "Keywords in source metadata")
+        self.assertEqual(picks["Fixture metadata match"]["market_constraint_status"], "matched")
+        self.assertNotIn("_relevance_source_text", picks["Fixture metadata match"])
+        self.assertEqual(picks["Fixture generic suggestion"]["relevance_label"], "Relevance unverified")
+        self.assertEqual(picks["Fixture unknown year"]["year_constraint_status"], "unknown")
+        self.assertIsNone(picks["Fixture unknown year"]["year"])
+        self.assertEqual(picks["TEST-123 Fixture unclassified"]["market_constraint_status"], "unknown")
+        self.assertEqual(result["picks"][0]["title"], "Fixture defloration exact")
+
     def test_large_ai_result_is_retrievable_across_pages(self):
         picks = [{"title": f"Result {i}", "description": "x" * 1200} for i in range(250)]
         with patch.object(agent, "ask_news_agent", return_value={"ok": True, "total": len(picks), "picks": picks}):
@@ -504,6 +649,25 @@ class NewsAiAgentTests(unittest.TestCase):
         with agent._DIRECT_SOURCE_LOCK:
             agent._DIRECT_SOURCE_CACHE[token] = (0, {})
         self.assertEqual(self.client.post("/api/news/agent/direct-source/submit", json={"source_token": token, "category": "english_adult"}).status_code, 404)
+
+    def test_prowlarr_token_submission_passes_only_supported_cover_url(self):
+        source = agent._prowlarr_direct_source({"kind": "usenet", "title": "Fixture", "nzb_indexer": "prowlarr",
+                                                "nzb_item_id": "/api/v1/indexer/1/download?id=123"})
+        token = source["source_token"]
+        with patch("routes_downloads.dispatch_submit", return_value={"ok": True}) as submit:
+            response = self.client.post("/api/news/agent/direct-source/submit", json={
+                "source_token": token, "category": "jav", "poster_url": "https://example.invalid/fixture.jpg",
+                "metadata": {"name": "must not pass"},
+            })
+            self.assertEqual(response.status_code, 200)
+            payload = submit.call_args.args[0]
+            self.assertEqual(payload["poster_url"], "https://example.invalid/fixture.jpg")
+            self.assertNotIn("metadata", payload)
+            response = self.client.post("/api/news/agent/direct-source/submit", json={
+                "source_token": token, "category": "jav", "poster_url": "http://example.invalid/fixture.jpg",
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("poster_url", submit.call_args.args[0])
 
     def test_prowlarr_duplicate_merges_sources_and_available_cover(self):
         title = "Fixture Defloration Scene"
