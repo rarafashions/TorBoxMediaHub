@@ -4,6 +4,7 @@ import { libraryStatusMeta } from "../core/status.js";
 import { cancelTask, runMonitoredTask, watchTask } from "../core/task-client.js";
 import { createSourceStorageDashboard } from "./source-storage.js";
 import { createConfirmDialog } from "../core/v6-ui.js";
+import { torboxRequest } from "../core/discovery/download.js";
 
 export const NEWS_DOMAIN = Object.freeze({ name: "news", status: "migrated" });
 
@@ -558,6 +559,12 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     return matched / titleTokens.length >= 0.7 ? 1 : -1;
   };
 
+  const javCodeForPick = (pick) => {
+    const match = `${(pick && pick.release_code) || ""} ${(pick && pick.title) || ""}`
+      .match(/\b(?:FC2-PPV-\d{3,}|[A-Z]{2,8}-\d{2,6})\b/i);
+    return match ? match[0].toUpperCase() : "";
+  };
+
   const categoryForPick = (pick) => {
     if (isAdult) {
       if (pick && ["jav", "english_adult"].includes(pick.search_category)) return pick.search_category;
@@ -570,19 +577,24 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     if (cand.historical_only) throw new Error("Search again to obtain a current source before queueing.");
     const isUsenet = cand.kind === "usenet" || Boolean(cand.nzb_url || cand.nzb_item_id);
     const catName = categoryForPick(pick);
-    if (cand.source_token) {
-      return api("/api/news/agent/direct-source/submit", jsonBody({ source_token: cand.source_token, category: catName }));
-    }
-    const payload = {
+    // Only attach the pick's cover when the selected release matches its title
+    // or release code. The shared builder unwraps supported poster proxies.
+    const { body: payload } = torboxRequest({
       kind: isUsenet ? "usenet" : "torrent",
-      cache_mode: cand.cached && !cand.stale && cand.last_check_outcome !== "error" ? "cached" : "uncached",
+      cacheMode: cand.cached && !cand.stale && cand.last_check_outcome !== "error" ? "cached" : "uncached",
       magnet: cand.magnet || "",
-      nzb_url: cand.nzb_url || "",
-      nzb_indexer: cand.nzb_indexer || cand.indexer || "",
-      nzb_item_id: cand.nzb_item_id || "",
+      nzbUrl: cand.nzb_url || "",
+      nzbIndexer: cand.nzb_indexer || cand.indexer || "",
+      nzbItemId: cand.nzb_item_id || "",
       title: cand.title || (pick && pick.title) || "",
       category: catName,
-    };
+      posterUrl: sourceMatch(pick, cand) === 2 ? (pick.poster_url || "") : "",
+    });
+    if (cand.source_token) {
+      return api("/api/news/agent/direct-source/submit", jsonBody({
+        source_token: cand.source_token, category: catName, poster_url: payload.poster_url || "",
+      }));
+    }
     return api("/api/download/submit", jsonBody(payload));
   };
 
@@ -780,6 +792,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                 cand.historical_only ? "Historical only — search again" : "",
                 cand.availability_checked_at ? `Checked ${cand.availability_checked_at}` : "",
                 match === 2 ? "Title terms match — verify release" : match === 1 ? "Partial title match — verify release" : "Check title and year",
+                entry.pick.poster_url && match !== 2 ? "Cover not transferred: release match unverified" : "",
               ].filter(Boolean);
               return el("div", { class: `tmh-news-source-row${cand._queued ? " is-queued" : ""}` },
                 el("label", { class: "tmh-news-source-row__check" },
@@ -868,7 +881,9 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
       renderSourcePanel();
 
       const discCategory = categoryForPick(p);
-      const searchQuery = p.release_code || p.title;
+      const searchQuery = discCategory === "jav"
+        ? javCodeForPick(p)
+        : Array.from(String(p.title || "").trim()).slice(0, 150).join("");
       const directSources = Array.isArray(p.direct_sources) ? p.direct_sources : [];
       const association = p.association_scope && p.association_key
         ? { association_scope: p.association_scope, association_key: p.association_key } : {};
@@ -905,6 +920,14 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
           notices: ["Source retained from the original search result. Review the release before queueing.",
             ...(!p.search_category ? ["The source category is unverified; run a categorized source search to save it."] : [])],
           error: "",
+        });
+        renderSourcePanel();
+        continue;
+      }
+      if (!searchQuery) {
+        sourceResultsMap.set(mapKey, {
+          pick: p, status: "error", candidates: [], notices: [],
+          error: "No JAV release code found. Open Manual Finder to search by title.",
         });
         renderSourcePanel();
         continue;
@@ -1253,6 +1276,7 @@ function openReleaseRadarSources(ctx, item, category, plan = {}, categoryOverrid
     year: entry.year || null,
     in_library: Boolean(entry.in_library),
     search_category: searchCategory,
+    poster_url: entry.cover_url || entry.poster_url || "",
     association_scope: entry.association_scope || "",
     association_key: entry.association_key || "",
   };

@@ -650,6 +650,25 @@ class NewsAiAgentTests(unittest.TestCase):
             agent._DIRECT_SOURCE_CACHE[token] = (0, {})
         self.assertEqual(self.client.post("/api/news/agent/direct-source/submit", json={"source_token": token, "category": "english_adult"}).status_code, 404)
 
+    def test_prowlarr_token_submission_passes_only_supported_cover_url(self):
+        source = agent._prowlarr_direct_source({"kind": "usenet", "title": "Fixture", "nzb_indexer": "prowlarr",
+                                                "nzb_item_id": "/api/v1/indexer/1/download?id=123"})
+        token = source["source_token"]
+        with patch("routes_downloads.dispatch_submit", return_value={"ok": True}) as submit:
+            response = self.client.post("/api/news/agent/direct-source/submit", json={
+                "source_token": token, "category": "jav", "poster_url": "https://example.invalid/fixture.jpg",
+                "metadata": {"name": "must not pass"},
+            })
+            self.assertEqual(response.status_code, 200)
+            payload = submit.call_args.args[0]
+            self.assertEqual(payload["poster_url"], "https://example.invalid/fixture.jpg")
+            self.assertNotIn("metadata", payload)
+            response = self.client.post("/api/news/agent/direct-source/submit", json={
+                "source_token": token, "category": "jav", "poster_url": "http://example.invalid/fixture.jpg",
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn("poster_url", submit.call_args.args[0])
+
     def test_prowlarr_duplicate_merges_sources_and_available_cover(self):
         title = "Fixture Defloration Scene"
         rows = [

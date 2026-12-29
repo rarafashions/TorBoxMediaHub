@@ -251,6 +251,7 @@ def api_news_agent_result_page(token):
 @bp.route("/api/news/agent/direct-source/submit", methods=["POST"])
 def api_news_agent_direct_source_submit():
     import news_ai_agent as agent
+    from download_service import poster_promise
     from routes_downloads import dispatch_submit
 
     data = request.get_json(silent=True) or {}
@@ -261,8 +262,12 @@ def api_news_agent_direct_source_submit():
     category = str(data.get("category") or "").strip().lower()
     if category not in ("jav", "english_adult"):
         return jsonify({"ok": False, "error": "Invalid content category."}), 400
-    return dispatch_submit({"kind": "usenet", "cache_mode": "uncached", "nzb_indexer": "prowlarr",
-                            "nzb_item_id": source["nzb_item_id"], "title": source["title"], "category": category})
+    payload = {"kind": "usenet", "cache_mode": "uncached", "nzb_indexer": "prowlarr",
+               "nzb_item_id": source["nzb_item_id"], "title": source["title"], "category": category}
+    cover = poster_promise({"poster_url": data.get("poster_url")})
+    if cover["url"]:
+        payload["poster_url"] = cover["url"]
+    return dispatch_submit(payload)
 
 
 @bp.route("/api/news/agent/for-you", methods=["GET"])
