@@ -550,6 +550,78 @@ def _search_universal_torrent_candidates(
             if diagnostics is not None:
                 diagnostics.extend(extra_diag)
 
+    elif category in ("english_adult", "jav"):
+        # Adult/JAV releases have no TMDb/IMDb identifier and use their own
+        # indexer set. Reuse the adult torrent discovery providers with the same
+        # fast/configured stage split as the general categories: fast =
+        # public/local indexers, configured = Prowlarr/Newznab only, default =
+        # both. The branch stays category-isolated: no general provider or
+        # metadata lookup is mixed in, and no provider-specific secret or raw
+        # URL is added to the candidate rows.
+        if clean_q:
+            stage = "configured" if configured_only else ("local" if not include_configured else "all")
+            started = time.monotonic()
+            try:
+                import adult_torrent_discovery as adult_tor
+
+                payload = adult_tor.search(clean_q, stage=stage) or {}
+            except Exception as exc:
+                _provider_outcome(
+                    diagnostics, "adult_torrents", "Adult torrent indexers", started, 0, error=exc
+                )
+            else:
+                for entry in payload.get("items") or []:
+                    if not isinstance(entry, dict):
+                        continue
+                    source = str(entry.get("source") or "").strip() or "Adult indexer"
+                    row = disc_idx._torrent_candidate(
+                        source,
+                        entry.get("title"),
+                        entry.get("hash") or "",
+                        magnet=str(entry.get("magnet") or ""),
+                        seeders=entry.get("seeders"),
+                        leechers=entry.get("leechers"),
+                        size_bytes=entry.get("size_bytes") or entry.get("size"),
+                        url=str(entry.get("url") or ""),
+                    )
+                    if not row:
+                        continue
+                    if isinstance(entry.get("sources"), list) and entry["sources"]:
+                        row["sources"] = [
+                            str(src) for src in entry["sources"] if str(src).strip()
+                        ]
+                    raw_candidates.append(row)
+                if diagnostics is not None:
+                    for state in payload.get("providers") or []:
+                        if not isinstance(state, dict):
+                            continue
+                        label = str(state.get("provider") or "").strip() or "Adult indexer"
+                        key = re.sub(r"[^a-z0-9]+", "", label.lower()) or "adult_torrent"
+                        status = str(state.get("status") or "").strip().lower()
+                        count = int(state.get("count") or 0)
+                        if status == "error":
+                            diagnostics.append(
+                                disc_idx.provider_diagnostic(
+                                    label,
+                                    key,
+                                    "request_error",
+                                    error=str(state.get("error") or "")[:160],
+                                    message=(
+                                        f"{label} could not be reached. "
+                                        "Other sources are still used."
+                                    ),
+                                )
+                            )
+                        elif status in ("results", "no_results"):
+                            diagnostics.append(
+                                disc_idx.provider_diagnostic(
+                                    label,
+                                    key,
+                                    "results" if count else "no_results",
+                                    count=count,
+                                )
+                            )
+
     return disc_idx.merge_torrent_candidates(raw_candidates)
 
 
