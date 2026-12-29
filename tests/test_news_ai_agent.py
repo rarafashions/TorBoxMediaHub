@@ -455,6 +455,28 @@ class NewsAiAgentTests(unittest.TestCase):
         self.assertEqual((source["kind"], source["nzb_indexer"], source["nzb_item_id"]),
                          ("usenet", "drunkenslug", "fixture-guid"))
 
+    def test_drunkenslug_search_filters_before_popularity_limit(self):
+        with db.get_connection() as conn:
+            conn.executemany(
+                "INSERT INTO ds_catalog_items (site_id, guid, title, grabs, created_at, updated_at) VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))",
+                [("fixture", f"other-{i}", "Unrelated popular title", 1000) for i in range(3001)],
+            )
+            conn.execute(
+                "INSERT INTO ds_browse_items (scope, guid, title, grabs, created_at, updated_at) VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))",
+                ("fixture", "low-grab-guid", "Fixture discovery release", 1),
+            )
+            conn.commit()
+        plan = {"content_hint": "english_adult", "search_query": "discovery", "adult_search_queries": ["discovery"]}
+        with patch.object(db, "get_settings", return_value={}), \
+             patch("adult_catalog.configured", return_value=False), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("news_ai_agent._ensure_jav_covers", side_effect=lambda picks, **kwargs: picks), \
+             patch("artists_service.list_artists", return_value={"artists": []}):
+            result = agent.ask_news_agent("adult", "discovery", approved_plan=plan)
+        pick = next(p for p in result["picks"] if p["title"] == "Fixture discovery release")
+        self.assertIn("drunkenslug", pick["source_types"])
+        self.assertEqual(pick["direct_sources"][0]["nzb_item_id"], "low-grab-guid")
+
     def test_prowlarr_direct_reference_is_usable_and_drops_credentials(self):
         magnet = agent._prowlarr_direct_source({"kind": "torrent", "title": "Fixture", "hash": "a" * 40,
                                                 "magnet": "magnet:?xt=urn:btih:" + "a" * 40 + "&tr=https://example.invalid/private"})

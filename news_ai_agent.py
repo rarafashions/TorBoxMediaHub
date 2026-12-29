@@ -1121,12 +1121,22 @@ def ask_news_agent(
                 if not terms and search_query:
                     terms = [t for t in re.findall(r"[a-z0-9]{3,}", search_query.lower()) if t != "jav"]
                 if terms:
+                    # Filter the catalogue before the cap: popular unrelated rows
+                    # must not hide a lower-grab release that matches the query.
+                    search_terms = list(dict.fromkeys(terms))[:80]
+                    priority_terms = sorted(core_tokens)[:80]
+                    match_sql = " OR ".join("instr(search_text, ?) > 0" for _ in search_terms)
+                    priority_sql = " + ".join("(instr(search_text, ?) > 0)" for _ in priority_terms) or "0"
                     with db.get_connection() as main_conn:
                         cat_rows = main_conn.execute(
+                            "WITH ds AS ("
                             "SELECT guid, title, cover_url, release_url, category, grabs, site_id FROM ds_catalog_items "
                             "UNION ALL "
-                            "SELECT guid, title, cover_url, release_url, category, grabs, '' AS site_id FROM ds_browse_items "
-                            "ORDER BY grabs DESC LIMIT 3000"
+                            "SELECT guid, title, cover_url, release_url, category, grabs, '' AS site_id FROM ds_browse_items), "
+                            "searchable AS (SELECT *, lower(coalesce(title, '') || ' ' || coalesce(site_id, '') || ' ' || coalesce(category, '')) AS search_text FROM ds) "
+                            f"SELECT guid, title, cover_url, release_url, category, grabs, site_id FROM searchable WHERE {match_sql} "
+                            f"ORDER BY ({priority_sql}) DESC, grabs DESC LIMIT 3000",
+                            [*search_terms, *priority_terms],
                         ).fetchall()
                     scored_local: List[tuple[int, int, int, Dict[str, Any]]] = []
                     for row in cat_rows:
