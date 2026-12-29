@@ -18,9 +18,25 @@ import requests
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 
+import database_manager as db
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-SUBTITLE_CACHE_DIR = os.path.join(BASE_DIR, "cache", "subtitles")
-os.makedirs(SUBTITLE_CACHE_DIR, exist_ok=True)
+# Subtitle cache lives under the active data dir (TBH_DATA_DIR-aware) so it is
+# covered by backup/erase and a read-only code checkout can still write. The
+# directory is created lazily only when a subtitle is saved, never at import.
+_DEFAULT_SUBTITLE_CACHE_DIR = os.path.join(db.CACHE_DIR, "subtitles")
+SUBTITLE_CACHE_DIR = _DEFAULT_SUBTITLE_CACHE_DIR
+
+
+def subtitle_cache_dir() -> str:
+    """Return the active subtitle cache dir.
+
+    Follows ``database_manager.CACHE_DIR`` (``TBH_DATA_DIR``-aware) unless a
+    caller explicitly overrides ``SUBTITLE_CACHE_DIR`` for compatibility.
+    """
+    if SUBTITLE_CACHE_DIR and SUBTITLE_CACHE_DIR != _DEFAULT_SUBTITLE_CACHE_DIR:
+        return SUBTITLE_CACHE_DIR
+    return os.path.join(db.CACHE_DIR, "subtitles")
 
 SUBTITLE_EXTS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 
@@ -198,8 +214,9 @@ def _is_valid_subtitle_bytes(raw: bytes) -> bool:
 
 def _cleanup_old_cached_subtitles(dest_base_name: str) -> None:
     safe_base = re.sub(r"[^\w\-.]+", "_", dest_base_name)[:90]
+    cache_dir = subtitle_cache_dir()
     for ext in SUBTITLE_EXTS:
-        old_fp = os.path.join(SUBTITLE_CACHE_DIR, f"{safe_base}{ext}")
+        old_fp = os.path.join(cache_dir, f"{safe_base}{ext}")
         if os.path.isfile(old_fp):
             try:
                 os.remove(old_fp)
@@ -215,8 +232,10 @@ def _save_subtitle_bytes(raw: bytes, dest_base_name: str, ext: str = ".srt") -> 
     if ext.lower() not in SUBTITLE_EXTS:
         ext = ".srt"
     safe_base = re.sub(r"[^\w\-.]+", "_", dest_base_name)[:90]
+    cache_dir = subtitle_cache_dir()
+    os.makedirs(cache_dir, exist_ok=True)
     _cleanup_old_cached_subtitles(safe_base)
-    out_path = os.path.join(SUBTITLE_CACHE_DIR, f"{safe_base}{ext.lower()}")
+    out_path = os.path.join(cache_dir, f"{safe_base}{ext.lower()}")
     with open(out_path, "wb") as f:
         f.write(raw)
     return out_path

@@ -47,6 +47,70 @@ def _normalized_local_path(path: Any) -> str:
     return os.path.normcase(os.path.abspath(os.path.normpath(raw)))
 
 
+def _scan_protected_roots() -> List[str]:
+    roots: List[str] = []
+    for value in (db.DATA_DIR, db.DB_DIR, db.CACHE_DIR, db.BACKUP_DIR, db.PLAYLIST_DIR):
+        normalized = _normalized_local_path(value)
+        if normalized and normalized not in roots:
+            roots.append(normalized)
+    return roots
+
+
+def _scan_root_conflict_reason(normalized_path: str, protected_roots: List[str]) -> str:
+    """Return why a normalized scan root is unsafe, or ``""`` when allowed."""
+    if not normalized_path:
+        return "empty path"
+    _drive, rest = os.path.splitdrive(normalized_path)
+    if not rest.strip("\\/"):
+        return "drive root is not allowed"
+    for protected in protected_roots:
+        try:
+            common = os.path.commonpath((normalized_path, protected))
+        except ValueError:
+            continue
+        if common == normalized_path:
+            return "internal app data/cache/backups folder"
+        if common == protected:
+            return "inside internal app data/cache/backups folder"
+    return ""
+
+
+def _normalize_scan_roots(paths: Any) -> Tuple[List[str], List[str]]:
+    """Normalize, dedupe and validate configured local scan roots.
+
+    Accepts only existing absolute directories that are not a drive root and do
+    not overlap the app's internal data/cache/backups folders. Returns
+    ``(valid_dirs, warnings)``.
+    """
+    raw_paths = paths if isinstance(paths, list) else []
+    protected_roots = _scan_protected_roots()
+    valid_dirs: List[str] = []
+    warnings: List[str] = []
+    seen: set = set()
+    for raw_path in raw_paths:
+        if not isinstance(raw_path, str):
+            continue
+        text = raw_path.strip()
+        if not text:
+            continue
+        normalized = os.path.abspath(os.path.normpath(os.path.expanduser(text)))
+        conflict = _scan_root_conflict_reason(normalized, protected_roots)
+        if conflict:
+            warnings.append(f"Configured folder rejected ({conflict}).")
+            continue
+        if not os.path.isdir(normalized):
+            warnings.append(
+                f"Configured folder unavailable; skipped reconciliation: {text}"
+            )
+            continue
+        key = os.path.normcase(normalized)
+        if key in seen:
+            continue
+        seen.add(key)
+        valid_dirs.append(normalized)
+    return valid_dirs, warnings
+
+
 def _path_is_under_any_root(path: str, roots: List[str]) -> bool:
     candidate = _normalized_local_path(path)
     if not candidate:
@@ -68,18 +132,22 @@ def _scan_local_folders_worker(preserve_missing: bool = False) -> Dict[str, Any]
     except Exception:
         paths = []
 
-    valid_dirs = [p for p in paths if p and os.path.isdir(p)]
+    valid_dirs, scan_warnings = _normalize_scan_roots(paths)
     if not valid_dirs:
         message = "No available local folders configured; Library entries were preserved."
+        if scan_warnings:
+            message += " Warnings: " + " | ".join(scan_warnings[:3])
         TASK_MGR.finish(message)
-        return {"task": "scan_local", "processed": 0, "new": 0, "summary": message}
+        return {
+            "task": "scan_local",
+            "processed": 0,
+            "new": 0,
+            "warnings": scan_warnings[:5],
+            "summary": message,
+        }
 
     found_files: List[str] = []
     completed_roots: List[str] = []
-    scan_warnings: List[str] = [
-        f"Configured folder unavailable; skipped reconciliation: {path}"
-        for path in paths if path and not os.path.isdir(path)
-    ]
     for root_dir in valid_dirs:
         TASK_MGR.update(message=f"Scanning directory: {root_dir}")
         walk_errors: List[str] = []

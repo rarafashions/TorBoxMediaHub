@@ -90,6 +90,9 @@ class _TpdbRateGate:
 
 
 _tpdb_rate_gate = _TpdbRateGate()
+# EM-04: TMDb shares the same provider circuit semantics as ThePornDB so a 429
+# stops further TMDb calls across workers instead of hammering the endpoint.
+_tmdb_rate_gate = _TpdbRateGate()
 
 
 def _series_identity_score(query: str, candidate: str) -> float:
@@ -1547,7 +1550,15 @@ def _fetch_tmdb_metadata(
             if year and ep != "tv":
                 params[year_param] = year
             try:
-                resp = HTTP_SESSION.get(f"https://api.themoviedb.org/3/search/{ep}", params=params, timeout=10)
+                resp = _tmdb_rate_gate.get(
+                    f"https://api.themoviedb.org/3/search/{ep}",
+                    diagnostics if diagnostics is not None else [],
+                    "tmdb",
+                    params=params,
+                    timeout=10,
+                )
+                if resp is None:
+                    return None
                 if resp.status_code != 200:
                     if diagnostics is not None:
                         diagnostics.append({"provider": "tmdb", "endpoint": ep, "query": query,
@@ -1558,7 +1569,15 @@ def _fetch_tmdb_metadata(
                 # year, but rank exact-year results decisively above other releases.
                 if not results and year and ep != "tv":
                     retry_params = {"api_key": api_key, "query": query, "include_adult": "false"}
-                    resp = HTTP_SESSION.get(f"https://api.themoviedb.org/3/search/{ep}", params=retry_params, timeout=10)
+                    resp = _tmdb_rate_gate.get(
+                        f"https://api.themoviedb.org/3/search/{ep}",
+                        diagnostics if diagnostics is not None else [],
+                        "tmdb",
+                        params=retry_params,
+                        timeout=10,
+                    )
+                    if resp is None:
+                        return None
                     if resp.status_code == 200:
                         results = (resp.json() or {}).get("results") or []
                 if diagnostics is not None:
@@ -1606,11 +1625,15 @@ def _fetch_tmdb_metadata(
     try:
         tmdb_id = int(best_match["id"])
         append = "credits,content_ratings,videos" if best_endpoint == "tv" else "credits,release_dates,videos"
-        det_resp = HTTP_SESSION.get(
+        det_resp = _tmdb_rate_gate.get(
             f"https://api.themoviedb.org/3/{best_endpoint}/{tmdb_id}",
+            diagnostics if diagnostics is not None else [],
+            "tmdb",
             params={"api_key": api_key, "append_to_response": append},
             timeout=10,
         )
+        if det_resp is None:
+            return None
         det = det_resp.json() if det_resp.status_code == 200 else best_match
         genres = [
             label
@@ -1935,12 +1958,14 @@ def search_series_matches(
         if not api_key:
             return []
         try:
-            resp = HTTP_SESSION.get(
+            resp = _tmdb_rate_gate.get(
                 "https://api.themoviedb.org/3/search/tv",
+                [],
+                "tmdb",
                 params={"api_key": api_key, "query": clean_q, "include_adult": "false"},
                 timeout=10,
             )
-            if resp.status_code != 200:
+            if resp is None or resp.status_code != 200:
                 return []
             rows = resp.json().get("results") or []
         except Exception:
@@ -2111,24 +2136,28 @@ def fetch_official_series_seasons(
         resolved_tmdb_id = tmdb_id
         try:
             if not resolved_tmdb_id:
-                s_resp = HTTP_SESSION.get(
+                s_resp = _tmdb_rate_gate.get(
                     "https://api.themoviedb.org/3/search/tv",
+                    [],
+                    "tmdb",
                     params={"api_key": api_key, "query": clean_q, "include_adult": "false"},
                     timeout=10,
                 )
-                if s_resp.status_code == 200:
+                if s_resp is not None and s_resp.status_code == 200:
                     results = s_resp.json().get("results") or []
                     for cand in results[:5]:
                         if _title_similarity(clean_q, cand.get("name") or cand.get("original_name") or "") >= 0.65:
                             resolved_tmdb_id = int(cand["id"])
                             break
             if resolved_tmdb_id:
-                d_resp = HTTP_SESSION.get(
+                d_resp = _tmdb_rate_gate.get(
                     f"https://api.themoviedb.org/3/tv/{resolved_tmdb_id}",
+                    [],
+                    "tmdb",
                     params={"api_key": api_key},
                     timeout=10,
                 )
-                if d_resp.status_code == 200:
+                if d_resp is not None and d_resp.status_code == 200:
                     det = d_resp.json()
                     seasons_out = []
                     for s in (det.get("seasons") or []):
@@ -3042,8 +3071,8 @@ def fetch_discovery_catalog(
         params = {"api_key": tmdb_key}
 
     try:
-        resp = HTTP_SESSION.get(url, params=params, timeout=12)
-        if resp.status_code == 200:
+        resp = _tmdb_rate_gate.get(url, [], "tmdb", params=params, timeout=12)
+        if resp is not None and resp.status_code == 200:
             for item in (resp.json().get("results") or [])[:24]:
                 title = item.get("name") if ep == "tv" else item.get("title")
                 rel = item.get("first_air_date") if ep == "tv" else item.get("release_date")

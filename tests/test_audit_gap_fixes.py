@@ -9,7 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+import database_manager as db
 import library_workers
+import metadata_engine as meta_eng
 import routes_subtitle_quality
 import subtitle_engine as sub_eng
 from task_state import TASK_MGR, TaskCancelled
@@ -112,6 +114,156 @@ class ScanLocalCancelTests(unittest.TestCase):
             finally:
                 for task in TASK_MGR.active_tasks():
                     TASK_MGR.mark_cancelled(task["task_id"])
+
+
+class SubtitleCacheDirTests(unittest.TestCase):
+    def test_cache_dir_follows_db_cache_dir_and_creates_lazily(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_cache = db.CACHE_DIR
+            old_sub = sub_eng.SUBTITLE_CACHE_DIR
+            try:
+                db.CACHE_DIR = tmp
+                sub_eng.SUBTITLE_CACHE_DIR = sub_eng._DEFAULT_SUBTITLE_CACHE_DIR
+                expected = os.path.join(tmp, "subtitles")
+                self.assertEqual(sub_eng.subtitle_cache_dir(), expected)
+                self.assertFalse(os.path.exists(expected))
+                saved = sub_eng._save_subtitle_bytes(
+                    b"1\n00:00:01,000 --> 00:00:02,000\nHello world.\n",
+                    "fixture_en",
+                )
+                self.assertTrue(saved)
+                self.assertEqual(os.path.dirname(saved), expected)
+                self.assertTrue(os.path.isfile(saved))
+            finally:
+                db.CACHE_DIR = old_cache
+                sub_eng.SUBTITLE_CACHE_DIR = old_sub
+
+
+class _FakeHttpResp:
+    def __init__(self, status_code=200, payload=None, headers=None):
+        self.status_code = status_code
+        self._payload = payload or {}
+        self.headers = headers or {}
+
+    def json(self):
+        return self._payload
+
+
+class TmdbRateGateTests(unittest.TestCase):
+    def setUp(self):
+        meta_eng._tmdb_rate_gate.reset()
+        self.addCleanup(meta_eng._tmdb_rate_gate.reset)
+
+    def test_429_sets_global_cooldown_and_skips_further_calls(self):
+        diagnostics = []
+        first_get = MagicMock(
+            return_value=_FakeHttpResp(429, headers={"Retry-After": "30"})
+        )
+        with patch.object(meta_eng.HTTP_SESSION, "get", first_get):
+            result = meta_eng._fetch_tmdb_metadata(
+                "Fixture Film", "key", diagnostics=diagnostics
+            )
+        self.assertIsNone(result)
+        self.assertTrue(
+            any(
+                d.get("status") == "rate_limited" and d.get("http_status") == 429
+                for d in diagnostics
+            )
+        )
+        second_get = MagicMock(return_value=_FakeHttpResp(200, {"results": []}))
+        diagnostics2 = []
+        with patch.object(meta_eng.HTTP_SESSION, "get", second_get):
+            result2 = meta_eng._fetch_tmdb_metadata(
+                "Another Film", "key", diagnostics=diagnostics2
+            )
+        self.assertIsNone(result2)
+        second_get.assert_not_called()
+        self.assertTrue(
+            any(
+                d.get("status") == "rate_limited"
+                and int(d.get("retry_after_seconds") or 0) > 0
+                for d in diagnostics2
+            )
+        )
+
+    def test_successful_tmdb_fetch_still_works_after_reset(self):
+        search_item = {
+            "id": 55,
+            "title": "Fixture Film",
+            "release_date": "2025-01-01",
+            "poster_path": "/p.jpg",
+            "vote_average": 7.0,
+        }
+        detail = _FakeHttpResp(
+            200,
+            {
+                "id": 55,
+                "title": "Fixture Film",
+                "release_date": "2025-01-01",
+                "runtime": 100,
+                "overview": "x",
+                "poster_path": "/p.jpg",
+                "vote_average": 7.0,
+                "credits": {"crew": [], "cast": []},
+                "release_dates": {"results": []},
+                "videos": {"results": []},
+                "production_companies": [],
+                "genres": [],
+            },
+        )
+
+        def fake_get(url, **_kwargs):
+            if "/search/" in url:
+                return _FakeHttpResp(200, {"results": [search_item]})
+            return detail
+
+        diagnostics = []
+        with patch.object(meta_eng.HTTP_SESSION, "get", side_effect=fake_get) as get:
+            result = meta_eng._fetch_tmdb_metadata(
+                "Fixture Film", "key", year=2025, diagnostics=diagnostics
+            )
+        self.assertIsNotNone(result)
+        self.assertEqual(result.get("tmdb_id"), 55)
+        self.assertGreaterEqual(get.call_count, 2)
+        self.assertFalse(
+            any(d.get("status") == "rate_limited" for d in diagnostics)
+        )
+
+
+class ScanLocalRootValidationTests(unittest.TestCase):
+    def test_normalize_scan_roots_dedupes_and_rejects_unsafe_roots(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as data_root:
+            old_data = db.DATA_DIR
+            old_backup = db.BACKUP_DIR
+            old_cache = db.CACHE_DIR
+            old_playlist = db.PLAYLIST_DIR
+            try:
+                db.DATA_DIR = data_root
+                db.CACHE_DIR = os.path.join(data_root, "cache")
+                db.BACKUP_DIR = os.path.join(data_root, "backups")
+                db.PLAYLIST_DIR = os.path.join(data_root, "playlists")
+                drive_root = "C:\\" if os.name == "nt" else "/"
+                raw_paths = [
+                    tmp,
+                    tmp + os.sep,
+                    os.path.normcase(tmp),
+                    data_root,
+                    os.path.join(data_root, "cache"),
+                    os.path.join(tmp, "missing"),
+                    "   ",
+                    "",
+                    123,
+                    drive_root,
+                ]
+                valid, warnings = library_workers._normalize_scan_roots(raw_paths)
+                self.assertEqual(valid, [os.path.abspath(os.path.normpath(tmp))])
+                self.assertTrue(any("rejected" in w for w in warnings))
+                self.assertTrue(any("unavailable" in w for w in warnings))
+            finally:
+                db.DATA_DIR = old_data
+                db.BACKUP_DIR = old_backup
+                db.CACHE_DIR = old_cache
+                db.PLAYLIST_DIR = old_playlist
 
 
 class SubtitleFixTests(unittest.TestCase):
