@@ -401,6 +401,56 @@ def api_news_agent_availability():
     return jsonify(agent.check_picks_availability(category, titles))
 
 
+@bp.route("/api/news/download-sources/lookup", methods=["POST"])
+def api_news_download_sources_lookup():
+    """Read-only lookup of retained download-source observations.
+
+    Never calls providers or starts tasks; expired records are excluded.
+    """
+    import download_sources_service as sources_svc
+
+    data = request.get_json(silent=True) or {}
+    association = data.get("association") if isinstance(data.get("association"), dict) else {}
+    scope = data.get("association_scope") or association.get("scope")
+    key = data.get("association_key") or association.get("key")
+    try:
+        rows = sources_svc.lookup_download_sources(
+            data.get("category"),
+            ids=data.get("ids"),
+            identity=data.get("identity"),
+            association_scope=scope,
+            association_key=key,
+            limit=data.get("limit"),
+        )
+    except sources_svc.DownloadSourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+    return jsonify({"ok": True, "count": len(rows), "sources": rows})
+
+
+@bp.route("/api/news/download-sources/refresh", methods=["POST"])
+def api_news_download_sources_refresh():
+    """Explicit availability refresh for saved sources (tracked light task)."""
+    import download_sources_service as sources_svc
+
+    data = request.get_json(silent=True) or {}
+    try:
+        category = sources_svc.normalize_category(data.get("category"))
+        clean_ids = sources_svc.normalize_source_ids(
+            data.get("source_ids"), limit=sources_svc.MAX_REFRESH_BATCH
+        )
+    except sources_svc.DownloadSourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+
+    def worker():
+        return sources_svc.run_refresh_task(category, clean_ids)
+
+    return _start_news_task(
+        "news_source_refresh",
+        "Refreshing saved download sources...",
+        worker,
+    )
+
+
 @bp.route("/api/artists", methods=["GET"])
 def api_artists_list():
     import artists_service as artists_svc

@@ -701,18 +701,30 @@ def api_adult_catalog_release_availability(release_id):
     return jsonify(payload)
 
 
-@bp.route("/api/adult/availability/search", methods=["GET"])
+@bp.route("/api/adult/availability/search", methods=["GET", "POST"])
 def api_adult_availability_search():
     """Availability for a manual keyword or JAV code.
 
     The query is plain text, never a URL; the browser cannot ask the server to
     fetch an arbitrary host.  Results use the same cached/uncached/NZB shape as
     the catalog path and never expose an indexer URL.
+
+    POST with a JSON body is the explicit-action contract for provider-querying
+    availability searches (TMH_TASK_STANDARDS: read-only GET routes must not
+    initiate provider calls). The GET form stays as a legacy compatibility alias
+    for existing callers until the UI migrates.
     """
+    if request.method == "POST":
+        values = request.get_json(silent=True) or {}
+        if not isinstance(values, dict):
+            return jsonify({"ok": False, "error": "Invalid request body."}), 400
+    else:
+        values = request.args
+
     try:
         item = adult_availability.manual_release(
-            request.args.get("q") or "",
-            request.args.get("content") or "all",
+            values.get("q") or "",
+            values.get("content") or "all",
         )
     except adult_availability.AvailabilityError as exc:
         return jsonify({"ok": False, "error": str(exc)}), exc.status
@@ -739,15 +751,27 @@ def api_adult_availability_search():
             ),
             429,
         )
-    stage = str(request.args.get("stage") or "all").strip().lower()
+    stage = str(values.get("stage") or "all").strip().lower()
     if stage not in {"all", "local", "configured"}:
         return jsonify({"ok": False, "error": "Unknown search stage."}), 400
+    nzb_raw = values.get("nzb")
+    include_nzb = (
+        True
+        if nzb_raw is None
+        else str(nzb_raw).strip().lower() not in ("0", "false", "no", "off")
+    )
+    force_raw = values.get("force")
+    force = (
+        False
+        if force_raw is None
+        else str(force_raw).strip().lower() in ("1", "true", "yes", "on")
+    )
     try:
         payload = adult_availability.resolve_cached(
             item,
             api_key=api_key,
-            include_nzb=request.args.get("nzb") != "0",
-            force=request.args.get("force") == "1",
+            include_nzb=include_nzb,
+            force=force,
             scope="manual",
             stage=stage,
         )
@@ -773,6 +797,46 @@ def api_adult_availability_search():
     )
     payload["release"] = normalized
     payload["items"] = [normalized] if normalized else []
+    if request.method == "POST":
+        # Explicit POST action may persist validated source observations tied to
+        # the manual release (category-scoped association). GET stays read-only.
+        try:
+            import logging
+
+            import download_sources_service as ds_svc
+
+            association = (
+                values.get("association")
+                if isinstance(values.get("association"), dict)
+                else {}
+            )
+            scope = str(
+                values.get("association_scope") or association.get("scope") or "adult_manual"
+            ).strip()
+            key = str(
+                values.get("association_key") or association.get("key") or item.get("id") or ""
+            ).strip()
+            buckets = payload.get("torrents") if isinstance(payload.get("torrents"), dict) else {}
+            candidates = []
+            for bucket in ("cached", "uncached", "unknown"):
+                rows = buckets.get(bucket)
+                if isinstance(rows, list):
+                    candidates.extend(rows)
+            if isinstance(payload.get("nzb"), list):
+                candidates.extend(payload.get("nzb") or [])
+            if candidates and key:
+                ds_svc.observe_search_results(
+                    adult_availability.release_category(item),
+                    candidates,
+                    association_scope=scope,
+                    association_key=key,
+                    limit=100,
+                )
+        except Exception as exc:
+            logging.getLogger("app").warning(
+                "Download source observation persistence skipped: %s",
+                type(exc).__name__,
+            )
     return jsonify(payload)
 
 

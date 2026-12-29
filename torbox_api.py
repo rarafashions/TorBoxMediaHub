@@ -328,9 +328,32 @@ def _check_torbox_cached_hashes(
             timeout=12,
         )
         if resp.status_code == 200:
+            try:
+                payload = resp.json()
+            except Exception:
+                if diagnostics is not None:
+                    diagnostics.update(
+                        {"ok": False, "reason": "invalid_response", "http_status": 200}
+                    )
+                return cached
+            if isinstance(payload, dict) and payload.get("success") is False:
+                if diagnostics is not None:
+                    diagnostics.update(
+                        {"ok": False, "reason": "provider_error", "http_status": 200}
+                    )
+                return cached
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if not isinstance(data, (list, dict)):
+                # An HTTP 200 without a usable data block is not proof that the
+                # hashes are uncached; report the check as failed so callers
+                # keep the last known state instead of flipping to "uncached".
+                if diagnostics is not None:
+                    diagnostics.update(
+                        {"ok": False, "reason": "invalid_response", "http_status": 200}
+                    )
+                return cached
             if diagnostics is not None:
                 diagnostics.update({"ok": True, "http_status": 200})
-            data = resp.json().get("data") or []
             if isinstance(data, list):
                 for entry in data:
                     h = (entry.get("hash") or "").lower().strip()

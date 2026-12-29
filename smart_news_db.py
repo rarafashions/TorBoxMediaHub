@@ -199,10 +199,49 @@ def init_smart_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS download_sources (
+                source_id TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                provider_key TEXT NOT NULL,
+                source_kind TEXT NOT NULL CHECK(source_kind IN ('torrent', 'nzb')),
+                identity_kind TEXT NOT NULL DEFAULT '',
+                release_identity TEXT NOT NULL DEFAULT '',
+                display_title TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER,
+                provider_indexer TEXT NOT NULL DEFAULT '',
+                historical_only INTEGER NOT NULL DEFAULT 0,
+                first_observed_at TEXT NOT NULL,
+                last_observed_at TEXT NOT NULL,
+                availability_state TEXT NOT NULL DEFAULT 'unknown'
+                    CHECK(availability_state IN ('unknown', 'cached', 'uncached', 'present')),
+                availability_checked_at TEXT NOT NULL DEFAULT '',
+                availability_message TEXT NOT NULL DEFAULT '',
+                last_check_outcome TEXT NOT NULL DEFAULT '',
+                last_check_at TEXT NOT NULL DEFAULT '',
+                last_check_message TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_smart_articles_cat ON smart_news_articles(category, featured DESC, published_at DESC);
             CREATE INDEX IF NOT EXISTS idx_smart_picks_cat ON smart_curated_picks(category, rank_order ASC);
             CREATE INDEX IF NOT EXISTS idx_smart_keywords_cat ON smart_keywords(category, popularity_score DESC);
             CREATE INDEX IF NOT EXISTS idx_behavior_cat_time ON user_behavior_events(category, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_download_sources_cat_observed
+                ON download_sources(category, last_observed_at);
+            CREATE INDEX IF NOT EXISTS idx_download_sources_identity
+                ON download_sources(category, identity_kind, release_identity);
+
+            CREATE TABLE IF NOT EXISTS download_source_links (
+                source_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                association_scope TEXT NOT NULL,
+                association_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (source_id, category, association_scope, association_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_download_source_links_lookup
+                ON download_source_links(category, association_scope, association_key);
 
             CREATE TABLE IF NOT EXISTS schema_migrations (
                 version INTEGER PRIMARY KEY,
@@ -228,6 +267,7 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
         (1, "smart_app_initial"),
         (2, "smart_app_pruning_indexes"),
         (3, "smart_topic_watches_new_titles"),
+        (4, "download_sources"),
     ]
     applied = {
         int(row[0])
@@ -255,6 +295,54 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "ALTER TABLE smart_topic_watches ADD COLUMN new_titles_json TEXT NOT NULL DEFAULT '[]'"
             )
+    if 4 not in applied:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS download_sources (
+                source_id TEXT PRIMARY KEY,
+                category TEXT NOT NULL,
+                provider_key TEXT NOT NULL,
+                source_kind TEXT NOT NULL CHECK(source_kind IN ('torrent', 'nzb')),
+                identity_kind TEXT NOT NULL DEFAULT '',
+                release_identity TEXT NOT NULL DEFAULT '',
+                display_title TEXT NOT NULL DEFAULT '',
+                size_bytes INTEGER,
+                provider_indexer TEXT NOT NULL DEFAULT '',
+                historical_only INTEGER NOT NULL DEFAULT 0,
+                first_observed_at TEXT NOT NULL,
+                last_observed_at TEXT NOT NULL,
+                availability_state TEXT NOT NULL DEFAULT 'unknown'
+                    CHECK(availability_state IN ('unknown', 'cached', 'uncached', 'present')),
+                availability_checked_at TEXT NOT NULL DEFAULT '',
+                availability_message TEXT NOT NULL DEFAULT '',
+                last_check_outcome TEXT NOT NULL DEFAULT '',
+                last_check_at TEXT NOT NULL DEFAULT '',
+                last_check_message TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_download_sources_cat_observed "
+            "ON download_sources(category, last_observed_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_download_sources_identity "
+            "ON download_sources(category, identity_kind, release_identity)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS download_source_links (
+                source_id TEXT NOT NULL,
+                category TEXT NOT NULL,
+                association_scope TEXT NOT NULL,
+                association_key TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (source_id, category, association_scope, association_key)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_download_source_links_lookup "
+            "ON download_source_links(category, association_scope, association_key)"
+        )
     for version, name in migrations:
         if version in applied:
             continue

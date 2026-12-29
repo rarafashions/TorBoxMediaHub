@@ -1058,6 +1058,13 @@ def api_discover_search_cache():
     season = payload.get("season")
     episode = payload.get("episode")
     stage = (payload.get("stage") or "").strip().lower()
+    association_scope = str(payload.get("association_scope") or "").strip()
+    association_key = str(payload.get("association_key") or "").strip()
+    association = payload.get("association") if isinstance(payload.get("association"), dict) else {}
+    if not association_scope:
+        association_scope = str(association.get("scope") or "").strip()
+    if not association_key:
+        association_key = str(association.get("key") or "").strip()
     # The manual Finder renders public indexers first and asks for the slow
     # configured endpoints (Prowlarr/Newznab) as a second request, because one
     # cold Prowlarr search costs 8-28 s while the public providers answer in 2-4 s.
@@ -1161,6 +1168,25 @@ def api_discover_search_cache():
             )
             if notice not in provider_notices:
                 provider_notices.append(notice)
+    if association_scope or association_key:
+        # Persist validated results for the 90-day source store only when the
+        # caller supplies a category-scoped association (e.g. selected pick).
+        # Persistence failures never break the search response.
+        try:
+            import download_sources_service as ds_svc
+
+            ds_svc.observe_search_results(
+                category,
+                results,
+                association_scope=association_scope,
+                association_key=association_key,
+                limit=100,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Download source observation persistence skipped: %s",
+                type(exc).__name__,
+            )
     return jsonify(
         {
             "ok": True,
