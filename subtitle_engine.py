@@ -610,7 +610,9 @@ def _search_subtitlecat(
         if sub_resp.status_code != 200:
             return None
         saved = _save_subtitle_bytes(sub_resp.content, f"{dest_base_name}_{target_language}", ext=".srt")
-        return (saved, target_language) if saved else None
+        if saved and _downloaded_subtitle_passes_audit(saved, target_language):
+            return (saved, target_language)
+        return None
     except Exception:
         return None
 
@@ -623,14 +625,14 @@ def _search_subtitlecat_jav(
 
 
 def _downloaded_subtitle_passes_audit(path: str, expected_language: str) -> bool:
-    """Validate a downloaded subtitle file when present on disk; reject invalid or wrong-language files."""
+    """Validate a downloaded subtitle file; reject invalid, wrong-language or unverifiable files."""
     if not path or not os.path.isfile(path):
-        return True
+        return False
     try:
         import subtitle_quality_audit as audit
         report = audit.audit_subtitle_file(path, expected_language=expected_language)
     except Exception:
-        return True
+        return False
     status = report.get("status")
     issues = set(report.get("issues") or [])
     if status == "invalid":
@@ -853,14 +855,28 @@ def _search_opensubtitles_api(
                 timeout=(6, 15),
             )
         except requests.RequestException as exc:
+            record_subtitle_provider_failure("OpenSubtitles", message=type(exc).__name__)
             raise SubtitleProviderError("Could not request a download link from OpenSubtitles.") from exc
         if download_response.status_code in (401, 403):
+            record_subtitle_provider_failure(
+                "OpenSubtitles", status=download_response.status_code,
+                message="Download request rejected.",
+            )
             raise SubtitleProviderError(
                 f"OpenSubtitles rejected the download (HTTP {download_response.status_code})."
             )
         if download_response.status_code == 429:
+            retry_after = _retry_after_seconds(download_response)
+            record_subtitle_provider_failure(
+                "OpenSubtitles", status=429,
+                message="Download limit reached.", retry_after=retry_after,
+            )
             raise SubtitleProviderError("OpenSubtitles download limit reached (HTTP 429). Try again later.")
         if download_response.status_code != 200:
+            record_subtitle_provider_failure(
+                "OpenSubtitles", status=download_response.status_code,
+                message=f"Download HTTP {download_response.status_code}.",
+            )
             raise SubtitleProviderError(
                 f"OpenSubtitles replied HTTP {download_response.status_code} while requesting the download."
             )
@@ -1100,17 +1116,17 @@ def _search_subdl_api(
     try:
         resp = HTTP_SESSION.get(f"{SUBDL_API_BASE}/subtitles", params=params, timeout=12)
         if resp.status_code == 429:
-            record_subtitle_provider_failure("SubDL", status=429, detail="Rate limited", cooldown=_retry_after_seconds(resp))
+            record_subtitle_provider_failure("SubDL", status=429, message="Rate limited", retry_after=_retry_after_seconds(resp))
             if diagnostics is not None:
                 diagnostics.append("subdl_rate_limited")
             return None
         if resp.status_code in (401, 403):
-            record_subtitle_provider_failure("SubDL", status=resp.status_code, detail="API key rejected", cooldown=300)
+            record_subtitle_provider_failure("SubDL", status=resp.status_code, message="API key rejected", retry_after=300)
             if diagnostics is not None:
                 diagnostics.append("subdl_auth_failed")
             return None
         if resp.status_code >= 500:
-            record_subtitle_provider_failure("SubDL", status=resp.status_code, detail=f"HTTP {resp.status_code}", cooldown=60)
+            record_subtitle_provider_failure("SubDL", status=resp.status_code, message=f"HTTP {resp.status_code}", retry_after=60)
             return None
         if resp.status_code != 200:
             return None

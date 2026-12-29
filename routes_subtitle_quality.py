@@ -125,11 +125,13 @@ def _subtitle_quality_audit_worker(media_ids: List[int]) -> None:
             f"{counts['healthy']} healthy, {counts['warning']} warning, {counts['invalid']} invalid, "
             f"{counts['not_applicable']} embedded-only, {counts['not_available']} without subtitle tracks."
         )
+        return {"task": "subtitle_quality_audit", "ok": True, **summary}
     except TaskCancelled:
         TASK_MGR.finish("Subtitle Quality Audit cancelled by user. Partial results were kept.")
         raise
     except Exception as exc:
         TASK_MGR.fail(f"Subtitle Quality Audit failed: {exc}")
+        return {"task": "subtitle_quality_audit", "ok": False, "error": str(exc)}
 
 
 @bp.route("/api/subtitle-quality/audit-visible", methods=["POST"])

@@ -368,6 +368,14 @@ def _run_library_maintenance(operation, label):
                 "active_task": TASK_MGR.status() if TASK_MGR.running else None,
             }), 409
         result = operation()
+        try:
+            TASK_MGR.set_result({
+                "task": "library_maintenance",
+                "ok": True,
+                **(dict(result) if isinstance(result, dict) else {}),
+            })
+        except Exception:
+            pass
         TASK_MGR.finish("Library maintenance completed.")
         return jsonify({"ok": True, **result})
     except Exception as exc:

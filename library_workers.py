@@ -61,7 +61,7 @@ def _path_is_under_any_root(path: str, roots: List[str]) -> bool:
     return False
 
 
-def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
+def _scan_local_folders_worker(preserve_missing: bool = False) -> Dict[str, Any]:
     settings = db.get_settings()
     try:
         paths = json.loads(settings.get("local_scan_paths") or "[]")
@@ -70,8 +70,9 @@ def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
 
     valid_dirs = [p for p in paths if p and os.path.isdir(p)]
     if not valid_dirs:
-        TASK_MGR.finish("No available local folders configured; Library entries were preserved.")
-        return
+        message = "No available local folders configured; Library entries were preserved."
+        TASK_MGR.finish(message)
+        return {"task": "scan_local", "processed": 0, "new": 0, "summary": message}
 
     found_files: List[str] = []
     completed_roots: List[str] = []
@@ -87,6 +88,7 @@ def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
             walk_errors.append(str(exc))
 
         for dirpath, _, filenames in os.walk(root_dir, onerror=record_walk_error):
+            TASK_MGR.raise_if_cancelled()
             for fn in filenames:
                 if _is_video_file(fn):
                     found_files.append(os.path.join(dirpath, fn))
@@ -161,15 +163,29 @@ def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
             {"source": "local_sidecar", "path": row["path"], "name": row["name"]}
             for row in supplied["artwork"])
         return probe
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        probe_results = []
-        for done, probe in enumerate(pool.map(inspect_local, found_files), start=1):
+    TASK_MGR.raise_if_cancelled()
+    executor = ThreadPoolExecutor(max_workers=4)
+    futures = [executor.submit(inspect_local, fp) for fp in found_files]
+    probe_results = []
+    try:
+        for done, fut in enumerate(futures, start=1):
+            TASK_MGR.raise_if_cancelled()
+            probe = fut.result()
             probe_results.append(probe)
             TASK_MGR.record_builtin_inspection(probe)
             TASK_MGR.update(current=done)
+    except BaseException:
+        for pending in futures:
+            pending.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        executor.shutdown(wait=True)
     inspections = {}
     with db.get_connection() as conn:
         for idx, (fp, probe) in enumerate(zip(found_files, probe_results), start=1):
+            if idx % 25 == 1:
+                TASK_MGR.raise_if_cancelled()
             norm_p = os.path.normpath(fp)
             if not os.path.isfile(norm_p):
                 continue
@@ -319,10 +335,13 @@ def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
     classification_note = ""
     auto_note = ""
     classification_ok = False
+    classification_summary: Dict[str, Any] = {}
+    auto_result: Dict[str, Any] = {}
     if not TASK_MGR.cancellation_requested():
         try:
             classification = _run_classification_pass()
             classification_ok = True
+            classification_summary = dict(classification)
             classification_note = (
                 f" {classification['classified']} classified, "
                 f"{classification['review']} needs review."
@@ -331,7 +350,7 @@ def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
             logger.warning("Local scan classification failed: %s", type(exc).__name__)
             scan_warnings.append("Some videos could not be classified.")
     if classification_ok and not TASK_MGR.cancellation_requested():
-        auto_result = _inventory_post_enrichment(new_ids)
+        auto_result = _inventory_post_enrichment(new_ids) or {}
         if auto_result.get("summary"):
             auto_note = " " + str(auto_result["summary"])
     summary = (
@@ -342,6 +361,18 @@ def _scan_local_folders_worker(preserve_missing: bool = False) -> None:
     if scan_warnings:
         summary += " Warnings: " + " | ".join(scan_warnings[:3])
     TASK_MGR.finish(summary)
+    return {
+        "task": "scan_local",
+        "processed": len(ids),
+        "new": len(new_ids),
+        "unchanged_skipped": skipped_probe_count,
+        "archived": archived_missing_local,
+        "classification": classification_summary,
+        "follow_up": auto_result or None,
+        "warnings": scan_warnings[:5],
+        "cancelled": bool(TASK_MGR.cancellation_requested()),
+        "summary": summary,
+    }
 
 
 def _run_classification_pass() -> Dict[str, int]:
@@ -477,7 +508,7 @@ def _run_classification_pass() -> Dict[str, int]:
     }
 
 
-def _naming_classification_worker() -> None:
+def _naming_classification_worker() -> Dict[str, Any]:
     """Record a classifier verdict for rows whose category has no stored one.
 
     Import/enrich paths write ``content_category`` without touching the
@@ -487,12 +518,15 @@ def _naming_classification_worker() -> None:
     """
     try:
         result = _run_classification_pass()
-        TASK_MGR.finish(
+        message = (
             f"Classification completed: {result['classified']} classified, "
             f"{result['review']} needs review, {result['skipped']} skipped."
         )
+        TASK_MGR.finish(message)
+        return {"task": "naming_classification", **result, "summary": message}
     except Exception as exc:
         TASK_MGR.fail(f"Classification failed: {exc}")
+        return {"task": "naming_classification", "ok": False, "error": str(exc)}
 
 
 # Legacy compatibility alias for callers/tests importing the old worker name.
@@ -642,7 +676,7 @@ def _batch_target_eligible(item: Dict[str, Any]) -> bool:
     return bool(category and category not in ("needs_review", "uncategorized"))
 
 
-def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = None) -> None:
+def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = None) -> Dict[str, Any]:
     if media_ids is None:
         targets = [
             item
@@ -650,24 +684,42 @@ def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = N
             if _batch_target_eligible(item)
         ]
         if not targets:
-            TASK_MGR.finish("All media already have complete metadata, posters & duration.")
-            return
+            message = "All media already have complete metadata, posters & duration."
+            TASK_MGR.finish(message)
+            return {
+                "task": "batch_enrich", "processed": 0, "total": 0,
+                "cancelled": False, "force": bool(force), "summary": message,
+            }
         ids = [t["id"] for t in targets]
     else:
         ids = [int(mid) for mid in media_ids]
         if not ids:
-            TASK_MGR.finish("No selected media items were provided for metadata enrichment.")
-            return
+            message = "No selected media items were provided for metadata enrichment."
+            TASK_MGR.finish(message)
+            return {
+                "task": "batch_enrich", "processed": 0, "total": 0,
+                "cancelled": False, "force": bool(force), "summary": message,
+            }
     count = _enrich_ids_internal(ids, force=force)
     try:
         import artists_service as artists_svc
         artists_svc.sync_artists_safe()
     except Exception:
         pass
-    if TASK_MGR.cancellation_requested():
-        TASK_MGR.finish(f"Metadata enrichment stopped: {count}/{len(ids)} selected items processed. Saved changes remain in the library.")
+    cancelled = bool(TASK_MGR.cancellation_requested())
+    if cancelled:
+        message = f"Metadata enrichment stopped: {count}/{len(ids)} selected items processed. Saved changes remain in the library."
     else:
-        TASK_MGR.finish(f"Metadata enrichment finished: {count}/{len(ids)} selected items processed. Some may have no match; review the task log.")
+        message = f"Metadata enrichment finished: {count}/{len(ids)} selected items processed. Some may have no match; review the task log."
+    TASK_MGR.finish(message)
+    return {
+        "task": "batch_enrich",
+        "processed": count,
+        "total": len(ids),
+        "cancelled": cancelled,
+        "force": bool(force),
+        "summary": message,
+    }
 
 
 def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, Any]:
@@ -713,6 +765,10 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
         )
         return result
 
+    if TASK_MGR.cancellation_requested():
+        result["cancelled"] = True
+        result["summary"] = "Subtitle search cancelled before start; no changes were made."
+        return result
     db.verify_subtitle_files()
     total = len(targets)
     result["total"] = total
@@ -829,10 +885,27 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
                 log_line=log_msg,
             )
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        futures = [pool.submit(_process_subtitle_target, item) for item in targets]
+    executor = ThreadPoolExecutor(max_workers=4)
+    futures = [executor.submit(_process_subtitle_target, item) for item in targets]
+    cancelled_in_loop = False
+    try:
         for future in as_completed(futures):
+            if TASK_MGR.cancellation_requested():
+                cancelled_in_loop = True
+                for pending in futures:
+                    pending.cancel()
+                break
             future.result()
+    except BaseException:
+        for pending in futures:
+            pending.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+        raise
+    else:
+        if cancelled_in_loop:
+            executor.shutdown(wait=False, cancel_futures=True)
+        else:
+            executor.shutdown(wait=True)
 
     stats = db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
     result["processed"] = processed
@@ -852,9 +925,11 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
     return result
 
 
-def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> None:
+def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> Dict[str, Any]:
     result = _execute_subtitle_batch(media_ids)
-    TASK_MGR.finish(result.get("summary") or "Subtitle search finished.")
+    summary = result.get("summary") or "Subtitle search finished."
+    TASK_MGR.finish(summary)
+    return {"task": "batch_subtitle", **result, "summary": summary}
 
 
 def _auto_enrich_eligible(item: Dict[str, Any]) -> bool:

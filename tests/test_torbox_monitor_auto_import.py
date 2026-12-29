@@ -117,7 +117,7 @@ class AutoImportDispatchTests(unittest.TestCase):
         helpers["invalidate"].assert_called_once_with()
         helpers["forget"].assert_called_once_with({"torrent:1"})
 
-    def test_auto_import_skips_unsupported_files_and_deletes_replaced_media(self):
+    def test_auto_import_skips_unsupported_files_and_keeps_replaced_media(self):
         entry = self._entry(rep_id=77)
         entry["_remote"] = {"id": "1"}
         self.monitor.syncing_items.append(
@@ -131,15 +131,31 @@ class AutoImportDispatchTests(unittest.TestCase):
             self.assertTrue(self.monitor._dispatch_auto_import([entry]))
             finished = self._wait_for_recent()
         self.assertEqual(finished["status"], "completed")
-        delete.assert_called_once_with(
-            77, delete_local=True, delete_remote=False, require_physical=False
-        )
+        # AA-01: a skipped entry must not delete the old media item it was meant
+        # to replace.
+        delete.assert_not_called()
         stored = self.monitor.recently_imported[-1]
         self.assertTrue(stored["skipped"])
         self.assertEqual(stored["library_stage"], "skipped")
         self.assertEqual(stored["library_message"], "No supported video files.")
         self.assertNotIn("_remote", stored)
         helpers["invalidate"].assert_not_called()
+
+    def test_auto_import_deletes_replaced_media_only_when_imported(self):
+        entry = self._entry(rep_id=77)
+        entry["_remote"] = {"id": "1"}
+        self.monitor.syncing_items.append(
+            {key: value for key, value in entry.items() if key != "_remote"}
+        )
+        sync_worker = MagicMock(return_value={"skipped": {}})
+        delete = MagicMock()
+        with self._runtime(sync_worker, delete):
+            self.assertTrue(self.monitor._dispatch_auto_import([entry]))
+            finished = self._wait_for_recent()
+        self.assertEqual(finished["status"], "completed")
+        delete.assert_called_once_with(
+            77, delete_local=True, delete_remote=False, require_physical=False
+        )
 
     def test_dispatch_requeues_when_another_task_blocks_start(self):
         self.assertTrue(self.manager.start("scan_local", "Scan"))

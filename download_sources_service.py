@@ -231,11 +231,17 @@ def build_source_record(
             historical_only = 1
 
     observed = _iso(_now(observed_at))
+    # Historical-only records have no durable identity; their fallback source id
+    # must include the category-scoped association so two picks with identical
+    # metadata never share one row. Durable records ignore the fallback because
+    # release_identity is always set.
     fallback = "|".join(
         [
             display_title.lower(),
             provider_indexer.lower(),
             str(size_bytes if size_bytes is not None else ""),
+            association_scope,
+            association_key,
         ]
     )
     source_id = _source_id(

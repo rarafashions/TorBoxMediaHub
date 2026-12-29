@@ -136,9 +136,20 @@ def api_task_retry_cloud_inspection():
         label=task_label("retry_builtin_cloud"),
     ):
         return _task_conflict("Another background task is already running.")
+    def worker(metadata_only=False):
+        did_recover, got_metadata, result = retry_failed_cloud_inspections(
+            metadata_only=metadata_only
+        )
+        return {
+            "task": "retry_builtin_cloud",
+            "recovered": bool(did_recover),
+            "metadata": bool(got_metadata),
+            "result": result if isinstance(result, dict) else {"status": str(result)},
+        }
+
     _spawn_or_fail(
         "retry_builtin_cloud",
-        retry_failed_cloud_inspections,
+        worker,
         kwargs={"metadata_only": payload.get("metadata_only") is True},
     )
     return jsonify({"ok": True, "task": TASK_MGR.status()})
@@ -258,11 +269,14 @@ def api_task_batch_enrich_film_adult():
     def worker():
         try:
             count = curated_films.bulk_enrich_film_adult()
-            TASK_MGR.finish(f"film-adult enrichment completed: {count} items updated.")
+            message = f"film-adult enrichment completed: {count} items updated."
+            TASK_MGR.finish(message)
+            return {"task": "batch_enrich_film_adult", "processed": count, "summary": message}
         except TaskCancelled:
             raise
         except Exception as exc:
             TASK_MGR.fail(f"film-adult enrichment failed: {exc}")
+            return {"task": "batch_enrich_film_adult", "ok": False, "error": str(exc)}
 
     _spawn_or_fail("batch_enrich_film_adult", worker)
     return jsonify({"ok": True, "task": TASK_MGR.status()})
@@ -298,10 +312,12 @@ def api_task_sync_drunkenslug_catalog():
                 TASK_MGR.fail(
                     f"DrunkenSlug catalog failed: {result.get('error') or 'unknown'}"
                 )
+            return {"task": "sync_ds_catalog", **dict(result)}
         except TaskCancelled:
             raise
         except Exception as exc:
             TASK_MGR.fail(f"DrunkenSlug catalog failed: {exc}")
+            return {"task": "sync_ds_catalog", "ok": False, "error": str(exc)}
 
     _spawn_or_fail("sync_ds_catalog", worker)
     return jsonify({"ok": True, "task": TASK_MGR.status()})
@@ -343,10 +359,12 @@ def api_task_sync_selected_keywords():
                 TASK_MGR.fail(
                     f"Selected keywords failed: {result.get('error') or 'unknown'}"
                 )
+            return {"task": "sync_selected_keywords", **dict(result)}
         except TaskCancelled:
             raise
         except Exception as exc:
             TASK_MGR.fail(f"Selected keywords failed: {exc}")
+            return {"task": "sync_selected_keywords", "ok": False, "error": str(exc)}
 
     _spawn_or_fail("sync_selected_keywords", worker)
     return jsonify({"ok": True, "task": TASK_MGR.status()})

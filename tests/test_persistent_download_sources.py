@@ -181,6 +181,86 @@ class IdentityValidationTests(_SmartDbBase):
         self.assertEqual(record["historical_only"], 1)
         self.assertEqual(record["availability_state"], "unknown")
 
+    def test_historical_only_ids_are_isolated_per_association(self):
+        base = self._nzb(provider_key="prowlarr", nzb_indexer="prowlarr", nzb_item_id="")
+        a = svc.build_source_record(
+            "english_adult",
+            {**base, "association_scope": "ai_curator_pick", "association_key": "pick_a"},
+        )
+        b = svc.build_source_record(
+            "english_adult",
+            {**base, "association_scope": "ai_curator_pick", "association_key": "pick_b"},
+        )
+        again = svc.build_source_record(
+            "english_adult",
+            {**base, "association_scope": "ai_curator_pick", "association_key": "pick_a"},
+        )
+        other_cat = svc.build_source_record(
+            "jav",
+            {**base, "association_scope": "ai_curator_pick", "association_key": "pick_a"},
+        )
+        self.assertTrue(a["historical_only"])
+        self.assertNotEqual(a["source_id"], b["source_id"])
+        self.assertEqual(a["source_id"], again["source_id"])
+        self.assertNotEqual(a["source_id"], other_cat["source_id"])
+        # No-association policy: historical rows without an association keep the
+        # metadata-only dedupe key and are never linked to any pick.
+        no1 = svc.build_source_record("english_adult", base)
+        no2 = svc.build_source_record("english_adult", base)
+        self.assertEqual(no1["source_id"], no2["source_id"])
+        self.assertNotEqual(no1["source_id"], a["source_id"])
+
+    def test_historical_rows_isolated_across_picks_and_legacy_rows_kept(self):
+        base = self._nzb(provider_key="prowlarr", nzb_indexer="prowlarr", nzb_item_id="")
+        svc.upsert_download_sources(
+            "english_adult",
+            [
+                {**base, "association_scope": "ai_curator_pick", "association_key": "pick_a"},
+                {**base, "association_scope": "ai_curator_pick", "association_key": "pick_b"},
+            ],
+        )
+        rows_a = svc.lookup_download_sources(
+            "english_adult", association_scope="ai_curator_pick", association_key="pick_a"
+        )
+        rows_b = svc.lookup_download_sources(
+            "english_adult", association_scope="ai_curator_pick", association_key="pick_b"
+        )
+        self.assertEqual(len(rows_a), 1)
+        self.assertEqual(len(rows_b), 1)
+        self.assertNotEqual(rows_a[0]["source_id"], rows_b[0]["source_id"])
+        # Repeated observation inside one association keeps the same row only.
+        result = svc.upsert_download_sources(
+            "english_adult",
+            [{
+                **base,
+                "association_scope": "ai_curator_pick",
+                "association_key": "pick_a",
+            }],
+        )
+        self.assertEqual(result["saved"], 1)
+        self.assertEqual(result["results"][0]["source_id"], rows_a[0]["source_id"])
+        rows_a = svc.lookup_download_sources(
+            "english_adult", association_scope="ai_curator_pick", association_key="pick_a"
+        )
+        self.assertEqual(len(rows_a), 1)
+        # pick_b still points at its own isolated row.
+        self.assertNotEqual(rows_a[0]["source_id"], rows_b[0]["source_id"])
+        self.assertEqual(rows_a[0]["display_title"], rows_b[0]["display_title"])
+        # Existing historical rows created before the id fix remain readable.
+        with smart_db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO download_sources (source_id, category, provider_key, source_kind, "
+                "display_title, historical_only, first_observed_at, last_observed_at, created_at, updated_at) "
+                "VALUES ('ds_legacy_hist', 'english_adult', 'prowlarr', 'nzb', 'Legacy title', 1, "
+                "'2026-12-20T00:00:00', '2026-12-20T00:00:00', '2026-12-20T00:00:00', "
+                "'2026-12-20T00:00:00')"
+            )
+            conn.commit()
+        legacy = svc.lookup_download_sources("english_adult", ids=["ds_legacy_hist"])
+        self.assertEqual(len(legacy), 1)
+        self.assertEqual(legacy[0]["display_title"], "Legacy title")
+        self.assertEqual(legacy[0]["historical_only"], True)
+
     def test_credentials_urls_and_tokens_are_never_persisted_or_returned(self):
         raw = self._torrent(
             magnet=f"magnet:?xt=urn:btih:{HASH_A}&tr=https://private.invalid/secret",

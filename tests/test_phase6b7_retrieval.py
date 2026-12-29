@@ -201,9 +201,10 @@ class Phase6B7RetrievalTests(unittest.TestCase):
         cloud_download.assert_called_once()
         opensubs.assert_not_called()
 
+    @patch('subtitle_engine._downloaded_subtitle_passes_audit', return_value=True)
     @patch('subtitle_engine._save_subtitle_bytes', return_value='/tmp/sc.srt')
     @patch('subtitle_engine.HTTP_SESSION.get')
-    def test_subtitlecat_uses_only_explicit_requested_language(self, get, save):
+    def test_subtitlecat_uses_only_explicit_requested_language(self, get, save, audit):
         class Response:
             status_code = 200
             content = b'1\n00:00:01,000 --> 00:00:02,000\nSubtitle text long enough\n'
@@ -216,6 +217,7 @@ class Phase6B7RetrievalTests(unittest.TestCase):
         result = se._search_subtitlecat_jav('ABC-123', 'javtest', target_language='id')
         self.assertEqual(result, ('/tmp/sc.srt', 'id'))
         self.assertIn('download-abc-id.srt', get.call_args_list[2].args[0])
+        audit.assert_called_once_with('/tmp/sc.srt', 'id')
 
     @patch('subtitle_engine._search_subtitlecat_jav', return_value=None)
     @patch('subtitle_engine._search_external_subtitle', return_value=('/tmp/jav.srt', 'en', 'opensubtitles'))

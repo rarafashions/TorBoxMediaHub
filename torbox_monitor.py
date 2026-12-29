@@ -423,7 +423,9 @@ class TorboxDownloadMonitor:
             imported_successfully = True
             for entry in completed_entries:
                 rep_id = entry.get("replace_media_id")
-                if rep_id:
+                # AA-01: only delete the replaced Library item when this entry
+                # was actually imported; a skipped entry must keep the old media.
+                if rep_id and entry["key"] not in skipped_items:
                     try:
                         _delete_media_physical(
                             int(rep_id),
