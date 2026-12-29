@@ -1,7 +1,9 @@
 /* Taste.io & Watch.Plex.tv inspired editorial News portal (General & Adults 18+). */
 import { LIBRARY_STATES } from "../core/media-contract.js";
 import { libraryStatusMeta } from "../core/status.js";
-import { cancelTask, runMonitoredTask } from "../core/task-client.js";
+import { cancelTask, runMonitoredTask, watchTask } from "../core/task-client.js";
+import { createSourceStorageDashboard } from "./source-storage.js";
+import { createConfirmDialog } from "../core/v6-ui.js";
 
 export const NEWS_DOMAIN = Object.freeze({ name: "news", status: "migrated" });
 
@@ -260,6 +262,20 @@ function buildWatchesSection(ctx) {
         const hasNew = (Number(w.new_count) || 0) > 0;
         const previewTitles = newTitles.slice(0, 4);
         const remainingCount = Math.max(0, newTitles.length - previewTitles.length);
+        const makeTitleButton = (item) => {
+          const titleText = typeof item === "string" ? item : String((item && (item.title || item.code)) || "");
+          const yearText = item && item.year ? ` (${item.year})` : "";
+          const libText = item && item.in_library ? " · In Library" : "";
+          return el("button", {
+            type: "button",
+            class: "tmh-news-watch-new__chip",
+            text: `${titleText}${yearText}${libText}`,
+            title: `Check sources for ${titleText}`,
+            "aria-label": `Check sources for ${titleText}`,
+            disabled: !titleText.trim(),
+            onclick: () => openReleaseRadarSources(ctx, item, cat, w.plan || {}),
+          });
+        };
         return el("div", { class: `tmh-news-watch-card${hasNew ? " tmh-news-watch-card--has-new" : ""}` },
           el("div", { class: "tmh-news-watch-card__top" },
             el("div", { class: "tmh-news-watch-card__info" },
@@ -302,21 +318,20 @@ function buildWatchesSection(ctx) {
             )
           ),
           previewTitles.length ? el("div", { class: "tmh-news-watch-new" },
-            el("span", { class: "tmh-news-watch-new__label", text: "New:" }),
-            ...previewTitles.map((item) => {
-              const titleText = typeof item === "string" ? item : (item.title || item.code || "");
-              const yearText = item && item.year ? ` (${item.year})` : "";
-              const libText = item && item.in_library ? " · In Library" : "";
-              return el("button", {
-                type: "button",
-                class: "tmh-news-watch-new__chip",
-                text: `${titleText}${yearText}${libText}`,
-                title: `Open ${titleText} in AI Curator`,
-                onclick: () => openAiCuratorModal(ctx, w.prompt, { initialPlan: w.plan || null }),
-              });
-            }),
-            remainingCount > 0 ? el("span", { class: "tmh-news-pick__meta", text: `+${remainingCount} more` }) : null
-          ) : null
+            el("span", { class: "tmh-news-watch-new__label", text: "New · select a title to check sources:" }),
+            ...previewTitles.map(makeTitleButton),
+            remainingCount > 0 ? el("button", {
+              type: "button",
+              class: "v6-btn v6-btn--sm",
+              text: `Show ${remainingCount} more`,
+              onclick: (event) => {
+                const button = event.currentTarget;
+                const extraButtons = newTitles.slice(4).map(makeTitleButton);
+                button.replaceWith(...extraButtons);
+                if (extraButtons[0]) extraButtons[0].focus();
+              },
+            }) : null
+          ) : (hasNew ? el("p", { class: "tmh-news-pick__meta", text: "New title details are unavailable. Open the topic to search." }) : null)
         );
       })
     )
@@ -385,10 +400,50 @@ export async function refreshNewsFeed(ctx, { auto = false } = {}) {
 
 const SHOWCASE_PAGE_SIZE = 20;
 
+function openSourceStorageDashboard(ctx) {
+  const confirmDialog = createConfirmDialog(ctx.openModal);
+  if (!document.getElementById("tmh-source-storage-style")) {
+    const style = document.createElement("link");
+    style.id = "tmh-source-storage-style";
+    style.rel = "stylesheet";
+    style.href = "/static/ui/styles/source-storage.css";
+    document.head.append(style);
+  }
+  const dashboard = createSourceStorageDashboard({
+    loadSummary: () => ctx.api("/api/news/download-sources/stats"),
+    confirmDelete: ({ message }) => confirmDialog({
+      title: "Delete old source records?", message, confirmLabel: "Delete old records",
+    }),
+    deleteExpired: async ({ onUpdate }) => {
+      try {
+        return await runNewsTask("/api/news/download-sources/cleanup", { confirm: true }, { onUpdate });
+      } catch (error) {
+        const active = error && error.activeTask;
+        if (!error || !error.conflict || !active || !active.task_id) throw error;
+        if (active.task_type !== "news_source_cleanup") {
+          error.code = "other_task_active";
+          error.activeLabel = active.label || "Another task";
+          throw error;
+        }
+        onUpdate(active);
+        const result = await watchTask(active.task_id, { onUpdate });
+        if (!result || result.ok === false || result.status === "failed" || result.status === "cancelled") {
+          throw new Error("Active cleanup did not complete.");
+        }
+        return result;
+      }
+    },
+    cancelCleanup: (taskId) => cancelTask(taskId),
+  });
+  ctx.openModal("Download source storage", dashboard.element, () => dashboard.dispose());
+  dashboard.load();
+}
+
 function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", title = "", actions = [] } = {}) {
   const { el, api, jsonBody, toast, runAsyncAction } = ctx;
   const isAdult = category === "adult";
   const metaRow = el("div", { class: "tmh-news-hero__meta" });
+  const titleNode = el("h2", { class: "tmh-news-showcase__title", text: title });
   const statusSpinner = el("span", { class: "v6-spinner", "aria-hidden": "true", hidden: true });
   const statusTextEl = el("span", { class: "tmh-news-showcase__status-text", text: "Loading..." });
   const statusNote = el("p", { class: "tmh-news-showcase__status", role: "status", "aria-live": "polite" }, statusSpinner, statusTextEl);
@@ -458,7 +513,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
       el("header", { class: "tmh-news-showcase__head" },
         el("div", { class: "tmh-news-showcase__titles" },
           el("span", { class: "tmh-news-badge", text: eyebrow }),
-          el("h2", { class: "tmh-news-showcase__title", text: title }),
+          titleNode,
           metaRow,
           statusNote
         ),
@@ -503,17 +558,24 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     return matched / titleTokens.length >= 0.7 ? 1 : -1;
   };
 
+  const categoryForPick = (pick) => {
+    if (isAdult) {
+      if (pick && ["jav", "english_adult"].includes(pick.search_category)) return pick.search_category;
+      return pick && pick.release_code ? "jav" : "english_adult";
+    }
+    return pick && pick.search_category === "tv_show" ? "tv_show" : "general_movie";
+  };
+
   const submitCandidateToQueue = async (pick, cand) => {
+    if (cand.historical_only) throw new Error("Search again to obtain a current source before queueing.");
     const isUsenet = cand.kind === "usenet" || Boolean(cand.nzb_url || cand.nzb_item_id);
-    const catName = isAdult
-      ? (pick && pick.release_code ? "jav" : "english_adult")
-      : "general_movie";
+    const catName = categoryForPick(pick);
     if (cand.source_token) {
       return api("/api/news/agent/direct-source/submit", jsonBody({ source_token: cand.source_token, category: catName }));
     }
     const payload = {
       kind: isUsenet ? "usenet" : "torrent",
-      cache_mode: cand.cached ? "cached" : "uncached",
+      cache_mode: cand.cached && !cand.stale && cand.last_check_outcome !== "error" ? "cached" : "uncached",
       magnet: cand.magnet || "",
       nzb_url: cand.nzb_url || "",
       nzb_indexer: cand.nzb_indexer || cand.indexer || "",
@@ -632,6 +694,56 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                 }))
           ),
           el("button", {
+            type: "button", class: "v6-btn v6-btn--sm", text: "Search again", disabled: sourceSearching,
+            onclick: () => findSourcesInline([entry.pick], { forceSearch: true }),
+          }),
+          el("button", {
+            type: "button", class: "v6-btn v6-btn--sm", text: "Refresh availability",
+            disabled: sourceSearching || !cands.some((c) => c.source_id),
+            onclick: async (e) => {
+              const ids = cands.map((c) => c.source_id).filter(Boolean).slice(0, 25);
+              if (!ids.length) return;
+              await runAsyncAction(e.currentTarget, async () => {
+                try {
+                  const result = await runNewsTask("/api/news/download-sources/refresh", {
+                    category: categoryForPick(entry.pick), source_ids: ids,
+                  }, { onUpdate: (task) => {
+                    setStatus(task.message || "Refreshing saved sources...", { busy: true });
+                  }});
+                  for (const row of result.results || []) {
+                    const cand = cands.find((c) => c.source_id === row.source_id);
+                    if (!cand || !row.found) continue;
+                    cand.cached = row.availability_state === "cached" ? true : row.availability_state === "uncached" ? false : null;
+                    cand.stale = row.stale;
+                    cand.last_check_outcome = row.last_check_outcome;
+                    cand.availability_checked_at = row.availability_checked_at;
+                  }
+                  entry.notices = [cands.filter((c) => c.source_id).length > ids.length
+                    ? "First 25 saved sources checked. Failed or unsupported checks retain their previous status."
+                    : "Availability refreshed. Failed or unsupported checks retain their previous status."];
+                } catch (err) {
+                  const active = err && err.activeTask;
+                  if (err && err.conflict && active && active.task_id && active.task_type === "news_source_refresh") {
+                    entry.notices = [`${active.label || "Source refresh"} is already running. Tracking it in Task Monitor.`];
+                    renderSourcePanel();
+                    try {
+                      await watchTask(active.task_id, { onUpdate: (task) => setStatus(task.message || "Tracking active source refresh...", { busy: true }) });
+                      entry.notices = ["The active refresh finished. Refresh these sources again to update their status."];
+                    } catch (_) {
+                      entry.notices = ["The active refresh could not be tracked; previous results are retained."];
+                    }
+                  } else if (err && err.conflict && active) {
+                    entry.notices = [`${active.label || "Another task"} is running. Check Task Monitor and try again.`];
+                  } else {
+                    entry.notices = ["Availability could not be refreshed; previous results are retained."];
+                  }
+                }
+                setStatus("Review each source before sending it to the queue.", { busy: false });
+                renderSourcePanel();
+              }, { busyText: "Refreshing..." });
+            },
+          }),
+          el("button", {
             type: "button",
             class: "v6-btn v6-btn--sm",
             text: isAdult ? "Open in Manual Finder" : "Open in Discovery",
@@ -663,6 +775,10 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                 (cand._sourceNames || [sourceName(cand)]).filter(Boolean).join(" / "),
                 sizeStr,
                 cand.seeders ? `${cand.seeders} seeders` : "",
+                cand.source_id ? `Saved · ${cand.stale ? "status stale" : "status current"}` : "",
+                cand.last_check_outcome === "error" ? "Last check failed" : cand.last_check_outcome === "unsupported" ? "Refresh unsupported" : "",
+                cand.historical_only ? "Historical only — search again" : "",
+                cand.availability_checked_at ? `Checked ${cand.availability_checked_at}` : "",
                 match === 2 ? "Title terms match — verify release" : match === 1 ? "Partial title match — verify release" : "Check title and year",
               ].filter(Boolean);
               return el("div", { class: `tmh-news-source-row${cand._queued ? " is-queued" : ""}` },
@@ -671,7 +787,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                     type: "checkbox",
                     "aria-label": `Select source ${cand.title || entry.pick.title}`,
                     checked,
-                    disabled: Boolean(cand._queued),
+                    disabled: Boolean(cand._queued || cand.historical_only),
                     onchange: (e) => {
                       if (e.target.checked) selectedCandidateKeys.add(key);
                       else selectedCandidateKeys.delete(key);
@@ -693,8 +809,8 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                 el("button", {
                   type: "button",
                   class: `v6-btn v6-btn--sm ${cand._queued ? "" : "v6-btn--primary"}`,
-                  disabled: Boolean(cand._queued),
-                  text: cand._queued ? "Queued ✓" : "Send to Queue",
+                  disabled: Boolean(cand._queued || cand.historical_only),
+                  text: cand._queued ? "Queued ✓" : cand.historical_only ? "Search again" : "Send to Queue",
                   onclick: async (e) => {
                     const b = e.currentTarget;
                     await runAsyncAction(b, async () => {
@@ -722,7 +838,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     sourcePanel.replaceChildren(...[head, progressNode, ...groups].filter(Boolean));
   };
 
-  const findSourcesInline = async (picksList, { scroll = true } = {}) => {
+  const findSourcesInline = async (picksList, { scroll = true, forceSearch = false } = {}) => {
     const targets = (picksList || []).filter((p) => p && p.title).slice(0, 10);
     if (!targets.length || sourceSearching) return;
     sourceSearching = true;
@@ -751,15 +867,43 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
       sourceProgressPct = Math.round(((i + 0.5) / targets.length) * 100);
       renderSourcePanel();
 
-      const discCategory = isAdult ? (p.release_code ? "jav" : "english_adult") : "general_movie";
+      const discCategory = categoryForPick(p);
       const searchQuery = p.release_code || p.title;
       const directSources = Array.isArray(p.direct_sources) ? p.direct_sources : [];
-      if (directSources.length) {
+      const association = p.association_scope && p.association_key
+        ? { association_scope: p.association_scope, association_key: p.association_key } : {};
+      if (!forceSearch && association.association_key) {
+        try {
+          const saved = await api("/api/news/download-sources/lookup", jsonBody({ category: discCategory, ...association }));
+          const rows = (saved.sources || []).map((row) => ({
+            ...row, title: row.display_title, kind: row.source_kind === "nzb" ? "usenet" : "torrent",
+            source: row.provider_indexer || row.provider_key,
+            hash: row.identity_kind === "infohash" ? row.release_identity : "",
+            magnet: row.identity_kind === "infohash" ? `magnet:?xt=urn:btih:${row.release_identity}` : "",
+            nzb_indexer: row.identity_kind === "drunkenslug_guid" ? "drunkenslug" : "",
+            nzb_item_id: row.identity_kind === "drunkenslug_guid" ? row.release_identity : "",
+            cached: row.availability_state === "cached" ? true : row.availability_state === "uncached" ? false : null,
+          }));
+          if (rows.length) {
+            for (const direct of directSources) {
+              const match = rows.find((row) => (direct.hash && row.hash === direct.hash)
+                || (direct.nzb_item_id && row.nzb_item_id === direct.nzb_item_id
+                  && row.nzb_indexer === direct.nzb_indexer));
+              if (!match) rows.push({ ...direct });
+            }
+            sourceResultsMap.set(mapKey, { pick: p, status: "done", candidates: rows, notices: ["Saved sources shown; check their status before queueing."], error: "" });
+            renderSourcePanel();
+            continue;
+          }
+        } catch (_) { /* Continue with the existing source search. */ }
+      }
+      if (directSources.length && !forceSearch) {
         sourceResultsMap.set(mapKey, {
           pick: p,
           status: "done",
           candidates: directSources.map((source) => ({ ...source })),
-          notices: ["Source retained from the original search result. Review the release before queueing."],
+          notices: ["Source retained from the original search result. Review the release before queueing.",
+            ...(!p.search_category ? ["The source category is unverified; run a categorized source search to save it."] : [])],
           error: "",
         });
         renderSourcePanel();
@@ -775,11 +919,10 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
         if (!overlay.isConnected) break;
         if (stage === "configured" && !configuredStageAvailable) break;
         try {
-          const params = new URLSearchParams({ q: searchQuery, content: discCategory, stage });
           const res = isAdult
-            ? await api(`/api/adult/availability/search?${params.toString()}`, { timeout: 120000, retry: false })
+            ? await api("/api/adult/availability/search", { ...jsonBody({ q: searchQuery, content: discCategory, stage, ...association }), timeout: 120000, retry: false })
             : await api("/api/discover/search-cache", {
-              ...jsonBody({ query: searchQuery, category: discCategory, year: p.year || null, stage }),
+              ...jsonBody({ query: searchQuery, category: discCategory, year: p.year || null, stage, ...association }),
               timeout: 60000, retry: false,
             });
           if (res.ok === false) throw new Error(res.error || "Search failed");
@@ -1002,6 +1145,12 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
               pick.release_code ? el("span", { class: "tmh-news-badge", style: "margin-bottom:4px", text: pick.release_code }) : null,
               el("h4", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
               el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) }),
+              (pick.relevance_label || pick.year_constraint_status === "unknown" || pick.market_constraint_status === "unknown")
+                ? el("div", { class: "v6-inline" },
+                  pick.relevance_label ? el("span", { class: "tmh-news-badge", text: pick.relevance_label }) : null,
+                  pick.year_constraint_status === "unknown" ? el("span", { class: "tmh-news-badge tmh-news-badge--warn", text: "Release year unknown" }) : null,
+                  pick.market_constraint_status === "unknown" ? el("span", { class: "tmh-news-badge tmh-news-badge--warn", text: "Region unverified" }) : null
+                ) : null,
               (Array.isArray(pick.genres) && pick.genres.length)
                 ? el("div", { class: "tmh-news-pick__genres", text: pick.genres.slice(0, 2).join(" · ") })
                 : null,
@@ -1080,13 +1229,64 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     }
   };
 
-  return { close, metaRow, statusNote, setStatus, scrollBody, foldHeader, gridHost, pagerHost, renderPage };
+  const setTitle = (text) => {
+    titleNode.textContent = text;
+    overlay.setAttribute("aria-label", text);
+  };
+  return { close, metaRow, statusNote, setStatus, setTitle, scrollBody, foldHeader, gridHost, pagerHost, renderPage, findSourcesInline };
+}
+
+function openReleaseRadarSources(ctx, item, category, plan = {}, categoryOverride = "") {
+  const entry = item && typeof item === "object" ? item : { title: item };
+  const title = String(entry.title || entry.code || "").trim();
+  if (!title) return;
+  const rawCode = String(entry.code || entry.release_code || "").trim();
+  const releaseCode = /^(?:[a-z]{2,8}-\d{2,6}|fc2-ppv-\d{3,})$/i.test(rawCode) ? rawCode.toUpperCase() : "";
+  const contentHint = String(plan.content_hint || "").toLowerCase();
+  const mediaType = String(entry.media_type || "").toLowerCase();
+  const searchCategory = category === "adult"
+    ? (categoryOverride || (["jav", "english_adult"].includes(entry.search_category) ? entry.search_category : (releaseCode ? "jav" : (["jav", "english_adult"].includes(contentHint) ? contentHint : "english_adult"))))
+    : (["tv", "tv_show"].includes(mediaType) ? "tv_show" : "general_movie");
+  const pick = {
+    title,
+    release_code: category === "adult" && searchCategory === "english_adult" ? "" : releaseCode,
+    year: entry.year || null,
+    in_library: Boolean(entry.in_library),
+    search_category: searchCategory,
+    association_scope: entry.association_scope || "",
+    association_key: entry.association_key || "",
+  };
+  if (Array.isArray(entry.direct_sources)) pick.direct_sources = entry.direct_sources;
+  const isTv = searchCategory === "tv_show";
+  const isJav = searchCategory === "jav";
+  const actions = [ctx.el("button", {
+    type: "button",
+    class: "v6-btn v6-btn--sm",
+    text: category === "general" ? (isTv ? "Search as movie" : "Search as TV show") : (isJav ? "Search as Western" : "Search as JAV"),
+    onclick: () => {
+      showcase.close();
+      if (category === "general") {
+        openReleaseRadarSources(ctx, { ...entry, media_type: isTv ? "movie" : "tv" }, category, plan);
+      } else {
+        openReleaseRadarSources(ctx, entry, category, plan, isJav ? "english_adult" : "jav");
+      }
+    },
+  })];
+  const showcase = openNewsShowcase(ctx, { category, eyebrow: "Release Radar", title, actions });
+  const sourceKind = category === "general" ? (isTv ? "TV show" : "movie") : (isJav ? "JAV" : "Western");
+  showcase.setStatus(`Searching ${sourceKind} sources...`, { busy: true });
+  showcase.findSourcesInline([pick], { scroll: false }).then(() => {
+    showcase.setStatus(`Search type: ${sourceKind}. Review each source before sending it to the queue.`, { busy: false });
+  }).catch(() => {
+    showcase.setStatus("Could not complete the source search. Please try again.", { busy: false });
+  });
 }
 
 function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false, initialPlan = null } = {}) {
   const { state, el, api, jsonBody, toast, runAsyncAction } = ctx;
   const category = (state.news && state.news.category) || "general";
   let showcase = null;
+  let activePrompt = initialPrompt;
   let proposedPlan = initialPlan || null;
   let excludeLibraryFilter = excludeInLibrary;
   let lastPickTitles = [];
@@ -1100,8 +1300,8 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     onclick: (e) => runAsyncAction(e.currentTarget, async () => {
       await api("/api/news/agent/watches", jsonBody({
         category,
-        label: initialPrompt,
-        prompt: initialPrompt,
+        label: activePrompt,
+        prompt: activePrompt,
         plan: proposedPlan || {},
         seen_titles: lastPickTitles,
       }));
@@ -1232,6 +1432,18 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
   };
 
   const sendChatTurn = async (userReply) => {
+    if (userReply && /^(?:please\s+)?exclude\b.*\blibrary\b/i.test(String(userReply).trim())) {
+      excludeLibraryFilter = true;
+      chatHistory.push({ role: "user", content: userReply });
+      chatHistory.push({ role: "assistant", content: "Library titles will be excluded from this search." });
+      renderThread();
+      renderPlanSummary(proposedPlan);
+      return;
+    }
+    if (userReply && /^\s*(?:instead\s+(?:search|find|show|look)\b|ganti\s+(?:topik|tema)\b)/i.test(String(userReply))) {
+      activePrompt = String(userReply).trim();
+      showcase.setTitle(activePrompt);
+    }
     if (userReply) chatHistory.push({ role: "user", content: userReply });
     renderThread();
     showcase.setStatus("Step 1/2: AI Agent is analyzing your request and preparing a narrow-down plan...", { busy: true });
@@ -1242,7 +1454,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     try {
       const res = await runNewsTask("/api/news/agent/chat", {
         category,
-        prompt: initialPrompt,
+        prompt: activePrompt,
         messages: chatHistory,
       }, {
         onUpdate: (task) => {
@@ -1311,7 +1523,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
     try {
       const res = await runNewsTask("/api/news/agent/ask", {
         category,
-        prompt: initialPrompt,
+        prompt: activePrompt,
         use_playwright: usePlaywright,
         exclude_in_library: excludeLibraryFilter,
         refresh,
@@ -3010,6 +3222,12 @@ export function renderNewsView(host, ctx) {
           if (newsSearchTimer) clearTimeout(newsSearchTimer);
           newsSearchTimer = setTimeout(() => loadNewsFeed(ctx, true), 220);
         },
+      }),
+      el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Manage sources",
+        onclick: () => openSourceStorageDashboard(ctx),
       }),
       el("button", {
         type: "button",

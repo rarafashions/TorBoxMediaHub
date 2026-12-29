@@ -1,0 +1,10 @@
+[
+  {"id": "title-exact", "tokens": ["defloration"], "title": "Fixture defloration scene", "metadata": "", "tier": 3},
+  {"id": "metadata-only", "tokens": ["defloration"], "title": "Fixture scene", "metadata": "A defloration theme", "tier": 2},
+  {"id": "partial-theme", "tokens": ["mystery", "island"], "title": "Fixture island", "metadata": "", "tier": 1},
+  {"id": "generic-unverified", "tokens": ["defloration"], "title": "Fixture western scene", "metadata": "", "tier": 0},
+  {"id": "substring-is-not-token", "tokens": ["virgin"], "title": "Virginia fixture", "metadata": "", "tier": 0},
+  {"id": "separated-code", "tokens": ["test", "123"], "title": "TEST-123 fixture", "metadata": "", "tier": 3},
+  {"id": "no-intent-evidence", "tokens": [], "title": "Fixture title", "metadata": "", "tier": 0},
+  {"id": "unproven-synonym", "tokens": ["defloration"], "title": "Fixture first time", "metadata": "", "tier": 0}
+]
