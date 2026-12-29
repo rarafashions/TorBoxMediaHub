@@ -35,6 +35,7 @@ LIGHT_TASK_TYPES = frozenset({
     "news_watch_check",
     "news_taste_refresh",
     "news_source_refresh",
+    "news_source_cleanup",
 })
 
 # Target task type is `naming_classification`; the legacy `classify_pending`
@@ -88,6 +89,7 @@ CANCELLABLE_TASK_TYPES = frozenset({
     "news_agent_watch_check",
     "news_taste_refresh",
     "news_source_refresh",
+    "news_source_cleanup",
 })
 
 MAX_ACTIVE_TASKS = 4
@@ -126,6 +128,7 @@ TASK_LABELS: Dict[str, str] = {
     "news_watch_check": "News watch check",
     "news_taste_refresh": "News taste refresh",
     "news_source_refresh": "News source refresh",
+    "news_source_cleanup": "News source cleanup",
 }
 
 

@@ -649,9 +649,12 @@ def lookup_download_sources(
     limit: Any = None,
     now: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
-    """Read-only lookup of non-expired source records.
+    """Read-only lookup of retained source records.
 
-    Never calls providers, starts tasks, creates schema or writes migrations.
+    Product Owner direction (2026-12-29): retained records are kept
+    indefinitely by default and lookup does not exclude records older than 90
+    days; deletion is a separate explicit user action. Never calls providers,
+    starts tasks, creates schema or writes migrations.
     """
     clean_category = normalize_category(category)
     clean_ids: List[str] = []
@@ -679,7 +682,6 @@ def lookup_download_sources(
         raise DownloadSourceError(f"limit must be between 1 and {MAX_LOOKUP_IDS}.")
 
     reference_now = _now(now)
-    cutoff = _iso(reference_now - timedelta(days=RETENTION_DAYS))
     conn = _open_readonly_connection()
     if conn is None:
         return []
@@ -702,8 +704,8 @@ def lookup_download_sources(
                 "JOIN download_source_links l "
                 "ON l.source_id = ds.source_id AND l.category = ds.category"
             )
-        sql.append("WHERE ds.category = ? AND ds.last_observed_at >= ?")
-        params.extend([clean_category, cutoff])
+        sql.append("WHERE ds.category = ?")
+        params.append(clean_category)
         if scope:
             sql.append("AND l.association_scope = ? AND l.association_key = ?")
             params.extend([scope, key])
@@ -731,7 +733,13 @@ def prune_download_sources(
     now: Optional[datetime] = None,
     batch: int = PRUNE_BATCH,
 ) -> int:
-    """Delete expired source records in one bounded statement."""
+    """Delete up to ``batch`` expired source records and their links atomically.
+
+    Selects a bounded set of expired source IDs first and deletes
+    ``download_source_links`` and ``download_sources`` rows only for exactly
+    those IDs inside one immediate transaction, so records beyond the batch
+    keep their links and concurrent observations of fresh rows are untouched.
+    """
     try:
         effective_batch = max(1, min(int(batch or PRUNE_BATCH), PRUNE_BATCH))
     except (TypeError, ValueError):
@@ -739,22 +747,204 @@ def prune_download_sources(
     smart_db.init_smart_db()
     cutoff = _cutoff(now)
     with smart_db.get_connection() as conn:
-        conn.execute(
-            """DELETE FROM download_source_links WHERE source_id IN (
-                   SELECT source_id FROM download_sources WHERE last_observed_at < ?
-               )""",
-            (cutoff,),
-        )
-        cursor = conn.execute(
-            """DELETE FROM download_sources WHERE source_id IN (
-                   SELECT source_id FROM download_sources
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            id_rows = conn.execute(
+                """SELECT source_id FROM download_sources
                    WHERE last_observed_at < ?
-                   ORDER BY last_observed_at ASC LIMIT ?
-               )""",
-            (cutoff, effective_batch),
+                   ORDER BY last_observed_at ASC, source_id ASC LIMIT ?""",
+                (cutoff, effective_batch),
+            ).fetchall()
+            source_ids = [str(row[0]) for row in id_rows]
+            if not source_ids:
+                conn.commit()
+                return 0
+            placeholders = ",".join("?" for _ in source_ids)
+            conn.execute(
+                f"DELETE FROM download_source_links WHERE source_id IN ({placeholders})",
+                source_ids,
+            )
+            cursor = conn.execute(
+                f"DELETE FROM download_sources WHERE source_id IN ({placeholders})",
+                source_ids,
+            )
+            conn.commit()
+            return int(cursor.rowcount or 0)
+        except BaseException:
+            conn.rollback()
+            raise
+
+
+def download_source_storage_stats(*, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Read-only storage summary for the source-storage dashboard.
+
+    Does not create/migrate the DB, call providers or start tasks, and exposes
+    no URLs/tokens. Reports retained totals, the 90-day split used by the
+    explicit cleanup action, provider breakdown, oldest/newest observations and
+    the smart_app.db file size (not a table-size estimate).
+    """
+    reference_now = _now(now)
+    cutoff = _iso(reference_now - timedelta(days=RETENTION_DAYS))
+    path = os.path.join(db.DB_DIR, "smart_app.db")
+    try:
+        database_size_bytes = os.path.getsize(path) if os.path.isfile(path) else 0
+    except OSError:
+        database_size_bytes = 0
+    summary: Dict[str, Any] = {
+        "ok": True,
+        "total_sources": 0,
+        "recent_sources": 0,
+        "expired_sources": 0,
+        "database_size_bytes": int(database_size_bytes),
+        "oldest_observed_at": "",
+        "newest_observed_at": "",
+        "providers": [],
+    }
+    conn = _open_readonly_connection()
+    if conn is None:
+        return summary
+    try:
+        tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name='download_sources'"
+            ).fetchall()
+        }
+        if "download_sources" not in tables:
+            return summary
+        totals = conn.execute(
+            """SELECT COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN last_observed_at >= ? THEN 1 ELSE 0 END), 0) AS recent,
+                      COALESCE(SUM(CASE WHEN last_observed_at < ? THEN 1 ELSE 0 END), 0) AS expired,
+                      COALESCE(MIN(last_observed_at), '') AS oldest,
+                      COALESCE(MAX(last_observed_at), '') AS newest
+               FROM download_sources""",
+            (cutoff, cutoff),
+        ).fetchone()
+        summary.update(
+            {
+                "total_sources": int(totals["total"] or 0),
+                "recent_sources": int(totals["recent"] or 0),
+                "expired_sources": int(totals["expired"] or 0),
+                "oldest_observed_at": str(totals["oldest"] or ""),
+                "newest_observed_at": str(totals["newest"] or ""),
+            }
         )
-        conn.commit()
-        return int(cursor.rowcount or 0)
+        providers = conn.execute(
+            """SELECT provider_key, COUNT(*) AS total,
+                      COALESCE(SUM(CASE WHEN last_observed_at < ? THEN 1 ELSE 0 END), 0) AS expired
+               FROM download_sources
+               GROUP BY provider_key
+               ORDER BY total DESC, provider_key ASC""",
+            (cutoff,),
+        ).fetchall()
+        summary["providers"] = [
+            {
+                "provider": str(row["provider_key"]),
+                "total": int(row["total"] or 0),
+                "expired": int(row["expired"] or 0),
+            }
+            for row in providers
+        ]
+    except sqlite3.Error as exc:
+        raise DownloadSourceError(
+            "Download source store could not be read.", 503
+        ) from exc
+    finally:
+        conn.close()
+    return summary
+
+
+def _create_source_cleanup_backup() -> str:
+    """Create and verify an online smart_app.db backup before deleting rows."""
+    os.makedirs(db.BACKUP_DIR, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    filename = f"smart_app_backup_pre_source_cleanup_{stamp}.db"
+    path = os.path.join(db.BACKUP_DIR, filename)
+    if not smart_db.backup_to(path):
+        raise RuntimeError("Smart App backup failed; cleanup aborted.")
+    verify = sqlite3.connect(path)
+    try:
+        row = verify.execute("PRAGMA integrity_check;").fetchone()
+    finally:
+        verify.close()
+    if not row or str(row[0]).lower() != "ok":
+        raise RuntimeError("Smart App backup integrity check failed; cleanup aborted.")
+    return filename
+
+
+def cleanup_expired_download_sources(
+    *,
+    now: Optional[datetime] = None,
+    batch: int = PRUNE_BATCH,
+    raise_if_cancelled: Optional[Callable[[], None]] = None,
+    progress: Optional[Callable[[int, int, str], None]] = None,
+    create_backup: bool = True,
+) -> Dict[str, Any]:
+    """Explicit user-initiated deletion of sources observed more than 90 days ago.
+
+    Records are retained indefinitely unless this explicit action runs. A
+    verified Smart App online backup is created before any deletion when there
+    is expired data; deletion proceeds in bounded committed batches and stops
+    between batches on cancellation, keeping already-deleted batches.
+    """
+    reference_now = _now(now)
+    expired_total = int(
+        download_source_storage_stats(now=reference_now).get("expired_sources") or 0
+    )
+    if expired_total <= 0:
+        return {"ok": True, "deleted": 0, "remaining": 0, "backup": ""}
+    backup_file = _create_source_cleanup_backup() if create_backup else ""
+    deleted = 0
+    while True:
+        if raise_if_cancelled is not None:
+            raise_if_cancelled()
+        count = prune_download_sources(now=reference_now, batch=batch)
+        if count <= 0:
+            break
+        deleted += count
+        if progress is not None:
+            progress(deleted, expired_total, f"Deleting source records older than 90 days ({deleted}/{expired_total})...")
+    remaining = int(
+        download_source_storage_stats(now=reference_now).get("expired_sources") or 0
+    )
+    return {
+        "ok": True,
+        "deleted": deleted,
+        "remaining": remaining,
+        "backup": backup_file,
+    }
+
+
+def run_cleanup_task(batch: int = PRUNE_BATCH) -> Dict[str, Any]:
+    """Worker entry used by the explicit ``news_source_cleanup`` task."""
+    from task_state import TASK_MGR
+
+    TASK_MGR.update(
+        stage="Cleanup sources",
+        current=0,
+        total=0,
+        message="Preparing verified Smart App backup...",
+    )
+
+    def progress(current: int, total: int, message: str) -> None:
+        TASK_MGR.update(current=current, total=total, message=message)
+
+    summary = cleanup_expired_download_sources(
+        batch=batch,
+        raise_if_cancelled=TASK_MGR.raise_if_cancelled,
+        progress=progress,
+    )
+    TASK_MGR.update(
+        current=int(summary.get("deleted") or 0),
+        total=int(summary.get("deleted") or 0) + int(summary.get("remaining") or 0),
+        message=(
+            f"Source cleanup finished: {summary.get('deleted', 0)} deleted, "
+            f"{summary.get('remaining', 0)} remaining."
+        ),
+    )
+    return {"task": "news_source_cleanup", **summary}
 
 
 def normalize_source_ids(source_ids: Any, *, limit: int = MAX_REFRESH_BATCH) -> List[str]:
@@ -796,14 +986,12 @@ def refresh_download_sources(
     smart_db.init_smart_db()
     reference_now = _now(now)
     now_iso = _iso(reference_now)
-    cutoff = _iso(reference_now - timedelta(days=RETENTION_DAYS))
     placeholders = ",".join("?" for _ in clean_ids)
     with smart_db.get_connection() as conn:
         found_rows = conn.execute(
             f"""SELECT * FROM download_sources
-                WHERE category = ? AND source_id IN ({placeholders})
-                  AND last_observed_at >= ?""",
-            [clean_category, *clean_ids, cutoff],
+                WHERE category = ? AND source_id IN ({placeholders})""",
+            [clean_category, *clean_ids],
         ).fetchall()
     rows_by_id = {str(row["source_id"]): dict(row) for row in found_rows}
 

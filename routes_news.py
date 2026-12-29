@@ -451,6 +451,49 @@ def api_news_download_sources_refresh():
     )
 
 
+@bp.route("/api/news/download-sources/stats", methods=["GET"])
+def api_news_download_sources_stats():
+    """Read-only storage summary for the source-storage dashboard.
+
+    Does not migrate the DB, call providers or start tasks.
+    """
+    import download_sources_service as sources_svc
+
+    try:
+        return jsonify(sources_svc.download_source_storage_stats())
+    except sources_svc.DownloadSourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), exc.status
+
+
+@bp.route("/api/news/download-sources/cleanup", methods=["POST"])
+def api_news_download_sources_cleanup():
+    """Explicit user-initiated deletion of sources older than 90 days.
+
+    Requires ``{"confirm": true}``; runs as a tracked light task with a
+    verified Smart App backup before any deletion. No automatic/scheduled
+    deletion exists.
+    """
+    import download_sources_service as sources_svc
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict) or data.get("confirm") is not True:
+        return jsonify(
+            {
+                "ok": False,
+                "error": "Explicit confirmation (confirm: true) is required for source cleanup.",
+            }
+        ), 400
+
+    def worker():
+        return sources_svc.run_cleanup_task()
+
+    return _start_news_task(
+        "news_source_cleanup",
+        "Deleting source records older than 90 days...",
+        worker,
+    )
+
+
 @bp.route("/api/artists", methods=["GET"])
 def api_artists_list():
     import artists_service as artists_svc

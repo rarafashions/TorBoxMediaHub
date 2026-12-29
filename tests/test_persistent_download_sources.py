@@ -33,8 +33,10 @@ class _SmartDbBase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._old_db_dir = db.DB_DIR
         self._old_db_path = db.DB_PATH
+        self._old_backup_dir = db.BACKUP_DIR
         db.DB_DIR = self._tmp.name
         db.DB_PATH = os.path.join(self._tmp.name, "media.db")
+        db.BACKUP_DIR = os.path.join(self._tmp.name, "backups")
         db.init_db()
         smart_db.init_smart_db()
         self.client = app_module.app.test_client()
@@ -42,6 +44,7 @@ class _SmartDbBase(unittest.TestCase):
     def tearDown(self):
         db.DB_DIR = self._old_db_dir
         db.DB_PATH = self._old_db_path
+        db.BACKUP_DIR = self._old_backup_dir
         self._tmp.cleanup()
 
     def _torrent(self, **overrides):
@@ -324,16 +327,21 @@ class UpsertLookupTests(_SmartDbBase):
         self.assertEqual(row["display_title"], "Renamed release")
         self.assertEqual(row["size_bytes"], 4321)
 
-    def test_lookup_filters_expired_rows_and_supports_ids_and_identity(self):
+    def test_lookup_returns_retained_rows_of_any_age_and_supports_filters(self):
         now = datetime(2026, 12, 29, 12, 0, 0)
         old = now - timedelta(days=91)
         recent = now - timedelta(days=10)
         svc.upsert_download_sources("english_adult", [self._torrent(hash=HASH_A)], observed_at=old)
         svc.upsert_download_sources("english_adult", [self._nzb()], observed_at=recent)
+        # Product Owner direction: lookup does not exclude records older than 90 days.
         rows = svc.lookup_download_sources("english_adult", now=now)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["identity_kind"], "drunkenslug_guid")
-        by_id = svc.lookup_download_sources("english_adult", ids=[rows[0]["source_id"]], now=now)
+        self.assertEqual(len(rows), 2)
+        identities = {row["identity_kind"] for row in rows}
+        self.assertEqual(identities, {"infohash", "drunkenslug_guid"})
+        nzb_row = next(row for row in rows if row["identity_kind"] == "drunkenslug_guid")
+        by_id = svc.lookup_download_sources(
+            "english_adult", ids=[nzb_row["source_id"]], now=now
+        )
         self.assertEqual(len(by_id), 1)
         by_identity = svc.lookup_download_sources(
             "english_adult", identity="drunkenslug_guid:fixture-guid-001", now=now
@@ -459,23 +467,227 @@ class UpsertLookupTests(_SmartDbBase):
         self.assertTrue(rows[HASH_B]["stale"])
         self.assertEqual(rows[HASH_B]["last_check_outcome"], "error")
 
-    def test_prune_deletes_only_expired_rows_in_bounded_batches(self):
+    def test_prune_keeps_links_of_undeleted_rows_and_respects_boundary(self):
         now = datetime(2026, 12, 29, 12, 0, 0)
-        old = now - timedelta(days=120)
-        fresh = now - timedelta(days=5)
-        for index, char in enumerate(("a", "b", "c")):
-            svc.upsert_download_sources(
+        cutoff = now - timedelta(days=90)
+        expired = cutoff - timedelta(seconds=1)
+        exact = cutoff
+        ids = []
+        for i, key in enumerate(("pick_a", "pick_b", "pick_c")):
+            res = svc.upsert_download_sources(
                 "english_adult",
-                [self._torrent(hash=(char * 40))],
-                observed_at=old,
+                [self._nzb(
+                    provider_key="prowlarr",
+                    nzb_indexer="prowlarr",
+                    nzb_item_id="",
+                    display_title=f"Expired {i}",
+                    association_scope="ai_curator_pick",
+                    association_key=key,
+                )],
+                observed_at=expired,
             )
-        svc.upsert_download_sources("english_adult", [self._nzb()], observed_at=fresh)
+            ids.append(res["results"][0]["source_id"])
+        exact_res = svc.upsert_download_sources(
+            "english_adult",
+            [self._torrent(
+                display_title="Exact boundary",
+                association_scope="ai_pick",
+                association_key="boundary",
+            )],
+            observed_at=exact,
+        )
+        exact_id = exact_res["results"][0]["source_id"]
+
+        def link_count(source_id):
+            with smart_db.get_connection() as conn:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM download_source_links WHERE source_id=?",
+                    (source_id,),
+                ).fetchone()[0]
+
+        # batch=2 deletes links+rows only for the 2 selected expired IDs; the
+        # remaining expired row keeps its link, and the exact 90-day boundary
+        # row is not considered expired.
         self.assertEqual(svc.prune_download_sources(now=now, batch=2), 2)
+        rows = svc.lookup_download_sources("english_adult", now=now)
+        self.assertEqual(len(rows), 2)
+        remaining = {row["source_id"] for row in rows}
+        self.assertIn(exact_id, remaining)
+        survivor = next(iter(remaining - {exact_id}))
+        self.assertEqual(link_count(survivor), 1)
+        self.assertEqual(link_count(exact_id), 1)
+        for old_id in ids:
+            if old_id != survivor:
+                self.assertEqual(link_count(old_id), 0)
+        # Next call removes the remaining expired row only (idempotent after).
         self.assertEqual(svc.prune_download_sources(now=now, batch=500), 1)
         self.assertEqual(svc.prune_download_sources(now=now, batch=500), 0)
         rows = svc.lookup_download_sources("english_adult", now=now)
+        self.assertEqual([row["source_id"] for row in rows], [exact_id])
+        self.assertEqual(link_count(exact_id), 1)
+
+    def test_prune_rolls_back_links_and_rows_when_delete_fails(self):
+        now = datetime(2026, 12, 29, 12, 0, 0)
+        old = now - timedelta(days=120)
+        res = svc.upsert_download_sources(
+            "english_adult",
+            [self._nzb(
+                provider_key="prowlarr",
+                nzb_indexer="prowlarr",
+                nzb_item_id="",
+                display_title="Rollback row",
+                association_scope="ai_curator_pick",
+                association_key="pick_rb",
+            )],
+            observed_at=old,
+        )
+        source_id = res["results"][0]["source_id"]
+        with smart_db.get_connection() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_link_delete BEFORE DELETE ON download_source_links "
+                "BEGIN SELECT RAISE(ABORT, 'forced failure'); END"
+            )
+            conn.commit()
+        with self.assertRaises(Exception):
+            svc.prune_download_sources(now=now, batch=500)
+        with smart_db.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM download_sources").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM download_source_links").fetchone()[0], 1)
+            conn.execute("DROP TRIGGER fail_link_delete")
+            conn.commit()
+        self.assertEqual(
+            source_id, svc.lookup_download_sources("english_adult", now=now)[0]["source_id"]
+        )
+
+
+class StorageStatsCleanupTests(_SmartDbBase):
+    def _seed(self, now):
+        old = now - timedelta(days=120)
+        recent = now - timedelta(days=5)
+        svc.upsert_download_sources(
+            "english_adult",
+            [
+                self._torrent(association_scope="ai_curator_pick", association_key="pick_old1"),
+                self._torrent(
+                    hash=HASH_B, provider_key="knaben", display_title="Old 2",
+                    association_scope="ai_curator_pick", association_key="pick_old2",
+                ),
+            ],
+            observed_at=old,
+        )
+        svc.upsert_download_sources(
+            "english_adult",
+            [self._nzb(association_scope="ai_curator_pick", association_key="pick_new")],
+            observed_at=recent,
+        )
+        return old, recent
+
+    def test_storage_stats_report_counts_providers_and_size_read_only(self):
+        now = datetime(2026, 12, 29, 12, 0, 0)
+        old, recent = self._seed(now)
+        with patch.object(
+            smart_db, "init_smart_db", side_effect=AssertionError("stats migrated schema")
+        ):
+            stats = svc.download_source_storage_stats(now=now)
+        self.assertTrue(stats["ok"])
+        self.assertEqual(stats["total_sources"], 3)
+        self.assertEqual(stats["recent_sources"], 1)
+        self.assertEqual(stats["expired_sources"], 2)
+        self.assertGreater(stats["database_size_bytes"], 0)
+        self.assertEqual(stats["oldest_observed_at"], old.isoformat(timespec="seconds"))
+        self.assertEqual(stats["newest_observed_at"], recent.isoformat(timespec="seconds"))
+        providers = {p["provider"]: p for p in stats["providers"]}
+        self.assertEqual(providers["prowlarr"], {"provider": "prowlarr", "total": 1, "expired": 1})
+        self.assertEqual(providers["knaben"], {"provider": "knaben", "total": 1, "expired": 1})
+        self.assertEqual(
+            providers["drunkenslug"], {"provider": "drunkenslug", "total": 1, "expired": 0}
+        )
+        self.assertNotIn("http", str(stats).lower())
+        self.assertNotIn("token", str(stats).lower())
+
+    def test_storage_stats_missing_db_is_read_only_zero_summary(self):
+        old_dir = self._tmp.name
+        with tempfile.TemporaryDirectory() as fresh:
+            try:
+                db.DB_DIR = fresh
+                with patch.object(
+                    smart_db, "init_smart_db", side_effect=AssertionError("stats migrated schema")
+                ):
+                    stats = svc.download_source_storage_stats()
+                self.assertEqual(stats["total_sources"], 0)
+                self.assertEqual(stats["expired_sources"], 0)
+                self.assertEqual(stats["providers"], [])
+                self.assertFalse(os.path.exists(os.path.join(fresh, "smart_app.db")))
+            finally:
+                db.DB_DIR = old_dir
+
+    def test_explicit_cleanup_creates_verified_backup_and_keeps_fresh_rows(self):
+        now = datetime(2026, 12, 29, 12, 0, 0)
+        self._seed(now)
+        result = svc.cleanup_expired_download_sources(now=now)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["deleted"], 2)
+        self.assertEqual(result["remaining"], 0)
+        self.assertTrue(result["backup"].startswith("smart_app_backup_pre_source_cleanup_"))
+        backup_path = os.path.join(db.BACKUP_DIR, result["backup"])
+        self.assertTrue(os.path.isfile(backup_path))
+        import sqlite3 as _sqlite3
+
+        conn = _sqlite3.connect(backup_path)
+        try:
+            self.assertEqual(conn.execute("PRAGMA integrity_check;").fetchone()[0], "ok")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM download_sources").fetchone()[0], 3)
+        finally:
+            conn.close()
+        rows = svc.lookup_download_sources("english_adult", now=now)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["identity_kind"], "drunkenslug_guid")
+        with smart_db.get_connection() as conn:
+            ids = {r[0] for r in conn.execute("SELECT source_id FROM download_sources").fetchall()}
+            linked = {
+                r[0]
+                for r in conn.execute("SELECT DISTINCT source_id FROM download_source_links").fetchall()
+            }
+        self.assertEqual(ids, linked)
+        backups_before = len(os.listdir(db.BACKUP_DIR))
+        again = svc.cleanup_expired_download_sources(now=now)
+        self.assertEqual(again["deleted"], 0)
+        self.assertEqual(again["backup"], "")
+        self.assertEqual(len(os.listdir(db.BACKUP_DIR)), backups_before)
+
+    def test_cleanup_handles_more_than_500_with_cancellation_and_partial_batches(self):
+        now = datetime(2026, 12, 29, 12, 0, 0)
+        old = now - timedelta(days=120)
+        records = [
+            self._torrent(
+                hash=f"{i + 1:040x}",
+                display_title=f"Old {i}",
+                association_scope="ai_curator_pick",
+                association_key=f"pick_{i}",
+            )
+            for i in range(505)
+        ]
+        svc.upsert_download_sources_chunked("english_adult", records, observed_at=old)
+        calls = {"n": 0}
+
+        def cancel_after_second():
+            calls["n"] += 1
+            if calls["n"] > 2:
+                raise task_state.TaskCancelled("cancelled")
+
+        with self.assertRaises(task_state.TaskCancelled):
+            svc.cleanup_expired_download_sources(
+                now=now, batch=200, raise_if_cancelled=cancel_after_second
+            )
+        stats = svc.download_source_storage_stats(now=now)
+        self.assertEqual(stats["total_sources"], 105)
+        self.assertEqual(stats["expired_sources"], 105)
+        with smart_db.get_connection() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM download_source_links").fetchone()[0], 105)
+        final = svc.cleanup_expired_download_sources(now=now, batch=200)
+        self.assertEqual(final["deleted"], 105)
+        self.assertEqual(final["remaining"], 0)
+        self.assertEqual(svc.download_source_storage_stats(now=now)["total_sources"], 0)
 
 
 class RefreshTests(_SmartDbBase):
@@ -839,6 +1051,65 @@ class TorboxCacheCheckTests(unittest.TestCase):
             )
         self.assertEqual(cached, {HASH_A})
         self.assertTrue(diag.get("ok"))
+
+
+    # (storage route tests are defined in SourceStorageRouteTests below)
+class SourceStorageRouteTests(_SmartDbBase):
+    def test_source_storage_stats_and_cleanup_routes(self):
+        self.assertIn("news_source_cleanup", task_state.LIGHT_TASK_TYPES)
+        self.assertIn("news_source_cleanup", task_state.CANCELLABLE_TASK_TYPES)
+        self.assertEqual(task_state.task_label("news_source_cleanup"), "News source cleanup")
+        stats_resp = self.client.get("/api/news/download-sources/stats")
+        self.assertEqual(stats_resp.status_code, 200)
+        stats = stats_resp.get_json()
+        self.assertTrue(stats["ok"])
+        for key in (
+            "total_sources", "recent_sources", "expired_sources",
+            "database_size_bytes", "oldest_observed_at", "newest_observed_at", "providers",
+        ):
+            self.assertIn(key, stats)
+        self.assertEqual(stats["total_sources"], 0)
+        for bad_body in ({}, {"confirm": False}, {"confirm": "true"}):
+            resp = self.client.post("/api/news/download-sources/cleanup", json=bad_body)
+            self.assertEqual(resp.status_code, 400)
+        # No expired data: explicit cleanup is a safe no-op tracked task.
+        resp = self.client.post("/api/news/download-sources/cleanup", json={"confirm": True})
+        self.assertEqual(resp.status_code, 200)
+        result = wait_task_result(self.client, resp)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["deleted"], 0)
+        self.assertEqual(result["remaining"], 0)
+        recent = task_state.TASK_MGR.recent_tasks()
+        self.assertTrue(
+            any(
+                t["task_type"] == "news_source_cleanup"
+                and t["label"] == "News source cleanup"
+                for t in recent
+            )
+        )
+
+    def test_cleanup_route_conflicts_with_active_task(self):
+        gate = threading.Event()
+
+        def slow_worker(batch=500):
+            gate.wait(5)
+            return {
+                "task": "news_source_cleanup", "ok": True,
+                "deleted": 0, "remaining": 0, "backup": "",
+            }
+
+        with patch.object(svc, "run_cleanup_task", side_effect=slow_worker):
+            first = self.client.post(
+                "/api/news/download-sources/cleanup", json={"confirm": True}
+            )
+            self.assertEqual(first.status_code, 200)
+            second = self.client.post(
+                "/api/news/download-sources/cleanup", json={"confirm": True}
+            )
+            self.assertEqual(second.status_code, 409)
+            self.assertIn("active_task", second.get_json())
+            gate.set()
+            wait_task_result(self.client, first)
 
 
 class StagedSearchPersistenceTests(_SmartDbBase):
