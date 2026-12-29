@@ -136,6 +136,67 @@ _VIDEO_EXTENSIONS = (
 )
 
 
+def delete_torbox_cloud_item(
+    api_key: str,
+    kind: str,
+    item_id: str,
+) -> Dict[str, Any]:
+    """Delete a TorBox cloud item (torrent/usenet/webdl) via the control endpoint.
+
+    Mirrors the delete path used by ``media_actions.delete_media_physical`` for
+    cloud sources, so the user-initiated Cancel behaves exactly like deleting a
+    source download: ``operation=delete`` on the kind-specific control endpoint.
+    Returns a small status dict for the route to shape the HTTP response.
+    """
+    outcome: Dict[str, Any] = {"ok": False, "deleted": False, "already_missing": False, "error": ""}
+    kind = str(kind or "").strip().lower()
+    item_id = str(item_id or "").strip()
+    if kind not in {"torrent", "usenet", "webdl"}:
+        outcome["error"] = f"Unknown TorBox item type ({kind or 'empty'}); nothing deleted."
+        return outcome
+    if not item_id:
+        outcome["error"] = "TorBox item ID is empty; nothing deleted."
+        return outcome
+    if not api_key:
+        outcome["error"] = "TorBox API key is not set."
+        return outcome
+
+    endpoint_by_kind = {
+        "usenet": ("usenet/controlusenetdownload", "usenet_id"),
+        "webdl": ("webdl/controlwebdownload", "webdl_id"),
+        "torrent": ("torrents/controltorrent", "torrent_id"),
+    }
+    endpoint, id_field = endpoint_by_kind[kind]
+    headers = {"Authorization": f"Bearer {api_key.strip()}"}
+    try:
+        resp = meta_eng.HTTP_SESSION.post(
+            f"{TORBOX_API_BASE}/{endpoint}",
+            headers=headers,
+            json={
+                id_field: int(item_id) if item_id.isdigit() else item_id,
+                "operation": "delete",
+            },
+            timeout=15,
+        )
+    except Exception as exc:
+        outcome["error"] = f"TorBox delete request failed; nothing changed: {exc}"
+        return outcome
+    if resp.status_code in (200, 201, 204):
+        outcome["ok"] = True
+        outcome["deleted"] = True
+        return outcome
+    if resp.status_code == 404:
+        # Safe: a later attempt won't double-delete on retry.
+        outcome["ok"] = True
+        outcome["already_missing"] = True
+        outcome["error"] = "TorBox item was already missing."
+        return outcome
+    outcome["error"] = (
+        f"TorBox rejected the delete (HTTP {resp.status_code}); {resp.text[:160]}"
+    )
+    return outcome
+
+
 def _pick_usenet_stream_file(files: Any) -> Optional[str]:
     """Largest video file in a TorBox Usenet entry, or ``""``.
 

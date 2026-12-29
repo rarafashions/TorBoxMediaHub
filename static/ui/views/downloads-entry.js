@@ -126,20 +126,67 @@ export async function loadDownloadsView(ctx) {
   }
 }
 
+function torboxStateLabel(item) {
+  const state = String((item && item.download_state) || "").trim().toLowerCase();
+  const labels = {
+    queued: "Queued",
+    downloading: "Downloading",
+    processing: "Preparing files — waiting for TorBox to make them available",
+    uploading: "Finalizing",
+    completed: "Completed",
+    paused: "Paused",
+    error: "Failed",
+    failed: "Failed",
+    deleted: "Removed",
+  };
+  return labels[state] || (state ? state.charAt(0).toUpperCase() + state.slice(1) : "Queued");
+}
+
 function buildTorboxPanel(ctx) {
-  const { state, el, progressBar, normalizeProgress, numberLabel, panel, row, pill, stageChips } = ctx;
+  const {
+    state, el, progressBar, normalizeProgress, numberLabel, panel, row, pill, stageChips,
+    confirmDialog, api, jsonBody, toast, loadDownloads, runAsyncAction,
+  } = ctx;
   const data = state.downloads.watch;
   const active = data && Array.isArray(data.active) ? data.active : [];
   const syncing = data && Array.isArray(data.syncing) ? data.syncing : [];
   const imported = data && Array.isArray(data.newly_imported) ? data.newly_imported : [];
   const rows = [];
   for (const item of active) {
+    const finished = Boolean(item.finished);
+    const label = torboxStateLabel(item);
+    const cancelButton = finished
+      ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Cancel", disabled: true })
+      : el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Cancel",
+        onclick: async (e) => {
+          const btn = e.currentTarget;
+          if (!await confirmDialog({
+            title: "Cancel download",
+            message: "Cancel this download and stop monitoring it? The TorBox cloud download will be deleted.",
+            confirmLabel: "Cancel download",
+          })) return;
+          try {
+            await runAsyncAction(btn, async () => {
+              await api(
+                `/api/torbox/watch/${encodeURIComponent(item.kind || "torrent")}/${encodeURIComponent(item.item_id || "")}/cancel`,
+                jsonBody({})
+              );
+              toast("Download cancelled.");
+              loadDownloads();
+            }, { busyText: "Cancelling..." });
+          } catch (err) {
+            toast(`Failed to cancel: ${err.message}`);
+          }
+        },
+      });
     rows.push(row(
       item.title || "TorBox item",
-      [item.source_label, item.category, (item.kind || "").toUpperCase(), item.download_state || "queued"].filter(Boolean).join(" · "),
+      [item.source_label, item.category, (item.kind || "").toUpperCase(), label].filter(Boolean).join(" · "),
       el("div", { class: "v6-row__meter" },
         progressBar(normalizeProgress(item.progress)),
-        el("span", { class: "v6-meterline__val", text: `${Math.round(normalizeProgress(item.progress))}%` })
+        el("span", { class: "v6-meterline__val", text: `${Math.round(normalizeProgress(item.progress))}%` }),
+        cancelButton
       )
     ));
   }

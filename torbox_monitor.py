@@ -249,6 +249,70 @@ class TorboxDownloadMonitor:
                 self._thread_started = True
                 threading.Thread(target=self._loop, daemon=True).start()
 
+    def watch_entry_state(self, kind: str, item_id: str) -> Dict[str, Any]:
+        """Peek at one monitored entry without mutating the watchlist."""
+        key = f"{kind}:{item_id}"
+        with self._lock:
+            entry = self.watched_items.get(key)
+            if entry is None:
+                if any(item.get("key") == key for item in self.syncing_items):
+                    # Already moved to the auto-import queue: cancel is closed.
+                    return {"found": True, "finished": True, "key": key}
+                return {"found": False, "finished": False, "key": key}
+            finished = bool(entry.get("finished")) or entry.get("library_stage") in (
+                "queued",
+                "importing",
+            )
+            return {"found": True, "finished": finished, "key": key}
+
+    def cancel(self, kind: str, item_id: str) -> Dict[str, Any]:
+        """Cancel a non-finished monitored TorBox download (user-initiated).
+
+        The monitor row is dropped, the import hint is forgotten, and the entry
+        is removed from the syncing list. ``recently_imported`` is not touched:
+        the item was never imported, so there is no completion event to report.
+        Returns a small status payload so the route can shape the HTTP response.
+        """
+        key = f"{kind}:{item_id}"
+        result: Dict[str, Any] = {"ok": False, "found": False, "finished": False, "key": key}
+        with self._lock:
+            entry = self.watched_items.get(key)
+            if entry is None:
+                if any(item.get("key") == key for item in self.syncing_items):
+                    result["found"] = True
+                    result["finished"] = True
+                return result
+            result["found"] = True
+            if bool(entry.get("finished")) or entry.get("library_stage") in (
+                "queued",
+                "importing",
+            ):
+                # Already complete or mid-import: auto-add must continue; the UI
+                # disables Cancel in this state, so this is only a safety guard.
+                result["finished"] = True
+                return result
+            del self.watched_items[key]
+            result["ok"] = True
+            result["entry"] = dict(entry)
+        _forget_import_hints(key)
+        return result
+
+    def restore_cancelled(self, kind: str, item_id: str, entry: Optional[Dict[str, Any]]) -> bool:
+        """Put a cancelled entry back when the TorBox delete did not go through.
+
+        The in-memory hint was already forgotten by ``cancel``; the persistent DB
+        copy in ``torbox_import_hints`` is still read by the import collector, so
+        the restored entry keeps its category, cover and metadata.
+        """
+        if not isinstance(entry, dict):
+            return False
+        key = f"{kind}:{item_id}"
+        with self._lock:
+            if key in self.watched_items:
+                return False
+            self.watched_items[key] = entry
+        return True
+
     def set_library_progress(self, keys: Any, stage: str, message: str, status: str = "ok") -> None:
         """Update the import stage shown under a completed cloud download.
 
@@ -458,10 +522,12 @@ class TorboxDownloadMonitor:
             completed_entries: List[Dict[str, Any]] = []
             with self._lock:
                 for key, entry in list(self.watched_items.items()):
-                    if time.time() - entry["added_at"] > 21600:
-                        del self.watched_items[key]
-                        _forget_import_hints(key)
-                        continue
+                    # No silent time-based expiry: an entry stays monitored while
+                    # it is still alive (or until it finishes, fails with a
+                    # terminal TorBox state, or the user cancels it). The old
+                    # 6-hour drop made a transient "processing" state look like
+                    # a permanent failure even when TorBox later made the files
+                    # available.
                     if key not in snapshot:
                         continue
 
@@ -472,9 +538,12 @@ class TorboxDownloadMonitor:
                     prog = float(remote.get("progress") or 0.0)
                     state_txt = str(remote.get("download_state") or "downloading")
                     low_state = state_txt.strip().lower()
-                    is_failed = low_state in ("error", "failed", "deleted") or (
-                        bool(remote.get("download_finished")) and remote.get("download_present") is False
-                    )
+                    # Only terminal TorBox states are failures. A finished-but-
+                    # not-yet-present usenet/torrent item is still being
+                    # prepared by TorBox; treating it as failed immediately made
+                    # auto-add silently drop valid downloads. The user decides
+                    # when to stop waiting via the Cancel action.
+                    is_failed = low_state in ("error", "failed", "deleted")
                     is_done = (not is_failed) and bool(remote.get("download_finished")) and (
                         remote.get("download_present") is not False
                     )
@@ -486,9 +555,7 @@ class TorboxDownloadMonitor:
                     if is_failed:
                         entry["library_stage"] = "failed"
                         entry["library_message"] = (
-                            "TorBox download finished with no files present."
-                            if bool(remote.get("download_finished"))
-                            else f"TorBox download {low_state}."
+                            f"TorBox download {low_state}."
                         )
                         entry["imported_at"] = time.time()
                         self.recently_imported.append(dict(entry))

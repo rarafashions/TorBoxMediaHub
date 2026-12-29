@@ -6,7 +6,7 @@ from import_policy import _import_origin_label, _release_quality_score, _sanitiz
 from requests.exceptions import RequestException, Timeout
 from search_providers import _sanitize_error_text, _search_public_nzb_candidates, _search_public_torrent_candidates, _search_universal_torrent_candidates
 from task_state import TASK_MGR
-from torbox_api import TORBOX_API_BASE, _check_torbox_cached_hashes, _get_torbox_user_info
+from torbox_api import TORBOX_API_BASE, _check_torbox_cached_hashes, _get_torbox_user_info, delete_torbox_cloud_item
 from torbox_monitor import TORBOX_MONITOR
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
@@ -2712,6 +2712,76 @@ def api_torbox_watch_status():
     """Returns progress of monitored TorBox downloads and any newly auto-imported items."""
     consume_imported = request.args.get("consume_imported", "1").strip() != "0"
     return jsonify({"ok": True, **TORBOX_MONITOR.status(consume_imported=consume_imported)})
+
+
+@bp.route("/api/torbox/watch/<kind>/<item_id>/cancel", methods=["POST"])
+def api_torbox_watch_cancel(kind: str, item_id: str):
+    """User-initiated cancel of a monitored TorBox cloud download.
+
+    Only valid while the download has not finished. Finishing moves the entry to
+    the auto-import queue, so a late cancel is rejected with 409 and the import
+    continues. When cancelled, the TorBox cloud item is deleted best-effort via
+    the same control endpoint ``media_actions`` uses, then the monitor row and
+    import hint are dropped.
+    """
+    kind = str(kind or "").strip().lower()
+    item_id = str(item_id or "").strip()
+    if kind not in ("torrent", "usenet", "webdl"):
+        return jsonify({"ok": False, "error": "Unknown TorBox item type."}), 400
+    if not item_id:
+        return jsonify({"ok": False, "error": "TorBox item ID is required."}), 400
+
+    state = TORBOX_MONITOR.watch_entry_state(kind, item_id)
+    if not state.get("found"):
+        return jsonify({"ok": False, "error": "TorBox download is not being monitored."}), 404
+    if state.get("finished"):
+        return jsonify(
+            {
+                "ok": False,
+                "error": "Download already finished; auto-add is in progress. Cancel is disabled.",
+                "finished": True,
+            }
+        ), 409
+
+    settings = db.get_settings()
+    api_key = (settings.get("torbox_api_key") or "").strip()
+    if not api_key:
+        return jsonify({"ok": False, "error": "TorBox API Key is not configured."}), 400
+
+    # Cancel locally first (atomic pop from the watchlist) so the monitor loop
+    # cannot move this entry into auto-import while the TorBox delete is in
+    # flight. If TorBox rejects the delete, restore the entry for a retry.
+    status = TORBOX_MONITOR.cancel(kind, item_id)
+    if not status.get("ok"):
+        if status.get("finished"):
+            return jsonify(
+                {
+                    "ok": False,
+                    "error": "Download already finished; auto-add is in progress. Cancel is disabled.",
+                    "finished": True,
+                }
+            ), 409
+        return jsonify({"ok": False, "error": "TorBox download is not being monitored."}), 404
+
+    deletion = delete_torbox_cloud_item(api_key, kind, item_id)
+    if not deletion.get("ok"):
+        # Mirror media_actions: if the TorBox delete is rejected, keep the watch
+        # so the user can retry the cancel instead of orphaning the download.
+        TORBOX_MONITOR.restore_cancelled(kind, item_id, status.get("entry"))
+        return jsonify({"ok": False, "error": deletion.get("error") or "TorBox delete failed."}), 502
+
+    return jsonify(
+        {
+            "ok": True,
+            "cancelled": True,
+            "key": status.get("key"),
+            "kind": kind,
+            "item_id": item_id,
+            "torbox_deleted": bool(deletion.get("deleted")),
+            "torbox_already_missing": bool(deletion.get("already_missing")),
+            "message": "Download cancelled and removed from monitoring.",
+        }
+    ), 200
 
 
 @bp.route("/api/series/download-status", methods=["GET"])
