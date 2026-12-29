@@ -788,6 +788,7 @@ def api_media_enrich_single(media_id: int):
         enriched["file_name"] = item["file_name"]
         enriched["_force_meta"] = True
         db.upsert_media_item(enriched)
+        meta_eng.persist_enrichment_aliases(enriched)
         if enriched.get("poster_status"):
             db.update_media_poster_state(
                 media_id,

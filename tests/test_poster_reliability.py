@@ -301,7 +301,9 @@ class MetadataEnrichmentPosterIntegrationTests(unittest.TestCase):
             "local_poster_path": "manual-poster.jpg", "poster_error": None,
         }
         result = meta.enrich_media_item(item, {"tmdb_api_key": "test"})
-        _tmdb.assert_called_once_with("Confirmed Show", "test", year=None, prefer_tv=True, diagnostics=[])
+        _tmdb.assert_called_once_with(
+            "Confirmed Show", "test", year=None, prefer_tv=True, diagnostics=[], language="en-US",
+        )
         poster_download.assert_not_called()
         self.assertEqual(result["poster_url"], "https://cdn.example/manual.jpg")
         self.assertEqual(result["local_poster_path"], "manual-poster.jpg")

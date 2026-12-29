@@ -245,6 +245,104 @@ def _title_similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, na, nb).ratio()
 
 
+def _dedupe_text_values(values: Any, exclude: Any = (), limit: int = 12) -> List[str]:
+    """Return unique, trimmed non-empty title strings bounded to ``limit``."""
+    excluded = {
+        " ".join(str(item or "").split()).strip().casefold()
+        for item in (exclude or ())
+        if str(item or "").strip()
+    }
+    out: List[str] = []
+    seen = set()
+    for raw in values or []:
+        text = " ".join(str(raw or "").split()).strip()
+        if not text or len(text) > 300:
+            continue
+        folded = text.casefold()
+        if folded in seen or folded in excluded:
+            continue
+        seen.add(folded)
+        out.append(text)
+        if len(out) >= max(1, int(limit or 12)):
+            break
+    return out
+
+
+def _tmdb_aliases(det: Dict[str, Any], endpoint: str, resolved_title: str, original_title: Optional[str]) -> List[str]:
+    """Collect alternative titles/translations returned by a TMDb detail call."""
+    values: List[str] = []
+    alt = det.get("alternative_titles") or {}
+    if isinstance(alt, dict):
+        rows = alt.get("titles") if endpoint == "movie" else alt.get("results")
+        if not isinstance(rows, list):
+            rows = alt.get("titles") or alt.get("results") or []
+        for row in rows or []:
+            if isinstance(row, dict):
+                values.append(row.get("title") or row.get("name"))
+    translations = det.get("translations") or {}
+    trans_rows = translations.get("translations") if isinstance(translations, dict) else []
+    for row in trans_rows or []:
+        if not isinstance(row, dict):
+            continue
+        data = row.get("data") if isinstance(row.get("data"), dict) else {}
+        values.append(data.get("title") or data.get("name") or row.get("title") or row.get("name"))
+    return _dedupe_text_values(values, exclude=(resolved_title, original_title), limit=12)
+
+
+def _stored_series_aliases(item: Dict[str, Any], category: Any, fallback_title: str) -> List[str]:
+    """Read stored provider aliases for fallback search queries (DB-backed items only)."""
+    if not (item.get("id") or item.get("series_key")):
+        return []
+    cat = str(category or item.get("content_category") or "").strip().lower()
+    if not cat or cat == "uncategorized":
+        return []
+    try:
+        import database_manager as db
+        key = item.get("series_key") or db.series_identity_key(
+            cat,
+            item.get("series_title") or fallback_title,
+            item.get("tmdb_id"),
+            item.get("anilist_id"),
+        )
+        if not key:
+            return []
+        meta = db.get_series_meta(cat, key) or {}
+        raw = meta.get("aliases") or []
+        if not isinstance(raw, list):
+            return []
+        return _dedupe_text_values(
+            raw,
+            exclude=(item.get("title"), item.get("series_title"), fallback_title),
+            limit=6,
+        )
+    except Exception:
+        return []
+
+
+def persist_enrichment_aliases(enriched: Dict[str, Any]) -> bool:
+    """Persist provider aliases returned by enrichment into ``series_meta.aliases_json``."""
+    aliases = enriched.get("aliases") if isinstance(enriched, dict) else None
+    if not isinstance(aliases, list) or not aliases:
+        return False
+    cat = str(enriched.get("content_category") or "").strip().lower()
+    if not cat or cat == "uncategorized":
+        return False
+    try:
+        import database_manager as db
+        key = db.series_identity_key(
+            cat,
+            enriched.get("series_title") or enriched.get("title"),
+            enriched.get("tmdb_id"),
+            enriched.get("anilist_id"),
+        )
+        if not key:
+            return False
+        db.merge_series_meta_aliases(cat, key, aliases)
+        return True
+    except Exception:
+        return False
+
+
 def _extract_year(text: str) -> Optional[int]:
     m = re.search(rf"(?:^|[\s._\-\(\[])({title_policy._YEAR_TOKEN})(?:$|[\s._\-\)\]])", text or "")
     if m:
@@ -1088,6 +1186,7 @@ def _fetch_tpdb_jav_metadata(
             rel_date = detail.get("date")
             raw_title = detail.get("title") or title_hint or code_id
             title = _strip_jav_code_prefix(raw_title, code_id)
+            original_title = raw_title if raw_title.strip().casefold() != title.strip().casefold() else ""
             if diagnostics is not None:
                 diagnostics.append({"provider": "theporndb_jav", "status": "matched", "query": parse_query,
                                     "matched_title": title, "poster_available": bool(poster)})
@@ -1095,7 +1194,7 @@ def _fetch_tpdb_jav_metadata(
                 "code_id": code_id,
                 "title": title,
                 "series_title": title,
-                "original_title": raw_title,
+                "original_title": original_title,
                 "year": _extract_year(rel_date or ""),
                 "release_date": rel_date,
                 "runtime": int((detail.get("duration") or 0) // 60) if detail.get("duration") else 0,
@@ -1123,17 +1222,37 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
     code_upper = code_id.upper().strip()
     code_slug = code_upper.lower()
 
+    def _normalize_javword(meta: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(meta, dict):
+            return meta
+        raw_title = str(meta.get("title") or "").strip()
+        title = _strip_jav_code_prefix(raw_title, code_upper)
+        normalized = dict(meta)
+        normalized["title"] = title or code_upper
+        normalized["series_title"] = (
+            _strip_jav_code_prefix(str(meta.get("series_title") or title), code_upper)
+            or normalized["title"]
+        )
+        raw_original = str(meta.get("original_title") or "").strip()
+        original = raw_original or raw_title
+        normalized["original_title"] = (
+            original if original.casefold() != normalized["title"].casefold() else ""
+        )
+        return normalized
+
     # 0. Local-first JavWord catalog (/en/v/<CODE_ID> cached in jav_local_catalog)
     try:
         import javword_catalog_service as jw_cat
 
         local_jw = jw_cat.get_local_jav_metadata(code_upper)
         if local_jw and local_jw.get("poster_url"):
+            local_jw = _normalize_javword(local_jw)
             if diagnostics is not None:
                 diagnostics.append({"provider": "javword_local", "status": "matched", "matched_title": local_jw.get("title"), "poster_available": True})
             return local_jw
         live_jw = local_jw or jw_cat.fetch_and_cache_javword_movie(code_upper)
         if live_jw and live_jw.get("poster_url"):
+            live_jw = _normalize_javword(live_jw)
             if diagnostics is not None:
                 diagnostics.append({"provider": "javword", "status": "matched", "matched_title": live_jw.get("title"), "poster_available": True})
             return live_jw
@@ -1193,7 +1312,9 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
                 "code_id": code_upper,
                 "title": title,
                 "series_title": title,
-                "original_title": raw_title,
+                "original_title": (
+                    raw_title if raw_title.strip().casefold() != title.strip().casefold() else ""
+                ),
                 "year": _extract_year(rel_date or ""),
                 "release_date": rel_date,
                 "runtime": runtime,
@@ -1286,7 +1407,33 @@ def _fetch_tpdb_metadata(
                     diag.append({"provider": "theporndb", "endpoint": endpoint, "status": "no_results"})
                     continue
 
-                sc = data[0]
+                rows = [row for row in data if isinstance(row, dict)]
+                if not rows:
+                    diag.append({"provider": "theporndb", "endpoint": endpoint, "status": "no_results"})
+                    continue
+
+                def _row_score(row: Dict[str, Any]) -> float:
+                    row_title = str(row.get("title") or "")
+                    score = _title_similarity(clean_q, row_title)
+                    site_obj = row.get("site") if isinstance(row.get("site"), dict) else {}
+                    site_name = str(site_obj.get("name") or "")
+                    if studio_hint and site_name:
+                        score = max(
+                            score,
+                            _title_similarity(f"{studio_hint} {clean_q}", f"{site_name} {row_title}"),
+                        )
+                    return score
+
+                sc = max(rows, key=_row_score)
+                match_score = _row_score(sc)
+                if match_score < 0.35:
+                    diag.append({
+                        "provider": "theporndb",
+                        "endpoint": endpoint,
+                        "status": "low_confidence",
+                        "match_score": round(match_score, 3),
+                    })
+                    continue
                 performers = [p.get("name") for p in (sc.get("performers") or []) if p.get("name")]
                 tags = [t.get("name") for t in (sc.get("tags") or []) if t.get("name")]
                 site = (sc.get("site") or {}).get("name") or studio_hint
@@ -1300,11 +1447,17 @@ def _fetch_tpdb_metadata(
                     or sc.get("image")
                 )
                 t_val = sc.get("title") or clean_q
-                diag.append({"provider": "theporndb", "endpoint": endpoint, "status": "matched"})
+                diag.append({
+                    "provider": "theporndb",
+                    "endpoint": endpoint,
+                    "status": "matched",
+                    "match_score": round(match_score, 3),
+                })
                 return {
                     "title": t_val,
                     "series_title": t_val,
-                    "original_title": sc.get("title"),
+                    # ThePornDB has no separate original title; never duplicate the scene title.
+                    "original_title": "",
                     "year": _extract_year(rel_date or ""),
                     "release_date": rel_date,
                     "runtime": int((sc.get("duration") or 0) // 60) if sc.get("duration") else 0,
@@ -1529,6 +1682,7 @@ def _fetch_tmdb_metadata(
     year: Optional[int] = None,
     prefer_tv: bool = False,
     diagnostics: Optional[List[Dict[str, Any]]] = None,
+    language: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     if not tmdb_api_key or not title_query:
         if diagnostics is not None:
@@ -1536,6 +1690,7 @@ def _fetch_tmdb_metadata(
         return None
 
     api_key = tmdb_api_key.strip()
+    lang = str(language or "en-US").strip() or "en-US"
     endpoints = ["tv"] if prefer_tv else ["movie", "tv"]
     candidates = _build_tmdb_search_candidates(title_query, year)
     best_match: Optional[Dict[str, Any]] = None
@@ -1545,7 +1700,9 @@ def _fetch_tmdb_metadata(
 
     for ep in endpoints:
         for query_index, query in enumerate(candidates):
-            params: Dict[str, Any] = {"api_key": api_key, "query": query, "include_adult": "false"}
+            params: Dict[str, Any] = {
+                "api_key": api_key, "query": query, "include_adult": "false", "language": lang,
+            }
             year_param = "first_air_date_year" if ep == "tv" else "year"
             if year and ep != "tv":
                 params[year_param] = year
@@ -1568,7 +1725,9 @@ def _fetch_tmdb_metadata(
                 # If a year-filtered search is empty, retry the same query without
                 # year, but rank exact-year results decisively above other releases.
                 if not results and year and ep != "tv":
-                    retry_params = {"api_key": api_key, "query": query, "include_adult": "false"}
+                    retry_params = {
+                        "api_key": api_key, "query": query, "include_adult": "false", "language": lang,
+                    }
                     resp = _tmdb_rate_gate.get(
                         f"https://api.themoviedb.org/3/search/{ep}",
                         diagnostics if diagnostics is not None else [],
@@ -1624,12 +1783,16 @@ def _fetch_tmdb_metadata(
 
     try:
         tmdb_id = int(best_match["id"])
-        append = "credits,content_ratings,videos" if best_endpoint == "tv" else "credits,release_dates,videos"
+        append = (
+            "credits,content_ratings,videos,alternative_titles,translations"
+            if best_endpoint == "tv"
+            else "credits,release_dates,videos,alternative_titles,translations"
+        )
         det_resp = _tmdb_rate_gate.get(
             f"https://api.themoviedb.org/3/{best_endpoint}/{tmdb_id}",
             diagnostics if diagnostics is not None else [],
             "tmdb",
-            params={"api_key": api_key, "append_to_response": append},
+            params={"api_key": api_key, "append_to_response": append, "language": lang},
             timeout=10,
         )
         if det_resp is None:
@@ -1670,13 +1833,16 @@ def _fetch_tmdb_metadata(
         poster_path = det.get("poster_path") or best_match.get("poster_path")
         poster_url = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else None
         resolved_title = (det.get("name") if best_endpoint == "tv" else det.get("title")) or title_query
+        resolved_original = det.get("original_name") if best_endpoint == "tv" else det.get("original_title")
+        aliases = _tmdb_aliases(det, best_endpoint, resolved_title, resolved_original)
         resolved_year = _extract_year(rel_date or "") or year
         year_aligned = (abs(int(resolved_year) - int(year)) <= 1) if (year and resolved_year) else None
         confidence = "high" if best_score >= 0.90 else ("medium" if best_score >= 0.72 else "low")
         return {
             "title": resolved_title,
             "series_title": resolved_title,
-            "original_title": det.get("original_name") if best_endpoint == "tv" else det.get("original_title"),
+            "original_title": resolved_original,
+            "aliases": aliases,
             "year": resolved_year,
             "release_date": rel_date,
             "runtime": runtime,
@@ -1728,7 +1894,10 @@ def _fetch_anilist_metadata(
             id
             countryOfOrigin
             episodes
-            title { romaji english native }
+            title { romaji english native userPreferred }
+            synonyms
+            format
+            status
             seasonYear
             duration
             description(asHtml: false)
@@ -1746,7 +1915,10 @@ def _fetch_anilist_metadata(
             id
             countryOfOrigin
             episodes
-            title { romaji english native }
+            title { romaji english native userPreferred }
+            synonyms
+            format
+            status
             seasonYear
             duration
             description(asHtml: false)
@@ -1770,7 +1942,10 @@ def _fetch_anilist_metadata(
                 media = (resp.json().get("data") or {}).get("Media")
                 if media:
                     t_obj = media.get("title") or {}
-                    candidates = [t_obj.get("english"), t_obj.get("romaji"), t_obj.get("native")]
+                    candidates = [
+                        t_obj.get("english"), t_obj.get("romaji"), t_obj.get("native"),
+                        t_obj.get("userPreferred"),
+                    ]
                     sim = max((_title_similarity(title_query, c) for c in candidates if c), default=0.0)
                     season_year = media.get("seasonYear")
                     year_aligned = None
@@ -1794,13 +1969,24 @@ def _fetch_anilist_metadata(
                     else:
                         return None
 
-                    best_title = t_obj.get("english") or t_obj.get("romaji") or title_query
+                    best_title = (
+                        t_obj.get("english") or t_obj.get("romaji")
+                        or t_obj.get("userPreferred") or title_query
+                    )
                     base_series = re.sub(
                         r"(?i)\s*(?:Season\s*\d+|2nd\s*Season|3rd\s*Season|\d+th\s*Season|Part\s*\d+)\s*$",
                         "",
                         best_title,
                     ).strip() or best_title
                     native_title = t_obj.get("native") or t_obj.get("romaji")
+                    alias_values = list(media.get("synonyms") or []) + [
+                        t_obj.get("userPreferred"), t_obj.get("romaji"), t_obj.get("english"),
+                    ]
+                    aliases = _dedupe_text_values(
+                        alias_values,
+                        exclude=(best_title, native_title),
+                        limit=12,
+                    )
                     studios = [s.get("name") for s in ((media.get("studios") or {}).get("nodes") or []) if s.get("name")]
                     cover = (media.get("coverImage") or {}).get("extraLarge") or (media.get("coverImage") or {}).get("large")
                     desc = re.sub(r"<[^>]+>", "", media.get("description") or "").strip()
@@ -1809,6 +1995,9 @@ def _fetch_anilist_metadata(
                         "title": best_title,
                         "series_title": base_series,
                         "original_title": native_title,
+                        "aliases": aliases,
+                        "anilist_format": media.get("format"),
+                        "anilist_status": media.get("status"),
                         "year": media.get("seasonYear"),
                         "runtime": int(media.get("duration") or 24),
                         "studio": studios[0] if studios else None,
@@ -1861,7 +2050,8 @@ def _fetch_tvmaze_fallback(title_query: str) -> Optional[Dict[str, Any]]:
             return {
                 "title": s_name,
                 "series_title": s_name,
-                "original_title": s_name,
+                # TVmaze has one name only; do not store a duplicate original title.
+                "original_title": "",
                 "year": _extract_year(rel or ""),
                 "release_date": rel,
                 "runtime": int(show.get("runtime") or show.get("averageRuntime") or 45),
@@ -2211,27 +2401,52 @@ def fetch_official_series_seasons(
     return None, []
 
 
-def _builtin_title_hints(item: Dict[str, Any]) -> Tuple[List[str], Optional[int]]:
-    """Extract non-manual NFO or embedded container title/year hints if available."""
+def _builtin_hints(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract non-manual NFO or embedded container metadata hints if available."""
+    empty: Dict[str, Any] = {
+        "titles": [], "year": None, "showtitle": "", "season": None,
+        "episode": None, "sorttitle": "",
+    }
     media_id = item.get("id")
     if not media_id:
-        return [], None
+        return empty
     try:
         import builtin_inspection as builtin
         inv = builtin.read_inventory(int(media_id))
     except Exception:
-        return [], None
+        return empty
     if not isinstance(inv, dict):
-        return [], None
+        return empty
     hints: List[str] = []
     year_val: Optional[int] = None
+    showtitle = ""
+    sorttitle = ""
+    season_val: Optional[int] = None
+    episode_val: Optional[int] = None
+
+    def _nfo_int(value: Any) -> Optional[int]:
+        try:
+            parsed_int = int(str(value).strip())
+        except (TypeError, ValueError):
+            return None
+        return parsed_int if 0 <= parsed_int <= 100000 else None
+
     for sidecar in inv.get("metadata_sidecars") or []:
         if not isinstance(sidecar, dict):
             continue
         parsed = sidecar.get("parsed") if isinstance(sidecar.get("parsed"), dict) else sidecar
-        t = str(parsed.get("title") or parsed.get("originaltitle") or "").strip()
-        if t and t not in hints:
-            hints.append(t)
+        for field in ("title", "originaltitle"):
+            value = str(parsed.get(field) or "").strip()
+            if value and value not in hints:
+                hints.append(value)
+        if not showtitle:
+            showtitle = str(parsed.get("showtitle") or "").strip()
+        if not sorttitle:
+            sorttitle = str(parsed.get("sorttitle") or "").strip()
+        if season_val is None:
+            season_val = _nfo_int(parsed.get("season"))
+        if episode_val is None:
+            episode_val = _nfo_int(parsed.get("episode"))
         if not year_val:
             try:
                 y = int(parsed.get("year") or 0)
@@ -2244,7 +2459,20 @@ def _builtin_title_hints(item: Dict[str, Any]) -> Tuple[List[str], Optional[int]
     emb_title = str(tags.get("title") or "").strip()
     if emb_title and emb_title.casefold() not in GENERIC_FILE_STEMS and emb_title not in hints:
         hints.append(emb_title)
-    return hints, year_val
+    return {
+        "titles": hints,
+        "year": year_val,
+        "showtitle": showtitle,
+        "season": season_val,
+        "episode": episode_val,
+        "sorttitle": sorttitle,
+    }
+
+
+def _builtin_title_hints(item: Dict[str, Any]) -> Tuple[List[str], Optional[int]]:
+    """Compatibility wrapper returning only title hints and year."""
+    info = _builtin_hints(item)
+    return info["titles"], info["year"]
 
 
 def _search_title_candidates(primary: str, extras: Tuple[str, ...] = ()) -> List[str]:
@@ -2393,6 +2621,7 @@ def enrich_media_item(
 
     unique_key = item.get("unique_key") or fname
     tmdb_key = settings.get("tmdb_api_key", "")
+    tmdb_language = str(settings.get("tmdb_language") or "en-US").strip() or "en-US"
     tpdb_key = settings.get("tpdb_api_key", "")
 
     parsed = parse_release_structure(fname, parent_name)
@@ -2415,8 +2644,21 @@ def enrich_media_item(
     episodic_evidence = bool(parsed.get("is_episodic") or item.get("season_num") is not None
                              or item.get("episode_num") is not None
                              or item.get("content_category") in ("tv_show", "anime", "donghua"))
-    builtin_hints, builtin_year = ([], None) if title_is_confirmed else _builtin_title_hints(item)
+    builtin_info: Dict[str, Any] = {
+        "titles": [], "year": None, "showtitle": "", "season": None,
+        "episode": None, "sorttitle": "",
+    } if title_is_confirmed else _builtin_hints(item)
+    builtin_hints = list(builtin_info.get("titles") or [])
+    if builtin_info.get("sorttitle") and builtin_info["sorttitle"] not in builtin_hints:
+        builtin_hints.append(builtin_info["sorttitle"])
+    builtin_year = builtin_info.get("year")
     extra_candidates: List[str] = list(builtin_hints)
+    if episodic_evidence and builtin_info.get("showtitle"):
+        extra_candidates.append(builtin_info["showtitle"])
+    if not title_is_confirmed:
+        extra_candidates.extend(
+            _stored_series_aliases(item, item.get("content_category"), clean_title)
+        )
     if episodic_evidence and not title_is_confirmed:
         extra_candidates.extend([parent_name, str(item.get("series_title") or ""), str(item.get("title") or "")])
     search_titles = _search_title_candidates(
@@ -2430,7 +2672,11 @@ def enrich_media_item(
         search_titles = []
     provider_diagnostics: List[Dict[str, Any]] = []
     season_num = item.get("season_num") if item.get("season_num") is not None else parsed["season_num"]
+    if season_num is None and builtin_info.get("season") is not None:
+        season_num = builtin_info["season"]
     episode_num = item.get("episode_num") if item.get("episode_num") is not None else parsed["episode_num"]
+    if episode_num is None and builtin_info.get("episode") is not None:
+        episode_num = builtin_info["episode"]
     is_episodic = bool(parsed["is_episodic"] or item.get("content_category") == "tv_show")
     year_hint = item.get("year") or parsed["year"] or builtin_year
     confirmed_category = item.get("content_category")
@@ -2559,6 +2805,14 @@ def enrich_media_item(
             or item.get("classification_method") == "manual"
             or item.get("classification_status") == "manually_classified"
         )
+        if (
+            not manual_title_confirmed
+            and builtin_info.get("showtitle")
+            and str(meta_dict.get("content_category") or pre_cat) in ("tv_show", "anime", "donghua")
+            and not int(meta_dict.get("has_metadata") or 0)
+        ):
+            # NFO showtitle is the user-supplied series hint when no provider matched.
+            meta_dict["series_title"] = builtin_info["showtitle"]
         canonical_series = (
             (confirmed_title if manual_title_confirmed else None)
             or meta_dict.get("series_title")
@@ -2783,7 +3037,10 @@ def enrich_media_item(
                 break
         if not meta and tmdb_key:
             for query in search_titles:
-                meta = _fetch_tmdb_metadata(query, tmdb_key, year=year_hint, prefer_tv=True, diagnostics=provider_diagnostics)
+                meta = _fetch_tmdb_metadata(
+                    query, tmdb_key, year=year_hint, prefer_tv=True,
+                    diagnostics=provider_diagnostics, language=tmdb_language,
+                )
                 if meta:
                     break
         if not meta:
@@ -2803,7 +3060,10 @@ def enrich_media_item(
     # 5. TV Show / General Movie via TMDb (jika is_episodic, kunci ke TV endpoint)
     meta = None
     for query in search_titles:
-        meta = _fetch_tmdb_metadata(query, tmdb_key, year=year_hint, prefer_tv=is_episodic, diagnostics=provider_diagnostics)
+        meta = _fetch_tmdb_metadata(
+            query, tmdb_key, year=year_hint, prefer_tv=is_episodic,
+            diagnostics=provider_diagnostics, language=tmdb_language,
+        )
         if meta:
             break
 

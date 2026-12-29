@@ -663,6 +663,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                 poster_url = enriched.pop("poster_url", None)
                 poster_path = enriched.pop("local_poster_path", None)
                 media_id = db.upsert_media_item(enriched)
+                meta_eng.persist_enrichment_aliases(enriched)
                 if enriched.get("poster_status"):
                     db.update_media_poster_state(
                         media_id,

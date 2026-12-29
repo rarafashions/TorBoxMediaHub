@@ -124,6 +124,8 @@ _DEFAULT_PATHS = get_default_player_paths()
 DEFAULT_SETTINGS: Dict[str, str] = {
     "torbox_api_key": "",
     "tmdb_api_key": "",
+    # TMDb metadata language (opt-in localized titles); default preserves en-US.
+    "tmdb_language": "en-US",
     "tpdb_api_key": "",
     "drunkenslug_api_key": "",
     "nzbgeek_api_key": "",
@@ -3084,6 +3086,31 @@ def upsert_series_meta(
         )
         conn.commit()
     return get_series_meta(clean_category, clean_key)
+
+
+def merge_series_meta_aliases(category: Any, series_key: Any, aliases: Any, limit: int = 20) -> Optional[Dict[str, Any]]:
+    """Merge provider aliases into ``series_meta.aliases_json`` without dropping existing ones."""
+    clean_category = str(category or "").strip().lower()
+    clean_key = str(series_key or "").strip()
+    if not clean_category or not clean_key:
+        return None
+    existing = get_series_meta(clean_category, clean_key) or {}
+    merged: List[str] = []
+    seen: set = set()
+    for raw in list(existing.get("aliases") or []) + (list(aliases) if isinstance(aliases, (list, tuple, set)) else []):
+        text = " ".join(str(raw or "").split()).strip()
+        if not text or len(text) > 300:
+            continue
+        folded = text.casefold()
+        if folded in seen:
+            continue
+        seen.add(folded)
+        merged.append(text)
+        if len(merged) >= max(1, int(limit or 20)):
+            break
+    if merged == list(existing.get("aliases") or []):
+        return existing or None
+    return upsert_series_meta(clean_category, clean_key, aliases=merged)
 
 
 def delete_series_meta(category: Any, series_key: Any) -> bool:

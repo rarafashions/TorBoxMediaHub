@@ -208,7 +208,10 @@ def parse_nfo_bytes(content):
     try:
         root = ET.fromstring(content)
         values = {}
-        for name in ('title', 'originaltitle', 'year', 'plot', 'genre', 'director', 'studio', 'runtime'):
+        for name in (
+            'title', 'originaltitle', 'showtitle', 'season', 'episode',
+            'sorttitle', 'year', 'plot', 'genre', 'director', 'studio', 'runtime',
+        ):
             text = root.findtext(name)
             if text:
                 values[name] = text.strip()[:4000]

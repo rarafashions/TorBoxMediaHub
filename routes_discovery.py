@@ -1913,17 +1913,21 @@ def api_series_manage():
                         _fail(item, "Episode was not updated.")
                 except Exception as exc:
                     _fail(item, str(exc))
+            # JF-07: when every episode update failed, no row moved to the new
+            # title, so do not create an orphan series_meta row for it.
+            if updated == 0:
+                result_title = series_title
         message = (
             f"Series title is already \"{new_title}\"."
             if skipped else f"Renamed {updated} episode{'' if updated == 1 else 's'} to \"{new_title}\"."
         )
-        if new_title != series_title:
+        if updated > 0 and new_title != series_title:
             new_key = db.series_identity_key(category, new_title, group_tmdb, group_anilist)
             old_meta = db.get_series_meta(category, series_key) or {}
+            aliases = list(old_meta.get("aliases") or [])
+            if series_title and series_title not in aliases:
+                aliases.append(series_title)
             if new_key != series_key:
-                aliases = list(old_meta.get("aliases") or [])
-                if series_title and series_title not in aliases:
-                    aliases.append(series_title)
                 db.upsert_series_meta(
                     category, new_key, display_title=new_title,
                     aliases=aliases,
@@ -1935,11 +1939,14 @@ def api_series_manage():
                     studio=old_meta.get("studio"),
                     tmdb_id=group_tmdb, anilist_id=group_anilist,
                 )
+                # A partial rename keeps the old meta for the rows that still
+                # use the old series_title; remove it only when none remain.
                 if updated == len(items):
                     db.delete_series_meta(category, series_key)
             else:
                 db.upsert_series_meta(
                     category, new_key, display_title=new_title,
+                    aliases=aliases,
                     tmdb_id=group_tmdb, anilist_id=group_anilist,
                 )
             result_key = new_key

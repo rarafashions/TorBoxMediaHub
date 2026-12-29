@@ -114,7 +114,7 @@ class MovieTitleNormalizationTests(unittest.TestCase):
     @patch.object(meta, "download_poster_image_result", return_value={"local_poster_path": None, "poster_status": "missing", "poster_error": "No URL"})
     @patch.object(meta, "_fetch_tmdb_metadata")
     def test_localized_episode_uses_parent_folder_alias_when_title_fails(self, mock_tmdb, _poster):
-        def fake_lookup(query, api_key, year=None, prefer_tv=False, diagnostics=None):
+        def fake_lookup(query, api_key, year=None, prefer_tv=False, diagnostics=None, language=None):
             if "Rings of Power" in query:
                 return {
                     "title": "The Lord of the Rings: The Rings of Power",

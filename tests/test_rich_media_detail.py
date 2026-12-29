@@ -72,8 +72,10 @@ class TmdbRichFieldTests(unittest.TestCase):
                 }]})
             if url.endswith("/movie/42"):
                 self.assertEqual(
-                    params["append_to_response"], "credits,release_dates,videos"
+                    params["append_to_response"],
+                    "credits,release_dates,videos,alternative_titles,translations",
                 )
+                self.assertEqual(params.get("language"), "en-US")
                 return FakeResponse({
                     "id": 42, "title": "Example Film", "release_date": "2024-05-01",
                     "runtime": 110, "poster_path": "/p.jpg", "overview": "Plot.",
