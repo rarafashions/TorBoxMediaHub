@@ -804,6 +804,11 @@ def _run_cloud_sync(
             hint_metadata = entry.get("hint_metadata") or {}
             declared_category = source_category(hint_metadata.get("_roxxySource") or "")
             if declared_category:
+                # Manifest provenance saves through its own connection. Commit
+                # any classification writes still held by the shared
+                # connection first, otherwise SQLite blocks that second writer
+                # on the same thread's write lock until busy_timeout expires.
+                classify_conn.commit()
                 current_item = db.get_media_item(mid) or {"id": mid}
                 saved_item = _apply_roxxy_manifest_provenance(current_item, hint_metadata)
                 entry["content_category"] = saved_item.get("content_category") or declared_category
