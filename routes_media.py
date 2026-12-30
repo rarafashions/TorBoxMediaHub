@@ -1,6 +1,7 @@
 """Route handlers for the media surface."""
 
 import logging
+import threading
 
 from flask import Blueprint, Response, jsonify, redirect, request, send_file
 from import_policy import _restore_roxxy_manifest_provenance
@@ -37,6 +38,20 @@ _SUBTITLE_CONFLICT_TASK_TYPES = frozenset({
     "scan_local",
     "auto_import_torbox",
 })
+# Classification writes share the main Library rows with inventory/classification
+# passes, so per-item and bulk manual classification must not race them (or each
+# other). Bulk classification also registers itself as a heavy task in TASK_MGR
+# for the duration of the request, which blocks starting new heavy tasks.
+_CLASSIFICATION_CONFLICT_TASK_TYPES = frozenset({
+    "bulk_classification",
+    "naming_classification",
+    "classify_pending",
+    "sync_torbox",
+    "scan_local",
+    "auto_import_torbox",
+    "library_maintenance",
+})
+_CLASSIFICATION_WRITE_LOCK = threading.Lock()
 
 
 def _domain_conflict_response(conflict_types):
@@ -56,6 +71,14 @@ def _domain_conflict_response(conflict_types):
                 "active_task": TASK_MGR.status(),
             }), 409
     return None
+
+
+def _classification_busy_response():
+    return jsonify({
+        "ok": False,
+        "error": "Another classification action is already in progress. Wait for it to finish.",
+        "active_task": TASK_MGR.status(),
+    }), 409
 
 
 @bp.route("/api/media/<int:media_id>", methods=["GET"])
@@ -725,61 +748,130 @@ def api_media_classification_preview(media_id: int):
 
 @bp.route("/api/media/<int:media_id>/classification/apply", methods=["POST"])
 def api_media_classification_apply(media_id: int):
-    payload = request.get_json(silent=True) or {}
-    category = (payload.get("category") or "").strip().lower()
-    normalized_title = (payload.get("normalized_title") or "").strip()
-    note = (payload.get("note") or "Manual confirmation from Needs Review workflow").strip()
-    lock = bool(payload.get("lock", True))
-    learn = bool(payload.get("learn", True))
+    conflict = _domain_conflict_response(_CLASSIFICATION_CONFLICT_TASK_TYPES)
+    if conflict:
+        return conflict
+    if not _CLASSIFICATION_WRITE_LOCK.acquire(blocking=False):
+        return _classification_busy_response()
     try:
-        updated = db.apply_manual_classification(
-            media_id, category=category, normalized_title=normalized_title,
-            note=note, lock=lock,
-        )
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    if not updated:
-        return jsonify({"ok": False, "error": "Media not found."}), 404
-    learned_count = db.learn_classification_rules_from_item(updated, category) if learn else 0
-    return jsonify({
-        "ok": True,
-        "item": _public_item(updated),
-        "history": db.get_classification_history(media_id, 10),
-        "learned_rules_added": learned_count,
-        "stats": db.get_telemetry_stats(),
-    })
+        payload = request.get_json(silent=True) or {}
+        category = (payload.get("category") or "").strip().lower()
+        normalized_title = (payload.get("normalized_title") or "").strip()
+        note = (payload.get("note") or "Manual confirmation from Needs Review workflow").strip()
+        lock = bool(payload.get("lock", True))
+        learn = bool(payload.get("learn", True))
+        try:
+            updated = db.apply_manual_classification(
+                media_id, category=category, normalized_title=normalized_title,
+                note=note, lock=lock,
+            )
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        if not updated:
+            return jsonify({"ok": False, "error": "Media not found."}), 404
+        learned_count = db.learn_classification_rules_from_item(updated, category) if learn else 0
+        return jsonify({
+            "ok": True,
+            "item": _public_item(updated),
+            "history": db.get_classification_history(media_id, 10),
+            "learned_rules_added": learned_count,
+            "stats": db.get_telemetry_stats(),
+        })
+    finally:
+        _CLASSIFICATION_WRITE_LOCK.release()
 
 
 @bp.route("/api/media/bulk-classification", methods=["POST"])
 def api_media_bulk_classification():
-    """Apply one user-confirmed category to many selected items in one call."""
+    """Apply one user-confirmed category to many selected items in one call.
+
+    Runs as a single-flight synchronous action: it registers the heavy
+    ``bulk_classification`` task while it works, so it is refused with 409 while
+    inventory/naming/other heavy work is active and blocks new heavy work from
+    starting concurrently. Per-row failures are reported per item instead of
+    failing the whole batch.
+    """
     payload = request.get_json(silent=True) or {}
     raw_ids = payload.get("media_ids")
     if not isinstance(raw_ids, list) or not raw_ids:
         return jsonify({"ok": False, "error": "media_ids must be a non-empty list."}), 400
-    try:
-        media_ids = [int(value) for value in raw_ids]
-    except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "media_ids must contain integers."}), 400
+    media_ids = []
+    seen = set()
+    for value in raw_ids:
+        try:
+            mid = int(value)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "media_ids must contain integers."}), 400
+        if mid <= 0:
+            return jsonify({"ok": False, "error": "media_ids must contain positive integers."}), 400
+        if mid in seen:
+            continue
+        seen.add(mid)
+        media_ids.append(mid)
     category = str(payload.get("category") or "").strip().lower()
+    if category not in db.VALID_CATEGORIES - {"uncategorized"}:
+        return jsonify({
+            "ok": False,
+            "error": "Bulk classification requires a supported content category.",
+        }), 400
+    max_batch = db.BULK_CLASSIFICATION_MAX_BATCH
+    if len(media_ids) > max_batch:
+        return jsonify({
+            "ok": False,
+            "error": f"Bulk classification supports at most {max_batch} items per request.",
+        }), 400
     note = str(payload.get("note") or "Bulk manual classification").strip()
     lock = bool(payload.get("lock", True))
     learn = bool(payload.get("learn", True))
     include_locked = bool(payload.get("include_locked", False))
+
+    if not _CLASSIFICATION_WRITE_LOCK.acquire(blocking=False):
+        return _classification_busy_response()
     try:
-        result = db.bulk_apply_manual_classification(
-            media_ids,
-            category=category,
-            note=note,
-            lock=lock,
-            learn=learn,
-            include_locked=include_locked,
+        if not TASK_MGR.start(
+            "bulk_classification",
+            f"Classifying {len(media_ids)} item(s)...",
+            total=len(media_ids),
+        ):
+            return jsonify({
+                "ok": False,
+                "error": (
+                    "Bulk classification cannot run while another background task "
+                    "is running. Wait for it to finish or cancel it first."
+                ),
+                "active_task": TASK_MGR.status(),
+            }), 409
+        task_id = TASK_MGR.consume_pending_task_id() or str(
+            (TASK_MGR.status() or {}).get("task_id") or ""
         )
-    except ValueError as exc:
-        return jsonify({"ok": False, "error": str(exc)}), 400
-    result["ok"] = True
-    result["stats"] = db.get_telemetry_stats()
-    return jsonify(result)
+        try:
+            try:
+                result = db.bulk_apply_manual_classification(
+                    media_ids,
+                    category=category,
+                    note=note,
+                    lock=lock,
+                    learn=learn,
+                    include_locked=include_locked,
+                )
+                result["ok"] = True
+                result["stats"] = db.get_telemetry_stats()
+            except ValueError as exc:
+                TASK_MGR.complete_if_active(task_id, "Bulk classification rejected.")
+                return jsonify({"ok": False, "error": str(exc)}), 400
+            except Exception:
+                logger.exception("Bulk classification failed.")
+                TASK_MGR.mark_failed(task_id, "Bulk classification failed.")
+                return jsonify({"ok": False, "error": "Bulk classification failed."}), 500
+            TASK_MGR.complete_if_active(
+                task_id, f"Classified {result.get('updated', 0)} item(s)."
+            )
+            return jsonify(result)
+        except BaseException:
+            TASK_MGR.mark_failed(task_id, "Bulk classification interrupted.")
+            raise
+    finally:
+        _CLASSIFICATION_WRITE_LOCK.release()
 
 
 @bp.route("/api/classification/learned-rules", methods=["GET"])

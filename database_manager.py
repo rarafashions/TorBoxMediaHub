@@ -2745,10 +2745,15 @@ def bulk_apply_manual_classification(
 ) -> Dict[str, Any]:
     """Apply one user-confirmed category to many rows without provider calls.
 
-    Each updated row keeps its own history entry and learned-rule pass. Locked
-    rows are skipped unless ``include_locked`` is true; rows already manually
-    classified into the same category are skipped so repeated batches do not
-    duplicate history or inflate learned-rule hit counts.
+    Each row is its own committed unit: a failure on one row is reported in
+    ``failed`` and the remaining selected rows still run, so the client can
+    show exactly what succeeded. ``requested_count`` always equals ``updated``
+    + ``skipped`` + ``failed_count``. A row whose classification was saved but
+    whose learned-rule pass failed stays in ``updated_ids`` and is also listed
+    in ``learning_failed_ids``. Locked rows are skipped unless
+    ``include_locked`` is true; rows already manually classified into the same
+    category are skipped so repeated batches do not duplicate history or
+    inflate learned-rule hit counts.
     """
     clean_category = str(category or "").strip().lower()
     if clean_category not in VALID_CATEGORIES - {"uncategorized"}:
@@ -2775,13 +2780,20 @@ def bulk_apply_manual_classification(
 
     clean_note = str(note or "").strip()[:500] or "Bulk manual classification"
     updated_ids: List[int] = []
+    failed: List[Dict[str, Any]] = []
+    learning_failed_ids: List[int] = []
     skipped_locked = 0
     skipped_not_found = 0
     skipped_already_classified = 0
     learned_rules_added = 0
     learned_rules: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for mid in ordered_ids:
-        item = get_media_item(mid)
+        try:
+            item = get_media_item(mid)
+        except Exception as exc:
+            LOGGER.warning("Bulk classification lookup failed for media_id=%s (%s)", mid, type(exc).__name__)
+            failed.append({"id": mid, "stage": "lookup", "error": type(exc).__name__})
+            continue
         if not item:
             skipped_not_found += 1
             continue
@@ -2803,30 +2815,46 @@ def bulk_apply_manual_classification(
             )[0].strip()
         if not normalized_title:
             normalized_title = str(item.get("file_name") or "").strip() or f"item-{mid}"
-        updated = apply_manual_classification(
-            mid,
-            category=clean_category,
-            normalized_title=normalized_title,
-            note=clean_note,
-            lock=lock,
-        )
+        try:
+            updated = apply_manual_classification(
+                mid,
+                category=clean_category,
+                normalized_title=normalized_title,
+                note=clean_note,
+                lock=lock,
+            )
+        except Exception as exc:
+            LOGGER.warning("Bulk classification failed for media_id=%s (%s)", mid, type(exc).__name__)
+            failed.append({"id": mid, "stage": "classify", "error": type(exc).__name__})
+            continue
         if not updated:
             skipped_not_found += 1
             continue
         updated_ids.append(mid)
         if learn:
-            persisted = _learn_classification_rules_detailed(updated, clean_category)
+            try:
+                persisted = _learn_classification_rules_detailed(updated, clean_category)
+            except Exception as exc:
+                LOGGER.warning("Bulk classification rule learning failed for media_id=%s (%s)", mid, type(exc).__name__)
+                learning_failed_ids.append(mid)
+                continue
             learned_rules_added += len(persisted)
             for rule in persisted:
                 learned_rules[(rule["rule_type"], rule["pattern"])] = rule
 
     return {
         "category": clean_category,
+        "requested_count": len(ordered_ids),
         "updated": len(updated_ids),
         "skipped": skipped_locked + skipped_not_found + skipped_already_classified,
         "skipped_locked": skipped_locked,
         "skipped_not_found": skipped_not_found,
         "skipped_already_classified": skipped_already_classified,
+        "failed": failed,
+        "failed_count": len(failed),
+        "learning_failed_ids": learning_failed_ids,
+        "learning_failed_count": len(learning_failed_ids),
+        "partial": bool(failed or learning_failed_ids),
         "updated_ids": updated_ids,
         "learned_rules_added": learned_rules_added,
         "learned_rules": list(learned_rules.values()),
