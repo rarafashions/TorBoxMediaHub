@@ -3183,7 +3183,7 @@ import {
     }
   }
 
-  /* -------------------------- TMDb Top 10 home rails ----------------------- */
+  /* -------------------------- Reference home rails -------------------------- */
 
   async function loadHomeTop10() {
     const top = state.homeTop;
@@ -3193,7 +3193,7 @@ import {
     const controller = new AbortController();
     top.controller = controller;
     try {
-      const data = await api(`/api/discover/top10?region=${encodeURIComponent(top.region || "US")}`, { signal: controller.signal });
+      const data = await api(`/api/discover/top10?region=${encodeURIComponent(top.region || "US")}`, { method: "POST", signal: controller.signal });
       top.region = data.region || top.region || "US";
       top.sections = Array.isArray(data.sections) ? data.sections : [];
       top.loaded = true;
@@ -3503,9 +3503,10 @@ import {
         limit: "40",
         offset: String(d.offset),
       });
-      const data = await api(`/api/discover?${params.toString()}`);
+      const data = await api(`/api/discover?${params.toString()}`, { method: "POST" });
       if (d.loadKey !== key) return;
       const rows = Array.isArray(data.results) ? data.results : [];
+      d.sourceNotice = String(data.source_notice || "");
       d.items = reset ? rows : d.items.concat(rows);
       d.hasMore = Boolean(data.has_more);
       d.loaded = true;
@@ -3709,7 +3710,7 @@ import {
     const season = Number(opts.season) || 1;
     const episode = opts.episode != null && opts.episode !== "" ? Number(opts.episode) : null;
     const replaceMediaId = Number(opts.replaceMediaId) || null;
-    const metadataSource = ["anime", "donghua"].includes(String(category).toLowerCase()) ? "anilist" : "tmdb";
+    const metadataSource = ["anime", "donghua"].includes(String(category).toLowerCase()) ? "anilist" : "reference";
     // The import pipeline (D1/D2/D3) seeds classification and covers from this
     // hint; without it the download lands as an uncategorized row.
     const metadata = {
@@ -4541,6 +4542,7 @@ import {
       hideChip
     );
     host.append(toolbar);
+    if (d.sourceNotice) host.append(el("p", { class: "v6-panel__note", text: d.sourceNotice }));
 
     const visible = d.hideLibrary ? d.items.filter((it) => !discoveryInLibrary(it)) : d.items;
     const hiddenCount = d.items.length - visible.length;
@@ -4562,7 +4564,7 @@ import {
         title: "No results yet",
         body: "Try another keyword or change the category.",
       };
-    const sourceName = ["anime", "donghua"].includes(d.cat) ? "AniList" : "TMDb";
+    const sourceName = ["anime", "donghua"].includes(d.cat) ? "AniList" : "Rotten Tomatoes";
     const infoNode = foldableInfo("Info", [
       `${catLabel} uses ${sourceName} catalog metadata. Click any poster to view details and automatically search available TorBox releases.`,
       "Use Hide in Library to focus on titles you have not added yet. Series, Anime, and Donghua support Season and Episode selection inside the detail sheet.",
@@ -9490,7 +9492,7 @@ import {
       if (force) params.set("force", "1");
       if (page > 1) params.set("page", String(page));
       const qs = params.toString();
-      const data = await api(`/api/adult/feeds/${encodeURIComponent(id)}${qs ? "?" + qs : ""}`);
+      const data = await api(`/api/adult/feeds/${encodeURIComponent(id)}${qs ? "?" + qs : ""}`, { method: "POST" });
       if (f.feedId !== id) return;
       const rows = Array.isArray(data.items) ? data.items : [];
       if (append) {
@@ -10043,7 +10045,7 @@ function selectCuratedSub(subId) {
       if (cf.metadata && cf.metadata !== "all") params.push(`metadata=${encodeURIComponent(cf.metadata)}`);
       if (cf.sort && cf.sort !== "rank") params.push(`sort=${encodeURIComponent(cf.sort)}`);
       const qs = params.length ? `?${params.join("&")}` : "";
-      const data = await api(`/api/curated/feeds/${encodeURIComponent(subId)}${qs}`);
+      const data = await api(`/api/curated/feeds/${encodeURIComponent(subId)}${qs}`, { method: "POST" });
       if (c.sub !== subId) return;
       const incoming = (Array.isArray(data.items) ? data.items : [])
         .map((row) => (row && typeof row === "object" ? { ...row, curated: true } : row));
@@ -10100,7 +10102,7 @@ function selectCuratedSub(subId) {
     section.append(el("div", { class: "v6-discover-toolbar" },
       search.form,
       foldableInfo(searchWarnings.length ? `Info (${searchWarnings.length})` : "Info", [
-        "Search titles on TMDb and Rotten Tomatoes, then check Cached TorBox, uncached torrents, and NZB per film.",
+        "Search Rotten Tomatoes, then check Cached TorBox, uncached torrents, and NZB per film.",
         ...searchWarnings,
       ])
     ));
@@ -10111,7 +10113,7 @@ function selectCuratedSub(subId) {
     if (s.loaded && !s.results.length && !s.error) {
       section.append(el("p", {
         class: "v6-panel__empty",
-        text: s.message || "No results from TMDb or Rotten Tomatoes.",
+        text: s.message || "No results from Rotten Tomatoes.",
       }));
     }
     if (s.results.length) {
@@ -10145,7 +10147,7 @@ function selectCuratedSub(subId) {
     s.message = "";
     render();
     try {
-      const data = await api(`/api/movies/search?q=${encodeURIComponent(q)}`);
+      const data = await api(`/api/movies/search?q=${encodeURIComponent(q)}`, { method: "POST" });
       // Reject a stale response if the user submitted a different query
       // before this one returned.
       if (s.q !== q) return;
@@ -10240,7 +10242,7 @@ function selectCuratedSub(subId) {
     if (isMovie && category === "general_movie") {
       // A curated movie stays in the general_movie category; sending the adult
       // selector here would mis-file it into English Adult.
-      return { ...base, _metadataSource: "tmdb", category: "general_movie" };
+      return { ...base, _metadataSource: "reference", category: "general_movie" };
     }
     return { ...base, _roxxySource: "english_adult", _metadataSource: "adult_feed", category: "english_adult" };
   }
@@ -10286,7 +10288,7 @@ function selectCuratedSub(subId) {
     ], {
       actions: foldableInfo("Release info", [
         isMovie
-          ? "When opened, TMH checks Cached TorBox, uncached torrents, and NZB; cover, synopsis, and trailer come from TMDB."
+          ? "When opened, TMH checks Cached TorBox, uncached torrents, and NZB; available cover and synopsis come from the reference source."
           : "When opened, TMH checks Cached TorBox, uncached torrents, NZB, and yt-dlp/aria2c sources from the original page.",
         "CACHED releases import instantly. UNCACHED can still be sent, but TorBox downloads first before importing to the Library.",
       ]),
@@ -10308,8 +10310,8 @@ function selectCuratedSub(subId) {
             nzb: true,
           }))
           : item.curated
-            ? await api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`)
-            : await api(`/api/adult/feeds/${encodeURIComponent(item.feed || state.discover.feeds.feedId)}/${encodeURIComponent(item.id)}/sources`);
+            ? await api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`, { method: "POST" })
+            : await api(`/api/adult/feeds/${encodeURIComponent(item.feed || state.discover.feeds.feedId)}/${encodeURIComponent(item.id)}/sources`, { method: "POST" });
         if (!ctx.alive) return;
         paintFeedItem(box, sourceHost, data, meta, ctx, modal);
       } catch (err) {
@@ -10496,7 +10498,7 @@ function selectCuratedSub(subId) {
         }
       }
       const metadataStatus = data.metadata_status || {};
-      if (metadataStatus.tmdb && metadataStatus.tmdb !== "ok") {
+      if (metadataStatus.tmdb && !["ok", "not_used"].includes(metadataStatus.tmdb)) {
         statusNotes.push(el("p", {
           class: "v6-panel__note",
           text: metadataStatus.tmdb === "unconfigured"
@@ -10625,7 +10627,7 @@ function selectCuratedSub(subId) {
 
     const releaseNotes = [
       ctx && ctx.isMovie
-        ? "When opened, TMH checks Cached TorBox, uncached torrents, and NZB; cover, synopsis, and trailer come from TMDB."
+        ? "When opened, TMH checks Cached TorBox, uncached torrents, and NZB; available cover and synopsis come from the reference source."
         : "When opened, TMH checks Cached TorBox, uncached torrents, NZB, and yt-dlp/aria2c sources from the original page.",
       "CACHED releases import instantly. UNCACHED can still be sent, but TorBox downloads first before importing to the Library.",
       (data.auto_add && data.auto_add.note) || "Auto-add to the Library is active once the download finishes.",

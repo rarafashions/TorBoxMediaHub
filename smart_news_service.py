@@ -790,20 +790,94 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
     return data
 
 
+_REFERENCE_FEEDS = {
+    "general": (
+        "https://www.criterion.com/shop/browse?sort=newest",
+        "https://www.metacritic.com/browse/movie/",
+    ),
+    "adult": (
+        "https://avn.com/awards",
+        "https://xbizawards.xbiz.com/",
+    ),
+}
+
+
+def _reference_scrape_picks(category: str, *, query: str = "", force: bool = False, use_playwright: bool = True) -> tuple:
+    """Collect bounded, attributable candidates from approved reference feeds."""
+    catalog = ref_cat.load_reference_catalog().get(category, {})
+    sources = {str(row.get("url") or ""): row for row in catalog.get("sources", []) if isinstance(row, dict)}
+    terms = ref_cat._tokens(query)
+    picks, notices, checked = [], [], 0
+    for url in _REFERENCE_FEEDS.get(category, ()):
+        TASK_MGR.raise_if_cancelled()
+        source = sources.get(url)
+        if not source:
+            notices.append("Reference feed: not present in the local catalog")
+            continue
+        name = str(source.get("source_title") or source.get("publisher") or "Reference feed")
+        checked += 1
+        try:
+            result = scraper_eng.scrape_source_live(
+                url, source_name=name, category=category, use_playwright=use_playwright, force=force, limit=20,
+            )
+        except TaskCancelled:
+            raise
+        except Exception:
+            result = {"ok": False, "status": "error"}
+        if not result.get("ok"):
+            notices.append(f"{name}: {result.get('status') or 'unavailable'}")
+            continue
+        if not result.get("items"):
+            notices.append(f"{name}: no entries extracted")
+            continue
+        for item in result.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()
+            if not title or ref_cat.is_blocked_reference(title):
+                continue
+            if category == "adult" and ref_cat.is_excluded_adult_content(title):
+                continue
+            source_matches = bool(query and query.casefold() in name.casefold())
+            if query and not source_matches and (not terms or not any(t in title.lower() for t in terms)):
+                continue
+            source_url = _safe_source_url(item.get("source_url"))
+            poster_url = _safe_source_url(item.get("poster_url"))
+            if not source_url or (source_url.rstrip("/") == url.rstrip("/") and not (item.get("year") and poster_url)):
+                continue
+            source_host = (urllib.parse.urlsplit(url).hostname or "").removeprefix("www.")
+            item_parts = urllib.parse.urlsplit(source_url)
+            item_host = (item_parts.hostname or "").removeprefix("www.")
+            if item_parts.scheme.lower() != "https" or (item_host != source_host and not item_host.endswith("." + source_host)):
+                continue
+            identity = hashlib.sha256(f"{category}|{url}|{query.casefold()}|{title.casefold()}".encode("utf-8")).hexdigest()[:20]
+            key_prefix = "topic_reference" if query else "reference_scrape"
+            picks.append({
+                "pick_key": f"{key_prefix}_{identity}", "category": category,
+                "title": title, "year": item.get("year"), "poster_url": poster_url,
+                "source_name": name, "source_url": source_url,
+                "score_label": str(item.get("score_label") or name),
+                "award_status": "Cached reference feed" if result.get("cached") else "Reference feed", "genres": [],
+                "keywords": [query.lower()] if query else [], "rank_order": 50 + len(picks),
+            })
+    return picks, notices, checked
+
+
 def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
-    """Refresh Smart News from live RSS feeds, TMDB lists, and local curated DB."""
+    """Refresh Smart News from reference feeds, RSS, and local curated data."""
     ensure_seeded()
     cat = str(category or "all").strip().lower()
     if cat not in ("general", "adult", "all"):
         cat = "all"
-    settings = db.get_settings()
-    tmdb_key = (settings.get("tmdb_api_key") or "").strip()
+    scraped_picks, scrape_notices, sources_checked = [], [], 0
+    for scrape_cat in (("general", "adult") if cat == "all" else (cat,)):
+        rows, notices, checked = _reference_scrape_picks(scrape_cat)
+        scraped_picks.extend(rows)
+        scrape_notices.extend(notices)
+        sources_checked += checked
     articles_upserted = 0
     picks_upserted = 0
-    sources_checked = 0
     notes: List[str] = []
-    tmdb_keep_keys: List[str] = []
-    tmdb_refreshed = False
 
     TASK_MGR.raise_if_cancelled()
     with smart_db.get_connection() as conn:
@@ -811,6 +885,13 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
             smart_db.upsert_source(src, conn=conn)
 
         picks_upserted += _sync_local_discovery_picks(cat, conn)
+        for pick in scraped_picks:
+            TASK_MGR.raise_if_cancelled()
+            smart_db.upsert_pick(pick, conn=conn)
+            picks_upserted += 1
+        if scraped_picks:
+            notes.append(f"Reference feeds ({len(scraped_picks)} picks)")
+        notes.extend(scrape_notices)
         TASK_MGR.raise_if_cancelled()
 
         if cat in ("general", "all"):
@@ -887,112 +968,6 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
         except Exception:
             pass
 
-        if cat in ("general", "all") and tmdb_key:
-            sources_checked += 1
-            try:
-                resp = meta_eng.HTTP_SESSION.get(
-                    "https://api.themoviedb.org/3/trending/movie/week",
-                    params={"api_key": tmdb_key, "language": "en-US"},
-                    timeout=10,
-                )
-                if resp.status_code == 200:
-                    results = (resp.json() or {}).get("results") or []
-                    if results:
-                        tmdb_refreshed = True
-                    art_id = smart_db.upsert_article(
-                        {
-                            "article_key": "gen_tmdb_weekly_trending",
-                            "category": "general",
-                            "article_type": "hot_news",
-                            "title": "TMDB Weekly Trending Movies",
-                            "subtitle": "Live weekly momentum refreshed from TMDB",
-                            "summary": f"Top {min(8, len(results))} trending general releases this week across global watchlists.",
-                            "body_text": "Automatically refreshed from TMDB Trending Movies API. Click any title below to search in Discovery.",
-                            "source_name": "TMDB",
-                            "source_url": _safe_source_url("https://www.themoviedb.org/movie"),
-                            "badge_label": "Live Trending",
-                            "published_at": datetime.now().strftime("%Y-%m-%d"),
-                            "featured": 1,
-                            "tags": ["tmdb", "trending", "live"],
-                        },
-                        conn=conn,
-                    )
-                    articles_upserted += 1
-                    for idx, movie in enumerate(results[:8], start=1):
-                        title = str(movie.get("title") or "").strip()
-                        if not title:
-                            continue
-                        TASK_MGR.raise_if_cancelled()
-                        year = None
-                        rdate = str(movie.get("release_date") or "")
-                        if len(rdate) >= 4 and rdate[:4].isdigit():
-                            year = int(rdate[:4])
-                        poster = movie.get("poster_path")
-                        poster_url = f"https://image.tmdb.org/t/p/w342{poster}" if poster else ""
-                        vote = movie.get("vote_average")
-                        pick_key = f"tmdb_trend_{movie.get('id')}"
-                        tmdb_keep_keys.append(pick_key)
-                        smart_db.upsert_pick(
-                            {
-                                "pick_key": pick_key,
-                                "category": "general",
-                                "article_id": art_id,
-                                "title": title,
-                                "year": year,
-                                "score_label": f"{vote:.1f} TMDB" if isinstance(vote, (int, float)) else "TMDB Trending",
-                                "award_status": "Weekly Trending",
-                                "genres": [],
-                                "keywords": ["trending", "tmdb"],
-                                "poster_url": poster_url,
-                                "source_name": "TMDB",
-                                "source_url": _safe_source_url(f"https://www.themoviedb.org/movie/{movie.get('id')}"),
-                                "rank_order": idx,
-                            },
-                            conn=conn,
-                        )
-                        picks_upserted += 1
-                    notes.append("TMDB weekly trending")
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning("TMDB trending news refresh failed: %s", type(exc).__name__)
-                notes.append("TMDB live refresh skipped (offline/unavailable)")
-            if tmdb_refreshed:
-                smart_db.delete_trending_picks_except(tmdb_keep_keys, conn=conn)
-            # Backfill missing posters on general curated picks using TMDB search.
-            try:
-                missing_gen = conn.execute(
-                    "SELECT id, title, year FROM smart_curated_picks "
-                    "WHERE category = 'general' AND (poster_url IS NULL OR poster_url = '') "
-                    "ORDER BY rank_order ASC LIMIT 16"
-                ).fetchall()
-                for mrow in missing_gen:
-                    TASK_MGR.raise_if_cancelled()
-                    q_title = str(mrow["title"] or "").strip()
-                    if not q_title:
-                        continue
-                    s_params: Dict[str, Any] = {"api_key": tmdb_key, "query": q_title, "language": "en-US"}
-                    if mrow["year"]:
-                        s_params["year"] = int(mrow["year"])
-                    s_resp = meta_eng.HTTP_SESSION.get(
-                        "https://api.themoviedb.org/3/search/movie",
-                        params=s_params,
-                        timeout=6,
-                    )
-                    if s_resp.status_code == 200:
-                        hits = (s_resp.json() or {}).get("results") or []
-                        poster = next((h.get("poster_path") for h in hits if h.get("poster_path")), None)
-                        if poster:
-                            conn.execute(
-                                "UPDATE smart_curated_picks SET poster_url = ? WHERE id = ?",
-                                (f"https://image.tmdb.org/t/p/w342{poster}", mrow["id"]),
-                            )
-                            picks_upserted += 1
-            except TaskCancelled:
-                raise
-            except Exception:
-                pass
-            TASK_MGR.raise_if_cancelled()
         conn.commit()
 
     note = "Refreshed: " + ", ".join(notes) if notes else "Curated picks & local discovery cache synced."
@@ -1173,6 +1148,7 @@ def explore_topic(
     keyword_key: str = "",
     refresh: bool = False,
     limit: int = 250,
+    use_playwright: bool = True,
 ) -> Dict[str, Any]:
     """Scrape/fetch curated titles + covers for a News keyword/portal into smart_app.db."""
     ensure_seeded()
@@ -1180,6 +1156,8 @@ def explore_topic(
     q = str(query or label or "").strip()
     topic_label = str(label or q or "Curated Picks").strip()
     tag = re.sub(r"[^a-z0-9]+", "_", (keyword_key or q or topic_label).lower()).strip("_")[:48]
+
+    scraped_picks, scrape_notices, _ = _reference_scrape_picks(cat, query=q, force=refresh, use_playwright=use_playwright) if q else ([], [], 0)
 
     with smart_db.get_connection() as conn:
         tag_pattern = smart_db._like_contains(tag) if tag else "%\x00%"
@@ -1196,36 +1174,11 @@ def explore_topic(
         ]
         TASK_MGR.raise_if_cancelled()
         if refresh or len(existing_rows) < 12:
-            settings = db.get_settings()
-            tmdb_key = (settings.get("tmdb_api_key") or "").strip()
-            if cat == "general" and tmdb_key and q:
-                tmdb_cap = max(60, min(120, int(limit or 120)))
-                for idx, movie in enumerate(_tmdb_discover_for_topic(q, tmdb_key, limit=tmdb_cap), start=1):
-                    title = str(movie.get("title") or movie.get("name") or "").strip()
-                    if not title:
-                        continue
-                    rdate = str(movie.get("release_date") or movie.get("first_air_date") or "")
-                    year = int(rdate[:4]) if len(rdate) >= 4 and rdate[:4].isdigit() else None
-                    poster = movie.get("poster_path")
-                    poster_url = f"https://image.tmdb.org/t/p/w342{poster}" if poster else ""
-                    vote = movie.get("vote_average")
-                    smart_db.upsert_pick(
-                        {
-                            "pick_key": f"topic_{tag}_{movie.get('id')}",
-                            "category": "general",
-                            "title": title,
-                            "year": year,
-                            "score_label": f"{vote:.1f} TMDB" if isinstance(vote, (int, float)) else "TMDB",
-                            "award_status": topic_label[:28],
-                            "genres": [],
-                            "keywords": [tag, q.lower()],
-                            "poster_url": poster_url,
-                            "source_name": "TMDB",
-                            "source_url": _safe_source_url(f"https://www.themoviedb.org/movie/{movie.get('id')}"),
-                            "rank_order": idx,
-                        },
-                        conn=conn,
-                    )
+            for pick in scraped_picks:
+                TASK_MGR.raise_if_cancelled()
+                pick["keywords"] = [tag, q.lower()]
+                pick["award_status"] = topic_label[:28]
+                smart_db.upsert_pick(pick, conn=conn)
             # Also harvest matching entries from local curated_films / ds_* tables.
             try:
                 with db.get_connection() as main_conn:
@@ -1328,4 +1281,4 @@ def explore_topic(
         if limit and len(picks) >= int(limit):
             break
     picks = _attach_library_matches(picks)
-    return {"ok": True, "category": cat, "label": topic_label, "query": q, "picks": picks}
+    return {"ok": True, "category": cat, "label": topic_label, "query": q, "picks": picks, "source_notices": scrape_notices}

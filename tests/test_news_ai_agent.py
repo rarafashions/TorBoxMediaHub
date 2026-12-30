@@ -14,6 +14,9 @@ from task_test_helpers import wait_task_result
 class NewsAiAgentTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        scraper = patch("news_scraper_engine.scrape_source_live", return_value={"ok": False, "status": "offline", "items": []})
+        scraper.start()
+        self.addCleanup(scraper.stop)
         self._old_db_dir = db.DB_DIR
         self._old_db_path = db.DB_PATH
         db.DB_DIR = self._tmp.name
@@ -27,6 +30,96 @@ class NewsAiAgentTests(unittest.TestCase):
         db.DB_PATH = self._old_db_path
         self._tmp.cleanup()
 
+    def test_http_only_curator_propagates_scraper_mode_and_source_status(self):
+        with patch("smart_news_service.explore_topic", return_value={"picks": [], "source_notices": ["Fixture feed: blocked"]}) as explore:
+            result = agent.ask_news_agent("general", "world cinema gems", use_playwright=False)
+        self.assertFalse(explore.call_args.kwargs["use_playwright"])
+        self.assertIn("Fixture feed: blocked", result["scrape_notes"])
+
+    def test_unverified_suggestion_does_not_gain_conflicting_year_or_cover(self):
+        plan = {"search_query": "Fixture film", "target_sources": ["imdb_curated"],
+                "recommended_titles": [{"title": "Fixture Film", "year": 2024}]}
+        scraped = {"ok": True, "items": [{"title": "Fixture Film", "year": 2020,
+                   "poster_url": "https://images.example.invalid/wrong-year.jpg",
+                   "source_url": "https://www.imdb.com/title/tt0000001/"}]}
+        with patch("news_scraper_engine.scrape_source_live", return_value=scraped), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch.object(agent, "_reference_title_match", return_value=None), \
+             patch("smart_news_service.tmdb_lookup_title", side_effect=AssertionError("TMDb called")) as tmdb:
+            result = agent.ask_news_agent("general", "Fixture film", approved_plan=plan)
+        tmdb.assert_not_called()
+        pick = next(p for p in result["picks"] if p["title"] == "Fixture Film")
+        self.assertIsNone(pick["year"])
+        self.assertFalse(pick.get("poster_url"))
+        self.assertIn("unverified", pick["source_name"].lower())
+        self.assertIn("unverified", pick["score_label"].lower())
+
+    def test_adult_archive_and_untrusted_target_do_not_call_tmdb(self):
+        plan = {"content_hint": "cinema_archive", "search_query": "fixture archive",
+                "target_sources": ["rotten_tomatoes"],
+                "recommended_titles": [{"title": "Fixture Archive", "year": 1995}]}
+        with patch.object(db, "get_settings", return_value={"tmdb_api_key": "fixture"}), \
+             patch.object(agent, "_reference_title_match", return_value=None), \
+             patch("news_scraper_engine.scrape_source_live") as scrape, \
+             patch("smart_news_service.tmdb_lookup_title", side_effect=AssertionError("TMDb called")) as tmdb:
+            result = agent.ask_news_agent("adult", "fixture archive", approved_plan=plan)
+        tmdb.assert_not_called()
+        scrape.assert_not_called()
+        pick = next(p for p in result["picks"] if p["title"] == "Fixture Archive")
+        self.assertIn("unverified", pick["source_name"].lower())
+        self.assertIsNone(pick["year"])
+
+    def test_failed_scraper_cannot_verify_recommendation(self):
+        plan = {"search_query": "fixture", "target_sources": ["imdb_curated"],
+                "recommended_titles": [{"title": "Fixture Claim", "year": 2024}]}
+        scraped = {"ok": False, "status": "blocked", "items": [{"title": "Fixture Claim", "year": 2024,
+                   "source_url": "https://www.imdb.com/title/tt0000001/"}]}
+        with patch("news_scraper_engine.scrape_source_live", return_value=scraped), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch.object(agent, "_reference_title_match", return_value=None):
+            result = agent.ask_news_agent("general", "fixture", approved_plan=plan)
+        pick = next(p for p in result["picks"] if p["title"] == "Fixture Claim")
+        self.assertIn("unverified", pick["source_name"].lower())
+        self.assertTrue(any("blocked" in n for n in result["scrape_notes"]))
+
+    def test_unrelated_source_link_cannot_verify_or_supply_cover(self):
+        plan = {"search_query": "fixture", "target_sources": ["imdb_curated"],
+                "recommended_titles": [{"title": "Fixture Claim", "year": 2024}]}
+        scraped = {"ok": True, "items": [{"title": "Fixture Claim", "year": 2024,
+                   "poster_url": "https://images.example.invalid/cover.jpg",
+                   "source_url": "https://unrelated.example.invalid/film"}]}
+        with patch("news_scraper_engine.scrape_source_live", return_value=scraped), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch.object(agent, "_reference_title_match", return_value=None):
+            result = agent.ask_news_agent("general", "fixture", approved_plan=plan)
+        pick = next(p for p in result["picks"] if p["title"] == "Fixture Claim")
+        self.assertIn("unverified", pick["source_name"].lower())
+        self.assertFalse(pick.get("poster_url"))
+
+    def test_exact_reference_match_checks_year_and_category(self):
+        rows = [{"title": "Example Film", "search_query": "Example Film", "year": 2021,
+                 "source_url": "https://example.invalid/film"}]
+        with patch.object(agent.ref_cat, "curated_feed_picks", return_value=rows) as catalog:
+            found = agent._reference_title_match("general", "example film", 2021)
+            self.assertEqual(found["year"], 2021)
+            self.assertIsNone(agent._reference_title_match("general", "example film", 2022))
+        self.assertTrue(all(call.args[0] == "general" for call in catalog.call_args_list))
+
+    def test_stale_tmdb_plan_note_is_replaced(self):
+        plan = {"search_query": "fixture", "agent_note": "Searching TMDB for titles"}
+        with patch("smart_news_service.explore_topic", return_value={"picks": []}):
+            result = agent.ask_news_agent("general", "fixture", approved_plan=plan)
+        self.assertNotIn("tmdb", result["agent_note"].lower())
+
+    def test_chat_plan_does_not_claim_tmdb(self):
+        response = {"data": {"assistant_reply": "Searching TMDB", "ready_to_execute": True,
+                              "proposed_plan": {"search_query": "fixture", "agent_note": "TMDb lookup"}},
+                    "provider": "fixture", "fallback": False}
+        with patch.object(agent.llm_client, "generate_json", return_value=response):
+            result = agent.chat_narrow_down("general", "fixture")
+        self.assertNotIn("tmdb", result["assistant_reply"].lower())
+        self.assertNotIn("tmdb", result["proposed_plan"]["agent_note"].lower())
+
     def test_agent_ask_and_for_you_routes(self):
         with patch("smart_news_service._tmdb_discover_for_topic", return_value=[]), \
              patch(
@@ -35,7 +128,8 @@ class NewsAiAgentTests(unittest.TestCase):
                      "ok": True,
                      "status": "ok",
                      "tier": "tier1_http",
-                     "items": [{"title": "Dark City", "year": 1998, "poster_url": "", "score_label": "IMDb"}],
+                     "items": [{"title": "Dark City", "year": 1998, "poster_url": "", "score_label": "IMDb",
+                                "source_url": "https://www.imdb.com/title/tt0000001/"}],
                      "note": "Scraped 1 item",
                  },
              ):
@@ -56,56 +150,35 @@ class NewsAiAgentTests(unittest.TestCase):
             self.assertTrue(fy_data["ok"])
             self.assertIn("scraper_capabilities", fy_data)
 
-    def test_llm_recommended_titles_and_person_credits_enriched(self):
+    def test_llm_titles_use_scraped_sources_and_local_person_credits(self):
+        plan = {"recommended_titles": [{"title": "Children of Men", "year": 2006, "reason": "Drama"}],
+                "person_name": "Agnez Mo", "search_query": "Agnez Mo", "target_sources": ["imdb_curated"],
+                "agent_note": "Curated via Gemini + TMDB."}
+        scraped = {"ok": True, "items": [{"title": "Children of Men", "year": 2006,
+                   "poster_url": "https://images.example.invalid/cover.jpg",
+                   "source_url": "https://www.imdb.com/title/tt0000001/"}]}
+        artist = {"artist": {"name": "Agnez Mo"}, "works": [{"work_key": "w1", "title": "Pernikahan Dini",
+                  "year": 2001, "source_name": "local", "source_url": "https://example.invalid/credits"}]}
         with patch.object(db, "get_settings", return_value={"tmdb_api_key": "fake-tmdb"}), \
-             patch.object(
-                 agent,
-                 "_llm_plan",
-                 return_value={
-                     "provider": "gemini",
-                     "model": "gemini-3.5-flash-lite",
-                     "fallback": False,
-                     "llm_error": "",
-                     "plan": {
-                         "recommended_titles": [
-                             {"title": "Children of Men", "year": 2006, "media_type": "movie", "reason": "Post-apocalyptic drama"}
-                         ],
-                         "person_name": "Agnez Mo",
-                         "search_query": "Agnez Mo",
-                         "target_sources": [],
-                         "agent_note": "Curated via Gemini + TMDB.",
-                     },
-                 },
-             ), \
-             patch(
-                 "smart_news_service.tmdb_lookup_title",
-                 return_value={
-                     "title": "Children of Men",
-                     "year": 2006,
-                     "poster_url": "https://image.tmdb.org/t/p/w342/com.jpg",
-                     "score_label": "TMDB 7.6",
-                     "media_type": "movie",
-                 },
-             ), \
-             patch(
-                 "smart_news_service.tmdb_search_person_credits",
-                 return_value=[
-                     {
-                         "title": "Pernikahan Dini",
-                         "year": 2001,
-                         "poster_url": "https://image.tmdb.org/t/p/w342/pd.jpg",
-                         "score_label": "TMDB 8.0",
-                         "media_type": "tv",
-                         "source_name": "TMDB · Agnez Mo",
-                     }
-                 ],
-             ), \
-             patch("smart_news_service._tmdb_discover_for_topic", return_value=[]):
+             patch.object(agent, "_llm_plan", return_value={"provider": "gemini", "model": "fixture", "fallback": False, "llm_error": "", "plan": plan}), \
+             patch("news_scraper_engine.scrape_source_live", return_value=scraped) as scrape, \
+             patch("artists_service.list_artists", return_value={"artists": [{"id": 1}]}), \
+             patch("artists_service.get_artist_detail", return_value=artist), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             patch("metadata_engine.HTTP_SESSION.get", side_effect=AssertionError("unexpected HTTP")) as http, \
+             patch("smart_news_service.tmdb_lookup_title", side_effect=AssertionError("TMDb called")) as title_api, \
+             patch("smart_news_service.tmdb_search_person_credits", side_effect=AssertionError("TMDb called")) as person_api:
             res = agent.ask_news_agent("general", "post apocalyptic or Agnez Mo")
-            titles = [p["title"] for p in res["picks"]]
-            self.assertIn("Children of Men", titles)
-            self.assertIn("Pernikahan Dini", titles)
-            self.assertEqual(res["scrape_notes"], [])
+        title_api.assert_not_called()
+        person_api.assert_not_called()
+        self.assertFalse(any("api.themoviedb.org" in str(call.args[0]).lower() for call in http.call_args_list if call.args))
+        scrape.assert_called_once()
+        picks = {p["title"]: p for p in res["picks"]}
+        self.assertEqual(picks["Children of Men"]["source_name"], "Imdb Curated")
+        self.assertEqual(picks["Children of Men"]["year"], 2006)
+        self.assertEqual(picks["Pernikahan Dini"]["source_name"], "Artists DB")
+        self.assertNotIn("tmdb", res["agent_note"].lower())
+        self.assertTrue(any("Person credits" in n for n in res["scrape_notes"]))
 
     def test_adult_agent_rejects_unverified_llm_titles_and_uses_tpdb_jav(self):
         with patch.object(

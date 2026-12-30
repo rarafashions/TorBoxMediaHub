@@ -19,7 +19,7 @@ _IMPORT_META_TEXT_FIELDS = (
 _IMPORT_META_LIST_FIELDS = ("genres", "cast")
 _IMPORT_METADATA_SOURCES = {
     "roxxy", "tmdb", "tvmaze", "anilist", "adult_provider", "adult_nzb", "theporndb",
-    "drunkenslug", "registry_site", "adult_finder",
+    "drunkenslug", "registry_site", "adult_finder", "reference",
 }
 
 _ROXXY_MANIFEST_PROVENANCE_LOCK = threading.RLock()
@@ -259,6 +259,7 @@ def _import_origin_label(metadata: Dict[str, Any], category: str = "") -> str:
     source = str((metadata or {}).get("_metadataSource") or "").strip().lower()
     labels = {
         "tmdb": "Discovery Hub · TMDb",
+        "reference": "Discovery Hub · Reference",
         "tvmaze": "Discovery Hub · TVMaze",
         "anilist": "Discovery Hub · AniList",
         "adult_provider": "English Adult Discovery",

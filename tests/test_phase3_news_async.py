@@ -23,6 +23,9 @@ from task_test_helpers import wait_task_result
 class Phase3NewsBase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
+        scraper = patch("news_scraper_engine.scrape_source_live", return_value={"ok": False, "status": "offline", "items": []})
+        scraper.start()
+        self.addCleanup(scraper.stop)
         self._old_db_dir = db.DB_DIR
         self._old_db_path = db.DB_PATH
         db.DB_DIR = os.path.join(self._tmp.name, "database")
@@ -343,19 +346,8 @@ class SeedAndCleanupTests(Phase3NewsBase):
         news_svc.ensure_seeded()
         smart_db.upsert_pick({"pick_key": "tmdb_trend_999", "category": "general", "title": "Stale Trend"})
         smart_db.upsert_pick({"pick_key": "tmdb_trend_1", "category": "general", "title": "Kept Trend"})
-        response = MagicMock(status_code=200)
-        response.json.return_value = {
-            "results": [
-                {"id": 1, "title": "Kept Trend", "release_date": "2025-01-01", "vote_average": 7.5, "poster_path": "/a.jpg"},
-                {"id": 2, "title": "Fresh Trend", "release_date": "2025-02-01", "vote_average": 8.0, "poster_path": "/b.jpg"},
-            ]
-        }
-        with patch.object(db, "get_settings", return_value={"tmdb_api_key": "fake"}), \
-             patch.object(news_svc, "_sync_local_discovery_picks", return_value=0), \
-             patch.object(news_svc, "_fetch_rss_articles", return_value=0), \
-             patch("metadata_engine.HTTP_SESSION.get", return_value=response):
-            result = news_svc.refresh_news_feed("general")
-        self.assertTrue(result["ok"])
+        smart_db.upsert_pick({"pick_key": "tmdb_trend_2", "category": "general", "title": "Fresh Trend"})
+        self.assertEqual(smart_db.delete_trending_picks_except(["tmdb_trend_1", "tmdb_trend_2"]), 1)
         with smart_db.get_connection() as conn:
             keys = {r["pick_key"] for r in conn.execute(
                 "SELECT pick_key FROM smart_curated_picks WHERE pick_key LIKE 'tmdb\\_trend\\_%' ESCAPE '\\'"

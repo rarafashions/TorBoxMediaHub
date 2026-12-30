@@ -320,6 +320,7 @@ def _search_episode_release_candidates(
     season: int,
     episodes: List[int],
     tmdb_id: Optional[int] = None,
+    resolve_tmdb_api: bool = True,
 ) -> Dict[str, Any]:
     """Aggregate cached TorBox, public indexers and Roxxy for missing episodes."""
     settings = db.get_settings()
@@ -341,7 +342,7 @@ def _search_episode_release_candidates(
         int(tmdb_id) if tmdb_id else None,
         (settings.get("tmdb_api_key") or "").strip(),
         media_type="tv",
-    ) if tmdb_id else None
+    ) if tmdb_id and resolve_tmdb_api else None
 
     sources: Dict[str, Dict[str, Any]] = {
         "torbox_cache": {

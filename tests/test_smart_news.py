@@ -15,6 +15,9 @@ from task_test_helpers import wait_task_result
 class TestSmartNewsApp(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
+        scraper = mock.patch("news_scraper_engine.scrape_source_live", return_value={"ok": False, "status": "offline", "items": []})
+        scraper.start()
+        self.addCleanup(scraper.stop)
         self._orig_db_dir = db.DB_DIR
         self._orig_db_path = db.DB_PATH
         db.DB_DIR = os.path.join(self._tmpdir.name, "database")
