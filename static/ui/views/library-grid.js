@@ -229,7 +229,7 @@ export function renderLibraryContent(host, ctx) {
     bulkBar, subtitleAuditPanel, startSubtitleAudit,
     filteredItems, hasActiveLibraryFilters, catalogTotals, numberLabel, pct,
     statTile, CAT_LABELS, PAGE_SIZE, runAsyncAction, refreshBootstrap, loadMoreCatalog,
-    ensureFullCatalog, runTask,
+    ensureFullCatalog, runTask, openClassificationTools,
   } = ctx;
 
   if (state.bootLoading && !state.items.length) {
@@ -273,6 +273,7 @@ export function renderLibraryContent(host, ctx) {
         }),
         el("button", { class: "v6-btn", type: "button", text: "Sync Cloud", onclick: () => runTask("sync") }),
         el("button", { class: "v6-btn", type: "button", text: "Scan local", onclick: () => runTask("scan") }),
+        el("button", { class: "v6-btn", type: "button", text: "Classification & learned rules", onclick: () => openClassificationTools() }),
       ]
     ));
     return;
@@ -314,7 +315,7 @@ export function renderLibraryContent(host, ctx) {
   }
   const knownIds = new Set(state.items.map((item) => Number(item.id)));
   for (const id of Array.from(state.library.selection)) {
-    if (!knownIds.has(id)) state.library.selection.delete(id);
+    if (!state.catalogHasMore && !knownIds.has(id)) state.library.selection.delete(id);
   }
 
   const t = catalogTotals();
@@ -387,6 +388,20 @@ export function renderLibraryContent(host, ctx) {
         ? el("span", { class: "v6-panel__note", text: "Loading the full catalog for filters…" })
         : null,
       state.q ? el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Clear search", onclick: () => { state.q = ""; const input = document.getElementById("v6-search-input"); if (input) input.value = ""; state.page = 1; render(); } }) : null,
+      el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Classification & learned rules",
+        onclick: () => openClassificationTools(),
+      }),
+      el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Needs attention",
+        onclick: () => {
+          state.cat = "all";
+          state.library.filters.review = "attention";
+          state.library.selection.clear();
+          state.page = 1;
+          render();
+        },
+      }),
       el("button", {
         class: "v6-btn v6-btn--sm" + (state.library.selectMode ? " v6-btn--primary" : ""),
         type: "button",
