@@ -5,7 +5,7 @@ sites, normalised into one SQLite table (``curated_films``) and re-used as the
 starting point for a download:
 
 * **General Movies** - Letterboxd Top 500, Taste.io Super Hero and Mind-Bending
-  Sci-Fi.  These are mainstream movies: metadata is filled from TMDB and the
+  Sci-Fi. These are mainstream movies: metadata comes from reference feeds and the
   download sources are TorBox cached / torrent uncached / NZB in the
   ``general_movie`` category.
 * **Sexiest Movies of all time** - Rotten Tomatoes editorial guides (Soft), a

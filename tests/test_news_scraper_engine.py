@@ -81,6 +81,27 @@ class NewsScraperEngineTests(unittest.TestCase):
         self.assertTrue(second["cached"])
         self.assertEqual(mock_http.call_count, 1)
 
+    def test_playwright_empty_falls_back_to_http_but_blocked_does_not(self):
+        http_result = {"ok": True, "status": "ok", "tier": "tier1_http", "items": [{"title": "Fixture"}]}
+        with patch.object(scraper, "PLAYWRIGHT_AVAILABLE", True), \
+             patch.object(scraper, "scrape_with_playwright", return_value={"ok": True, "status": "ok", "items": []}) as browser, \
+             patch.object(scraper, "scrape_http_url", return_value=http_result) as http:
+            result = scraper.scrape_source_live("https://example.com/list", source_name="Fixture", category="general", force=True)
+        self.assertEqual(result["tier"], "tier1_http")
+        browser.assert_called_once()
+        http.assert_called_once()
+        with patch.object(scraper, "PLAYWRIGHT_AVAILABLE", True), \
+             patch.object(scraper, "scrape_with_playwright", return_value={"ok": False, "status": "blocked", "items": []}), \
+             patch.object(scraper, "scrape_http_url") as http:
+            result = scraper.scrape_source_live("https://example.com/list", source_name="Fixture", category="general", force=True)
+        self.assertEqual(result["status"], "blocked")
+        http.assert_not_called()
+        with patch.object(scraper, "PLAYWRIGHT_AVAILABLE", True), \
+             patch.object(scraper, "scrape_with_playwright", return_value={"ok": True, "status": "ok", "items": []}), \
+             patch.object(scraper, "scrape_http_url", return_value={"ok": False, "status": "error", "items": []}):
+            result = scraper.scrape_source_live("https://example.com/list", source_name="Fixture", category="general", force=True)
+        self.assertEqual(result["status"], "error")
+
 
 if __name__ == "__main__":
     unittest.main()

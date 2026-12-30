@@ -938,6 +938,7 @@ def resolve_cover_url(
     item: Dict[str, Any],
     settings: Optional[Dict[str, str]] = None,
     force_download: bool = False,
+    allow_tmdb: bool = True,
 ) -> Dict[str, Any]:
     """Resolve and cache a cover for a Discovery item.
 
@@ -1000,7 +1001,7 @@ def resolve_cover_url(
                 title, settings.get("tpdb_api_key", ""), studio_hint=studio or None,
                 diagnostics=diagnostics,
             ) or {}
-        elif title:
+        elif title and allow_tmdb:
             year = item.get("year")
             try:
                 year = int(year) if year else None

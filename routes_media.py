@@ -800,11 +800,6 @@ def api_media_enrich_single(media_id: int):
                 replace_url=True,
             )
         updated = db.get_media_item(media_id)
-        try:
-            import artists_service as artists_svc
-            artists_svc.sync_artists_safe()
-        except Exception:
-            pass
         lookup = enriched.get("_lookup") or {}
         logger.info(
             "Single-item enrichment media_id=%s provider=%s status=%s query=%s poster_status=%s",

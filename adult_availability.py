@@ -39,7 +39,7 @@ from torbox_api import _check_torbox_cached_hashes
 from download_service import standardize_source
 
 MIN_QUERY_LEN = 2
-MAX_QUERY_LEN = 120
+MAX_QUERY_LEN = 150
 MAX_TORRENT_CANDIDATES = 100
 MAX_NZB_CANDIDATES = 60
 MAX_TORRENTS_PER_BUCKET = 60
@@ -54,6 +54,7 @@ CACHE_TTL_PARTIAL = 60
 CACHE_MAX_ENTRIES = 64
 
 _JAV_CODE = re.compile(r"^([A-Za-z]{2,8})[-_]?(\d{2,6})$")
+_EMBEDDED_JAV_CODE = re.compile(r"\b([A-Za-z]{2,8})[-_](\d{2,6})(?![0-9A-Za-z])")
 _LEADING_CODE = re.compile(r"^([A-Za-z]{2,8})([-_ ]?)(\d{2,6})(?![0-9A-Za-z])")
 _NON_WORD = re.compile(r"[^a-z0-9]+")
 _CODE_STOPWORDS = frozenset({"the", "and", "for", "with", "from", "xxx", "com"})
@@ -162,11 +163,19 @@ def manual_release(query: Any, content: Any = "all") -> Dict[str, Any]:
     optional content filter only decides whether a JAV code is used as the
     query and which library category receives a matched source.
     """
-    text = validate_query(query)
     selected = str(content or "all").strip().lower() or "all"
     if selected not in MANUAL_CONTENTS:
         raise AvailabilityError("Unknown content type.", 400)
-    code = jav_code(text)
+    raw = str(query or "")
+    # Validate the whole input before truncation so an appended URL or control
+    # character cannot evade the manual search guardrails.
+    normalized = validate_query(raw, limit=max(MAX_QUERY_LEN, len(raw.strip())))
+    text = normalized[:MAX_QUERY_LEN].strip()
+    code = jav_code(normalized)
+    if selected == "jav" and not code:
+        match = _EMBEDDED_JAV_CODE.search(normalized)
+        if match:
+            code = f"{match.group(1).upper()}-{match.group(2)}"
     if selected == "all":
         category = "jav" if code else "english_adult"
     elif selected == "jav":

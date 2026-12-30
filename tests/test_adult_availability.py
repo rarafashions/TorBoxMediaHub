@@ -101,6 +101,27 @@ class QueryTests(unittest.TestCase):
         )
 
 
+class ConfiguredProwlarrQueryTests(unittest.TestCase):
+    def test_configured_provider_receives_jav_code_or_150_character_title(self):
+        import adult_torrent_discovery as torrents
+        import database_manager as db
+        import discovery_indexers
+        settings = {"prowlarr_url": "http://127.0.0.1:9696", "prowlarr_api_key": "test"}
+        examples = [("JAV release SDMM-120 " + "x" * 180, "jav", "SDMM-120"),
+                    ("JUL-808 " + "x" * 200, "jav", "JUL-808"),
+                    ("A " + "x" * 180, "english_adult", ("A " + "x" * 180)[:150])]
+        for query, category, expected in examples:
+            with self.subTest(category=category, expected=expected):
+                torrents._CACHE.clear()
+                item = adult_availability.manual_release(query, category)
+                with patch.object(db, "get_settings", return_value=settings), \
+                     patch.object(discovery_indexers, "search_prowlarr", return_value=[]) as prowlarr:
+                    result = adult_availability.resolve(item, "test-torbox", include_nzb=False, broaden=False, stage="configured")
+                self.assertEqual(result["query"], expected)
+                self.assertEqual(prowlarr.call_args.args[0], expected)
+                self.assertEqual(prowlarr.call_args.kwargs["want"], "torrent")
+
+
 class ManualQueryTests(unittest.TestCase):
     def test_jav_code_is_detected_from_manual_query(self):
         item = adult_availability.manual_release(" midv_123 ", "all")
@@ -140,11 +161,25 @@ class ManualQueryTests(unittest.TestCase):
                     adult_availability.manual_release(value)
                 self.assertEqual(caught.exception.status, 400)
 
-    def test_short_and_long_queries_are_rejected(self):
-        for value in ("a", "a" * (adult_availability.MAX_QUERY_LEN + 1)):
-            with self.subTest(length=len(value)):
+    def test_short_queries_are_rejected_and_long_non_jav_is_truncated(self):
+        with self.assertRaises(adult_availability.AvailabilityError):
+            adult_availability.manual_release("a")
+        for length in (120, 121, 150, 151, 300):
+            with self.subTest(length=length):
+                item = adult_availability.manual_release("x" * length, "english_adult")
+                self.assertEqual(len(adult_availability.release_query(item)), min(length, 150))
+
+    def test_selected_jav_uses_only_embedded_code_even_in_long_title(self):
+        for code in ("SDMM-120", "JUL-808"):
+            item = adult_availability.manual_release("A " * 90 + code + " long title", "jav")
+            self.assertEqual(adult_availability.release_query(item), code)
+            self.assertEqual(adult_availability.manual_query_variants(item)[0], code)
+
+    def test_url_and_control_characters_beyond_truncation_are_rejected(self):
+        for suffix in (" https://example.com/path", "\x00"):
+            with self.subTest(suffix=repr(suffix)):
                 with self.assertRaises(adult_availability.AvailabilityError):
-                    adult_availability.manual_release(value)
+                    adult_availability.manual_release("x" * 155 + suffix, "english_adult")
 
     def test_unknown_content_filter_is_rejected(self):
         with self.assertRaises(adult_availability.AvailabilityError) as caught:

@@ -919,13 +919,16 @@ def api_adult_feeds():
     return jsonify(adult_feeds.feeds_payload())
 
 
-@bp.route("/api/adult/feeds/<feed_id>", methods=["GET"])
+@bp.route("/api/adult/feeds/<feed_id>", methods=["GET", "POST"])
 def api_adult_feed_items(feed_id):
     """Items for one curated feed.  Feed ids are fixed; ids are re-derived.
 
     ``?page=N`` (1..20) returns later catalogue pages so the UI can append
     items with "Load more" instead of being capped at one page.
     """
+    feed_key = str(feed_id or "").strip().lower()
+    if adult_feeds.FEED_ALIASES.get(feed_key, feed_key) == "rt_sexiest_all_time" and request.method == "GET":
+        return jsonify({"ok": False, "error": "Use POST to refresh the movie feed."}), 405
     page = adult_feeds._normalise_page(request.args.get("page") or 1)
     try:
         payload = adult_feeds.feed_public_payload(
@@ -936,7 +939,7 @@ def api_adult_feed_items(feed_id):
     return _catalog_response(payload, source_key=_provider_key)
 
 
-@bp.route("/api/adult/feeds/<feed_id>/<item_id>/sources", methods=["GET"])
+@bp.route("/api/adult/feeds/<feed_id>/<item_id>/sources", methods=["GET", "POST"])
 def api_adult_feed_sources(feed_id, item_id):
     """Check cached/uncached/NZB plus yt-dlp/aria2/direct page streams.
 
@@ -944,6 +947,9 @@ def api_adult_feed_sources(feed_id, item_id):
     is re-read from the server-built feed so this cannot become an arbitrary
     fetch.  The TorBox key stays server-side.
     """
+    feed_key = str(feed_id or "").strip().lower()
+    if adult_feeds.FEED_ALIASES.get(feed_key, feed_key) == "rt_sexiest_all_time" and request.method == "GET":
+        return jsonify({"ok": False, "error": "Use POST to check movie sources."}), 405
     if not _local_source_rate_allowed(request.remote_addr or "local"):
         return jsonify({
             "ok": False,

@@ -698,6 +698,64 @@ def sync_artists_safe() -> None:
         pass
 
 
+def sync_selected_artist_from_library(artist_id: int) -> Dict[str, Any]:
+    """Reconcile Library-derived works for one explicitly selected artist."""
+    ensure_artists_schema()
+    with db.get_connection() as conn:
+        artist = conn.execute("SELECT * FROM artists WHERE id = ?", (artist_id,)).fetchone()
+        if not artist:
+            return {"ok": False, "error": "Artist not found."}
+        aliases = db._safe_json_loads(artist["alt_names_json"], [])
+        names = {_normalize_name(artist["name"])}
+        names.update(_normalize_name(name) for name in aliases if isinstance(name, str))
+        names.discard("")
+        category = str(artist["category"] or "general")
+        matches: List[Dict[str, Any]] = []
+        rows = conn.execute(
+            "SELECT id, title, file_name, code_id, content_category, is_adult, year, poster_url, "
+            "director, actresses_json, cast_json FROM media_items"
+        )
+        for row in rows:
+            cat = str(row["content_category"] or "").strip().lower()
+            adult = bool(row["is_adult"]) or cat in ("adult", "jav", "indo")
+            if ("adult" if adult else "general") != category:
+                continue
+            title = str(row["title"] or row["file_name"] or "").strip()
+            people = _clean_person_entries(db._safe_json_loads(row["actresses_json"], []), title)
+            people += _clean_person_entries(db._safe_json_loads(row["cast_json"], []), title)
+            people += [(name.strip(), "") for name in re.split(r"[,;/]", str(row["director"] or "")) if name.strip()]
+            if not any(_normalize_name(name) in names for name, _ in people):
+                continue
+            raw_code = str(row["code_id"] or "").strip().upper()
+            found = _JAV_CODE_RE.search(f"{raw_code} {title} {row['file_name'] or ''}".upper())
+            code = found.group(1) if found else raw_code
+            work_key = code or _normalize_name(title)
+            if work_key:
+                matches.append({"id": int(row["id"]), "title": title, "code": code,
+                                "work_key": work_key, "year": row["year"], "poster_url": row["poster_url"] or ""})
+
+        # Only derived Library rows for this artist are rebuilt. External or
+        # manually maintained works and their metadata are never deleted.
+        conn.execute("DELETE FROM artist_works WHERE artist_id = ? AND source_name = 'library'", (artist_id,))
+        linked = 0
+        for item in matches:
+            existing = conn.execute("SELECT source_name, media_id FROM artist_works WHERE artist_id = ? AND work_key = ?",
+                                    (artist_id, item["work_key"])).fetchone()
+            if existing and existing["source_name"] != "library":
+                if existing["media_id"] is None:
+                    conn.execute("UPDATE artist_works SET media_id = ? WHERE artist_id = ? AND work_key = ? AND media_id IS NULL",
+                                 (item["id"], artist_id, item["work_key"]))
+                    linked += 1
+                continue
+            _upsert_work(conn, artist_id, title=item["title"], release_code=item["code"], year=item["year"],
+                         poster_url=item["poster_url"], media_id=item["id"], source_name="library")
+            linked += 1
+        conn.execute("UPDATE artists SET media_count = (SELECT COUNT(*) FROM artist_works WHERE artist_id = ? AND media_id IS NOT NULL) WHERE id = ?",
+                     (artist_id, artist_id))
+        conn.commit()
+    return {"ok": True, "artist_id": artist_id, "works_synced": linked}
+
+
 def list_artists(
     *,
     category: str = "",

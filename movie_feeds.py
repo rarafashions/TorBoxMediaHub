@@ -27,6 +27,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote_plus, urljoin, urlsplit
 
 import database_manager as db
 import discovery_indexers as disc_idx
@@ -38,10 +39,7 @@ import torbox_api
 
 FEED_ID = "rt_sexiest_all_time"
 FEED_TITLE = "Sexiest Movies of all time"
-FEED_SUBTITLE = (
-    "Mainstream films curated by Rotten Tomatoes - Hollywood, Netflix, Prime Video, HBO. "
-    "Covers and synopses from Rotten Tomatoes/TMDB, trailers when available."
-)
+FEED_SUBTITLE = "Mainstream films curated by Rotten Tomatoes, with available covers and synopses."
 RT_LABEL = "Rotten Tomatoes"
 
 RT_EDITORIAL_URL = "https://editorial.rottentomatoes.com/guide/sexiest-movies/"
@@ -265,15 +263,32 @@ def _fetch_editorial(force: bool = False) -> List[Dict[str, Any]]:
 
     url = (os.environ.get("TBH_RT_EDITORIAL_URL") or RT_EDITORIAL_URL).strip()
     rows: List[Dict[str, Any]] = []
+    browser_allowed = False
     if re.match(r"^https?://", url, re.I):
         try:
             resp = meta_eng.HTTP_SESSION.get(
                 url, headers=REQUEST_HEADERS, timeout=15
             )
             if resp.status_code == 200:
-                rows = _parse_editorial(resp.text)
+                import news_scraper_engine as scraper
+                if not scraper._is_blocked_html(resp.text):
+                    rows = _parse_editorial(resp.text)
+                    browser_allowed = True
         except Exception:
             rows = []
+
+    parsed_url = urlsplit(url)
+    if not rows and browser_allowed and parsed_url.scheme == "https" and parsed_url.hostname == "editorial.rottentomatoes.com":
+        import news_scraper_engine as scraper
+        if scraper.PLAYWRIGHT_AVAILABLE:
+            fallback = scraper.scrape_with_playwright(url, source_name=RT_LABEL, category="general_movie", limit=100)
+            for row in fallback.get("items") or []:
+                detail = urljoin(url, str(row.get("source_url") or ""))
+                target = urlsplit(detail)
+                if target.scheme != "https" or target.hostname not in {"rottentomatoes.com", "www.rottentomatoes.com"} or not target.path.startswith("/m/"):
+                    continue
+                rows.append({"title": row.get("title") or "", "year": row.get("year") or 0,
+                             "rt_url": detail, "poster": row.get("poster_url") or "", "rank": len(rows) + 1})
 
     if rows:
         with _EDITORIAL_LOCK:
@@ -377,7 +392,7 @@ def public_item(item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_payload() -> Dict[str, Any]:
-    """The curated movie feed.  Rotten Tomatoes first, TMDB on selection."""
+    """The curated movie feed from Rotten Tomatoes or a labeled local fallback."""
     rows = _fetch_editorial()
     warnings: List[Dict[str, str]] = []
     status = "ok"
@@ -389,8 +404,7 @@ def build_payload() -> Dict[str, Any]:
                 "code": "editorial_unavailable",
                 "message": (
                     "The Rotten Tomatoes curation page could not be read right now; "
-                    "the built-in list is used instead. Covers and trailers are filled "
-                    "from TMDB when a film is selected."
+                    "the built-in list is used instead; some covers and descriptions may be missing."
                 ),
             }
         )
@@ -406,7 +420,7 @@ def build_payload() -> Dict[str, Any]:
     if status == "fallback":
         message = (
             "The curated list is using the fallback set. Select a film to look up "
-            "TMDB metadata and download sources."
+            "download sources."
         )
     return {
         "ok": True,
@@ -761,15 +775,12 @@ def resolve_item_sources(
     *,
     include_nzb: bool = True,
 ) -> Dict[str, Any]:
-    """TMDB metadata plus TorBox/torrent/NZB sources for one movie."""
+    """Reference metadata plus TorBox/torrent/NZB sources for one movie."""
     public = public_item(item)
     title = public["title"]
     year = public["year"]
     diagnostics: List[Dict[str, Any]] = []
-    settings_key = _tmdb_key(tmdb_key)
-
-    tmdb = _tmdb_metadata(title, year, settings_key)
-    tmdb_id = _as_int((tmdb or {}).get("tmdb_id"))
+    tmdb_id = 0
 
     valid_key = bool(str(api_key or "").strip())
     is_pro = False
@@ -859,18 +870,16 @@ def resolve_item_sources(
     links: List[Dict[str, str]] = []
     if public.get("page_url"):
         links.append({"label": "Rotten Tomatoes", "url": public["page_url"]})
-    if tmdb and tmdb.get("page_url"):
-        links.append({"label": "TMDB", "url": tmdb["page_url"]})
     if not links:
         links.append(
             {
-                "label": "Search on TMDB",
-                "url": f"https://www.themoviedb.org/search?query={title.replace(' ', '%20')}",
+                "label": "Search on Rotten Tomatoes",
+                "url": f"{RT_SEARCH_URL}?search={quote_plus(title)}",
             }
         )
 
-    overview = (tmdb or {}).get("overview") or public.get("overview") or ""
-    poster = (tmdb or {}).get("poster_url") or public.get("thumb") or ""
+    overview = public.get("overview") or ""
+    poster = public.get("thumb") or ""
     return {
         **public,
         "ok": True,
@@ -881,13 +890,13 @@ def resolve_item_sources(
         "release_page_label": "Open release page",
         "webdl": source_priority.webdl_state(public.get("webdl")),
         "webdl_supported": source_priority.webdl_supported(public.get("webdl")),
-        "year": _as_int((tmdb or {}).get("year")) or year,
+        "year": year,
         "overview": _text(overview, 900),
         "poster_url": poster,
-        "metadata": tmdb or {},
-        "tmdb": tmdb or {},
-        "trailer_url": str((tmdb or {}).get("trailer_url") or ""),
-        "trailer_name": str((tmdb or {}).get("trailer_name") or ""),
+        "metadata": {"title": title, "year": year, "poster_url": poster, "overview": overview, "source": RT_LABEL},
+        "tmdb": {},
+        "trailer_url": "",
+        "trailer_name": "",
         "links": links,
         "availability": availability,
         "streams": [],
@@ -901,11 +910,7 @@ def resolve_item_sources(
         },
         "play_modes": [],
         "metadata_status": {
-            "tmdb": (
-                "ok"
-                if tmdb
-                else ("unconfigured" if not settings_key else "not_found")
-            ),
+            "tmdb": "not_used",
             "rottentomatoes": "ok" if public.get("page_url") else "partial",
         },
     }
@@ -922,16 +927,12 @@ def resolve_search_sources(
 ) -> Dict[str, Any]:
     """Resolve sources for a dedicated-search result.
 
-    A numeric TMDB id is re-fetched server-side; otherwise the title/year is
-    treated as a search query (never as a page URL to fetch).
+    The title and year are treated as search input; a legacy ID alone is not
+    enough to identify a film without calling a metadata API.
     """
-    key = _tmdb_key(tmdb_key)
     numeric = _as_int(tmdb_id)
-    detail = tmdb_metadata_by_id(numeric, key) if numeric else None
     clean_title = _text(title, 300)
-    resolved_year = _as_int(year) or _as_int((detail or {}).get("year"))
-    if not clean_title and detail:
-        clean_title = detail["title"]
+    resolved_year = _as_int(year)
     if not clean_title:
         raise MovieFeedError("No film title is available for the source search.", 400)
     item = {
@@ -939,31 +940,23 @@ def resolve_search_sources(
         "feed": "movie_search",
         "provider": "rottentomatoes",
         "provider_id": str(numeric or ""),
-        "page_url": str((detail or {}).get("page_url") or ""),
+        "page_url": "",
         "title": clean_title,
-        "thumb": str((detail or {}).get("poster_url") or ""),
-        "site_label": "TMDB" if detail else RT_LABEL,
+        "thumb": "",
+        "site_label": RT_LABEL,
         "year": resolved_year,
-        "overview": str((detail or {}).get("overview") or ""),
+        "overview": "",
         "media_type": "movie",
         "webdl": "unsupported",
     }
     payload = resolve_item_sources(
         item, api_key, tmdb_key=tmdb_key, include_nzb=include_nzb
     )
-    if detail:
-        payload["metadata"] = {**detail, **{
-            "trailer_url": payload.get("trailer_url") or detail.get("trailer_url", ""),
-            "trailer_name": payload.get("trailer_name") or detail.get("trailer_name", ""),
-        }}
-        payload["tmdb"] = payload["metadata"]
-        payload["overview"] = _text(detail.get("overview") or payload["overview"], 900)
-        payload["poster_url"] = detail.get("poster_url") or payload["poster_url"]
     return payload
 
 
 # --------------------------------------------------------------------------- #
-# Dedicated search engine: TMDB + Rotten Tomatoes
+# Dedicated search engine: public reference pages
 # --------------------------------------------------------------------------- #
 
 
@@ -1024,7 +1017,12 @@ def _parse_rt_search(html_text: str) -> List[Dict[str, Any]]:
         if not title:
             continue
         href_match = re.search(r'href="([^"]+)"', inner)
-        rt_url = str(href_match.group(1)).strip() if href_match else ""
+        rt_url = urljoin("https://www.rottentomatoes.com/", str(href_match.group(1)).strip()) if href_match else ""
+        parsed_url = urlsplit(rt_url)
+        if parsed_url.scheme != "https" or parsed_url.hostname not in {"rottentomatoes.com", "www.rottentomatoes.com"}:
+            continue
+        if not parsed_url.path.startswith(("/m/", "/tv/")):
+            continue
         poster_match = re.search(r'<img[^>]+src="([^"]+)"', inner)
         year_match = re.search(r'release-year="(\d{4})"', attr_text) or re.search(
             r'start-year="(\d{4})"', attr_text
@@ -1038,11 +1036,7 @@ def _parse_rt_search(html_text: str) -> List[Dict[str, Any]]:
                 "poster_url": str(poster_match.group(1)).strip() if poster_match else "",
                 "overview": "",
                 "rating": 0.0,
-                "rt_url": rt_url or (
-                    f"https://www.rottentomatoes.com/m/{_slug(rt_url)}"
-                    if rt_url
-                    else ""
-                ),
+                "rt_url": rt_url,
                 "tomato_score": _as_int(score_match.group(1)) if score_match else 0,
                 "sources": ["rottentomatoes"],
             }
@@ -1111,21 +1105,20 @@ def search_movies(query: str, tmdb_key: str = "", limit: int = 24) -> Dict[str, 
     clean = _text(query, 160)
     if len(clean) < 2:
         raise MovieFeedError("The search keyword needs at least 2 characters.", 400)
-    key = _tmdb_key(tmdb_key)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        tmdb_future = pool.submit(_search_tmdb, clean, key)
-        rt_future = pool.submit(_search_rt, clean)
-        tmdb_rows = tmdb_future.result()
-        rt_rows, rt_status = rt_future.result()
+    rt_rows, rt_status = _search_rt(clean)
+    if not rt_rows and rt_status not in ("http_401", "http_403", "http_429"):
+        # The reference adapter adds a bounded browser fallback on the same public host.
+        import discovery_reference_service
+        reference = discovery_reference_service.search_catalog("general_movie", clean, limit=limit)
+        rt_rows = [{"title": row["title"], "year": row.get("year") or 0,
+                    "poster_url": row.get("poster_url") or "", "overview": row.get("overview") or "",
+                    "rt_url": row.get("source_url") or "", "sources": ["rottentomatoes"]}
+                   for row in reference.get("items") or []]
+        rt_status = reference.get("status") or rt_status
+    rt_rows = [row for row in rt_rows if '/tv/' not in urlsplit(row.get('rt_url') or '').path]
 
-    rows = _merge_search(tmdb_rows, rt_rows)[: max(1, min(48, int(limit or 24)))]
+    rows = _merge_search([], rt_rows)[: max(1, min(48, int(limit or 24)))]
     providers = [
-        {
-            "id": "tmdb",
-            "label": "TMDB",
-            "status": "ok" if key else "unconfigured",
-            "count": len(tmdb_rows),
-        },
         {
             "id": "rottentomatoes",
             "label": RT_LABEL,
@@ -1134,23 +1127,13 @@ def search_movies(query: str, tmdb_key: str = "", limit: int = 24) -> Dict[str, 
         },
     ]
     warnings: List[Dict[str, str]] = []
-    if not key:
-        warnings.append(
-            {
-                "code": "tmdb_unconfigured",
-                "message": (
-                    "TMDb API Key is not set. Rotten Tomatoes results are still "
-                    "shown; set the key for TMDB covers, synopsis, and trailers."
-                ),
-            }
-        )
     if rt_status not in ("ok",):
         warnings.append(
             {
                 "code": "rt_search",
                 "message": (
                     "The Rotten Tomatoes search returned no results; "
-                    "TMDB results and download providers are still used."
+                    "Try again or use another title."
                 ),
             }
         )
@@ -1160,6 +1143,6 @@ def search_movies(query: str, tmdb_key: str = "", limit: int = 24) -> Dict[str, 
         "results": rows,
         "providers": providers,
         "warnings": warnings,
-        "message": "" if rows else "No results from TMDB or Rotten Tomatoes.",
-        "source_engine": "tmdb+rottentomatoes",
+        "message": "" if rows else "No results from Rotten Tomatoes.",
+        "source_engine": "rottentomatoes",
     }

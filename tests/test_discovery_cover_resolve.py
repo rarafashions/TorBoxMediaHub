@@ -108,10 +108,27 @@ class CoverResolveRouteTests(unittest.TestCase):
         engine = {"url": "", "source": "none", "status": "missing",
                   "error": "No cover found for this item.", "attempts": []}
         with patch.object(tbh.meta_eng, "resolve_cover_url", return_value=engine), \
-                patch.object(tbh.db, "get_settings", return_value={}):
+                patch.object(tbh.db, "get_settings", return_value={}), \
+                patch("routes_discovery.reference_discovery.search_catalog", return_value={"items": []}):
             res = self.client.post("/api/discovery/cover/resolve", json={"item": {"title": "Example"}})
         self.assertEqual(res.status_code, 404)
         self.assertFalse(res.get_json()["ok"])
+
+    def test_reference_cover_search_never_falls_back_to_tmdb(self):
+        candidate = {"title": "Example", "poster_url": "https://example.com/cover.jpg"}
+        with patch("routes_discovery.reference_discovery.search_catalog", return_value={"items": [candidate]}), \
+                patch.object(tbh.meta_eng, "resolve_cover_url", return_value={"status": "found", "url": candidate["poster_url"]}) as resolver, \
+                patch.object(tbh.db, "get_settings", return_value={"tmdb_api_key": "test"}):
+            res = self.client.post("/api/discovery/cover/resolve", json={"item": {"title": "Example", "category": "general_movie"}})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(resolver.call_args.args[0]["poster_url"], candidate["poster_url"])
+        self.assertFalse(resolver.call_args.kwargs["allow_tmdb"])
+
+    def test_engine_respects_no_tmdb_fallback(self):
+        with patch.object(tbh.meta_eng, "_fetch_tmdb_metadata") as lookup:
+            result = tbh.meta_eng.resolve_cover_url({"title": "Example", "category": "general_movie"}, {"tmdb_api_key": "test"}, allow_tmdb=False)
+        lookup.assert_not_called()
+        self.assertEqual(result["status"], "missing")
 
 
 class DetailShellContractTests(unittest.TestCase):

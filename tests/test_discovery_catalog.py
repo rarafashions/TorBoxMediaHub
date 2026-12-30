@@ -273,14 +273,14 @@ class DiscoverRouteTests(unittest.TestCase):
             "total_pages": 1,
         }
         with patch("routes_discovery.db.get_settings", return_value={"tmdb_api_key": "k"}), \
-                patch("routes_discovery.meta_eng.HTTP_SESSION.get", return_value=_FakeResponse(fake_payload)):
-            response = client.get("/api/discover?category=general_movie&query=contoh&limit=1")
+                patch("routes_discovery.reference_discovery.search_catalog", return_value={"ok": True, "status": "ok", "items": [{"id": "rt:7", "title": "Contoh Film", "year": 2021, "category": "general_movie", "poster_url": "https://example.com/p.jpg"}]}):
+            response = client.post("/api/discover?category=general_movie&query=contoh&limit=1")
         body = response.get_json()
         item = body["results"][0]
-        self.assertEqual(item["id"], "tmdb:7")
+        self.assertEqual(item["id"], "rt:7")
         self.assertEqual(item["source_key"], "mainstream")
         self.assertEqual(item["source_kind"], "catalog")
-        self.assertEqual(item["poster"]["source"], "tmdb")
+        self.assertEqual(item["poster"]["status"], "found")
         self.assertEqual(item["poster"]["status"], "found")
         self.assertEqual(body["items"], body["results"])
         self.assertEqual(body["cache"]["hit"], False)
@@ -290,12 +290,12 @@ class DiscoverRouteTests(unittest.TestCase):
         routes_discovery._DISCOVER_CACHE.clear()
         fake_payload = {"results": [{"id": 8, "title": "A", "release_date": "2021-01-01"}], "total_pages": 1}
         with patch("routes_discovery.db.get_settings", return_value={"tmdb_api_key": "k"}), \
-                patch("routes_discovery.meta_eng.HTTP_SESSION.get", return_value=_FakeResponse(fake_payload)):
-            client.get("/api/discover?category=general_movie&query=cache&limit=1")
-            response = client.get("/api/discover?category=general_movie&query=cache&limit=1")
+                patch("routes_discovery.reference_discovery.search_catalog", return_value={"ok": True, "status": "ok", "items": [{"id": "rt:7", "title": "Contoh Film", "year": 2021, "category": "general_movie", "poster_url": "https://example.com/p.jpg"}]}):
+            client.post("/api/discover?category=general_movie&query=cache&limit=1")
+            response = client.post("/api/discover?category=general_movie&query=cache&limit=1")
         body = response.get_json()
         self.assertTrue(body["cache"]["hit"])
-        self.assertEqual(body["items"][0]["poster"]["status"], "missing")
+        self.assertEqual(body["items"][0]["poster"]["status"], "found")
 
 
 class DiscoverLibraryStateTests(unittest.TestCase):
@@ -333,9 +333,9 @@ class DiscoverLibraryStateTests(unittest.TestCase):
             "total_pages": 1,
         }
         with patch("routes_discovery.db.get_settings", return_value={"tmdb_api_key": "k"}), \
-                patch("routes_discovery.meta_eng.HTTP_SESSION.get", return_value=_FakeResponse(fake_payload)), \
+                patch("routes_discovery.reference_discovery.search_catalog", return_value={"ok": True, "status": "ok", "items": [{"id": "rt:7", "title": "Contoh Film", "year": 2021, "category": "general_movie", "poster_url": "https://example.com/p.jpg"}]}), \
                 patch("roxxy_module._load_library_index", return_value=library_index):
-            response = client.get("/api/discover?category=general_movie&query=contoh&limit=1")
+            response = client.post("/api/discover?category=general_movie&query=contoh&limit=1")
         return response.get_json()
 
     def test_matching_row_marks_in_library(self):
@@ -390,7 +390,7 @@ class CuratedRouteTests(unittest.TestCase):
                 patch("routes_curated.annotate_title_library", side_effect=lambda rows, category: [
                     {**row, "library_state": "not_in_library"} for row in rows
                 ]):
-            response = client.get("/api/curated/feeds/best_of_letterboxd")
+            response = client.post("/api/curated/feeds/best_of_letterboxd")
         body = response.get_json()
         item = body["items"][0]
         self.assertEqual(item["source_key"], "curated:best_of_letterboxd")

@@ -529,6 +529,14 @@ def api_artist_detail(artist_id: int):
     return jsonify(res), (200 if res.get("ok") else 404)
 
 
+@bp.route("/api/artists/<int:artist_id>/sync-library", methods=["POST"])
+def api_artist_sync_selected_library(artist_id: int):
+    import artists_service as artists_svc
+
+    result = artists_svc.sync_selected_artist_from_library(artist_id)
+    return jsonify(result), (200 if result.get("ok") else 404)
+
+
 @bp.route("/api/artists/sync-library", methods=["POST"])
 def api_artists_sync_library():
     import artists_service as artists_svc

@@ -770,11 +770,6 @@ def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = N
                 "cancelled": False, "force": bool(force), "summary": message,
             }
     count = _enrich_ids_internal(ids, force=force)
-    try:
-        import artists_service as artists_svc
-        artists_svc.sync_artists_safe()
-    except Exception:
-        pass
     cancelled = bool(TASK_MGR.cancellation_requested())
     if cancelled:
         message = f"Metadata enrichment stopped: {count}/{len(ids)} selected items processed. Saved changes remain in the library."

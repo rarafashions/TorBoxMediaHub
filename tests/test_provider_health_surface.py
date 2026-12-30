@@ -145,21 +145,12 @@ class DiscoveryErrorSurfaceTests(unittest.TestCase):
         cache.start()
         self.addCleanup(cache.stop)
 
-    def test_rejected_tmdb_key_is_reported_and_not_cached(self):
+    def test_blocked_reference_is_reported_and_not_cached(self):
         client = tbh.app.test_client()
-        with patch.object(db, "get_settings", return_value={"tmdb_api_key": TMDB_KEY}), \
-                patch.object(
-                    meta.HTTP_SESSION,
-                    "get",
-                    return_value=FakeResponse(401, {"status_message": "Invalid API key"}),
-                ):
-            body = client.get(
-                "/api/discover?category=general_movie&feed=trending&limit=5"
-            ).get_json()
+        with patch("routes_discovery.reference_discovery.search_catalog", return_value={"ok": False, "items": [], "status": "blocked"}):
+            body = client.post("/api/discover?category=general_movie&limit=5").get_json()
         self.assertFalse(body["ok"])
-        self.assertIn("401", body["error"])
-        self.assertIn("TMDb", body["error"])
-        self.assertEqual(body["count"], 0)
+        self.assertIn("blocked", body["error"])
         self.assertEqual(body["results"], [])
         self.assertEqual(tbh._DISCOVER_CACHE, {})
 
@@ -167,20 +158,18 @@ class DiscoveryErrorSurfaceTests(unittest.TestCase):
         client = tbh.app.test_client()
         with patch.object(db, "get_settings", return_value={"tmdb_api_key": TMDB_KEY}), \
                 patch.object(meta.HTTP_SESSION, "post", return_value=FakeResponse(429)):
-            body = client.get(
+            body = client.post(
                 "/api/discover?category=anime&feed=trending&limit=5"
             ).get_json()
         self.assertFalse(body["ok"])
         self.assertIn("429", body["error"])
 
-    def test_missing_tmdb_key_is_explained(self):
+    def test_discovery_does_not_require_tmdb_key(self):
         client = tbh.app.test_client()
-        with patch.object(db, "get_settings", return_value={}):
-            resp = client.get("/api/discover?category=general_movie&limit=5")
-        body = resp.get_json()
-        self.assertEqual(resp.status_code, 400)
-        self.assertFalse(body["ok"])
-        self.assertIn("is not configured", body["error"])
+        with patch.object(db, "get_settings", return_value={}), patch("routes_discovery.reference_discovery.search_catalog", return_value={"ok": True, "items": [], "status": "ok"}):
+            resp = client.post("/api/discover?category=general_movie&limit=5")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.get_json()["ok"])
 
 
 class SettingsKeyValidationTests(unittest.TestCase):

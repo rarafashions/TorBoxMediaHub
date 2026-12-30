@@ -414,7 +414,7 @@ class AdultEndpointTests(AdultDiscoveryTestBase):
         self.assertEqual(len(body["items"]), 1)
 
     def test_mainstream_discovery_still_rejects_adult_category(self):
-        response = self.client.get("/api/discover?category=english_adult&feed=trending")
+        response = self.client.post("/api/discover?category=english_adult&feed=trending")
         self.assertEqual(response.status_code, 400)
 
 

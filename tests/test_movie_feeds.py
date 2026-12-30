@@ -192,14 +192,15 @@ class SearchEngineTests(unittest.TestCase):
 
     def test_search_movies_reports_provider_status_without_a_key(self):
         with patch.object(movie_feeds, "_search_tmdb", return_value=[]) as tmdb, \
-                patch.object(movie_feeds, "_search_rt", return_value=([], "ok")) as rt:
+                patch.object(movie_feeds, "_search_rt", return_value=([], "ok")) as rt, \
+                patch("discovery_reference_service.search_catalog", return_value={"items": [], "status": "ok"}):
             payload = movie_feeds.search_movies("wild things", "", limit=10)
-        tmdb.assert_called_once()
+        tmdb.assert_not_called()
         rt.assert_called_once()
         self.assertTrue(payload["ok"])
         statuses = {row["id"]: row["status"] for row in payload["providers"]}
-        self.assertEqual(statuses["tmdb"], "unconfigured")
-        self.assertEqual(payload["warnings"][0]["code"], "tmdb_unconfigured")
+        self.assertEqual(statuses["rottentomatoes"], "ok")
+        self.assertNotIn("tmdb", statuses)
 
     def test_search_rejects_short_query(self):
         with self.assertRaises(movie_feeds.MovieFeedError) as ctx:
@@ -217,7 +218,7 @@ class ResolveTests(unittest.TestCase):
             data = movie_feeds.resolve_item_sources(self.item, "")
         self.assertTrue(data["ok"])
         self.assertFalse(data["availability"]["configured"])
-        self.assertEqual(data["metadata_status"]["tmdb"], "unconfigured")
+        self.assertEqual(data["metadata_status"]["tmdb"], "not_used")
         self.assertEqual(data["streams"], [])
         self.assertTrue(data["auto_add"]["enabled"])
         self.assertTrue(data["links"])
@@ -300,9 +301,10 @@ class ResolveTests(unittest.TestCase):
             "trailer_url": "", "trailer_name": "",
         }
         resolved = {"ok": True, "title": "Wild Things", "metadata": detail}
-        with patch.object(movie_feeds, "tmdb_metadata_by_id", return_value=detail), \
+        with patch.object(movie_feeds, "tmdb_metadata_by_id", return_value=detail) as lookup, \
                 patch.object(movie_feeds, "resolve_item_sources", return_value=resolved) as resolver:
-            payload = movie_feeds.resolve_search_sources(tmdb_id=14412, api_key="tb", tmdb_key="tmdb")
+            payload = movie_feeds.resolve_search_sources(tmdb_id=14412, title="Wild Things", api_key="tb", tmdb_key="tmdb")
+        lookup.assert_not_called()
         self.assertTrue(payload["ok"])
         self.assertEqual(resolver.call_args.args[0]["title"], "Wild Things")
         self.assertEqual(resolver.call_args.args[0]["provider_id"], "14412")
@@ -324,7 +326,7 @@ class RouteTests(unittest.TestCase):
         with patch.object(routes_movies.db, "get_settings",
                           return_value={"tmdb_api_key": "secret-tmdb"}), \
                 patch.object(routes_movies.movie_feeds, "search_movies", return_value=payload) as searched:
-            response = self.client.get("/api/movies/search?q=wild%20things")
+            response = self.client.post("/api/movies/search?q=wild%20things")
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("secret-tmdb", response.get_data(as_text=True))
         self.assertEqual(searched.call_args.args[1], "secret-tmdb")
@@ -333,12 +335,12 @@ class RouteTests(unittest.TestCase):
         with patch.object(routes_movies.db, "get_settings", return_value={"tmdb_api_key": ""}), \
                 patch.object(routes_movies.movie_feeds, "search_movies",
                              side_effect=movie_feeds.MovieFeedError("terlalu pendek", 400)):
-            response = self.client.get("/api/movies/search?q=a")
+            response = self.client.post("/api/movies/search?q=a")
         self.assertEqual(response.status_code, 400)
 
     def test_search_route_rate_limits(self):
         with patch.object(routes_movies, "_rate_allowed", return_value=False):
-            response = self.client.get("/api/movies/search?q=wild")
+            response = self.client.post("/api/movies/search?q=wild")
         self.assertEqual(response.status_code, 429)
 
     def test_sources_route_posts_and_uses_server_credentials(self):
