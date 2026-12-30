@@ -6961,3 +6961,7 @@ button.v6-taste__bar--link:hover {
 .v6-trakt-status { color: #6ee7b7; }
 .v6-hero__eyebrow,
 .v6-kicker { color: #7dd3fc; }
+/* Bulk review remains readable for long learned patterns. */
+.v6-classification-tools { display: grid; gap: 12px; min-width: 0; }
+.v6-classification-rules__list, .v6-classification-preview ul { display: grid; gap: 8px; padding-left: 22px; overflow-wrap: anywhere; }
+.v6-classification-rules__list li { line-height: 1.6; }
