@@ -9,12 +9,15 @@ deterministic evidence.
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import app as app_module
 import classification_engine as class_eng
 import database_manager as db
 import import_policy
+import routes_media
 import roxxy_download_engine as rde
+from task_state import BackgroundTaskManager
 
 
 class WeakSourcePolicyTests(unittest.TestCase):
@@ -70,6 +73,15 @@ class _TempDbAppMixin:
         db.PLAYLIST_DIR = os.path.join(self.temp_dir.name, "playlists")
         db.init_db()
         self.client = app_module.app.test_client()
+        self.task_mgr = BackgroundTaskManager()
+        self._task_mgr_patch = patch.object(routes_media, "TASK_MGR", self.task_mgr)
+        self._task_mgr_patch.start()
+        self.addCleanup(self._task_mgr_patch.stop)
+        self.addCleanup(self._drain_tasks)
+
+    def _drain_tasks(self):
+        for task in self.task_mgr.active_tasks():
+            self.task_mgr.complete_if_active(task["task_id"], "Test cleanup")
 
     def tearDown(self):
         (
@@ -285,6 +297,246 @@ class BulkClassificationTests(_TempDbAppMixin, unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["content_category"], "jav")
         self.assertEqual(row["classification_status"], "manually_classified")
+
+
+    def test_bulk_conflicts_with_active_heavy_tasks_without_writing(self):
+        media_id = self._insert_media(
+            key="bulk:guard",
+            file_name="ZXXY-401.mp4",
+            parent_name="MyJAVFolder",
+            title="ZXXY-401",
+        )
+        for task_type in ("sync_torbox", "scan_local", "naming_classification"):
+            with self.subTest(task_type=task_type):
+                self.assertTrue(self.task_mgr.start(task_type, "Running"))
+                response = self.client.post(
+                    "/api/media/bulk-classification",
+                    json={"media_ids": [media_id], "category": "jav"},
+                )
+                self.assertEqual(response.status_code, 409)
+                payload = response.get_json()
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["active_task"]["task_type"], task_type)
+                self.assertIn("active_task", payload)
+                self._drain_tasks()
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT content_category, classification_status FROM media_items WHERE id = ?",
+                (media_id,),
+            ).fetchone()
+            history_count = conn.execute(
+                "SELECT COUNT(*) AS total FROM media_classification_history"
+            ).fetchone()["total"]
+        self.assertEqual(row["content_category"], "uncategorized")
+        self.assertEqual(row["classification_status"], "pending")
+        self.assertEqual(int(history_count), 0)
+
+    def test_bulk_single_flight_and_task_is_finalized(self):
+        first_id = self._insert_media(
+            key="bulk:flight:1",
+            file_name="ZXXY-501.mp4",
+            title="ZXXY-501",
+        )
+        second_id = self._insert_media(
+            key="bulk:flight:2",
+            file_name="ZXXY-502.mp4",
+            title="ZXXY-502",
+        )
+        self.assertTrue(self.task_mgr.start("bulk_classification", "Bulk classify"))
+        conflict = self.client.post(
+            "/api/media/bulk-classification",
+            json={"media_ids": [first_id], "category": "jav"},
+        )
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(
+            conflict.get_json()["active_task"]["task_type"], "bulk_classification"
+        )
+        self._drain_tasks()
+
+        response = self.client.post(
+            "/api/media/bulk-classification",
+            json={"media_ids": [first_id], "category": "jav"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.task_mgr.active_tasks(), [])
+        recent = self.task_mgr.recent_tasks()
+        self.assertEqual(recent[0]["task_type"], "bulk_classification")
+        self.assertEqual(recent[0]["status"], "completed")
+        self.assertEqual(recent[0]["label"], "Bulk classify")
+
+        follow_up = self.client.post(
+            "/api/media/bulk-classification",
+            json={"media_ids": [second_id], "category": "jav"},
+        )
+        self.assertEqual(follow_up.status_code, 200)
+        self.assertTrue(follow_up.get_json()["ok"])
+
+    def test_bulk_validation_precedes_conflict_guard(self):
+        self.assertTrue(self.task_mgr.start("sync_torbox", "Sync running"))
+        invalid = self.client.post(
+            "/api/media/bulk-classification",
+            json={"media_ids": [1], "category": "uncategorized"},
+        )
+        self.assertEqual(invalid.status_code, 400)
+        valid_shape = self.client.post(
+            "/api/media/bulk-classification",
+            json={"media_ids": [1], "category": "jav"},
+        )
+        self.assertEqual(valid_shape.status_code, 409)
+        self.assertEqual(
+            valid_shape.get_json()["active_task"]["task_type"], "sync_torbox"
+        )
+
+    def test_bulk_partial_failure_reports_failed_row_and_continues(self):
+        ok_id = self._insert_media(
+            key="bulk:partial:1", file_name="ZXXY-601.mp4", title="ZXXY-601"
+        )
+        bad_id = self._insert_media(
+            key="bulk:partial:2", file_name="ZXXY-602.mp4", title="ZXXY-602"
+        )
+        ok2_id = self._insert_media(
+            key="bulk:partial:3", file_name="ZXXY-603.mp4", title="ZXXY-603"
+        )
+        real_apply = db.apply_manual_classification
+
+        def flaky_apply(media_id, **kwargs):
+            if media_id == bad_id:
+                raise RuntimeError("simulated failure")
+            return real_apply(media_id, **kwargs)
+
+        with patch.object(db, "apply_manual_classification", side_effect=flaky_apply):
+            response = self.client.post(
+                "/api/media/bulk-classification",
+                json={
+                    "media_ids": [ok_id, bad_id, ok2_id],
+                    "category": "jav",
+                    "learn": False,
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["partial"])
+        self.assertEqual(payload["requested_count"], 3)
+        self.assertEqual(payload["updated"], 2)
+        self.assertEqual(payload["skipped"], 0)
+        self.assertEqual(payload["failed_count"], 1)
+        self.assertEqual(
+            payload["failed"],
+            [{"id": bad_id, "stage": "classify", "error": "RuntimeError"}],
+        )
+        self.assertEqual(payload["updated_ids"], [ok_id, ok2_id])
+        self.assertEqual(
+            payload["requested_count"],
+            payload["updated"] + payload["skipped"] + payload["failed_count"],
+        )
+        with db.get_connection() as conn:
+            rows = {
+                int(row["id"]): dict(row)
+                for row in conn.execute("SELECT * FROM media_items").fetchall()
+            }
+            history = conn.execute(
+                "SELECT media_id FROM media_classification_history ORDER BY id"
+            ).fetchall()
+        self.assertEqual(rows[ok_id]["content_category"], "jav")
+        self.assertEqual(rows[ok2_id]["content_category"], "jav")
+        self.assertEqual(rows[bad_id]["content_category"], "uncategorized")
+        self.assertEqual([int(row["media_id"]) for row in history], [ok_id, ok2_id])
+
+    def test_bulk_learning_failure_keeps_update_and_reports_partial(self):
+        first_id = self._insert_media(
+            key="bulk:learn-fail:1",
+            file_name="ZXXY-701.mp4",
+            parent_name="MyJAVFolder",
+            title="ZXXY-701",
+        )
+        second_id = self._insert_media(
+            key="bulk:learn-fail:2",
+            file_name="ZXXY-702.mp4",
+            parent_name="MyJAVFolder",
+            title="ZXXY-702",
+        )
+        real_learn = db._learn_classification_rules_detailed
+
+        def flaky_learn(item, category):
+            if int(item.get("id") or 0) == second_id:
+                raise RuntimeError("simulated learn failure")
+            return real_learn(item, category)
+
+        with patch.object(db, "_learn_classification_rules_detailed", side_effect=flaky_learn):
+            response = self.client.post(
+                "/api/media/bulk-classification",
+                json={"media_ids": [first_id, second_id], "category": "jav"},
+            )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["ok"])
+        self.assertTrue(payload["partial"])
+        self.assertEqual(payload["requested_count"], 2)
+        self.assertEqual(payload["updated"], 2)
+        self.assertEqual(payload["failed_count"], 0)
+        self.assertEqual(payload["failed"], [])
+        self.assertEqual(payload["learning_failed_ids"], [second_id])
+        self.assertEqual(payload["learning_failed_count"], 1)
+        self.assertGreaterEqual(payload["learned_rules_added"], 1)
+        with db.get_connection() as conn:
+            rows = {
+                int(row["id"]): dict(row)
+                for row in conn.execute("SELECT * FROM media_items").fetchall()
+            }
+        for media_id in (first_id, second_id):
+            self.assertEqual(rows[media_id]["content_category"], "jav")
+            self.assertEqual(rows[media_id]["classification_status"], "manually_classified")
+        self.assertTrue(any(
+            rule["rule_type"] == "jav_prefix" and rule["pattern"] == "zxxy"
+            for rule in db.get_learned_classification_rules()
+        ))
+
+    def test_classification_write_lock_blocks_bulk_and_per_item(self):
+        media_id = self._insert_media(
+            key="bulk:lock", file_name="ZXXY-801.mp4", title="ZXXY-801"
+        )
+        acquired = routes_media._CLASSIFICATION_WRITE_LOCK.acquire(blocking=False)
+        self.assertTrue(acquired)
+        try:
+            bulk = self.client.post(
+                "/api/media/bulk-classification",
+                json={"media_ids": [media_id], "category": "jav"},
+            )
+            single = self.client.post(
+                f"/api/media/{media_id}/classification/apply",
+                json={"category": "jav", "normalized_title": "ZXXY-801"},
+            )
+        finally:
+            routes_media._CLASSIFICATION_WRITE_LOCK.release()
+        for response in (bulk, single):
+            self.assertEqual(response.status_code, 409)
+            self.assertFalse(response.get_json()["ok"])
+            self.assertIn("active_task", response.get_json())
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT content_category FROM media_items WHERE id = ?", (media_id,)
+            ).fetchone()
+        self.assertEqual(row["content_category"], "uncategorized")
+        self.assertEqual(self.task_mgr.active_tasks(), [])
+
+    def test_per_item_apply_conflicts_with_active_bulk_classification(self):
+        media_id = self._insert_media(
+            key="bulk:per-item", file_name="ZXXY-802.mp4", title="ZXXY-802"
+        )
+        self.assertTrue(self.task_mgr.start("bulk_classification", "Bulk classify"))
+        response = self.client.post(
+            f"/api/media/{media_id}/classification/apply",
+            json={"category": "jav", "normalized_title": "ZXXY-802"},
+        )
+        self.assertEqual(response.status_code, 409)
+        payload = response.get_json()
+        self.assertEqual(payload["active_task"]["task_type"], "bulk_classification")
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT content_category FROM media_items WHERE id = ?", (media_id,)
+            ).fetchone()
+        self.assertEqual(row["content_category"], "uncategorized")
 
 
 class LearnedRuleReuseTests(_TempDbAppMixin, unittest.TestCase):
