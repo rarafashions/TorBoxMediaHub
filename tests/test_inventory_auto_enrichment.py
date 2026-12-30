@@ -24,6 +24,9 @@ class _FakeTaskManager:
     def finish(self, message):
         self.message = message
 
+    def fail(self, message):
+        self.message = message
+
     def raise_if_cancelled(self):
         if self.cancelled:
             raise RuntimeError("cancelled")
@@ -480,6 +483,93 @@ class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
             ).fetchone()
         self.assertEqual(int(row["id"]), int(new_ids[0]))
         self.assertIn("First-run library setup", task.message)
+
+    def test_full_sync_classifies_manifest_item_after_source_item_without_sqlite_lock(self):
+        """Mixed classify batches must not deadlock on SQLite's write lock.
+
+        Roxxy manifest provenance uses its own connection; it must not run
+        while the shared classify connection still holds an uncommitted write
+        transaction from earlier discovery-source items.
+        """
+        self._set_api_key()
+        db.save_torbox_import_hint(
+            "torrent", "802", "english_adult", "",
+            {"meta": {"name": "Roxxy Feature", "_roxxySource": "english_adult"}},
+        )
+        db.save_torbox_import_hint(
+            "torrent", "803", "tv_show", "",
+            {"meta": {"name": "Regular Show"}},
+        )
+        parents = [
+            {
+                "id": 800,
+                "name": "Fresh Movie 2026 1080p",
+                "download_finished": True,
+                "download_present": True,
+                "files": [{"id": 1, "short_name": "Fresh.Movie.2026.1080p.mkv", "size": 300}],
+            },
+            {
+                "id": 802,
+                "name": "Roxxy Feature",
+                "download_finished": True,
+                "download_present": True,
+                "files": [{"id": 2, "short_name": "Roxxy.Feature.2026.mp4", "size": 300}],
+            },
+            {
+                "id": 803,
+                "name": "Regular Show",
+                "download_finished": True,
+                "download_present": True,
+                "files": [{"id": 3, "short_name": "Regular.Show.S01E01.1080p.mkv", "size": 300}],
+            },
+        ]
+
+        def fake_get(url, **_kwargs):
+            if url.endswith("torrents/mylist"):
+                return _FakeHttpResponse(parents)
+            return _FakeHttpResponse([])
+
+        real_get_connection = db.get_connection
+
+        def short_lock_wait_connection():
+            conn = real_get_connection()
+            conn.execute("PRAGMA busy_timeout = 200;")
+            return conn
+
+        task = _FakeTaskManager()
+        inspect_patch, stream_patch, hints_patch = self._patch_sync_deps()
+        with inspect_patch, stream_patch, hints_patch, \
+                patch.object(db, "get_connection", side_effect=short_lock_wait_connection), \
+                patch.object(torbox_sync, "TASK_MGR", task), \
+                patch.object(torbox_sync, "TORBOX_MONITOR", MagicMock()), \
+                patch.object(torbox_sync.meta_eng.HTTP_SESSION, "get", side_effect=fake_get), \
+                patch.object(torbox_sync, "_run_classification_pass") as classification_pass, \
+                patch.object(
+                    torbox_sync,
+                    "_inventory_post_enrichment",
+                    return_value={"summary": "", "completed": True},
+                ) as auto_follow:
+            torbox_sync._sync_torbox_cloud_worker()
+
+        classification_pass.assert_called_once_with()
+        auto_follow.assert_called_once()
+        with db.get_connection() as conn:
+            rows = {
+                row["unique_key"]: dict(row)
+                for row in conn.execute("SELECT * FROM media_items").fetchall()
+            }
+        self.assertEqual(len(rows), 3)
+        movie = rows["torbox:torrent:800:1"]
+        self.assertNotEqual(movie["classification_status"], "pending")
+        self.assertTrue(movie["classifier_version"])
+        manifest = rows["torbox:torrent:802:2"]
+        self.assertEqual(manifest["content_category"], "english_adult")
+        self.assertEqual(manifest["classification_status"], "classified")
+        self.assertEqual(manifest["classification_method"], "roxxy_source_english_adult")
+        show = rows["torbox:torrent:803:3"]
+        self.assertEqual(show["content_category"], "tv_show")
+        self.assertEqual(show["classification_status"], "classified")
+        self.assertEqual(show["classification_method"], "discovery_source_tv_show")
 
 
 if __name__ == "__main__":
