@@ -74,7 +74,7 @@ class _SimpleMediaHTMLParser(HTMLParser):
             self._in_title_tag = True
             self._title_buf = []
             self._current_href = ""
-        elif t == "a" and any(x in attr_map.get("href", "") for x in ("/title/tt", "/movie/", "/film/")):
+        elif t == "a" and any(x in attr_map.get("href", "") for x in ("/title/tt", "/movie/", "/film/", "/m/", "/tv/")):
             self._in_title_tag = True
             self._title_buf = []
             self._current_href = attr_map.get("href", "")
@@ -219,6 +219,9 @@ def scrape_http_url(
             return {"ok": False, "status": "blocked", "tier": "tier1_http", "items": [], "note": f"{source_name} gated behind anti-bot check."}
         items = extract_media_candidates_from_html(html, source_name=source_name, source_url=url, category=category, limit=limit)
         return {"ok": True, "status": "ok", "tier": "tier1_http", "items": items, "note": f"Scraped {len(items)} items via HTTP."}
+    except urllib.error.HTTPError as exc:
+        status = "blocked" if exc.code in (401, 403) else "rate_limited" if exc.code == 429 else "error"
+        return {"ok": False, "status": status, "tier": "tier1_http", "items": [], "note": f"{source_name}: HTTP {exc.code}."}
     except Exception as exc:
         return {"ok": False, "status": "error", "tier": "tier1_http", "items": [], "note": str(exc)}
 
@@ -282,10 +285,8 @@ def scrape_source_live(
     result: Dict[str, Any]
     if use_playwright and PLAYWRIGHT_AVAILABLE:
         result = scrape_with_playwright(url, source_name=source_name, category=category, limit=limit)
-        if not result.get("items") and result.get("status") != "blocked":
-            http_res = scrape_http_url(url, source_name=source_name, category=category, limit=limit)
-            if http_res.get("items"):
-                result = http_res
+        if not result.get("items") and result.get("status") not in ("blocked", "rate_limited"):
+            result = scrape_http_url(url, source_name=source_name, category=category, limit=limit)
     else:
         result = scrape_http_url(url, source_name=source_name, category=category, limit=limit)
 

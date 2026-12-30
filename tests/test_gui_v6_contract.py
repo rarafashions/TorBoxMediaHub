@@ -174,7 +174,7 @@ class GuiV6ContractTests(unittest.TestCase):
             self.assertNotIn(dead, self.js)
 
     def test_documented_endpoint_shapes(self):
-        self.assertIn('api(`/api/discover?${params.toString()}`)', self.js)
+        self.assertIn('api(`/api/discover?${params.toString()}`, { method: "POST" })', self.js)
         self.assertIn('"/api/tasks/sync-torbox"', self.js)
         self.assertIn('"/api/tasks/scan-local"', self.js)
         self.assertIn('api("/api/bootstrap?playlist_scope=all")', self.js)
@@ -2285,7 +2285,7 @@ class GuiV6ContractTests(unittest.TestCase):
             'batch-enrich-film-adult',
             "Enrich catalog metadata",
             "api(`/api/curated/feeds/${encodeURIComponent(subId)}",
-            "api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`)",
+            "api(`/api/curated/feeds/${encodeURIComponent(item.feed)}/${encodeURIComponent(item.id)}/sources`, { method: \"POST\" })",
             'curated: true',
             'category === "english_adult" ? "english_adult" : "general_movie"',
             # Paged film-adult catalogue crawls incrementally via "Muat lebih banyak".

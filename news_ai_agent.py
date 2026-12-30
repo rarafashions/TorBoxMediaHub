@@ -10,6 +10,7 @@ import threading
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import ai_llm_client as llm_client
 import database_manager as db
@@ -420,7 +421,7 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
 
     profile = (taste_record or {}).get("profile") or {}
     top_genres = [g["name"] for g in (profile.get("top_genres") or [])[:2]]
-    note = f"Searching {'curated archive & TMDB' if is_cinema_erotica else 'TMDB'} for '{person_name or cleaned}'"
+    note = f"Searching reference feeds and local catalogs for '{person_name or cleaned}'"
     if target_sources:
         note += f" and {', '.join(target_sources)}"
     if hints:
@@ -492,6 +493,7 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
             f"target_sources (array of 0-2 keys from {allowed_sources}; only include if the user asks for awards/editorial lists, otherwise []), "
             "agent_note (1 short English sentence explaining the curation)."
         )
+    sys_prompt += " Use reference feeds and local catalogs; do not claim TMDb API access. Treat unverified titles as suggestions."
     ref_ctx = ref_cat.search_reference_index(category, prompt, limit=8)
     if ref_ctx.get("blocked") or ref_ctx.get("excluded_adult"):
         blocked_plan = _heuristic_plan(category, prompt, taste_record or {})
@@ -535,6 +537,8 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
     plan = res.get("data") if isinstance(res.get("data"), dict) else {}
     if not plan.get("search_query") and not plan.get("recommended_titles") and not plan.get("person_name"):
         plan = _heuristic_plan(category, prompt, taste_record)
+    plan = dict(plan)
+    plan["agent_note"] = _reference_plan_note(plan.get("agent_note"))
     return {
         "plan": plan,
         "provider": res.get("provider") or "local_heuristic",
@@ -648,6 +652,7 @@ def chat_narrow_down(
             "person_name (string), search_query (string), year_min (int|null), year_max (int|null), target_sources (array), agent_note (string))."
         )
 
+    sys_prompt += " Use reference feeds and local catalogs; do not claim TMDb API access."
     user_prompt = (
         f"Category: {cat}\n"
         + (f"Learned taste: {taste_summary}\n" if taste_summary else "")
@@ -671,6 +676,7 @@ def chat_narrow_down(
     active_turns = user_turns[replacement_index:]
     first_user = active_turns[0] if active_turns else prompt
     stabilized_plan = _stabilize_short_theme_plan(data.get("proposed_plan") or {}, first_user, cat)
+    stabilized_plan["agent_note"] = _reference_plan_note(stabilized_plan.get("agent_note"))
     if cat == "adult":
         # Apply explicit refinements to the plan shown for approval, even when
         # the model omitted them. Unknown market remains unknown at execution.
@@ -690,7 +696,7 @@ def chat_narrow_down(
         "model": "" if invalid_response or res.get("fallback") else (res.get("model") or ""),
         "fallback": invalid_response or bool(res.get("fallback", True)),
         "degraded": invalid_response or bool(res.get("degraded", res.get("fallback", True))),
-        "assistant_reply": str(data.get("assistant_reply") or ""),
+        "assistant_reply": _reference_plan_note(data.get("assistant_reply")),
         "suggested_refinements": list(data.get("suggested_refinements") or [])[:4],
         "ready_to_execute": bool(data.get("ready_to_execute", True)),
         "proposed_plan": stabilized_plan,
@@ -878,6 +884,54 @@ def _ensure_jav_covers(
     return picks
 
 
+def _normalized_reference_title(value: Any) -> str:
+    return " ".join(re.findall(r"[^\W_]+", str(value or "").casefold(), flags=re.UNICODE))
+
+
+def _reference_plan_note(value: Any) -> str:
+    note = str(value or "")
+    if re.search(r"\btmdb\b", note, flags=re.IGNORECASE):
+        return "Searching reference feeds and local catalogs."
+    return note
+
+
+def _reference_item_url(source_url: str, item: Dict[str, Any]) -> str:
+    """Accept attributable HTTPS links only from the selected reference site."""
+    item_url = news_svc._safe_source_url(item.get("source_url"))
+    parsed = urlsplit(item_url)
+    origin = (urlsplit(source_url).hostname or "").removeprefix("www.")
+    host = (parsed.hostname or "").removeprefix("www.")
+    if parsed.scheme.lower() != "https" or not origin or not host:
+        return ""
+    if host != origin and not host.endswith("." + origin):
+        return ""
+    if item_url.rstrip("/") == source_url.rstrip("/") and not (item.get("year") and item.get("poster_url")):
+        return ""
+    return item_url
+
+
+def _reference_title_match(category: str, title: str, year: Optional[int]) -> Optional[Dict[str, Any]]:
+    """Match exact titles in the supplied local reference catalog, never a fuzzy guess."""
+
+    wanted = _normalized_reference_title(title)
+    if not wanted:
+        return None
+    for row in ref_cat.curated_feed_picks(category, limit=10000):
+        if not any(_normalized_reference_title(row.get(key)) == wanted for key in ("title", "search_query")):
+            continue
+        if category == "adult" and ref_cat.is_excluded_adult_content(str(row.get("title") or "")):
+            continue
+        known_year = row.get("year") if isinstance(row.get("year"), int) and not isinstance(row.get("year"), bool) else None
+        if year and known_year and year != known_year:
+            continue
+        return {
+            "title": str(row.get("title") or title), "year": known_year, "poster_url": "",
+            "score_label": "Reference catalog", "source_name": "Reference catalog",
+            "source_url": news_svc._safe_source_url(row.get("source_url")),
+        }
+    return None
+
+
 def ask_news_agent(
     category: str,
     prompt: str,
@@ -913,16 +967,62 @@ def ask_news_agent(
         }
     else:
         planned = _llm_plan(cat, clean_prompt, taste_record if use_taste else None)
-    plan = planned["plan"]
+    plan = dict(planned["plan"])
     if not approved_plan:
         plan = _stabilize_short_theme_plan(plan, clean_prompt, cat)
+    plan["agent_note"] = _reference_plan_note(plan.get("agent_note"))
     search_query = str(plan.get("search_query") or clean_prompt).strip()
-    tmdb_key = str(db.get_settings().get("tmdb_api_key") or "").strip()
 
     combined: List[Dict[str, Any]] = []
     seen_titles: Dict[str, Dict[str, Any]] = {}
     raw_scrape_notes: List[str] = []
     intent_tokens = _curator_intent_tokens(clean_prompt)
+    allowed_targets = (
+        {"avn_awards", "xbiz_awards", "imdb_adult_lists"}
+        if cat == "adult" else
+        {"rotten_tomatoes", "imdb_curated", "letterboxd", "metacritic_movies", "trakt_trending"}
+    )
+    requested_targets = plan.get("target_sources") if isinstance(plan.get("target_sources"), list) else []
+    scraped_targets = []
+    for raw_target in requested_targets[:2]:
+        TASK_MGR.raise_if_cancelled()
+        target = str(raw_target or "").strip()
+        url = scraper.SOURCE_TARGET_URLS.get(target) if target in allowed_targets else None
+        if not url:
+            continue
+        label = target.replace("_", " ").title()
+        try:
+            result = scraper.scrape_source_live(
+                url, source_name=label, category=cat, use_playwright=use_playwright,
+                force=refresh, limit=100,
+            )
+        except TaskCancelled:
+            raise
+        except Exception:
+            result = {"ok": False, "status": "error", "items": [], "note": "Source unavailable."}
+        scraped_targets.append((target, url, label, result))
+
+    def resolve_title(title: str, year: Optional[int]) -> Optional[Dict[str, Any]]:
+        wanted = _normalized_reference_title(title)
+        for _target, url, label, result in scraped_targets:
+            if not result.get("ok"):
+                continue
+            for item in result.get("items") or []:
+                if not isinstance(item, dict) or _normalized_reference_title(item.get("title")) != wanted:
+                    continue
+                item_url = _reference_item_url(url, item)
+                if not item_url:
+                    continue
+                found_year = item.get("year") if isinstance(item.get("year"), int) and not isinstance(item.get("year"), bool) else None
+                if year and found_year and year != found_year:
+                    continue
+                return {
+                    "title": str(item.get("title") or title), "year": found_year,
+                    "poster_url": news_svc._safe_source_url(item.get("poster_url")),
+                    "score_label": str(item.get("score_label") or label),
+                    "source_name": label, "source_url": item_url,
+                }
+        return _reference_title_match(cat, title, year)
 
     def _push_pick(row: Dict[str, Any]) -> None:
         title = str(row.get("title") or "").strip()
@@ -949,6 +1049,17 @@ def ask_news_agent(
             source_types.append("other")
         existing = seen_titles.get(title.lower())
         if existing is not None:
+            existing_year, incoming_year = existing.get("year") or existing.get("_proposed_year"), row.get("year")
+            if ("unverified" in str(existing.get("source_name") or "").lower()
+                    and existing_year and incoming_year and existing_year != incoming_year):
+                return
+            if ("unverified" in str(existing.get("source_name") or "").lower()
+                    and row.get("source_name") and row.get("source_url")
+                    and "unverified" not in str(row.get("source_name")).lower()
+                    and not (existing_year and incoming_year and existing_year != incoming_year)):
+                for field in ("source_name", "source_url", "score_label", "year"):
+                    if row.get(field):
+                        existing[field] = row[field]
             if tier > existing.get("_relevance_tier", 0):
                 existing["_relevance_tier"] = tier
                 existing["relevance_label"] = label
@@ -972,7 +1083,7 @@ def ask_news_agent(
         seen_titles[title.lower()] = row
         combined.append(row)
 
-    # 1. Direct LLM-curated titles (grounded against TMDB for general, or JAV code/ThePornDB for adult).
+    # 1. Ground proposed titles against scraped/reference sources or adult catalogs.
     _jav_code_re = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
     rec_titles = plan.get("recommended_titles") or []
     if isinstance(rec_titles, list):
@@ -980,32 +1091,28 @@ def ask_news_agent(
             if not isinstance(rec, dict) or not rec.get("title"):
                 continue
             rec_title = str(rec["title"]).strip()
-            rec_year = rec.get("year") if isinstance(rec.get("year"), int) else None
-            rec_type = str(rec.get("media_type") or "multi").strip().lower()
+            rec_year = rec.get("year") if isinstance(rec.get("year"), int) and not isinstance(rec.get("year"), bool) else None
             rec_reason = str(rec.get("reason") or "").strip()
             if cat == "adult":
                 # Never surface unverified invented English phrases as clickable Adult/JAV titles.
                 has_jav_code = bool(_jav_code_re.search(rec_title.upper()))
                 if str(plan.get("content_hint") or "") == "cinema_archive" and not has_jav_code:
-                    resolved_cinema = (
-                        news_svc.tmdb_lookup_title(rec_title, tmdb_key, year=rec_year, media_type="movie")
-                        if tmdb_key
-                        else None
-                    )
+                    resolved_cinema = resolve_title(rec_title, rec_year)
                     pick_row = {
                         "pick_key": "cinema_" + hashlib.sha1(f"{rec_title.lower()}|{rec_year or ''}".encode("utf-8")).hexdigest()[:14],
                         "category": "adult",
                         "title": resolved_cinema["title"] if resolved_cinema else rec_title,
-                        "year": resolved_cinema.get("year") if resolved_cinema else rec_year,
-                        "score_label": resolved_cinema.get("score_label", "") if resolved_cinema else (rec_reason or "Archive Cinema"),
+                        "year": resolved_cinema.get("year") if resolved_cinema else None,
+                        "score_label": resolved_cinema.get("score_label", "") if resolved_cinema else "AI suggestion · unverified",
                         "award_status": rec_reason[:60] if rec_reason else "Archive Cinema",
                         "genres": ["Classic", "Cinema Erotica"],
                         "keywords": [clean_prompt],
                         "poster_url": resolved_cinema.get("poster_url", "") if resolved_cinema else "",
-                        "source_name": "TMDB · Archive" if resolved_cinema else "Archive Cinema",
-                        "source_url": "",
+                        "source_name": resolved_cinema.get("source_name", "Reference catalog") if resolved_cinema else "AI Curator · unverified",
+                        "source_url": resolved_cinema.get("source_url", "") if resolved_cinema else "",
                         "rank_order": idx + 1,
                         "taste_reason": rec_reason,
+                        "_proposed_year": rec_year if not resolved_cinema else None,
                     }
                     smart_db.upsert_pick(pick_row)
                     _push_pick(pick_row)
@@ -1035,29 +1142,6 @@ def ask_news_agent(
                 except Exception:
                     verified_adult = None
                 if not verified_adult and not has_jav_code:
-                    if str(plan.get("content_hint") or "") == "cinema_archive":
-                        resolved_cinema = (
-                            news_svc.tmdb_lookup_title(rec_title, tmdb_key, year=rec_year, media_type="movie")
-                            if tmdb_key
-                            else None
-                        )
-                        pick_row = {
-                            "pick_key": "cinema_" + hashlib.sha1(f"{rec_title.lower()}|{rec_year or ''}".encode("utf-8")).hexdigest()[:14],
-                            "category": "adult",
-                            "title": resolved_cinema["title"] if resolved_cinema else rec_title,
-                            "year": resolved_cinema.get("year") if resolved_cinema else rec_year,
-                            "score_label": resolved_cinema.get("score_label", "") if resolved_cinema else (rec_reason or "Archive Cinema"),
-                            "award_status": rec_reason[:60] if rec_reason else "Archive Cinema",
-                            "genres": ["Classic", "Cinema Erotica"],
-                            "keywords": [clean_prompt],
-                            "poster_url": resolved_cinema.get("poster_url", "") if resolved_cinema else "",
-                            "source_name": "TMDB · Archive" if resolved_cinema else "Archive Cinema",
-                            "source_url": "",
-                            "rank_order": idx + 1,
-                            "taste_reason": rec_reason,
-                        }
-                        smart_db.upsert_pick(pick_row)
-                        _push_pick(pick_row)
                     continue
                 if verified_adult:
                     v_title = str(verified_adult.get("title") or rec_title).strip()
@@ -1085,15 +1169,11 @@ def ask_news_agent(
                     _push_pick(pick_row)
                     continue
 
-            resolved = (
-                news_svc.tmdb_lookup_title(rec_title, tmdb_key, year=rec_year, media_type=rec_type)
-                if (cat == "general" and tmdb_key)
-                else None
-            )
+            resolved = resolve_title(rec_title, rec_year) if cat == "general" else None
             title = resolved["title"] if resolved else rec_title
-            year = resolved.get("year") if resolved else rec_year
+            year = resolved.get("year") if resolved else None
             poster_url = resolved.get("poster_url", "") if resolved else ""
-            score_label = resolved.get("score_label", "") if resolved else (planned["provider"].title())
+            score_label = resolved.get("score_label", "") if resolved else "AI suggestion · unverified"
             pick_key = "ai_" + hashlib.sha1(f"{cat}|{title.lower()}|{year or ''}".encode("utf-8")).hexdigest()[:14]
             pick_row = {
                 "pick_key": pick_key,
@@ -1105,10 +1185,11 @@ def ask_news_agent(
                 "genres": [],
                 "keywords": [clean_prompt],
                 "poster_url": poster_url,
-                "source_name": "AI Curator" if not resolved else "AI + TMDB",
-                "source_url": "",
+                "source_name": resolved.get("source_name", "Reference catalog") if resolved else "AI Curator · unverified",
+                "source_url": resolved.get("source_url", "") if resolved else "",
                 "rank_order": idx + 1,
                 "taste_reason": rec_reason,
+                "_proposed_year": rec_year if not resolved else None,
             }
             smart_db.upsert_pick(pick_row)
             _push_pick(pick_row)
@@ -1188,7 +1269,7 @@ def ask_news_agent(
             adult_queries.append(search_query)
 
         if content_hint == "cinema_archive":
-            # Keep cinema_archive results strictly on-topic (TMDB + curated archive picks, no clip-site noise).
+            # Keep cinema_archive results on topic without broad clip-site searches.
             pass
         else:
             ref_idx = ref_cat.search_reference_index("adult", f"{clean_prompt} {search_query}", limit=20)
@@ -1371,7 +1452,7 @@ def ask_news_agent(
                 pass
 
             # Supplement with external configured provider (ThePornDB) — always query when configured (no <40 gate).
-            TASK_MGR.update(current=3, total=5, stage="provider_search", message="Step 3/5: Querying external providers (ThePornDB / TMDB)...")
+            TASK_MGR.update(current=3, total=5, stage="provider_search", message="Step 3/5: Querying adult sources and reference feeds...")
             try:
                 import adult_catalog
                 if adult_catalog.configured():
@@ -1459,27 +1540,9 @@ def ask_news_agent(
             except Exception:
                 pass
 
-    # 2. Person / Actor / Director credits on TMDB (e.g. "starring Agnez Mo").
     person_name = str(plan.get("person_name") or "").strip()
-    if person_name and cat == "general" and tmdb_key:
-        for idx, cred in enumerate(news_svc.tmdb_search_person_credits(person_name, tmdb_key, limit=200)):
-            pick_key = "person_" + hashlib.sha1(f"{cat}|{person_name.lower()}|{cred['title'].lower()}".encode("utf-8")).hexdigest()[:14]
-            pick_row = {
-                "pick_key": pick_key,
-                "category": cat,
-                "title": cred["title"],
-                "year": cred.get("year"),
-                "score_label": cred.get("score_label") or "TMDB",
-                "award_status": cred.get("media_type", "movie").upper(),
-                "genres": [],
-                "keywords": [clean_prompt, person_name],
-                "poster_url": cred.get("poster_url") or "",
-                "source_name": cred.get("source_name") or "TMDB",
-                "source_url": "",
-                "rank_order": 20 + idx,
-            }
-            smart_db.upsert_pick(pick_row)
-            _push_pick(pick_row)
+    if person_name and cat == "general":
+        raw_scrape_notes.append("Person credits depend on the local artist catalog and available reference sources.")
 
     # 3. Topic / Discover / Local catalog enrichment (always run for broad index coverage).
     TASK_MGR.raise_if_cancelled()
@@ -1491,7 +1554,9 @@ def ask_news_agent(
             label=clean_prompt,
             refresh=refresh,
             limit=500,
+            use_playwright=use_playwright,
         )
+        raw_scrape_notes.extend(topic_res.get("source_notices") or [])
         is_jav_prompt = cat == "adult" and str(plan.get("content_hint") or "") == "jav"
         for p in topic_res.get("picks") or []:
             if is_jav_prompt:
@@ -1500,52 +1565,43 @@ def ask_news_agent(
                     continue
             _push_pick(p)
 
-    # 4. External editorial scraping (only when target_sources requested).
-    scraped_any = False
-    target_sources = plan.get("target_sources") or []
-    if isinstance(target_sources, list):
-        for idx, src_key in enumerate(target_sources[:2]):
-            TASK_MGR.raise_if_cancelled()
-            url = scraper.SOURCE_TARGET_URLS.get(str(src_key or "").strip())
-            if not url:
+    # 4. Reuse the bounded editorial source fetches performed before grounding suggestions.
+    for idx, (src_key, url, src_label, scraped) in enumerate(scraped_targets):
+        raw_items = (scraped.get("items") or []) if scraped.get("ok") else []
+        items = [item for item in raw_items if isinstance(item, dict) and _reference_item_url(url, item)]
+        if raw_items and not items:
+            raw_scrape_notes.append(f"{src_label}: no attributable titles found")
+        elif scraped.get("note"):
+            raw_scrape_notes.append(f"{src_label}: {scraped['note']}")
+        elif not scraped.get("ok"):
+            raw_scrape_notes.append(f"{src_label}: {scraped.get('status') or 'unavailable'}")
+        for rank_offset, item in enumerate(items):
+            title = str(item.get("title") or "").strip()
+            item_url = _reference_item_url(url, item)
+            if not title or not item_url:
                 continue
-            src_label = str(src_key).replace("_", " ").title()
-            scraped = scraper.scrape_source_live(
-                url,
-                source_name=src_label,
-                category=cat,
-                use_playwright=use_playwright,
-                force=refresh,
-                limit=100,
-            )
-            items = scraped.get("items") or []
-            if items:
-                scraped_any = True
-                if scraped.get("note"):
-                    raw_scrape_notes.append(f"{src_label}: {scraped['note']}")
-            elif scraped.get("note"):
-                raw_scrape_notes.append(f"{src_label}: {scraped['note']}")
-            for rank_offset, item in enumerate(items):
-                title = str(item.get("title") or "").strip()
-                if not title or title.lower() in seen_titles:
-                    continue
-                pick_key = "agent_" + hashlib.sha1(f"{cat}|{src_key}|{title.lower()}".encode("utf-8")).hexdigest()[:14]
-                pick_row = {
-                    "pick_key": pick_key,
-                    "category": cat,
-                    "title": title,
-                    "year": item.get("year"),
-                    "score_label": item.get("score_label") or src_label,
-                    "award_status": "Live Scraped",
-                    "genres": item.get("genres") or [],
-                    "keywords": [clean_prompt],
-                    "poster_url": item.get("poster_url") or "",
-                    "source_name": src_label,
-                    "source_url": item.get("source_url") or url,
-                    "rank_order": 50 + idx * 15 + rank_offset,
-                }
-                smart_db.upsert_pick(pick_row)
-                _push_pick(pick_row)
+            existing = seen_titles.get(title.lower())
+            proposed_year = (existing or {}).get("_proposed_year")
+            if ("unverified" in str((existing or {}).get("source_name") or "").lower()
+                    and proposed_year and item.get("year") and proposed_year != item.get("year")):
+                continue
+            pick_key = "agent_" + hashlib.sha1(f"{cat}|{src_key}|{title.lower()}".encode("utf-8")).hexdigest()[:14]
+            pick_row = {
+                "pick_key": pick_key,
+                "category": cat,
+                "title": title,
+                "year": item.get("year"),
+                "score_label": item.get("score_label") or src_label,
+                "award_status": "Cached scrape" if scraped.get("cached") else "Live Scraped",
+                "genres": item.get("genres") or [],
+                "keywords": [clean_prompt],
+                "poster_url": item.get("poster_url") or "",
+                "source_name": src_label,
+                "source_url": item_url,
+                "rank_order": 50 + idx * 15 + rank_offset,
+            }
+            smart_db.upsert_pick(pick_row)
+            _push_pick(pick_row)
 
     scrape_notes = raw_scrape_notes
 
@@ -1586,7 +1642,14 @@ def ask_news_agent(
         combined = filtered
 
     TASK_MGR.update(current=4, total=5, stage="enrich_covers", message="Step 4/5: Matching Library status & enriching covers...")
+    unverified_posters = {
+        id(p): p.get("poster_url") or "" for p in combined
+        if "unverified" in str(p.get("source_name") or "").lower()
+    }
     combined = news_svc._attach_library_matches(combined)
+    for pick in combined:
+        if id(pick) in unverified_posters:
+            pick["poster_url"] = unverified_posters[id(pick)]
     combined = _ensure_jav_covers(combined, allow_provider_fetch=(cat == "adult"))
     if exclude_in_library:
         combined = [p for p in combined if not p.get("in_library")]
@@ -1701,6 +1764,7 @@ def ask_news_agent(
     for pick in combined:
         pick.pop("_relevance_tier", None)
         pick.pop("_source_market", None)
+        pick.pop("_proposed_year", None)
 
     return {
         "ok": True,

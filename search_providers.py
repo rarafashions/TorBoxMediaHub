@@ -116,6 +116,7 @@ def _search_public_torrent_candidates(
     category: str,
     tmdb_id: Optional[int] = None,
     diagnostics: Optional[List[Dict[str, Any]]] = None,
+    resolve_tmdb_api: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Searches multiple public indexers (Torrentio via IMDb/TMDb, EZTV API, APIBay/TPB, and Nyaa RSS)
@@ -125,7 +126,7 @@ def _search_public_torrent_candidates(
     seen_hashes = set()
     settings = db.get_settings()
     tmdb_key = (settings.get("tmdb_api_key") or "").strip()
-    imdb_id = _resolve_imdb_id_from_tmdb(tmdb_id, tmdb_key, media_type="tv") if tmdb_id else None
+    imdb_id = _resolve_imdb_id_from_tmdb(tmdb_id, tmdb_key, media_type="tv") if tmdb_id and resolve_tmdb_api else None
 
     def _add_candidate(ih: str, title_txt: str, ep: Optional[int], source: str) -> None:
         clean_ih = (ih or "").lower().strip()
@@ -294,6 +295,7 @@ def _search_universal_torrent_candidates(
     diagnostics: Optional[List[Dict[str, Any]]] = None,
     include_configured: bool = True,
     configured_only: bool = False,
+    resolve_tmdb_api: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Multi-indexer cache search for the four Discovery categories plus library labels.
@@ -318,7 +320,7 @@ def _search_universal_torrent_candidates(
     if not clean_q and not tmdb_id and not imdb_id:
         return []
 
-    if tmdb_id and not imdb_id and category in ("general_movie", "tv_show", "anime", "donghua"):
+    if resolve_tmdb_api and tmdb_id and not imdb_id and category in ("general_movie", "tv_show", "anime", "donghua"):
         mtype = "movie" if category == "general_movie" else "tv"
         imdb_id = _resolve_imdb_id_from_tmdb(int(tmdb_id), tmdb_key, media_type=mtype)
 
@@ -502,7 +504,7 @@ def _search_universal_torrent_candidates(
         if not configured_only:
             series_cands = _search_public_torrent_candidates(
                 clean_q, s_num, ep_list, category, tmdb_id=int(tmdb_id) if tmdb_id else None,
-                diagnostics=diagnostics,
+                diagnostics=diagnostics, resolve_tmdb_api=resolve_tmdb_api,
             )
             raw_candidates.extend(series_cands)
 

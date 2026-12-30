@@ -5,8 +5,8 @@ opinionated surface:
 
 * ``best_all_time`` - highest rated public videos (rating first, views tiebreak).
 * ``rt_sexiest_all_time`` - mainstream movies curated by Rotten Tomatoes,
-  delegated to ``movie_feeds``; enriched with TMDB cover, synopsis and trailer
-  on selection. It deliberately does not reuse ``sexiest_all_time``: that key
+  delegated to ``movie_feeds`` with reference-source metadata. It deliberately
+  does not reuse ``sexiest_all_time``: that key
   belongs to the Film Kurasi adult curation, and the two catalogues must never
   share an id.
 * ``for_you`` - search terms derived from the local adult affinity profile.

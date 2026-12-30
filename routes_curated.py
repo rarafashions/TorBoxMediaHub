@@ -73,7 +73,7 @@ def api_curated_feeds():
     return jsonify(curated_films.feeds_payload())
 
 
-@bp.route("/api/curated/feeds/<sub_id>", methods=["GET"])
+@bp.route("/api/curated/feeds/<sub_id>", methods=["POST"])
 def api_curated_feed_items(sub_id):
     """Items for one sub-category.
 
@@ -208,7 +208,7 @@ def api_curated_next_to_watch(sub_id):
     return jsonify(payload)
 
 
-@bp.route("/api/curated/feeds/<sub_id>/<film_key>/sources", methods=["GET"])
+@bp.route("/api/curated/feeds/<sub_id>/<film_key>/sources", methods=["POST"])
 def api_curated_feed_sources(sub_id, film_key):
     """Metadata plus download sources for one curated film."""
     client = request.remote_addr or "local"
