@@ -871,6 +871,7 @@ def _run_cloud_sync(
     ]
     classify_targets = new_import_targets + (existing_targets if refresh_existing else [])
     TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(classify_targets))
+    learned_rules = db.get_learned_classification_rules(limit=500)
     with db.get_connection() as classify_conn:
         for done, (mid, entry) in enumerate(classify_targets):
             TASK_MGR.update(current=done)
@@ -925,6 +926,7 @@ def _run_cloud_sync(
                 hint_metadata,
                 entry.get("file_name") or "",
                 entry.get("parent_name") or "",
+                learned_rules=learned_rules,
             )
             if verdict.get("classification_status") not in ("classified", "needs_review"):
                 continue

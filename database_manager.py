@@ -2685,10 +2685,12 @@ def get_classification_history(media_id: int, limit: int = 50) -> List[Dict[str,
     return result
 
 
-def learn_classification_rules_from_item(item: Dict[str, Any], category: str) -> int:
-    """Persist durable local rules (folder/studio/code prefix) from a manual classification."""
+def _learn_classification_rules_detailed(
+    item: Dict[str, Any], category: str
+) -> List[Dict[str, Any]]:
+    """Persist durable local rules from one manual classification and return them."""
     if category not in VALID_CATEGORIES - {"uncategorized"}:
-        return 0
+        return []
     import classification_engine as class_eng
     candidates = class_eng.extract_learned_rule_candidates(
         item.get("file_name") or "",
@@ -2698,10 +2700,10 @@ def learn_classification_rules_from_item(item: Dict[str, Any], category: str) ->
         target_category=category,
     )
     if not candidates:
-        return 0
+        return []
     now = datetime.now().isoformat(timespec="seconds")
     source_title = str(item.get("title") or item.get("file_name") or "")[:200]
-    learned = 0
+    learned: List[Dict[str, Any]] = []
     with get_connection() as conn:
         for rule_type, pattern in candidates:
             conn.execute(
@@ -2719,9 +2721,133 @@ def learn_classification_rules_from_item(item: Dict[str, Any], category: str) ->
                        updated_at = excluded.updated_at""",
                 (rule_type, pattern, category, source_title, now, now),
             )
-            learned += 1
+            learned.append({"rule_type": rule_type, "pattern": pattern, "category": category})
         conn.commit()
     return learned
+
+
+def learn_classification_rules_from_item(item: Dict[str, Any], category: str) -> int:
+    """Persist durable local rules (folder/studio/code prefix) from a manual classification."""
+    return len(_learn_classification_rules_detailed(item, category))
+
+
+BULK_CLASSIFICATION_MAX_BATCH = 500
+
+
+def bulk_apply_manual_classification(
+    media_ids: List[int],
+    *,
+    category: str,
+    note: Optional[str] = None,
+    lock: bool = True,
+    learn: bool = True,
+    include_locked: bool = False,
+) -> Dict[str, Any]:
+    """Apply one user-confirmed category to many rows without provider calls.
+
+    Each updated row keeps its own history entry and learned-rule pass. Locked
+    rows are skipped unless ``include_locked`` is true; rows already manually
+    classified into the same category are skipped so repeated batches do not
+    duplicate history or inflate learned-rule hit counts.
+    """
+    clean_category = str(category or "").strip().lower()
+    if clean_category not in VALID_CATEGORIES - {"uncategorized"}:
+        raise ValueError("Bulk classification requires a supported content category.")
+    ordered_ids: List[int] = []
+    seen = set()
+    for raw in media_ids or []:
+        try:
+            mid = int(raw)
+        except (TypeError, ValueError):
+            raise ValueError("media_ids must contain integers.")
+        if mid <= 0:
+            raise ValueError("media_ids must contain positive integers.")
+        if mid in seen:
+            continue
+        seen.add(mid)
+        ordered_ids.append(mid)
+    if not ordered_ids:
+        raise ValueError("Select at least one item to classify.")
+    if len(ordered_ids) > BULK_CLASSIFICATION_MAX_BATCH:
+        raise ValueError(
+            f"Bulk classification supports at most {BULK_CLASSIFICATION_MAX_BATCH} items per request."
+        )
+
+    clean_note = str(note or "").strip()[:500] or "Bulk manual classification"
+    updated_ids: List[int] = []
+    skipped_locked = 0
+    skipped_not_found = 0
+    skipped_already_classified = 0
+    learned_rules_added = 0
+    learned_rules: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for mid in ordered_ids:
+        item = get_media_item(mid)
+        if not item:
+            skipped_not_found += 1
+            continue
+        if not include_locked and int(item.get("classification_locked") or 0):
+            skipped_locked += 1
+            continue
+        if (
+            str(item.get("content_category") or "") == clean_category
+            and str(item.get("classification_status") or "") == "manually_classified"
+        ):
+            skipped_already_classified += 1
+            continue
+        normalized_title = str(item.get("normalized_title") or "").strip()
+        if not normalized_title:
+            normalized_title = str(item.get("title") or "").strip()
+        if not normalized_title:
+            normalized_title = os.path.splitext(
+                os.path.basename(str(item.get("file_name") or ""))
+            )[0].strip()
+        if not normalized_title:
+            normalized_title = str(item.get("file_name") or "").strip() or f"item-{mid}"
+        updated = apply_manual_classification(
+            mid,
+            category=clean_category,
+            normalized_title=normalized_title,
+            note=clean_note,
+            lock=lock,
+        )
+        if not updated:
+            skipped_not_found += 1
+            continue
+        updated_ids.append(mid)
+        if learn:
+            persisted = _learn_classification_rules_detailed(updated, clean_category)
+            learned_rules_added += len(persisted)
+            for rule in persisted:
+                learned_rules[(rule["rule_type"], rule["pattern"])] = rule
+
+    return {
+        "category": clean_category,
+        "updated": len(updated_ids),
+        "skipped": skipped_locked + skipped_not_found + skipped_already_classified,
+        "skipped_locked": skipped_locked,
+        "skipped_not_found": skipped_not_found,
+        "skipped_already_classified": skipped_already_classified,
+        "updated_ids": updated_ids,
+        "learned_rules_added": learned_rules_added,
+        "learned_rules": list(learned_rules.values()),
+    }
+
+
+def get_learned_rule_preview_candidates(limit: int = 500) -> List[Dict[str, Any]]:
+    """Rows a learned-rule preview may inspect: unlocked and still unresolved."""
+    safe_limit = max(1, min(int(limit), 2000))
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT * FROM media_items
+               WHERE classification_locked = 0
+                 AND COALESCE(classification_status, '') <> 'manually_classified'
+                 AND (content_category = 'uncategorized'
+                      OR classification_status IN ('needs_review', 'pending'))
+               ORDER BY id ASC LIMIT ?""",
+            (safe_limit,),
+        ).fetchall()
+        pl_map = _get_media_playlist_map(conn)
+    return [serialize_row(r, pl_map) for r in rows]
 
 
 def get_learned_classification_rules(limit: int = 500) -> List[Dict[str, Any]]:
