@@ -1595,7 +1595,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       const parts = [res.agent_note, ...(res.scrape_notes || [])].filter(Boolean);
       showcase.setStatus(
         parts.join(" · ") || (picks.length
-          ? `Found ${picks.length} verified titles (${newCount} not yet in your Library). Pick any title or click Refine chat.`
+          ? `Found ${picks.length} titles (${newCount} not yet in your Library). Pick any title or click Refine chat.`
           : "No matching picks found yet. Try clicking Refine chat with broader keywords."),
         { busy: false }
       );
@@ -1878,10 +1878,13 @@ function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
         },
       });
       const picks = Array.isArray(res.picks) ? res.picks : [];
+      const sourceNotices = Array.isArray(res.source_notices) ? res.source_notices : [];
       if (!picks.length) {
         showcase.gridHost.replaceChildren();
         showcase.pagerHost.replaceChildren();
-        showcase.statusNote.textContent = "No matching titles found yet. Try refreshing or searching Discovery directly.";
+        showcase.statusNote.textContent = sourceNotices.length
+          ? `No matching titles found. Source status: ${sourceNotices.join("; ")}.`
+          : "No matching titles found yet. Try refreshing or searching Discovery directly.";
         return;
       }
       showcase.metaRow.replaceChildren(
@@ -1890,6 +1893,7 @@ function openTopicExplorer(ctx, { category, query, label, keywordKey = "" }) {
       showcase.statusNote.textContent = category === "adult"
         ? `${picks.length} curated 18+ titles ready — pick one to send to Manual Finder.`
         : `${picks.length} curated titles ready — pick one to search in Discovery.`;
+      if (sourceNotices.length) showcase.statusNote.textContent += ` Source status: ${sourceNotices.join("; ")}.`;
       showcase.renderPage(picks, 1);
     } catch (err) {
       showcase.statusNote.textContent = err.message || "Could not load topic picks.";

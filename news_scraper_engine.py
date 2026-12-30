@@ -283,9 +283,7 @@ def scrape_source_live(
     if use_playwright and PLAYWRIGHT_AVAILABLE:
         result = scrape_with_playwright(url, source_name=source_name, category=category, limit=limit)
         if not result.get("items") and result.get("status") != "blocked":
-            http_res = scrape_http_url(url, source_name=source_name, category=category, limit=limit)
-            if http_res.get("items"):
-                result = http_res
+            result = scrape_http_url(url, source_name=source_name, category=category, limit=limit)
     else:
         result = scrape_http_url(url, source_name=source_name, category=category, limit=limit)
 
