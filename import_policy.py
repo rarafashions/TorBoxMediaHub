@@ -35,7 +35,9 @@ _STICKY_MANIFEST_CATEGORIES = {"jav", "indo_movie", "donghua"}
 _EPISODIC_CATEGORIES = {"tv_show", "anime", "donghua"}
 # Categories that came from a provider, a validated code, or a targeted parser.
 # Only rows whose category is a plain filename guess may be re-filed by the batch.
-_WEAK_CATEGORY_SOURCES = {"", "filename_parser", "uncategorized"}
+# ``none`` is the schema/insert default for rows that never carried provider
+# evidence; treating it as strong left uncategorized cloud rows unfixable.
+_WEAK_CATEGORY_SOURCES = {"", "filename_parser", "uncategorized", "none"}
 # A JAV code parsed from a file name still needs verification; codes stored by a
 # provider are the evidence the JAV surface was built on.
 _JAV_FILENAME_ONLY_SOURCES = {"jav_code_parser"}
@@ -429,12 +431,21 @@ def _classify_import_hint(
     metadata: Dict[str, Any],
     expected_filename: str,
     parent_name: str = "",
+    learned_rules: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Return the full classifier verdict for a TorBox import.
 
     The file name and parent folder travel with the import so regional evidence
-    is not lost when the provider title is generic or English.
+    is not lost when the provider title is generic or English. Learned user
+    rules participate only after the deterministic engines fail (or an
+    unverified code is the only signal), so a manual correction can teach later
+    imports without overriding stronger evidence.
     """
+    if learned_rules is None:
+        try:
+            learned_rules = db.get_learned_classification_rules(limit=500)
+        except Exception:
+            learned_rules = []
     try:
         # The JAV code is valid evidence, so include it when Roxxy did not
         # provide a usable filename for the torrent.
@@ -450,6 +461,7 @@ def _classify_import_hint(
             parent_name=parent_name or "",
             normalized_title=normalized_title or None,
             metadata=metadata,
+            learned_rules=learned_rules,
         )
     except Exception:
         return {}
