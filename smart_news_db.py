@@ -921,7 +921,8 @@ def upsert_topic_watch(
 ) -> Dict[str, Any]:
     init_smart_db()
     cat = "adult" if str(category or "").lower() == "adult" else "general"
-    now = datetime.now().isoformat(timespec="seconds")
+    # Subsecond precision keeps oldest-first checks fair even for quick retries.
+    now = datetime.now().isoformat(timespec="microseconds")
     clean_new_titles = list(new_titles or [])[:12]
     with get_connection() as conn:
         conn.execute(

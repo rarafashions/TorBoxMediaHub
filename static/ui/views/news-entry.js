@@ -133,17 +133,17 @@ export async function loadNewsFeed(ctx, force = false) {
 
 function formatRelativeCheckTime(iso) {
   const raw = String(iso || "").trim();
-  if (!raw) return "Not checked yet";
+  if (!raw) return "No recorded activity";
   const ts = Date.parse(raw);
-  if (Number.isNaN(ts)) return "Checked recently";
+  if (Number.isNaN(ts)) return "Recently updated";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "Checked just now";
+  if (diffSec < 60) return "Updated just now";
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `Checked ${diffMin}m ago`;
+  if (diffMin < 60) return `Updated ${diffMin}m ago`;
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `Checked ${diffHr}h ago`;
+  if (diffHr < 24) return `Updated ${diffHr}h ago`;
   const diffDays = Math.floor(diffHr / 24);
-  return `Checked ${diffDays}d ago`;
+  return `Updated ${diffDays}d ago`;
 }
 
 function isWatchStale(w) {
@@ -152,6 +152,45 @@ function isWatchStale(w) {
   const ts = Date.parse(raw);
   if (Number.isNaN(ts)) return true;
   return (Date.now() - ts) >= 21600000;
+}
+
+function radarActivityFromResult(result) {
+  const checked = Math.max(0, Number(result?.checked) || 0);
+  const failed = Math.max(0, Number(result?.failed) || 0);
+  const partial = Math.max(0, Number(result?.partial) || 0);
+  const deferred = Math.max(0, Number(result?.deferred) || 0);
+  const found = Math.max(0, Number(result?.total_new) || 0);
+  const labels = (rows) => (Array.isArray(rows) ? rows : []).map((row) => String(row?.label || "Unnamed topic").trim()).filter(Boolean);
+  const details = [];
+  if (failed) details.push(`Failed: ${labels(result.errors).join(", ") || `${failed} topic(s)`}.`);
+  if (partial) details.push(`Some sources unavailable: ${labels(result.partial_watches).join(", ") || `${partial} topic(s)`}.`);
+  if (deferred) details.push(`${deferred} topic(s) were not checked due to the per-run limit${labels(result.deferred_watches).length ? `: ${labels(result.deferred_watches).join(", ")}` : ""}.`);
+  if (failed && !checked) return { kind: "error", message: `Release Radar could not check ${failed} topic(s). Saved alerts remain available.`, details };
+  if (!checked && !failed) return { kind: "info", message: "No topics were checked.", details };
+  const prefix = failed || partial || deferred ? "Release Radar check incomplete." : "Release Radar check completed.";
+  return { kind: failed || partial || deferred ? "warn" : "info", message: `${prefix} Checked ${checked} topic(s); found ${found} new title(s).`, details };
+}
+
+function setRadarActivity(ctx, category, activity) {
+  const { state, el } = ctx;
+  const n = state.news;
+  n.radarActivity = n.radarActivity || {};
+  n.radarActivity[category] = activity;
+  if (state.view !== "news" || (n.category || "general") !== category) return;
+  const host = document.querySelector(".tmh-news-watches-slot");
+  if (host) {
+    const status = host.querySelector(".tmh-radar-activity");
+    if (status) {
+      status.hidden = false;
+      status.className = `tmh-radar-activity tmh-radar-activity--${activity.kind}`;
+      status.replaceChildren(el("p", { text: activity.message }), ...(activity.details || []).map((detail) => el("p", { text: detail })));
+    }
+    const button = host.querySelector(".tmh-news-watches__check-btn");
+    if (button) {
+      button.disabled = Boolean(n.watchCheckInFlight);
+      button.textContent = n.watchCheckInFlight ? "Checking..." : "Check updates";
+    }
+  }
 }
 
 export async function loadWatches(ctx, force = false) {
@@ -173,46 +212,36 @@ export async function loadWatches(ctx, force = false) {
     }
     const autoKey = `tmh_radar_auto_${cat}`;
     let alreadyAutoChecked = false;
+    n.radarAutoAttempted = n.radarAutoAttempted || {};
     try {
-      alreadyAutoChecked = sessionStorage.getItem(autoKey) === "1";
+      alreadyAutoChecked = sessionStorage.getItem(autoKey) === "1" || Boolean(n.radarAutoAttempted[cat]);
     } catch (_) {
-      alreadyAutoChecked = false;
+      alreadyAutoChecked = Boolean(n.radarAutoAttempted[cat]);
     }
     if (!alreadyAutoChecked && n.watches.length > 0 && n.watches.some(isWatchStale) && !n.watchCheckInFlight) {
       try { sessionStorage.setItem(autoKey, "1"); } catch (_) {}
+      n.radarAutoAttempted[cat] = true;
       n.watchCheckInFlight = true;
-      const btn = document.querySelector(".tmh-news-watches__check-btn");
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = "Checking...";
-      }
+      setRadarActivity(ctx, cat, { kind: "info", message: "Release Radar is checking followed topics...", details: [] });
       runNewsTask("/api/news/agent/watches/check", { category: cat, only_stale: true })
         .then((chk) => {
           n.watchCheckInFlight = false;
-          if (chk && chk.checked > 0) {
-            if (chk.total_new > 0 && typeof toast === "function") {
-              toast(`Release Radar: found ${chk.total_new} new title(s) across followed topics.`);
-            }
-            return loadWatches(ctx, true);
-          }
-          const b = document.querySelector(".tmh-news-watches__check-btn");
-          if (b) {
-            b.disabled = false;
-            b.textContent = "Check updates";
-          }
-          return null;
+          const activity = radarActivityFromResult(chk || {});
+          setRadarActivity(ctx, cat, activity);
+          if ((activity.kind !== "info" || Number(chk?.total_new) > 0) && typeof toast === "function") toast(activity.message, activity.kind);
+          return loadWatches(ctx, true);
         })
-        .catch(() => {
+        .catch((err) => {
           n.watchCheckInFlight = false;
-          const b = document.querySelector(".tmh-news-watches__check-btn");
-          if (b) {
-            b.disabled = false;
-            b.textContent = "Check updates";
-          }
+          const message = err?.conflict ? "A Release Radar check is already running. See Task Monitor." : "Release Radar check failed. Saved alerts remain available; try again.";
+          setRadarActivity(ctx, cat, { kind: "error", message, details: [] });
+          if (typeof toast === "function") toast(message, "error");
         });
     }
   } catch (_) {
-    /* Non-blocking enhancement */
+    const message = "Could not load followed topics. Please try again.";
+    setRadarActivity(ctx, cat, { kind: "error", message, details: [] });
+    if (typeof toast === "function") toast(message, "error");
   }
 }
 
@@ -223,6 +252,7 @@ function buildWatchesSection(ctx) {
   if (!watches.length) return null;
   const cat = n.category || "general";
   const totalNew = watches.reduce((acc, w) => acc + (Number(w.new_count) || 0), 0);
+  const activity = n.radarActivity?.[cat];
   return el("section", { class: "tmh-news-section tmh-news-watches" },
     el("div", { class: "tmh-news-section__head" },
       el("div", {},
@@ -240,22 +270,31 @@ function buildWatchesSection(ctx) {
         onclick: (e) => runAsyncAction(e.currentTarget, async () => {
           if (n.watchCheckInFlight) return;
           n.watchCheckInFlight = true;
+          n.radarAutoAttempted = n.radarAutoAttempted || {};
+          n.radarAutoAttempted[cat] = true;
+          try { sessionStorage.setItem(`tmh_radar_auto_${cat}`, "1"); } catch (_) {}
+          setRadarActivity(ctx, cat, { kind: "info", message: "Release Radar is checking followed topics...", details: [] });
           try {
             const res = await runNewsTask("/api/news/agent/watches/check", { category: cat, force: true });
             n.watchCheckInFlight = false;
-            toast(res.total_new ? `Found ${res.total_new} new title(s) across followed topics.` : "All watched topics are up to date.");
+            const activity = radarActivityFromResult(res || {});
+            setRadarActivity(ctx, cat, activity);
+            toast(activity.message, activity.kind);
             await loadWatches(ctx, true);
           } catch (err) {
-            if (String(err && err.message || "").toLowerCase().includes("already running")) {
-              toast("Release Radar check is already running.");
-            } else {
-              throw err;
-            }
+            const message = err?.conflict ? "A Release Radar check is already running. See Task Monitor." : "Release Radar check failed. Saved alerts remain available; try again.";
+            n.watchCheckInFlight = false;
+            setRadarActivity(ctx, cat, { kind: "error", message, details: [] });
+            toast(message, "error");
           } finally {
             n.watchCheckInFlight = false;
           }
         }, { busyText: "Checking..." }),
       })
+    ),
+    el("div", { class: `tmh-radar-activity tmh-radar-activity--${activity?.kind || "info"}`, role: "status", "aria-live": "polite", hidden: !activity },
+      activity ? el("p", { text: activity.message }) : null,
+      ...((activity && activity.details) || []).map((detail) => el("p", { text: detail }))
     ),
     el("div", { class: "tmh-news-watches__list" },
       ...watches.map((w) => {
