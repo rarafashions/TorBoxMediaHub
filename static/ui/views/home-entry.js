@@ -289,7 +289,7 @@ export function renderHomeContent(host, ctx) {
         if (typeof ctx.openSettingsSection === "function") ctx.openSettingsSection(setup.has_torbox_api_key ? "folders" : "connections");
         else ctx.showView("settings");
       }),
-      stepRow(hasTmdb, 2, "Add TMDb API key for posters, synopses, and Discovery", hasTmdb ? "Configured" : "Add key", () => {
+      stepRow(hasTmdb, 2, "Add TMDb API key for library posters and synopses", hasTmdb ? "Configured" : "Add key", () => {
         if (typeof ctx.openSettingsSection === "function") ctx.openSettingsSection("connections");
         else ctx.showView("settings");
       }),
@@ -320,7 +320,7 @@ export function renderHomeContent(host, ctx) {
     appendAll(host, renderTasteProfile(ctx));
   }
   appendAll(host, renderSmartHome(ctx), renderHomeExplore(ctx));
-  if((!state.setup || state.setup.has_tmdb_api_key) && !state.homeTop.loaded && !state.homeTop.loading) loadHomeTop10();
+  if(!state.homeTop.loaded && !state.homeTop.loading) loadHomeTop10();
   if(!home.loaded && !home.loading) loadSmartHome();
   return ()=>{observer.disconnect();home.updateSaved=null;heroDestroy();};
 }

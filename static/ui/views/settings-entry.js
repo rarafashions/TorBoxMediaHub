@@ -1393,7 +1393,7 @@ export function renderSettingsView(host, ctx) {
   const apiPanel = settingsPanel(
     ctx,
     "Core & metadata connections",
-    "TorBox and TMDb keys power cloud sync, posters, and Discovery. ThePornDB is optional for adult/JAV metadata. Saved keys remain hidden; leave a field empty to keep its current value.",
+    "TorBox powers cloud sync; TMDb can supply library posters and metadata. ThePornDB is optional for adult/JAV metadata. Saved keys remain hidden; leave a field empty to keep its current value.",
     requiredKeys
   );
 
@@ -1755,7 +1755,7 @@ export function renderSettingsView(host, ctx) {
       label: "Core API keys",
       value: `${requiredCount} / 2 saved`,
       tone: requiredCount === 2 ? "ok" : requiredCount > 0 ? "warn" : "muted",
-      note: requiredCount === 2 ? "TorBox & TMDb ready" : "Add TorBox & TMDb keys for sync & Discovery",
+      note: requiredCount === 2 ? "TorBox & TMDb ready" : "Add TorBox & TMDb keys for sync & library metadata",
     },
     {
       section: "folders",

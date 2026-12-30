@@ -2252,6 +2252,11 @@ async function openArtistDetailModal(ctx, artistSeed) {
   document.body.append(overlay);
 
   try {
+    try {
+      await api(`/api/artists/${encodeURIComponent(artistSeed.id)}/sync-library`, { method: "POST" });
+    } catch (_) {
+      toast("Could not sync this artist with the Library; showing existing works.");
+    }
     const res = await api(`/api/artists/${encodeURIComponent(artistSeed.id)}`);
     const artist = res.artist || artistSeed;
     const works = Array.isArray(res.works) ? res.works : [];

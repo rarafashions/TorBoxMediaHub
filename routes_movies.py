@@ -1,9 +1,9 @@
 """Movie search routes.
 
-Only two endpoints are needed: the dedicated search engine (TMDB + Rotten
+Only two endpoints are needed: the dedicated search engine (Rotten
 Tomatoes) and the source resolver for a chosen search result.  Credentials and
-indexer URLs stay in server settings; the browser sends a text query, a numeric
-TMDB id, or the title/year used as a search query - never a page URL to fetch.
+indexer URLs stay in server settings; the browser sends a title and year as
+search input, never a page URL to fetch.
 """
 
 import threading
@@ -46,9 +46,9 @@ def _client() -> str:
     return request.remote_addr or "local"
 
 
-@bp.route("/api/movies/search", methods=["GET"])
+@bp.route("/api/movies/search", methods=["POST"])
 def api_movies_search():
-    """Search TMDB and Rotten Tomatoes in one call."""
+    """Search public Rotten Tomatoes reference pages."""
     if not _rate_allowed("search", SEARCH_RATE_LIMIT, _client()):
         return jsonify({
             "ok": False,

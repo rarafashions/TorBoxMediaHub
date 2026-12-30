@@ -453,7 +453,7 @@ class CrawlRateLimitTests(unittest.TestCase):
         with patch.object(self.routes.curated_films, "feed_payload", return_value={"ok": True}) as feed:
             allowed = 0
             for _ in range(self.routes.CRAWL_RATE_LIMIT + 3):
-                response = self.client.get("/api/curated/feeds/sexiest_porn_db?force=1")
+                response = self.client.post("/api/curated/feeds/sexiest_porn_db?force=1")
                 if response.status_code == 200:
                     allowed += 1
                 else:
@@ -464,10 +464,10 @@ class CrawlRateLimitTests(unittest.TestCase):
     def test_more_and_force_share_the_crawl_budget(self):
         with patch.object(self.routes.curated_films, "feed_payload", return_value={"ok": True}):
             for _ in range(self.routes.CRAWL_RATE_LIMIT):
-                response = self.client.get("/api/curated/feeds/sexiest_porn_db?more=1")
+                response = self.client.post("/api/curated/feeds/sexiest_porn_db?more=1")
                 self.assertEqual(response.status_code, 200)
             self.assertEqual(
-                self.client.get("/api/curated/feeds/sexiest_porn_db?force=1").status_code,
+                self.client.post("/api/curated/feeds/sexiest_porn_db?force=1").status_code,
                 429,
             )
 
@@ -476,7 +476,7 @@ class CrawlRateLimitTests(unittest.TestCase):
         with patch.object(self.routes.curated_films, "feed_payload", return_value={"ok": True}):
             for _ in range(self.routes.CRAWL_RATE_LIMIT + 5):
                 self.assertEqual(
-                    self.client.get("/api/curated/feeds/sexiest_porn_db").status_code,
+                    self.client.post("/api/curated/feeds/sexiest_porn_db").status_code,
                     200,
                 )
 
@@ -645,14 +645,14 @@ class CuratedCatalogFilterTests(unittest.TestCase):
             {"duration_min": "long"},
         ]
         for case in cases:
-            resp = client.get("/api/curated/feeds/sexiest_porn_db", query_string=case)
+            resp = client.post("/api/curated/feeds/sexiest_porn_db", query_string=case)
             self.assertEqual(resp.status_code, 400, case)
             self.assertFalse(resp.get_json()["ok"])
 
     def test_route_valid_filters_paginate(self):
         import app as app_module
         client = app_module.app.test_client()
-        resp = client.get(
+        resp = client.post(
             "/api/curated/feeds/sexiest_porn_db",
             query_string={"genre": "drama,comedy", "genre_mode": "and", "sort": "rating_desc", "per_page": 1},
         )

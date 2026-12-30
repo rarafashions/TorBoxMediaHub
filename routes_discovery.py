@@ -20,6 +20,7 @@ import database_manager as db
 import discovery_catalog as catalog
 import discovery_indexers as disc_idx
 import discovery_sources
+import discovery_reference_service as reference_discovery
 import dns_pin
 import hashlib
 import json
@@ -110,7 +111,7 @@ def api_bootstrap():
     )
 
 
-@bp.route("/api/discover", methods=["GET"])
+@bp.route("/api/discover", methods=["GET", "POST"])
 def api_discover():
     """Catalog feeds for the four categories Roxxy has no good feed for.
 
@@ -157,92 +158,29 @@ def api_discover():
                 offset=offset,
                 limit=limit,
                 cached=True,
+                source_notice=("Rotten Tomatoes reference listings; not a platform-specific chart." if category in ("general_movie", "tv_show") else ""),
             ))
 
-    settings = db.get_settings()
-    tmdb_key = (settings.get("tmdb_api_key") or "").strip()
+    if request.method == "GET":
+        return jsonify(catalog.failure("No cached catalog is available. Refresh using POST.", category=category, feed=feed, results=[])), 404
+
     results: List[Dict[str, Any]] = []
     discover_errors: List[Dict[str, Any]] = []
     has_more = False
 
     try:
-        # 1. GENERAL MOVIE & TV SHOW (TMDb paginated in provider-sized batches)
+        # General films and television use public reference pages, not TMDb API.
         if category in ("general_movie", "tv_show"):
-            if not tmdb_key:
-                return jsonify({
-                    "ok": False,
-                    "error": (
-                        "TMDb API Key is not configured. Open Settings > TMDb API Key (v3), "
-                        "then save the key from your TMDb account."
-                    ),
-                }), 400
-
-            mtype = "tv" if category == "tv_show" else "movie"
-            if query:
-                url = f"https://api.themoviedb.org/3/search/{mtype}"
-                base_params: Dict[str, Any] = {"api_key": tmdb_key, "query": query, "include_adult": "false"}
-            elif feed == "popular":
-                url = f"https://api.themoviedb.org/3/{mtype}/popular"
-                base_params = {"api_key": tmdb_key}
-            elif feed == "top_rated":
-                url = f"https://api.themoviedb.org/3/{mtype}/top_rated"
-                base_params = {"api_key": tmdb_key}
-            else:
-                url = f"https://api.themoviedb.org/3/trending/{mtype}/week"
-                base_params = {"api_key": tmdb_key}
-
-            page_size = 20
-            page = offset // page_size + 1
-            skip_on_page = offset % page_size
-            total_pages = page
-            tmdb_page_limit = 500
-            while len(results) < limit and page <= tmdb_page_limit:
-                page_params = {**base_params, "page": page}
-                r = meta_eng.HTTP_SESSION.get(url, params=page_params, timeout=12)
-                if r.status_code != 200:
-                    discover_errors.append({
-                        "provider": "tmdb",
-                        "endpoint": f"search/{mtype}",
-                        "http_status": int(r.status_code),
-                    })
-                    break
-                payload = r.json()
-                rows = payload.get("results") or []
-                # TMDb rejects page numbers above 500, even when total_pages
-                # reports a larger result count.
-                total_pages = min(tmdb_page_limit, max(1, int(payload.get("total_pages") or 1)))
-                if not rows:
-                    break
-
-                page_rows = rows[skip_on_page:]
-                skip_on_page = 0
-                for row_index, row in enumerate(page_rows):
-                    row_id = row.get("id")
-                    title_val = row.get("title") or row.get("name") or ""
-                    date_val = row.get("release_date") or row.get("first_air_date") or ""
-                    year_val = int(date_val[:4]) if len(date_val) >= 4 and date_val[:4].isdigit() else None
-                    poster_path = row.get("poster_path")
-                    results.append(
-                        {
-                            "id": f"tmdb:{row_id}",
-                            "tmdb_id": row_id,
-                            "anilist_id": None,
-                            "title": title_val,
-                            "year": year_val,
-                            "rating": round(float(row.get("vote_average") or 0), 1),
-                            "poster_url": f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else "",
-                            "overview": (row.get("overview") or "")[:240],
-                            "category": category,
-                            "search_query": title_val,
-                        }
-                    )
-                    if len(results) >= limit:
-                        has_more = row_index < len(page_rows) - 1 or page < total_pages
-                        break
-
-                if len(results) >= limit or page >= total_pages:
-                    break
-                page += 1
+            reference = reference_discovery.search_catalog(category, query, feed=feed, limit=100)
+            all_rows = reference.get("items") or []
+            results = all_rows[offset:offset + limit]
+            has_more = offset + len(results) < len(all_rows)
+            if not reference.get("ok"):
+                status = str(reference.get("status") or "unavailable")
+                discover_errors.append({
+                    "provider": "Rotten Tomatoes", "http_status": 0,
+                    "message": f"Reference source unavailable ({status}). Try again later.",
+                })
 
         # 2. ANIME & DONGHUA (AniList GraphQL provider-sized batches)
         elif category in ("anime", "donghua"):
@@ -349,7 +287,7 @@ def api_discover():
             # A rejected key or an unreachable provider is not an empty catalog.
             failure = discover_errors[0]
             return jsonify(catalog.failure(
-                _discover_failure_message(failure),
+                failure.get("message") or _discover_failure_message(failure),
                 page=offset // limit + 1,
                 provider=failure.get("provider"),
                 http_status=failure.get("http_status"),
@@ -373,242 +311,78 @@ def api_discover():
             results=normalized,
             offset=offset,
             limit=limit,
+            source_notice=("Rotten Tomatoes reference listings; not a platform-specific chart." if category in ("general_movie", "tv_show") else ""),
         ))
     except Exception as exc:
         return jsonify(catalog.failure(f"Could not reach the Discovery source: {exc}")), 500
 
 
-# --------------------------- TMDb Top 10 home rails ------------------------
+# ----------------------- Public-reference Top 10 home rails ------------------
 
 TOP10_PROVIDERS: Dict[str, Dict[str, Any]] = {
     "netflix": {"provider_id": 8, "name": "Netflix"},
     "prime_video": {"provider_id": 9, "name": "Prime Video"},
 }
-
 TOP10_LIMIT = 10
-TOP10_PROVIDER_TAKE = 5  # five movies + five series keeps both media types visible
-
 _TOP10_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _TOP10_CACHE_LOCK = threading.Lock()
 
 
-def _top10_item(row: Dict[str, Any], mtype: str, provider_key: str = "") -> Dict[str, Any]:
-    """Map one TMDb discover row to the shape Discovery cards already consume."""
-    row_id = row.get("id")
-    date_val = row.get("release_date") or row.get("first_air_date") or ""
-    year_val = int(date_val[:4]) if len(date_val) >= 4 and date_val[:4].isdigit() else None
-    poster_path = row.get("poster_path")
-    title_val = row.get("title") or row.get("name") or ""
-    item = {
-        "id": f"tmdb:{mtype}:{row_id}",
-        "tmdb_id": row_id,
-        "anilist_id": None,
-        "media_type": mtype,
-        "title": title_val,
-        "year": year_val,
-        "rating": round(float(row.get("vote_average") or 0), 1),
-        "poster_url": f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else "",
-        "overview": (row.get("overview") or "")[:240],
-        "category": "tv_show" if mtype == "tv" else "general_movie",
-        "search_query": title_val,
-        "popularity": float(row.get("popularity") or 0),
-    }
-    if provider_key:
-        item["provider"] = provider_key
-        item["provider_name"] = TOP10_PROVIDERS[provider_key]["name"]
-    return item
-
-
-def _top10_fetch(
-    api_key: str,
-    mtype: str,
-    provider_key: str = "",
-    provider_id: int = 0,
-    region: str = "US",
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Fetch one TMDb discover page; failures are returned, never disguised as empty."""
-    params: Dict[str, Any] = {
-        "api_key": api_key,
-        "include_adult": "false",
-        "sort_by": "popularity.desc",
-        "vote_count.gte": 25,
-        "page": 1,
-    }
-    if provider_id:
-        params.update({
-            "watch_region": region,
-            "with_watch_providers": str(provider_id),
-            "with_watch_monetization_types": "flatrate",
-        })
-    try:
-        response = meta_eng.HTTP_SESSION.get(
-            f"https://api.themoviedb.org/3/discover/{mtype}",
-            params=params,
-            timeout=12,
-        )
-    except RequestException as exc:
-        return [], [{
-            "provider": "tmdb",
-            "http_status": 0,
-            "endpoint": f"discover/{mtype}",
-            "message": str(exc)[:160],
-        }]
-    if response.status_code != 200:
-        return [], [{
-            "provider": "tmdb",
-            "http_status": int(response.status_code),
-            "endpoint": f"discover/{mtype}",
-        }]
-    try:
-        rows = (response.json() or {}).get("results") or []
-    except ValueError:
-        return [], [{
-            "provider": "tmdb",
-            "http_status": int(response.status_code),
-            "endpoint": f"discover/{mtype}",
-            "message": "Invalid JSON",
-        }]
-    return [_top10_item(row, mtype, provider_key) for row in rows], []
-
-
-def _top10_general(api_key: str, mtype: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    items, failures = _top10_fetch(api_key, mtype)
-    for entry in items:
-        entry.pop("popularity", None)
-    return items[:TOP10_LIMIT], failures
-
-
-def _top10_provider(
-    api_key: str, provider_key: str, region: str
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    provider = TOP10_PROVIDERS[provider_key]
-    movie_items, movie_failures = _top10_fetch(
-        api_key, "movie", provider_key, provider["provider_id"], region
-    )
-    tv_items, tv_failures = _top10_fetch(
-        api_key, "tv", provider_key, provider["provider_id"], region
-    )
-    # TMDb's movie and TV popularity scales are not directly comparable, so a
-    # straight merge can let one medium fill every slot. Five of each keeps the
-    # rail a genuine movie + series mix, then TMDb popularity orders those ten.
-    picks = movie_items[:TOP10_PROVIDER_TAKE] + tv_items[:TOP10_PROVIDER_TAKE]
-    picks.sort(key=lambda entry: entry.get("popularity") or 0, reverse=True)
-    for entry in picks:
-        entry.pop("popularity", None)
-    return picks[:TOP10_LIMIT], movie_failures + tv_failures
-
-
-def _build_top10_payload(api_key: str, region: str) -> Dict[str, Any]:
+def _build_top10_payload(region: str) -> Dict[str, Any]:
     loaders = {
-        "general_movies": lambda: _top10_general(api_key, "movie"),
-        "tv_shows": lambda: _top10_general(api_key, "tv"),
-        "netflix": lambda: _top10_provider(api_key, "netflix", region),
-        "prime_video": lambda: _top10_provider(api_key, "prime_video", region),
+        "general_movies": lambda: reference_discovery.search_catalog("general_movie", limit=TOP10_LIMIT),
+        "tv_shows": lambda: reference_discovery.search_catalog("tv_show", limit=TOP10_LIMIT),
+        "netflix": lambda: reference_discovery.netflix_top10(region),
+        "prime_video": lambda: reference_discovery.prime_top10(region),
     }
-    section_order = [
-        ("general_movies", "Top 10 General Movies", "TMDb · most popular movies", None),
-        ("tv_shows", "Top 10 TV Show", "TMDb · most popular series", None),
-        ("netflix", "Top 10 Netflix", f"Movies & series · region {region}", "netflix"),
-        ("prime_video", "Top 10 Prime Video", f"Movies & series · region {region}", "prime_video"),
-    ]
-
-    results: Dict[str, List[Dict[str, Any]]] = {}
-    failures: List[Dict[str, Any]] = []
+    result: Dict[str, Dict[str, Any]] = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        future_map = {pool.submit(loaders[key]): key for key, _t, _n, _p in section_order}
-        for future in as_completed(future_map):
-            key = future_map[future]
+        futures = {pool.submit(fn): key for key, fn in loaders.items()}
+        for future in as_completed(futures):
+            key = futures[future]
             try:
-                items, section_failures = future.result()
-            except Exception as exc:  # one bad section must not blank the home page
-                items, section_failures = [], [{
-                    "provider": "tmdb",
-                    "http_status": 0,
-                    "message": str(exc)[:160],
-                }]
-            results[key] = items
-            failures.extend({**failure, "section": key} for failure in section_failures)
-
-    sections = []
-    for key, title, note, provider_key in section_order:
-        provider = TOP10_PROVIDERS[provider_key] if provider_key else None
-        sections.append({
-            "key": key,
-            "title": title,
-            "note": note,
-            "category": "mixed" if provider else ("tv_show" if key == "tv_shows" else "general_movie"),
-            "provider": provider,
-            "items": results.get(key, []),
-        })
+                result[key] = future.result()
+            except Exception:
+                result[key] = {"ok": False, "items": [], "status": "unavailable"}
+    spec = [
+        ("general_movies", "Popular movies", "Rotten Tomatoes editorial guide", "general_movie", None),
+        ("tv_shows", "Popular TV shows", "Rotten Tomatoes editorial guide", "tv_show", None),
+        ("netflix", "Netflix Top 10", f"Netflix public movie chart · {region}", "general_movie", "netflix"),
+        ("prime_video", "Prime Video Top 10", f"Prime Video public chart · {region}", "mixed", "prime_video"),
+    ]
+    sections, failures = [], []
+    for key, title, note, category, provider_key in spec:
+        data = result.get(key) or {}
+        items = (data.get("items") or [])[:TOP10_LIMIT]
+        status = str(data.get("status") or ("ok" if items else "unavailable"))
+        if not items:
+            note = f"{note} Status: {status.replace('_', ' ')}."
+            failures.append({"provider": provider_key or "rottentomatoes", "section": key, "status": status})
+        sections.append({"key": key, "title": title, "note": note, "category": category,
+                         "provider": TOP10_PROVIDERS.get(provider_key), "items": items, "status": status})
     return {"ok": True, "region": region, "sections": sections, "errors": failures}
 
 
-@bp.route("/api/discover/top10", methods=["GET"])
+@bp.route("/api/discover/top10", methods=["GET", "POST"])
 def api_discover_top10():
-    """Four TMDb Top 10 rails for the GUI v6 home page.
-
-    The provider rails are popularity-ranked titles that TMDb reports as
-    flatrate-streaming in the requested region. TMDb has no official provider
-    Top 10, so this is explicitly "most popular on that provider", not a
-    Netflix/Prime editorial chart.
-    """
+    """Public source rails; never infer a streaming chart from editorial lists."""
     region = (request.args.get("region") or "US").strip().upper()
     if not re.fullmatch(r"[A-Z]{2}", region):
-        return jsonify({
-            "ok": False,
-            "error": "Region must be a two-letter country code, such as US.",
-        }), 400
-
-    cache_key = f"top10:{region}"
-    now_ts = time.time()
+        return jsonify({"ok": False, "error": "Region must be a two-letter country code, such as US."}), 400
+    cache_key = f"reference-top10:{region}"
     with _TOP10_CACHE_LOCK:
-        cached_entry = _TOP10_CACHE.get(cache_key)
-        if cached_entry and (now_ts - cached_entry[0]) <= DISCOVER_CACHE_TTL:
-            payload = dict(cached_entry[1])
-            payload["cached"] = True
-            return jsonify(payload)
-
-    settings = db.get_settings()
-    tmdb_key = (settings.get("tmdb_api_key") or "").strip()
-    if not tmdb_key:
-        return jsonify({
-            "ok": False,
-            "error": (
-                "TMDb API Key is not configured. Open Settings > TMDb API Key (v3), "
-                "then save the key from your TMDb account."
-            ),
-        }), 400
-
-    try:
-        payload = _build_top10_payload(tmdb_key, region)
-    except Exception as exc:
-        return jsonify({
-            "ok": False,
-            "error": f"Could not reach TMDb: {exc}",
-        }), 500
-
-    failures = payload.get("errors") or []
-    if not any(section.get("items") for section in payload.get("sections") or []):
-        message = (
-            _discover_failure_message(failures[0])
-            if failures
-            else "TMDb returned no titles for this region."
-        )
-        return jsonify({
-            "ok": False,
-            "error": message,
-            "region": region,
-            "sections": payload.get("sections") or [],
-        }), 502
-
-    if not failures:
+        cached = _TOP10_CACHE.get(cache_key)
+        if cached and (time.time() - cached[0]) <= DISCOVER_CACHE_TTL:
+            return jsonify({**cached[1], "cached": True})
+    if request.method == "GET":
+        return jsonify({"ok": False, "error": "No cached chart is available. Refresh using POST."}), 404
+    payload = _build_top10_payload(region)
+    if any(section.get("items") for section in payload["sections"]):
         with _TOP10_CACHE_LOCK:
             _TOP10_CACHE[cache_key] = (time.time(), payload)
             if len(_TOP10_CACHE) > 12:
                 del _TOP10_CACHE[next(iter(_TOP10_CACHE))]
-
-    payload["cached"] = False
-    return jsonify(payload)
+    return jsonify({**payload, "cached": False})
 
 
 # Fase 11.8 — width variants. TMDb is the only provider whose artwork paths
@@ -1028,10 +802,20 @@ def api_discovery_cover_resolve():
     item = payload.get("item")
     if not isinstance(item, dict) or not (item.get("title") or item.get("name")):
         return jsonify({"ok": False, "error": "Item with a title is required."}), 400
+    item = dict(item)
+    category = str(item.get("category") or item.get("content_category") or "general_movie").lower()
+    if category in ("general_movie", "tv_show") and not any(item.get(key) for key in ("poster", "poster_url", "thumb", "image")):
+        title = str(item.get("title") or item.get("name") or "").strip()
+        reference = reference_discovery.search_catalog(category, title, limit=20)
+        exact = next((row for row in reference.get("items") or []
+                      if str(row.get("title") or "").casefold() == title.casefold() and row.get("poster_url")), None)
+        if exact:
+            item["poster_url"] = exact["poster_url"]
     result = meta_eng.resolve_cover_url(
         item,
         db.get_settings(),
         force_download=bool(payload.get("force")),
+        allow_tmdb=False,
     )
     status_code = 200 if result.get("status") == "found" else 404
     return jsonify({
@@ -1094,6 +878,7 @@ def api_discover_search_cache():
         diagnostics=provider_diagnostics,
         include_configured=stage != "fast",
         configured_only=stage == "configured",
+        resolve_tmdb_api=False,
     )
     nzbgeek_key = (settings.get("nzbgeek_api_key") or "").strip()
     nzb_cands = (
@@ -2413,7 +2198,7 @@ def api_series_check_torbox_cache():
     is_pro = bool(user_info.get("is_pro"))
 
     torrent_cands = _search_public_torrent_candidates(
-        series_title, season_num, missing_episodes, category, tmdb_id=tmdb_id
+        series_title, season_num, missing_episodes, category, tmdb_id=tmdb_id, resolve_tmdb_api=False
     )
     nzb_cands = (
         _search_public_nzb_candidates(
@@ -2510,7 +2295,7 @@ def api_series_episode_search():
     except (TypeError, ValueError):
         tmdb_id = None
 
-    result = _search_episode_release_candidates(series_title, category, season_num, episodes, tmdb_id=tmdb_id)
+    result = _search_episode_release_candidates(series_title, category, season_num, episodes, tmdb_id=tmdb_id, resolve_tmdb_api=False)
     for episode_group in result.get("episodes") or []:
         for candidate in episode_group.get("candidates") or []:
             candidate["source_card"] = standardize_source(candidate, channel="series")

@@ -260,7 +260,7 @@ function renderTop10Card(ctx, item, rank) {
         item.year ? String(item.year) : "",
         Number(item.rating) > 0
           ? `★ ${Number(item.rating).toFixed(1)}`
-          : (item.provider_name || "TMDb"),
+          : (item.provider_name || item.source_name || "Reference"),
       ]),
     ],
   });
@@ -269,12 +269,12 @@ function renderTop10Card(ctx, item, rank) {
 function renderTop10Rail(ctx, section) {
   const { el } = ctx;
   const items = Array.isArray(section.items) ? section.items : [];
-  if (!items.length) return null;
   const title = section.title || "Top 10";
   const head = el("div", { class: "v6-section-head" },
     el("h2", { class: "v6-section-title", text: title }),
-    el("span", { class: "v6-panel__note", text: section.note || "TMDb" })
+    el("span", { class: "v6-panel__note", text: section.note || "Reference source" })
   );
+  if (!items.length) return el("section", { class: "v6-rail-section v6-rail-section--top10" }, head);
   const rail = el("div", { class: "v6-rail" },
     ...items.map((item, index) => renderTop10Card(ctx, item, index + 1))
   );
