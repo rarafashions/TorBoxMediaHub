@@ -54,6 +54,7 @@ HEAVY_TASK_TYPES = frozenset({
     "scan_local",
     "retry_builtin_cloud",
     "naming_classification",
+    "bulk_classification",
     "batch_enrich",
     "batch_enrich_film_adult",
     "batch_subtitle",
@@ -110,6 +111,7 @@ TASK_LABELS: Dict[str, str] = {
     "naming_classification": "Reclassify pending",
     # Legacy alias label kept for compatibility with old callers/snapshots.
     "classify_pending": "Reclassify pending",
+    "bulk_classification": "Bulk classify",
     "batch_enrich": "Enrich metadata",
     "batch_enrich_film_adult": "Enrich film-adult",
     "batch_subtitle": "Search subtitles",
