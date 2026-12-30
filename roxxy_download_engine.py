@@ -864,19 +864,30 @@ def _validate_completed_file(path: str) -> Dict[str, Any]:
     return {"valid": True, "extension": ext, "size": second, "mtime": os.path.getmtime(path)}
 
 
-def _identify_roxxy_media(task: Dict[str, Any], validation: Dict[str, Any]) -> Dict[str, Any]:
+def _identify_roxxy_media(
+    task: Dict[str, Any],
+    validation: Dict[str, Any],
+    learned_rules: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """D2: classify the downloaded title and detect a verified JAV duplicate."""
     metadata = task.get("metadata") or {}
     filename = os.path.basename(task.get("file_path") or "")
     title = str(metadata.get("name") or metadata.get("title") or "").strip()
     description = str(metadata.get("description") or "").strip()
+    if learned_rules is None:
+        try:
+            learned_rules = db.get_learned_classification_rules(limit=500)
+        except Exception:
+            learned_rules = []
     # Roxxy metadata is preferred over the generated local filename; the file
-    # name remains available to the classifier as a second signal.
+    # name remains available to the classifier as a second signal. Learned user
+    # rules apply only when the deterministic engines do not classify it.
     classification = classification_engine.classify_media(
         filename=filename,
         parent_name=description,
         normalized_title=title or os.path.splitext(filename)[0],
         metadata=metadata,
+        learned_rules=learned_rules,
     )
     source = str(metadata.get("_roxxySource") or "").strip().lower()
     # Roxxy's selected manifest defines the import category. Generic classifier

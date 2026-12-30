@@ -750,9 +750,109 @@ def api_media_classification_apply(media_id: int):
     })
 
 
+@bp.route("/api/media/bulk-classification", methods=["POST"])
+def api_media_bulk_classification():
+    """Apply one user-confirmed category to many selected items in one call."""
+    payload = request.get_json(silent=True) or {}
+    raw_ids = payload.get("media_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return jsonify({"ok": False, "error": "media_ids must be a non-empty list."}), 400
+    try:
+        media_ids = [int(value) for value in raw_ids]
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "media_ids must contain integers."}), 400
+    category = str(payload.get("category") or "").strip().lower()
+    note = str(payload.get("note") or "Bulk manual classification").strip()
+    lock = bool(payload.get("lock", True))
+    learn = bool(payload.get("learn", True))
+    include_locked = bool(payload.get("include_locked", False))
+    try:
+        result = db.bulk_apply_manual_classification(
+            media_ids,
+            category=category,
+            note=note,
+            lock=lock,
+            learn=learn,
+            include_locked=include_locked,
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    result["ok"] = True
+    result["stats"] = db.get_telemetry_stats()
+    return jsonify(result)
+
+
 @bp.route("/api/classification/learned-rules", methods=["GET"])
 def api_classification_learned_rules():
     return jsonify({"ok": True, "rules": db.get_learned_classification_rules(limit=500)})
+
+
+@bp.route("/api/classification/learned-rules/preview", methods=["POST"])
+def api_classification_learned_rules_preview():
+    """Read-only preview of unresolved rows the learned rules would classify.
+
+    Applying stays an explicit bulk-classification action; this endpoint never
+    mutates media rows or learned rules.
+    """
+    payload = request.get_json(silent=True) or {}
+    try:
+        limit = int(payload.get("limit") or 200)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "limit must be an integer."}), 400
+    limit = max(1, min(limit, 1000))
+    rules = db.get_learned_classification_rules(limit=500)
+    if not rules:
+        return jsonify({"ok": True, "rules_available": 0, "scanned": 0, "matches": []})
+    candidates = db.get_learned_rule_preview_candidates(limit=limit)
+    matches = []
+    for item in candidates:
+        metadata = {
+            "name": item.get("title") or "",
+            "studio": item.get("studio") or "",
+            "genres": item.get("genres") or [],
+            "description": item.get("plot") or "",
+            "year": item.get("year") or None,
+            "tmdb_id": item.get("tmdb_id") or None,
+        }
+        verdict = class_eng.classify_media(
+            item.get("file_name") or "",
+            item.get("parent_name") or "",
+            normalized_title=item.get("normalized_title") or item.get("title") or None,
+            metadata=metadata,
+            learned_rules=rules,
+        )
+        if verdict.get("classification_method") != "learned_user_rule":
+            continue
+        proposed = verdict.get("detected_category")
+        if verdict.get("classification_status") != "classified" or not proposed:
+            continue
+        current = str(item.get("content_category") or "uncategorized")
+        if proposed == current:
+            continue
+        matched_signal = next(
+            (
+                str(signal)
+                for signal in (verdict.get("signals") or [])
+                if str(signal).startswith("learned_rule:")
+            ),
+            "",
+        )
+        matches.append({
+            "id": item.get("id"),
+            "title": item.get("title"),
+            "file_name": item.get("file_name"),
+            "parent_name": item.get("parent_name"),
+            "current_category": current,
+            "classification_status": item.get("classification_status"),
+            "proposed_category": proposed,
+            "matched_rule": matched_signal,
+        })
+    return jsonify({
+        "ok": True,
+        "rules_available": len(rules),
+        "scanned": len(candidates),
+        "matches": matches,
+    })
 
 
 @bp.route("/api/classification/learned-rules/<int:rule_id>", methods=["DELETE"])

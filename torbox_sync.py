@@ -332,6 +332,47 @@ def _cache_import_hint_posters(discovered: List[Dict[str, Any]]) -> None:
         }
 
 
+def _existing_import_is_unchanged(
+    entry: Dict[str, Any], row: Optional[Dict[str, Any]]
+) -> bool:
+    """True when re-importing an existing cloud row would not change it.
+
+    Full Sync Cloud always walks the complete TorBox inventory so Reconcile can
+    archive files missing from TorBox. Existing Library rows that
+    ``upsert_media_item`` would preserve still do not need a full normalize,
+    rewrite and per-row series-consolidation pass when their TorBox identity
+    fields and stored path are unchanged.
+    """
+    if not row:
+        return False
+    if str(row.get("source_type") or "") != "cloud":
+        return False
+    preserved = (
+        int(row.get("has_metadata") or 0) == 1
+        or str(row.get("content_category") or "uncategorized") != "uncategorized"
+    )
+    if not preserved:
+        return False
+    for row_key, entry_key in (
+        ("torbox_kind", "kind"),
+        ("torbox_item_id", "item_id"),
+        ("torbox_file_id", "file_id"),
+        ("file_name", "file_name"),
+        ("parent_name", "parent_name"),
+    ):
+        if str(row.get(row_key) or "") != str(entry.get(entry_key) or ""):
+            return False
+    incoming_size = int(entry.get("file_size") or 0)
+    if incoming_size > 0 and incoming_size != int(row.get("file_size") or 0):
+        return False
+    relative_path = str(entry.get("relative_path") or "")
+    if ("/" in relative_path or "\\" in relative_path) and relative_path != str(
+        row.get("cloud_relative_path") or ""
+    ):
+        return False
+    return True
+
+
 def _sync_torbox_cloud_worker(
     incremental_entries: Optional[List[Dict[str, Any]]] = None,
     check_subtitles: bool = True,
@@ -610,15 +651,23 @@ def _run_cloud_sync(
     imported_pairs: List[Any] = []
     poster_updates: List[Any] = []
     already_done_count = 0
+    fast_skipped_existing = 0
     if discovered:
         with db.get_connection() as conn:
             for entry in discovered:
                 ukey = f"torbox:{entry['kind']}:{entry['item_id']}:{entry['file_id']}"
                 existing = conn.execute(
-                    "SELECT id FROM media_items WHERE unique_key = ?",
+                    "SELECT id, has_metadata, content_category, source_type, torbox_kind, "
+                    "torbox_item_id, torbox_file_id, parent_name, file_name, file_size, "
+                    "cloud_relative_path FROM media_items WHERE unique_key = ?",
                     (ukey,),
                 ).fetchone()
                 entry["is_new_import"] = existing is None
+                entry["_existing_row"] = (
+                    dict(existing)
+                    if existing is not None and hasattr(existing, "keys")
+                    else None
+                )
         if incremental_entries:
             # ST-4: auto-import after a full sync is a no-op for entries already
             # in the Library unless the monitor explicitly replaces an item.
@@ -642,6 +691,32 @@ def _run_cloud_sync(
                     )
                 )
             discovered = pending_entries
+        elif not refresh_existing:
+            # Full Sync Cloud still walks the complete TorBox inventory above so
+            # Reconcile can archive missing files, but unchanged existing rows
+            # would only be rewritten in place by upsert_media_item (with a full
+            # series-consolidation scan per row). Keep new, replaced, drifted and
+            # non-preserved rows on the regular Import path.
+            pending_entries = []
+            for entry in discovered:
+                if (
+                    not entry.get("is_new_import")
+                    and not entry.get("replace_media_id")
+                    and _existing_import_is_unchanged(entry, entry.get("_existing_row"))
+                ):
+                    fast_skipped_existing += 1
+                    continue
+                pending_entries.append(entry)
+            discovered = pending_entries
+            if fast_skipped_existing:
+                TASK_MGR.update(
+                    log_line=(
+                        f"Import skipped {fast_skipped_existing} unchanged existing Library "
+                        "item(s); no upsert or provider work was performed."
+                    )
+                )
+        for entry in discovered:
+            entry.pop("_existing_row", None)
         _cache_import_hint_posters(discovered)
         # External provider cover lookups are reserved for explicit enrichment.
     tracked_keys = {f"{entry['kind']}:{entry['item_id']}" for entry in discovered}
@@ -796,6 +871,7 @@ def _run_cloud_sync(
     ]
     classify_targets = new_import_targets + (existing_targets if refresh_existing else [])
     TASK_MGR.update(stage="Classify", message="Checking video categories...", total=len(classify_targets))
+    learned_rules = db.get_learned_classification_rules(limit=500)
     with db.get_connection() as classify_conn:
         for done, (mid, entry) in enumerate(classify_targets):
             TASK_MGR.update(current=done)
@@ -850,6 +926,7 @@ def _run_cloud_sync(
                 hint_metadata,
                 entry.get("file_name") or "",
                 entry.get("parent_name") or "",
+                learned_rules=learned_rules,
             )
             if verdict.get("classification_status") not in ("classified", "needs_review"):
                 continue
@@ -1083,7 +1160,7 @@ def _run_cloud_sync(
 
     TASK_MGR.update(stage="Finalizing", message="Saving the sync report...")
     new_count = len(new_import_targets)
-    existing_count = len(existing_targets)
+    existing_count = len(existing_targets) + fast_skipped_existing
     if incremental_entries:
         counts_text = f"{new_count} new, {already_done_count} already imported skipped"
     elif refresh_existing:
