@@ -36,6 +36,21 @@ class NewsAiAgentTests(unittest.TestCase):
         self.assertFalse(explore.call_args.kwargs["use_playwright"])
         self.assertIn("Fixture feed: blocked", result["scrape_notes"])
 
+    def test_artist_lookup_failure_is_reported_without_breaking_search(self):
+        with patch("artists_service.list_artists", side_effect=RuntimeError("private details")), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}):
+            result = agent.ask_news_agent("general", "Fixture Artist", approved_plan={"person_name": "Fixture Artist", "search_query": "Fixture Artist", "target_sources": []}, use_playwright=False)
+        self.assertTrue(result["ok"])
+        self.assertIn("Artist catalog unavailable.", result["scrape_notes"])
+        self.assertNotIn("private details", str(result["scrape_notes"]))
+
+    def test_artist_lookup_cancellation_is_not_hidden(self):
+        from task_state import TaskCancelled
+        with patch("artists_service.list_artists", side_effect=TaskCancelled()), \
+             patch("smart_news_service.explore_topic", return_value={"picks": []}), \
+             self.assertRaises(TaskCancelled):
+            agent.ask_news_agent("general", "Fixture Artist", approved_plan={"person_name": "Fixture Artist", "search_query": "Fixture Artist", "target_sources": []}, use_playwright=False)
+
     def test_unverified_suggestion_does_not_gain_conflicting_year_or_cover(self):
         plan = {"search_query": "Fixture film", "target_sources": ["imdb_curated"],
                 "recommended_titles": [{"title": "Fixture Film", "year": 2024}]}
@@ -328,6 +343,79 @@ class NewsAiAgentTests(unittest.TestCase):
         self.assertEqual((entry["association_scope"], entry["association_key"]), ("ai_curator_pick", "fixture_pick"))
         self.assertEqual(entry["source_ids"], ["ds_fixture"])
         self.assertEqual(entry["search_category"], "jav")
+
+    def test_watched_artist_uses_local_adult_filmography_and_preserves_metadata(self):
+        import artists_service as artists
+        artists.ensure_artists_schema()
+        with db.get_connection() as conn:
+            aid = artists._upsert_artist(conn, name="Fixture Artist", category="adult", alt_names=["Fixture Alias"])
+            other = artists._upsert_artist(conn, name="Fixture Artist", category="general")
+            conn.execute("INSERT INTO media_items (unique_key, file_name, title, created_at, updated_at) VALUES ('radar-fixture', 'film.mkv', 'In Library', datetime('now'), datetime('now'))")
+            media_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            artists._upsert_work(conn, aid, title="Fixture Release", release_code="TEST-123", year=2024, poster_url="https://example.invalid/cover.jpg", source_name="javword", media_id=media_id)
+            artists._upsert_work(conn, other, title="Wrong Category", source_name="library")
+            conn.commit()
+        smart_db.upsert_topic_watch("artist-watch", "adult", "Artist", "fixture artist", plan={"person_name": "Fixture Alias"}, seen_titles=[])
+        with patch.object(agent, "ask_news_agent", return_value={"picks": []}), \
+             patch.object(artists, "scrape_javword_actor_detail", side_effect=AssertionError("unexpected network")):
+            result = agent.check_followed_topics(category="adult")
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["total_new"], 1)
+        row = result["watches"][0]["new_titles"][0]
+        self.assertEqual(row["title"], "TEST-123 Fixture Release")
+        self.assertEqual(row["code"], "TEST-123")
+        self.assertEqual(row["source"], "javword")
+        self.assertEqual(row["cover_url"], "https://example.invalid/cover.jpg")
+        self.assertTrue(row["in_library"])
+
+    def test_watched_artist_ignores_ambiguous_or_partial_matches(self):
+        import artists_service as artists
+        smart_db.upsert_topic_watch("artist-watch", "adult", "Artist", "fixture", plan={"person_name": "Fixture Alias"}, seen_titles=[])
+        for candidates in (
+            [],
+            [{"id": 1, "category": "adult", "name": "One", "alt_names": ["Fixture Alias"]}, {"id": 2, "category": "adult", "name": "Two", "alt_names": ["Fixture Alias"]}],
+            [{"id": 3, "category": "adult", "name": "Fixture Alias Other", "alt_names": []}],
+            [{"id": 4, "category": "general", "name": "Fixture Alias", "alt_names": []}],
+        ):
+            with self.subTest(candidates=candidates), patch.object(agent, "ask_news_agent", return_value={"picks": [{"title": "Existing Pick"}]}), \
+                 patch.object(artists, "list_artists", return_value={"ok": True, "total": len(candidates), "artists": candidates}), \
+                 patch.object(artists, "get_artist_detail") as detail:
+                result = agent.check_followed_topics(category="adult")
+            detail.assert_not_called()
+            self.assertEqual(result["checked"], 1)
+            self.assertEqual(result["watches"][0]["last_count"], 1)
+
+        with patch.object(agent, "ask_news_agent", return_value={"picks": []}), \
+             patch.object(artists, "list_artists", return_value={"ok": True, "total": 201, "artists": [{"id": 5, "category": "adult", "name": "Fixture Alias"}]}), \
+             patch.object(artists, "get_artist_detail") as detail:
+            agent.check_followed_topics(category="adult")
+        detail.assert_not_called()
+
+    def test_watched_artist_deduplicates_release_code_and_survives_detail_failure(self):
+        import artists_service as artists
+        smart_db.upsert_topic_watch("artist-watch", "adult", "Artist", "fixture", plan={"person_name": "Fixture Artist"}, seen_titles=[])
+        candidates = {"ok": True, "total": 1, "artists": [{"id": 7, "category": "adult", "name": "Fixture Artist", "alt_names": []}]}
+        detail = {"ok": True, "works": [{"release_code": "TEST-123", "title": "Fixture Release"}, {"release_code": "TEST-456", "title": "Another Release", "source_name": "javword"}]}
+        picks = [{"title": "TEST-123 Existing Name", "release_code": "TEST-123"}]
+        with patch.object(agent, "ask_news_agent", return_value={"picks": picks}), \
+             patch.object(artists, "list_artists", return_value=candidates), patch.object(artists, "get_artist_detail", return_value=detail) as lookup:
+            result = agent.check_followed_topics(category="adult")
+        lookup.assert_called_once_with(7, fetch_if_empty=False)
+        self.assertEqual(result["watches"][0]["last_count"], 2)
+        with patch.object(agent, "ask_news_agent", return_value={"picks": picks}), \
+             patch.object(artists, "list_artists", return_value=candidates), patch.object(artists, "get_artist_detail", side_effect=RuntimeError("offline")):
+            result = agent.check_followed_topics(category="adult")
+        self.assertEqual(result["checked"], 1)
+        self.assertEqual(result["watches"][0]["last_count"], 1)
+
+    def test_general_person_watch_does_not_read_adult_artists(self):
+        import artists_service as artists
+        smart_db.upsert_topic_watch("general-watch", "general", "Artist", "fixture", plan={"person_name": "Fixture Artist"}, seen_titles=[])
+        with patch.object(agent, "ask_news_agent", return_value={"picks": [{"title": "General Film"}]}), \
+             patch.object(artists, "list_artists") as search:
+            result = agent.check_followed_topics(category="general")
+        search.assert_not_called()
+        self.assertEqual(result["watches"][0]["new_titles"][0]["title"], "General Film")
 
     def test_jav_direct_source_persists_under_pick_association(self):
         import download_sources_service as sources

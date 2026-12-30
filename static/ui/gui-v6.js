@@ -14,6 +14,7 @@ import { renderPlaylistsView } from "./views/playlists-entry.js";
 import { renderTraktView, cancelTraktRequests } from "./views/trakt-entry.js";
 import { renderHomeView, renderHomeContent, bookmark, journal, savedTitles } from "./views/home-entry.js";
 import { renderLibraryView } from "./views/library-entry.js";
+import { createClassificationTools } from "./views/classification-tools.js";
 import { durationText, renderLibraryCard, renderLibraryContent } from "./views/library-grid.js";
 import { renderLibraryFilters } from "./views/home-library-components.js";
 import { cancelHomeRequests } from "./views/home-rails.js";
@@ -2874,6 +2875,7 @@ import {
     if (f.poster === "missing" && truthyFlag(item.has_poster)) return false;
 
     const classification = String(item.classification_status || "");
+    if (f.review === "attention" && classification !== "needs_review" && classification !== "pending" && item.content_category !== "uncategorized") return false;
     if (f.review === "needs_review" && classification !== "needs_review") return false;
     if (f.review === "classified" && classification !== "classified") return false;
     if (f.review === "manual" && classification !== "manually_classified") return false;
@@ -3246,8 +3248,51 @@ import {
     return {
       state, el, api, jsonBody, refreshBootstrap, render, toast, numberLabel,
       runAsyncAction, adoptTask, adoptConflictTask, filteredItems, selectInput, row, panel,
-      AUDIT_STATUS_LABEL,
+      AUDIT_STATUS_LABEL, openClassificationTools,
     };
+  }
+
+  let classificationOpening = false;
+  let classificationWriteOwner = null;
+  async function openClassificationTools() {
+    if (classificationOpening) return;
+    classificationOpening = true;
+    try {
+      await api("/api/classification/learned-rules/preview", { ...jsonBody({ limit: 1 }), retry: false });
+    } catch (_) {
+      toast("Classification tools are unavailable on the running server. Check the backend and restart after deployment.", "error");
+      return;
+    } finally { classificationOpening = false; }
+    const owner = Symbol("classification");
+    let tools = null;
+    tools = createClassificationTools({
+      el, api, jsonBody, confirmDialog,
+      selectedIds: () => Array.from(state.library.selection),
+      beforeWrite: async () => {
+        if (classificationWriteOwner && classificationWriteOwner !== owner) {
+          const error = new Error("Classification already running"); error.classificationBusy = true; throw error;
+        }
+        const data = await api("/api/tasks", { retry: false });
+        const active = Array.isArray(data.tasks) ? data.tasks : [];
+        if (active.some((task) => task && !String(task.task_type || "").startsWith("news_"))) {
+          const error = new Error("A Library task is running"); error.classificationBusy = true; throw error;
+        }
+        if (classificationWriteOwner && classificationWriteOwner !== owner) {
+          const error = new Error("Classification already running"); error.classificationBusy = true; throw error;
+        }
+        classificationWriteOwner = owner;
+      },
+      afterWrite: () => { if (classificationWriteOwner === owner) classificationWriteOwner = null; },
+      onResult: (message) => toast(message, "info"),
+      onUpdated: async (summary) => {
+        summary.updated_ids.forEach((id) => state.library.selection.delete(Number(id)));
+        if (!await refreshBootstrap(false)) throw new Error("Could not reload the Library.");
+        if (state.catalogHasMore) await ensureFullCatalog();
+        if (state.view === "library") render();
+        if (state.catalogHasMore) throw new Error("Library refresh incomplete.");
+      },
+    });
+    openModal("Classification & learned rules", tools.node, () => tools.dispose());
   }
 
   function bulkSetWatched(value, btn) {
@@ -12998,7 +13043,7 @@ function selectCuratedSub(subId) {
       posterUrl, initials, api, openMediaDetail,
       openSeriesDetail: (group) => openSeriesDetailView(seriesContext(), group),
       refreshBootstrap, loadMoreCatalog, qualityLabel, truthyFlag,
-      ensureFullCatalog, runTask,
+      ensureFullCatalog, runTask, openClassificationTools,
       AUDIT_BADGE_TEXT, AUDIT_STATUS_LABEL, HOVER_REVEAL_CATEGORIES,
     };
   }

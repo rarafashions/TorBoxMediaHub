@@ -1525,6 +1525,19 @@
 
 
 /* Watched Topics, Availability Pre-Check & Batch Selection */
+.tmh-radar-activity {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--news-border);
+  border-radius: 10px;
+  background: var(--news-surface);
+  overflow-wrap: anywhere;
+}
+
+.tmh-radar-activity p { margin: 4px 0; }
+.tmh-radar-activity--warn { border-color: #d69b31; }
+.tmh-radar-activity--error { border-color: #e77d80; }
+
 .tmh-news-watches__list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
