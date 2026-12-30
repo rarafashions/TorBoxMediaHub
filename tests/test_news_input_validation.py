@@ -99,12 +99,15 @@ class NewsInputValidationTests(unittest.TestCase):
             json={"category": "general", "prompt": "x", "approved_plan": {}},
         )
         self.assertEqual(resp.status_code, 400)
-        resp = self.client.post(
-            "/api/news/agent/ask",
-            json={"category": "general", "prompt": "x", "approved_plan": "not-an-object"},
-        )
-        self.assertEqual(resp.status_code, 200)
-        wait_task_result(self.client, resp)
+        with patch("news_ai_agent.ask_news_agent", return_value={"ok": True, "picks": []}) as ask:
+            resp = self.client.post(
+                "/api/news/agent/ask",
+                json={"category": "general", "prompt": "x", "approved_plan": "not-an-object"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            result = wait_task_result(self.client, resp)
+        self.assertTrue(result["ok"])
+        self.assertIsNone(ask.call_args.kwargs["approved_plan"])
 
     def test_chat_prompt_and_messages_are_bounded(self):
         messages = [{"role": "user", "content": "m" * 3000} for _ in range(30)]

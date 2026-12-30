@@ -161,7 +161,7 @@ export function toggleSelectPage(ctx) {
 }
 
 export function renderBulkBar(ctx) {
-  const { state, el, selectInput, numberLabel, render } = ctx;
+  const { state, el, selectInput, numberLabel, render, openClassificationTools } = ctx;
   const busy = Boolean(state.library.busy);
   const count = state.library.selection.size;
   const playlistOptions = [["", "Choose a destination playlist..."], ...state.playlists.map((pl) => [String(pl.id), pl.name || "Untitled"])];
@@ -179,6 +179,7 @@ export function renderBulkBar(ctx) {
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Clear", disabled: busy || !count, onclick: () => { state.library.selection.clear(); render(); } })
     ),
     el("div", { class: "v6-bulkbar__actions" },
+      el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Classify selected", disabled: busy || !count, onclick: () => openClassificationTools() }),
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Play selected", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkPlay(ctx, btn); } }),
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Mark watched", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkSetWatched(ctx, 1, btn); } }),
       el("button", { class: "v6-btn v6-btn--sm", type: "button", text: "Mark unwatched", disabled: busy || !count, onclick: (e) => { const btn = e.currentTarget; return bulkSetWatched(ctx, 0, btn); } }),

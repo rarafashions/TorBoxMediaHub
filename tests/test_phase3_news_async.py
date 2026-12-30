@@ -192,6 +192,90 @@ class WatchCheckTests(Phase3NewsBase):
         self.assertEqual(len(out["errors"]), 1)
         self.assertEqual(len(out["watches"]), 1)
         self.assertEqual(out["total_new"], 1)
+        self.assertEqual(out["outcome"], "partial")
+
+    def test_stale_filter_precedes_limit_and_reports_deferred_watches(self):
+        watches = [{"watch_key": "fresh", "category": "general", "label": "Fresh", "prompt": "fresh", "seen_titles": [], "last_checked_at": datetime.now().isoformat()},
+                   *[{"watch_key": f"stale-{i}", "category": "general", "label": f"Stale {i}", "prompt": f"stale {i}", "seen_titles": [], "last_checked_at": ""} for i in range(3)]]
+        with patch.object(smart_db, "list_topic_watches", return_value=watches), \
+             patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": []}) as ask, \
+             patch.object(smart_db, "upsert_topic_watch", side_effect=lambda key, cat, label, prompt, **kwargs: {"watch_key": key}):
+            result = agent.check_followed_topics("general", limit=2, only_stale=True)
+        self.assertEqual(ask.call_count, 2)
+        self.assertEqual(result["checked"], 2)
+        self.assertEqual(result["eligible_total"], 3)
+        self.assertEqual(result["deferred"], 1)
+        self.assertEqual(result["outcome"], "partial")
+
+    def test_no_eligible_watch_is_not_reported_as_success(self):
+        self._make_watch("Fresh", "fresh prompt")
+        with patch.object(agent, "ask_news_agent") as ask:
+            result = agent.check_followed_topics("general", only_stale=True)
+        ask.assert_not_called()
+        self.assertEqual(result["outcome"], "not_checked")
+        self.assertEqual(result["checked"], 0)
+
+    def test_deferred_watches_are_selected_on_subsequent_manual_check(self):
+        for idx in range(3):
+            self._make_watch(f"Topic {idx}", f"prompt {idx}")
+        calls = []
+        def fake_ask(category, prompt, **kwargs):
+            calls.append(prompt)
+            return {"ok": True, "picks": []}
+        with patch.object(agent, "ask_news_agent", side_effect=fake_ask):
+            first = agent.check_followed_topics("general", limit=2, force=True)
+            second = agent.check_followed_topics("general", limit=2, force=True)
+        self.assertEqual(first["deferred"], 1)
+        self.assertEqual(second["deferred"], 1)
+        self.assertEqual(len(set(calls)), 3)
+
+    def test_failed_result_is_not_counted_as_success_and_keeps_existing_watch(self):
+        self._make_watch("Unavailable", "unavailable prompt")
+        with patch.object(agent, "ask_news_agent", return_value={"ok": False, "error": "private details"}):
+            result = agent.check_followed_topics("general")
+        self.assertEqual(result["outcome"], "failed")
+        self.assertEqual(result["checked"], 0)
+        self.assertEqual(result["failed"], 1)
+        self.assertNotIn("private details", str(result))
+
+    def test_partial_provider_result_keeps_previous_alert_and_new_picks(self):
+        watch = self._make_watch("Partial", "partial prompt")
+        watch = watch["watch"]
+        smart_db.upsert_topic_watch(watch["watch_key"], "general", "Partial", "partial prompt", seen_titles=["previous"], new_count=1, new_titles=[{"title": "Previous"}])
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": [{"title": "Found"}], "scrape_notes": ["Fixture provider: unavailable"]}):
+            result = agent.check_followed_topics("general")
+        self.assertEqual(result["outcome"], "partial")
+        self.assertEqual(result["partial"], 1)
+        self.assertEqual(result["total_new"], 1)
+        saved = smart_db.list_topic_watches("general")[0]
+        self.assertEqual([row["title"] for row in saved["new_titles"]], ["Previous", "Found"])
+        self.assertEqual(saved["new_count"], 2)
+
+    def test_complete_check_keeps_alerts_until_marked_seen(self):
+        watch = self._make_watch("Kept", "kept prompt")["watch"]
+        smart_db.upsert_topic_watch(watch["watch_key"], "general", "Kept", "kept prompt", seen_titles=["previous"], new_count=1, new_titles=[{"title": "Previous"}])
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": [{"title": "Previous"}]}):
+            result = agent.check_followed_topics("general")
+        self.assertEqual(result["outcome"], "completed")
+        self.assertEqual(result["total_new"], 0)
+        saved = smart_db.list_topic_watches("general")[0]
+        self.assertEqual(saved["new_count"], 1)
+        self.assertEqual(saved["new_titles"][0]["title"], "Previous")
+        smart_db.ack_topic_watch(watch["watch_key"])
+        self.assertEqual(smart_db.list_topic_watches("general")[0]["new_count"], 0)
+
+    def test_rate_limited_status_marks_source_incomplete(self):
+        self._make_watch("Limited", "limited prompt")
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": [], "scrape_notes": ["Fixture: rate_limited"]}):
+            result = agent.check_followed_topics("general")
+        self.assertEqual(result["outcome"], "partial")
+        self.assertEqual(result["partial_watches"][0]["label"], "Limited")
+
+    def test_http_failure_notice_marks_source_incomplete(self):
+        self._make_watch("Offline", "offline prompt")
+        with patch.object(agent, "ask_news_agent", return_value={"ok": True, "picks": [], "scrape_notes": ["Fixture: HTTP 503."]}):
+            result = agent.check_followed_topics("general")
+        self.assertEqual(result["outcome"], "partial")
 
     def test_cancel_stops_before_next_watch(self):
         self._make_watch("One", "one prompt")

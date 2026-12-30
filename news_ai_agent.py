@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 import threading
@@ -1254,8 +1255,10 @@ def ask_news_agent(
                 }
                 smart_db.upsert_pick(pick_row)
                 _push_pick(pick_row)
+    except TaskCancelled:
+        raise
     except Exception:
-        pass
+        raw_scrape_notes.append("Artist catalog unavailable.")
 
     # 1b. Adult lookup: prioritize JAV Local catalog + local ds_catalog_items first,
     # then supplement with configured external providers (ThePornDB / JavWord).
@@ -1372,8 +1375,10 @@ def ask_news_agent(
                                 "source": "DrunkenSlug", "nzb_indexer": "drunkenslug", "nzb_item_id": guid}]
                         smart_db.upsert_pick(pick_row)
                         _push_pick(pick_row)
+            except TaskCancelled:
+                raise
             except Exception:
-                pass
+                raw_scrape_notes.append("Local adult catalog unavailable.")
 
             # Query Prowlarr (primary Adults 18+ video search engine, excluding 6060 ImageSet & 6080 SD).
             try:
@@ -1405,6 +1410,8 @@ def ask_news_agent(
                                 include_unhashed_torrents=True,
                                 timeout_s=30,
                             )
+                        except TaskCancelled:
+                            raise
                         except Exception:
                             raw_scrape_notes.append("Prowlarr search was unavailable.")
                             continue
@@ -1449,7 +1456,7 @@ def ask_news_agent(
             except TaskCancelled:
                 raise
             except Exception:
-                pass
+                raw_scrape_notes.append("Prowlarr search was unavailable.")
 
             # Supplement with external configured provider (ThePornDB) — always query when configured (no <40 gate).
             TASK_MGR.update(current=3, total=5, stage="provider_search", message="Step 3/5: Querying adult sources and reference feeds...")
@@ -1538,7 +1545,7 @@ def ask_news_agent(
             except TaskCancelled:
                 raise
             except Exception:
-                pass
+                raw_scrape_notes.append("ThePornDB search was unavailable.")
 
     person_name = str(plan.get("person_name") or "").strip()
     if person_name and cat == "general":
@@ -1886,6 +1893,32 @@ def _watch_needs_refresh(watch: Dict[str, Any], *, force: bool = False, now: Opt
     return age >= WATCH_CHECK_REFRESH_SECONDS
 
 
+def _watched_artist_works(person_name: str) -> List[Dict[str, Any]]:
+    """Resolve exactly one adult artist and read its existing local works."""
+    import artists_service
+
+    wanted = " ".join(str(person_name or "").split()).casefold()
+    if not wanted:
+        return []
+    result = artists_service.list_artists(category="adult", q=person_name, limit=200)
+    candidates = result.get("artists") or []
+    # An incomplete candidate page cannot establish that a name is unique.
+    if not result.get("ok") or int(result.get("total") or 0) > len(candidates):
+        return []
+    matches = []
+    for row in candidates:
+        if str(row.get("category") or "").lower() != "adult":
+            continue
+        aliases = row.get("alt_names") if isinstance(row.get("alt_names"), list) else []
+        names = [row.get("name"), *aliases]
+        if any(" ".join(str(name or "").split()).casefold() == wanted for name in names):
+            matches.append(row)
+    if len(matches) != 1:
+        return []
+    detail = artists_service.get_artist_detail(int(matches[0]["id"]), fetch_if_empty=False)
+    return (detail.get("works") or [])[:25] if detail.get("ok") else []
+
+
 def check_followed_topics(
     category: Optional[str] = None,
     *,
@@ -1902,14 +1935,16 @@ def check_followed_topics(
     """
     watches = smart_db.list_topic_watches(category if category in ("general", "adult") else None)
     limit = _watch_check_limit() if limit is None else max(1, min(25, int(limit)))
-    selected = watches[:limit]
-    if only_stale and not force:
-        selected = [w for w in selected if _watch_needs_refresh(w, force=False)]
+    eligible = [w for w in watches if _watch_needs_refresh(w, force=False)] if only_stale and not force else watches
+    eligible = sorted(eligible, key=lambda item: str(item.get("last_checked_at") or ""))
+    selected = eligible[:limit]
     total = len(selected)
+    deferred = max(0, len(eligible) - total)
     checked = 0
     total_new = 0
     updated: List[Dict[str, Any]] = []
     errors: List[Dict[str, Any]] = []
+    partial_watches: List[Dict[str, str]] = []
     for idx, w in enumerate(selected, start=1):
         TASK_MGR.raise_if_cancelled()
         if progress:
@@ -1927,40 +1962,62 @@ def check_followed_topics(
                 use_taste=False,
                 record_prompt_event=False,
             )
+            if not isinstance(res, dict) or res.get("ok") is False:
+                raise RuntimeError("Watch search returned no usable result")
         except TaskCancelled:
             raise
         except Exception as exc:
             errors.append({
                 "watch_key": w.get("watch_key", ""),
                 "label": w.get("label", ""),
-                "error": f"{type(exc).__name__}: {exc}"[:300],
+                "error": type(exc).__name__,
             })
             if progress:
                 progress(idx, total, f"Watch failed: {w.get('label') or w.get('prompt') or ''}")
             continue
         checked += 1
         picks = list(res.get("picks") or [])
+        notes = res.get("scrape_notes") if isinstance(res.get("scrape_notes"), list) else []
+        incomplete = any(
+            re.search(r"\b(?:unavailable|blocked|failed|error|offline|rate[ -]limit(?:ed)?|timed?\s*out|http\s+[45]\d\d|no entries extracted|no attributable titles|not present in the local catalog)\b",
+                      str(note).replace("_", " "), re.IGNORECASE)
+            for note in notes
+        )
         person_name = str((w.get("plan") or {}).get("person_name") or "").strip()
         if person_name and cat == "adult":
             try:
-                import artists_service
-                detail = artists_service.get_artist_detail(person_name, limit=25)
-                if detail.get("ok"):
-                    existing_low = {str(p.get("title") or "").strip().lower() for p in picks if p.get("title")}
-                    for wk in detail.get("works") or []:
-                        wt = str(wk.get("code") or wk.get("title") or "").strip()
-                        if wt and wt.lower() not in existing_low:
-                            existing_low.add(wt.lower())
-                            picks.append({
-                                "title": wt,
-                                "code": str(wk.get("code") or ""),
-                                "year": wk.get("year") or "",
-                                "cover_url": str(wk.get("poster_url") or ""),
-                                "source": str(wk.get("source") or "Artist Works"),
-                                "in_library": bool(wk.get("in_library")),
-                            })
-            except Exception:
-                pass
+                works = _watched_artist_works(person_name)
+                existing_low = {str(p.get("title") or "").strip().casefold() for p in picks if p.get("title")}
+                code_pattern = re.compile(r"\b[A-Z]{2,6}-\d{2,5}\b")
+                existing_codes = set()
+                for pick in picks:
+                    code = str(pick.get("release_code") or pick.get("code") or "").strip().upper()
+                    match = code_pattern.search(str(pick.get("title") or "").upper())
+                    if code or match:
+                        existing_codes.add(code or match.group(0))
+                for wk in works:
+                    code = str(wk.get("release_code") or "").strip().upper()
+                    title = str(wk.get("title") or "").strip()
+                    display = f"{code} {title}".strip() if code and code.casefold() not in title.casefold() else (title or code)
+                    if not display or display.casefold() in existing_low or (code and code in existing_codes):
+                        continue
+                    existing_low.add(display.casefold())
+                    if code:
+                        existing_codes.add(code)
+                    picks.append({
+                        "title": display,
+                        "code": code,
+                        "year": wk.get("year") or "",
+                        "cover_url": str(wk.get("poster_url") or ""),
+                        "source": str(wk.get("source_name") or "Artist Works"),
+                        "in_library": bool(wk.get("media_id")),
+                        "search_category": "jav" if code else "",
+                    })
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Watched artist local lookup failed: %s", type(exc).__name__)
+                incomplete = True
 
         current_titles = [str(p.get("title") or "").strip().lower() for p in picks if p.get("title")]
         new_hits = [t for t in current_titles if t not in prev_seen]
@@ -1986,6 +2043,13 @@ def check_followed_topics(
             })
         merged_seen = list(dict.fromkeys(list(prev_seen) + current_titles))[:150]
         total_new += len(new_hits)
+        if incomplete:
+            partial_watches.append({"watch_key": str(w.get("watch_key") or ""), "label": str(w.get("label") or "")[:140]})
+        # Only an explicit Mark seen action clears previously displayed alerts.
+        previous = [p for p in (w.get("new_titles") or []) if isinstance(p, (dict, str))]
+        prior_titles = {str(p.get("title") or "").strip().casefold() if isinstance(p, dict) else p.strip().casefold() for p in previous}
+        new_picks_payload = previous + [p for p in new_picks_payload if p["title"].casefold() not in prior_titles]
+        saved_new_count = len(new_hits) + max(0, int(w.get("new_count") or 0))
         saved = smart_db.upsert_topic_watch(
             w["watch_key"],
             cat,
@@ -1994,20 +2058,27 @@ def check_followed_topics(
             plan=w.get("plan"),
             seen_titles=merged_seen,
             last_count=len(picks),
-            new_count=len(new_hits),
+            new_count=saved_new_count,
             new_titles=new_picks_payload[:12],
         )
         updated.append(saved)
         if progress:
             progress(idx, total, f"Checked watch {idx}/{total}")
+    outcome = "failed" if errors and not checked else "partial" if errors or partial_watches or deferred else "completed" if checked else "not_checked"
     return {
         "ok": True,
+        "outcome": outcome,
         "checked": checked,
         "total": total,
+        "eligible_total": len(eligible),
+        "deferred": deferred,
+        "deferred_watches": [{"watch_key": str(w.get("watch_key") or ""), "label": str(w.get("label") or "")[:140]} for w in eligible[limit:limit + 25]],
         "total_new": total_new,
         "watches": updated,
         "errors": errors,
         "failed": len(errors),
+        "partial": len(partial_watches),
+        "partial_watches": partial_watches,
     }
 
 
