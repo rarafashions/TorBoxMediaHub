@@ -679,6 +679,19 @@ def maybe_start_classifier_upgrade_reclassification() -> bool:
     return True
 
 
+class _EnrichCount(int):
+    """Enriched-item count returned by ``_enrich_ids_internal``.
+
+    Behaves as the legacy ``int`` return value while carrying batch deferral
+    stats (rate-limit deferrals) for callers that format the task summary.
+    """
+
+    def __new__(cls, value: int, stats: Optional[Dict[str, Any]] = None):
+        obj = super().__new__(cls, int(value))
+        obj.stats = dict(stats or {})
+        return obj
+
+
 def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     settings = db.get_settings()
     items_to_process: List[Dict[str, Any]] = []
@@ -710,17 +723,52 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
 
     enriched_count = 0
     completed = 0
+    deferred_count = 0
+    deferred_providers: List[str] = []
+    deferred_retry_after = 0
+    rate_limit_logged = False
 
-    def _worker(it: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[str]]:
+    def _note_deferral(provider: str, retry_after: int) -> Optional[str]:
+        nonlocal deferred_count, deferred_retry_after, rate_limit_logged
+        deferred_count += 1
+        label = str(provider or "metadata")
+        if label not in deferred_providers:
+            deferred_providers.append(label)
+        retry_after = max(1, int(retry_after or 0))
+        if retry_after > deferred_retry_after:
+            deferred_retry_after = retry_after
+        if not rate_limit_logged:
+            rate_limit_logged = True
+            # Persistent backend evidence of the provider circuit opening; never
+            # log media titles, filenames, search text, or secret key values.
+            logger.warning(
+                "Metadata enrichment rate limited by %s (HTTP 429); deferring "
+                "remaining lookups for retry after %s seconds.",
+                label, retry_after,
+            )
+            return (
+                f"{label} rate limit reached; remaining lookups deferred for "
+                f"retry after {retry_after} seconds."
+            )
+        return None
+
+    def _worker(
+        it: Dict[str, Any],
+    ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[str], Optional[Dict[str, Any]]]:
         try:
+            # Do not burn an item (or record a false provider failure) while the
+            # shared provider circuit is already cooling down after a 429.
+            cooldown = meta_eng.provider_cooldown_for_item(it)
+            if cooldown:
+                return it, None, None, cooldown
             probe_ready_item = _attach_cloud_stream_for_probe(it, settings)
             res = meta_eng.enrich_media_item(probe_ready_item, settings, preserve_category=True)
             # Discovery/Roxxy categories are authoritative; a metadata pass may
             # fill poster/runtime but must not re-file the item.
             res = meta_eng.apply_enrichment_category_guard(it, res)
-            return it, res, None
+            return it, res, None, None
         except Exception as e:
-            return it, None, str(e)
+            return it, None, str(e), None
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(_worker, it) for it in items_to_process]
@@ -730,8 +778,38 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                     pending.cancel()
                 break
             completed += 1
-            it, enriched, err = fut.result()
+            it, enriched, err, deferred = fut.result()
+            if deferred:
+                log_line = _note_deferral(
+                    str(deferred.get("provider") or ""),
+                    int(deferred.get("retry_after_seconds") or 0),
+                )
+                TASK_MGR.update(
+                    current=completed,
+                    message=f"Enriching metadata ({completed}/{total}).",
+                    log_line=log_line,
+                )
+                continue
             if enriched:
+                lookup = enriched.get("_lookup") or {}
+                throttled = [
+                    d for d in list(lookup.get("attempts") or []) + list(lookup.get("diagnostics") or [])
+                    if isinstance(d, dict) and d.get("status") == "rate_limited"
+                ]
+                if throttled and str(lookup.get("status") or "") in ("provider_unavailable", "rate_limited"):
+                    # The lookup never completed because the provider was
+                    # throttled. Defer without saving a placeholder or recording
+                    # a failed metadata event; the next run retries the item.
+                    retry_after = max(
+                        int(d.get("retry_after_seconds") or 0) for d in throttled
+                    ) or 60
+                    log_line = _note_deferral(str(lookup.get("provider") or ""), retry_after)
+                    TASK_MGR.update(
+                        current=completed,
+                        message=f"Enriching metadata ({completed}/{total}).",
+                        log_line=log_line,
+                    )
+                    continue
                 enriched["unique_key"] = it["unique_key"]
                 enriched["file_name"] = it["file_name"]
                 enriched["_force_meta"] = True
@@ -753,7 +831,6 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                         only_if_missing=True,
                     )
                 enriched_count += 1
-                lookup = enriched.get("_lookup") or {}
                 report_lookup = (
                     lookup.get("status") not in ("metadata_found",)
                     or enriched.get("poster_status") != "found"
@@ -781,9 +858,9 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                         diagnostic_summary or "none",
                     )
                 attempts = lookup.get("attempts") or lookup.get("diagnostics") or []
-                throttled = [d for d in attempts if d.get("status") == "rate_limited"]
-                if throttled:
-                    retry_after = max(int(d.get("retry_after_seconds") or 0) for d in throttled)
+                throttled_enriched = [d for d in attempts if d.get("status") == "rate_limited"]
+                if throttled_enriched:
+                    retry_after = max(int(d.get("retry_after_seconds") or 0) for d in throttled_enriched)
                     log_line = f"ThePornDB rate limit reached; retry affected items after {retry_after} seconds."
                 elif report_lookup:
                     log_line = (f"Metadata lookup {lookup.get('status')} via {lookup.get('provider')}; "
@@ -806,7 +883,21 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                     log_line=f"Failed to enrich {it['file_name']}: {err}",
                 )
 
-    return enriched_count
+    if deferred_count:
+        logger.info(
+            "Metadata enrichment deferred %d/%d item(s): %s rate limit active; "
+            "retry after %d seconds.",
+            deferred_count, total, ",".join(deferred_providers) or "provider",
+            deferred_retry_after,
+        )
+    return _EnrichCount(enriched_count, {
+        "enriched": enriched_count,
+        "total": total,
+        "completed": completed,
+        "deferred": deferred_count,
+        "providers": tuple(deferred_providers),
+        "retry_after_seconds": deferred_retry_after,
+    })
 
 
 def _batch_target_eligible(item: Dict[str, Any]) -> bool:
@@ -848,20 +939,35 @@ def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = N
                 "cancelled": False, "force": bool(force), "summary": message,
             }
     count = _enrich_ids_internal(ids, force=force)
+    stats = getattr(count, "stats", None) or {}
+    deferred = int(stats.get("deferred") or 0)
+    retry_after = int(stats.get("retry_after_seconds") or 0)
+    providers = [str(p) for p in (stats.get("providers") or []) if p]
     cancelled = bool(TASK_MGR.cancellation_requested())
     if cancelled:
         message = f"Metadata enrichment stopped: {count}/{len(ids)} selected items processed. Saved changes remain in the library."
+    elif deferred:
+        provider_label = ", ".join(providers) or "Metadata provider"
+        wait = f" Retry the remaining items after {retry_after} seconds." if retry_after > 0 else ""
+        message = (
+            f"Metadata enrichment finished: {count}/{len(ids)} selected items processed; "
+            f"{deferred} deferred because {provider_label} is rate limiting requests.{wait}"
+        )
     else:
         message = f"Metadata enrichment finished: {count}/{len(ids)} selected items processed. Some may have no match; review the task log."
     TASK_MGR.finish(message)
-    return {
+    result = {
         "task": "batch_enrich",
-        "processed": count,
+        "processed": int(count),
         "total": len(ids),
         "cancelled": cancelled,
         "force": bool(force),
         "summary": message,
     }
+    if deferred:
+        result["deferred"] = deferred
+        result["retry_after_seconds"] = retry_after
+    return result
 
 
 def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, Any]:
@@ -1171,7 +1277,14 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
                     f"New videos: enriching metadata for {len(enrich_ids)} item(s)..."
                 ),
             )
-            result["enriched"] = int(_enrich_ids_internal(enrich_ids) or 0)
+            enrich_result = _enrich_ids_internal(enrich_ids)
+            result["enriched"] = int(enrich_result or 0)
+            enrich_stats = getattr(enrich_result, "stats", None) or {}
+            if int(enrich_stats.get("deferred") or 0):
+                result["enrich_deferred"] = int(enrich_stats.get("deferred") or 0)
+                result["enrich_retry_after_seconds"] = int(
+                    enrich_stats.get("retry_after_seconds") or 0
+                )
 
         sub_cancelled = False
         if subtitle_ids and not TASK_MGR.cancellation_requested():
@@ -1201,6 +1314,12 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
         if not cancelled:
             label = "First-run library setup" if first_run else "New videos"
             parts = [f"{result['enriched']} metadata-enriched"]
+            if result.get("enrich_deferred"):
+                retry_after = int(result.get("enrich_retry_after_seconds") or 0)
+                parts.append(
+                    f"{result['enrich_deferred']} deferred for provider rate limit"
+                    + (f" (retry after {retry_after}s)" if retry_after > 0 else "")
+                )
             if subtitle_ids:
                 parts.append(
                     f"{result['subtitle_processed']} subtitle-checked, "
