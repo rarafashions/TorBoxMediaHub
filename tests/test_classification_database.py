@@ -235,6 +235,38 @@ class ClassificationDatabaseOperationsTests(ClassificationDatabaseFixtureMixin, 
         keys = [c["unique_key"] for c in db.get_reclassify_candidates()]
         self.assertIn("stamped-1", keys)
 
+    def test_classified_uncategorized_row_is_a_reclassify_candidate(self):
+        db.migrate_classification_schema()
+        media_id = self._insert_reclass_row("stuck-1", category="uncategorized")
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET classification_status = 'classified', "
+                "classification_method = 'title_plus_year', category_confidence = 82 "
+                "WHERE id = ?",
+                (media_id,),
+            )
+        db.mark_classifier_version(media_id)
+        keys = [c["unique_key"] for c in db.get_reclassify_candidates()]
+        self.assertIn("stuck-1", keys)
+
+    def test_classified_verdict_cannot_be_recorded_against_an_empty_bucket(self):
+        db.migrate_classification_schema()
+        media_id = self._insert_reclass_row("empty-1", category="uncategorized")
+        saved = db.save_classification_result(
+            media_id,
+            {
+                "classification_status": "classified",
+                "detected_category": "general_movie",
+                "normalized_title": "Example Movie",
+                "classification_method": "title_plus_year",
+                "category_confidence": 82,
+                "signals": [],
+            },
+            apply_category=False,
+        )
+        self.assertEqual(saved["content_category"], "general_movie")
+        self.assertEqual(saved["classification_status"], "classified")
+
     def test_save_classification_records_status_without_touching_category_or_title(self):
         db.migrate_classification_schema()
         media_id = self._insert_reclass_row("keep-1", category="tv_show")
