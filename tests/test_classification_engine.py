@@ -95,6 +95,25 @@ class ClassificationGoldenTests(unittest.TestCase):
     def test_movie_title_with_year_is_classified(self):
         self.assert_classified("Love.2015.720p.BRRip.x264.AAC-ETRG.mp4", "general_movie")
 
+    def test_release_year_in_filename_classifies_when_normalized_title_omits_it(self):
+        result = self.assert_classified(
+            "Battle.in.Heaven.2005.720p.DVDRip.Hindi.Dub.Dual-Audio.x264.mkv",
+            "general_movie",
+            parent="battleinheaven720pdvdripdualaudiox264",
+        )
+        # normalize_media_title() is passed through normally; verify the
+        # explicit normalized title path too (the live Battle in Heaven shape).
+        from classification_engine import classify_media as _classify
+
+        explicit = _classify(
+            "Battle.in.Heaven.2005.720p.DVDRip.Hindi.Dub.Dual-Audio.x264.mkv",
+            "battleinheaven720pdvdripdualaudiox264",
+            normalized_title="Battle in Heaven",
+        )
+        self.assertEqual(explicit["classification_status"], "classified", explicit)
+        self.assertEqual(explicit["detected_category"], "general_movie", explicit)
+        self.assertEqual(explicit["classification_method"], "title_plus_year", explicit)
+
     def test_uninformative_filename_needs_review(self):
         result = classify_media("video_001.mp4")
         self.assertEqual(result["classification_status"], "needs_review")
@@ -176,7 +195,7 @@ class IndoKeywordPriorityTests(unittest.TestCase):
         )
         self.assertEqual(result["classification_status"], "classified", result)
         self.assertEqual(result["detected_category"], "indo")
-        self.assertEqual(result["classifier_version"], "d2-multicat-6")
+        self.assertEqual(result["classifier_version"], "d2-multicat-8")
 
     def test_neutral_filename_does_not_flip_english_adult(self):
         result = classify_media(
@@ -184,6 +203,29 @@ class IndoKeywordPriorityTests(unittest.TestCase):
             normalized_title="[Blacked] Riley Steele - The Wedding Singer",
         )
         self.assertEqual(result["detected_category"], "english_adult")
+
+    def test_explicit_identity_token_classifies_on_its_own(self):
+        for title, expected in (
+            ("Indonesian Amateur Video", "indonesian"),
+            ("Amateur Indo Clip", "indo"),
+        ):
+            with self.subTest(title=title):
+                verdict = indo_eng.classify_indo({"title": title})
+                self.assertTrue(verdict["is_indo"], verdict)
+                self.assertIn(expected, verdict["matched_keywords"])
+
+    def test_hyphenated_indo_compounds_are_not_identity_claims(self):
+        for title in ("Indo-European History 2024", "Indo-China Relations"):
+            with self.subTest(title=title):
+                self.assertFalse(indo_eng.classify_indo({"title": title})["is_indo"], title)
+
+    def test_identity_in_filename_alone_does_not_override_jav_code(self):
+        result = classify_media(
+            "Indonesian girl SILK-666.mp4",
+            normalized_title="SILK-666",
+        )
+        self.assertEqual(result["detected_category"], "jav", result)
+        self.assertEqual(result["classification_method"], "known_jav_code")
 
 
 class IndoAdultVocabularyTests(unittest.TestCase):
@@ -257,6 +299,27 @@ class IndoAdultVocabularyTests(unittest.TestCase):
         )
         self.assertEqual(result["detected_category"], "indo", result)
         self.assertEqual(result["classification_method"], "indo_keyword_classifier")
+
+    def test_ngentod_variant_is_strong_adult_vocabulary(self):
+        verdict = indo_eng.classify_indo({"title": "Reuni SMA Berakhir Ngentod"})
+        self.assertTrue(verdict["is_indo"], verdict)
+        self.assertIn("ngentod", verdict["matched_keywords"])
+        self.assertIn("ngentod", verdict["adult_matches"])
+
+    def test_common_indonesian_slang_pairs_classify_as_indo(self):
+        for title in (
+            "Cewek Cantik",
+            "Abg Cantik",
+            "Pasutri Cikarang",
+            "Siswi SMA Dipaksa Kepala Sekolah",
+            "Rezeki Nomplok",
+            "Mukanya Judes Tapi",
+            "Cewenya Jago Ngulek",
+            "Dinda Superindo VCS Bareng",
+            "Abg Asiah Habis Mandi",
+        ):
+            with self.subTest(title=title):
+                self.assertTrue(indo_eng.classify_indo({"title": title})["is_indo"], title)
 
     def test_explicit_adult_term_overrides_mainstream_metadata(self):
         result = classify_media(

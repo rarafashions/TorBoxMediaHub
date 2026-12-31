@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import app as app_module
 import classification_engine as class_eng
+import import_policy
 
 class CategoryChangePolicyTests(unittest.TestCase):
     """Every verdict is recorded; only provable category moves are applied."""
@@ -16,6 +17,20 @@ class CategoryChangePolicyTests(unittest.TestCase):
     def test_uncategorized_rows_accept_any_classified_verdict(self):
         self.assertTrue(self._allowed("uncategorized", new="general_movie"))
         self.assertTrue(self._allowed("", new="jav"))
+
+    def test_uncategorized_row_accepts_verdict_even_when_provider_source(self):
+        # An empty bucket is provisional even when a provider was configured.
+        self.assertTrue(
+            self._allowed("uncategorized", new="general_movie", item={"metadata_source": "tmdb"})
+        )
+        self.assertTrue(
+            self._allowed("", new="anime", item={"metadata_source": "anilist"})
+        )
+
+    def test_uncategorized_provider_source_is_still_evidence_backed(self):
+        self.assertTrue(
+            import_policy._row_category_is_evidence_backed({"metadata_source": "tmdb"})
+        )
 
     def test_needs_review_never_moves_a_category(self):
         self.assertFalse(self._allowed("tv_show", status="needs_review", new="tv_show"))
@@ -107,6 +122,20 @@ class CategoryChangePolicyTests(unittest.TestCase):
             app_module._reclassification_category_change_allowed(
                 "english_adult", guarded, {"metadata_source": "filename_parser"}
             )
+        )
+
+    def test_explicit_indo_identity_promotes_english_adult_row(self):
+        verdict = class_eng.classify_media("Hot Indonesian Girl Scene.mp4", "")
+        self.assertEqual(verdict["detected_category"], "indo", verdict)
+        self.assertEqual(verdict["classification_method"], "indo_keyword_classifier")
+        guarded = app_module._guard_adult_reclassification(
+            {"content_category": "english_adult"}, verdict
+        )
+        self.assertTrue(
+            app_module._reclassification_category_change_allowed(
+                "english_adult", guarded, {"metadata_source": "filename_parser"}
+            ),
+            "Explicit Indonesian identity must correct an english_adult row",
         )
 
 

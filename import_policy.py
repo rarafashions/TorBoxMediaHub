@@ -530,9 +530,10 @@ def _reclassification_category_change_allowed(
     """Decide whether a batch verdict may move an existing row's category.
 
     Every candidate gets its verdict recorded, but a category only moves on
-    provable evidence: stronger adult signals may always re-file a row, and an
-    English Adult download may be promoted to Indo. Rows whose category came
-    from a provider, a validated JAV code, or a targeted parser keep it — a
+    provable evidence: a provisional empty bucket accepts any classified
+    verdict, stronger adult signals may always re-file a row, and an English
+    Adult download may be promoted to Indo. Rows whose category came from a
+    provider, a validated JAV code, or a targeted parser keep it — a
     filename-only second opinion must not rewrite provider metadata. For the
     remaining filename-parsed rows only provisional buckets and the episodic
     family may move; manifest categories never do.
@@ -545,13 +546,17 @@ def _reclassification_category_change_allowed(
     old_category = str(old_category or "uncategorized")
     if old_category in _STICKY_MANIFEST_CATEGORIES:
         return False
+    # An empty bucket is provisional: keeping it empty while recording a
+    # classified status would produce a classified row with no category.
+    if old_category == "uncategorized":
+        return True
     if new_category in _ADULT_CATEGORIES and old_category not in _ADULT_CATEGORIES:
         return True
     if old_category == "english_adult" and new_category == "indo":
         return True
     if _row_category_is_evidence_backed(item or {}):
         return False
-    if old_category == "uncategorized" or old_category in _ADULT_CATEGORIES:
+    if old_category in _ADULT_CATEGORIES:
         # Any adult demotion was already turned into Needs Review by the guard.
         return True
     if old_category == "general_movie":
