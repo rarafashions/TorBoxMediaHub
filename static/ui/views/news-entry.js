@@ -1302,7 +1302,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                   text: avail.ready_label,
                 })
                 : null,
-              pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` }) : null
+              pick.taste_score ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Taste fit` }) : null
             )
           ),
           el("div", { class: "tmh-news-pick__body" },
@@ -1330,7 +1330,8 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
               onNavigate,
               (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`),
               (p) => findSourcesInline([p])
-            )
+            ),
+            buildTasteFeedbackControls(ctx, pick, category)
           )
         )
       );
@@ -1789,7 +1790,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
   }
 }
 
-function buildPosterCard(el, pick, category, { openCatalogSearch, runDiscoveryQuery, onExplore, showTaste = false } = {}) {
+function buildPosterCard(el, pick, category, { openCatalogSearch, runDiscoveryQuery, onExplore, showTaste = false, ctx = null } = {}) {
   const isAdult = category === "adult";
   const textOnly = isAdult && !pick.poster_url;
   const actionBtn = pickActionButton(
@@ -1811,7 +1812,8 @@ function buildPosterCard(el, pick, category, { openCatalogSearch, runDiscoveryQu
             libraryBadgeNode(el, pick)
           ),
           el("h3", { class: "tmh-news-pick__title", text: pick.year ? `${pick.title} (${pick.year})` : pick.title }),
-          el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) })
+          el("div", { class: "tmh-news-pick__meta", text: dedupeMeta(pick.score_label, pick.source_name) }),
+          showTaste && ctx ? buildTasteFeedbackControls(ctx, pick, category) : null
         ),
         actionBtn
       )
@@ -1822,7 +1824,7 @@ function buildPosterCard(el, pick, category, { openCatalogSearch, runDiscoveryQu
       posterVisual(el, pick),
       el("div", { class: "tmh-news-poster-card__badges" },
         (showTaste && pick.taste_score)
-          ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Match` })
+          ? el("span", { class: "tmh-news-badge tmh-news-badge--match", text: `${pick.taste_score}% Taste fit` })
           : null,
         (!showTaste && pick.award_status)
           ? el("span", { class: "tmh-news-badge", text: pick.award_status })
@@ -1836,6 +1838,7 @@ function buildPosterCard(el, pick, category, { openCatalogSearch, runDiscoveryQu
         el("h3", { class: "tmh-news-poster-card__title", text: pick.title }),
         el("div", { class: "tmh-news-poster-card__sub", text: [pick.year, dedupeMeta(pick.score_label, pick.source_name)].filter(Boolean).join(" · ") })
       ),
+      showTaste && ctx ? buildTasteFeedbackControls(ctx, pick, category) : null,
       actionBtn
     )
   );
@@ -1879,9 +1882,62 @@ function buildForYouSection(ctx) {
         runDiscoveryQuery,
         onExplore: (p) => openAiCuratorModal(ctx, `List popular and most watched titles for ${p.title}`),
         showTaste: true,
+        ctx,
       }))
     )
   );
+}
+
+function buildTasteFeedbackControls(ctx, pick, category) {
+  if (!ctx || !pick || !pick.title) return null;
+  const { el, api, jsonBody, toast } = ctx;
+  const wrap = el("div", { class: "tmh-news-taste-feedback", role: "group", "aria-label": `Taste feedback for ${pick.title}` });
+  let saving = false;
+  const buttons = {};
+  const paint = () => {
+    for (const [value, button] of Object.entries(buttons)) {
+      const active = pick.user_feedback === value;
+      button.setAttribute("aria-pressed", String(active));
+      button.classList.toggle("is-active", active);
+      button.disabled = saving;
+    }
+  };
+  const submit = async (value) => {
+    if (saving) return;
+    const next = pick.user_feedback === value ? "clear" : value;
+    saving = true;
+    paint();
+    try {
+      const result = await api("/api/news/agent/feedback", jsonBody({
+        category,
+        title: pick.title,
+        year: pick.year || null,
+        genres: Array.isArray(pick.genres) ? pick.genres.slice(0, 10) : [],
+        feedback: next,
+      }));
+      pick.user_feedback = result.feedback || null;
+      toast(next === "clear" ? "Taste feedback cleared." : (next === "like" ? "Taste profile will favor similar titles." : "Taste profile will avoid similar titles."));
+      await loadForYouTaste(ctx, true);
+    } catch (error) {
+      toast(error.message || "Could not save taste feedback.", "error");
+    } finally {
+      saving = false;
+      paint();
+    }
+  };
+  for (const [value, label] of [["like", "More like this"], ["dislike", "Not for me"]]) {
+    const button = el("button", {
+      type: "button",
+      class: "tmh-news-taste-feedback__button",
+      "aria-pressed": String(pick.user_feedback === value),
+      text: label,
+      onclick: () => submit(value),
+    });
+    buttons[value] = button;
+    wrap.append(button);
+  }
+  paint();
+  return wrap;
 }
 
 function dedupeMeta(a, b) {

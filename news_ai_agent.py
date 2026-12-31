@@ -1807,6 +1807,8 @@ def ask_news_agent(
         pick.pop("_source_market", None)
         pick.pop("_proposed_year", None)
 
+    taste_svc.attach_pick_feedback(cat, combined)
+
     return {
         "ok": True,
         "category": cat,
@@ -1843,6 +1845,7 @@ def get_personalized_picks(
         scored = taste_svc.score_pick_for_taste(p, taste_record)
         p["taste_score"] = scored["taste_score"]
         p["taste_reason"] = scored["taste_reason"]
+    taste_svc.attach_pick_feedback(cat, picks)
 
     deduped_picks: Dict[str, Dict[str, Any]] = {}
     for p in picks:
