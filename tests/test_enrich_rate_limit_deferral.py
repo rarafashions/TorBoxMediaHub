@@ -330,6 +330,55 @@ class EnrichBatchDeferralTests(_TempDbMixin, unittest.TestCase):
         self.assertEqual(result["enrich_deferred"], 1)
         self.assertEqual(result["enrich_retry_after_seconds"], 45)
         self.assertIn("1 deferred for provider rate limit (retry after 45s)", result["summary"])
+        self.assertIn("next inventory", result["summary"])
+        # Deferred first-run bootstrap is incomplete: no marker, queued for retry.
+        self.assertFalse(result["completed"])
+        self.assertFalse(db.is_first_run_library_bootstrap_completed())
+        self.assertIn(mid, db.get_inventory_followup_pending_ids())
+
+        retry_count = library_workers._EnrichCount(1, {"enriched": 1})
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers, "_enrich_ids_internal", return_value=retry_count), \
+                patch.object(library_workers, "_execute_subtitle_batch", return_value=subtitles):
+            retry = library_workers._inventory_post_enrichment([])
+        self.assertTrue(retry["first_run"])
+        self.assertTrue(retry["completed"])
+        self.assertTrue(db.is_first_run_library_bootstrap_completed())
+        self.assertEqual(db.get_inventory_followup_pending_ids(), [])
+
+    def test_later_follow_on_defers_new_video_and_retries_from_pending_queue(self):
+        db.mark_first_run_library_bootstrap_completed()
+        mid = self._insert_media("local:new-deferred", "general_movie")
+        task = _FakeTaskManager()
+        subtitles = {"processed": 1, "downloaded": 0, "cancelled": False, "summary": "ok"}
+        deferred = library_workers._EnrichCount(0, {
+            "deferred": 1,
+            "retry_after_seconds": 60,
+            "providers": ("theporndb",),
+        })
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers, "_enrich_ids_internal", return_value=deferred), \
+                patch.object(library_workers, "_execute_subtitle_batch", return_value=subtitles):
+            first = library_workers._inventory_post_enrichment([mid])
+        self.assertFalse(first["completed"])
+        self.assertEqual(first["enrich_deferred"], 1)
+        self.assertIn(mid, db.get_inventory_followup_pending_ids())
+        self.assertIn("next inventory", first["summary"])
+
+        calls = []
+
+        def retry_enrich(ids, force=False):
+            calls.append(list(ids))
+            return library_workers._EnrichCount(len(ids), {"enriched": len(ids)})
+
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers, "_enrich_ids_internal", side_effect=retry_enrich), \
+                patch.object(library_workers, "_execute_subtitle_batch", return_value=subtitles):
+            second = library_workers._inventory_post_enrichment([])
+        self.assertTrue(second["completed"])
+        self.assertEqual(calls, [[mid]])
+        self.assertEqual(db.get_inventory_followup_pending_ids(), [])
+        self.assertIn("New videos", second["summary"])
 
 
 if __name__ == "__main__":
