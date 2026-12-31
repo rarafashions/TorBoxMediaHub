@@ -2235,6 +2235,9 @@ function ensureArtistsState(state) {
       generalRole: "all",
       spotlight: "all",
       spotlightCounts: {},
+      directoryCounts: {},
+      directoryCountsKey: "",
+      directoryCountsLoadingKey: "",
       offset: 0,
       limit: 48,
       loadedKey: "",
@@ -2243,10 +2246,47 @@ function ensureArtistsState(state) {
   return state.news.artistsState;
 }
 
+async function loadArtistFilterCounts(ctx) {
+  const { state, api } = ctx;
+  const n = state.news;
+  const aState = ensureArtistsState(state);
+  const requestCategory = n.category || "general";
+  const isAdult = requestCategory === "adult";
+  const query = String(n.type || "").startsWith("artists") ? (aState.q || "") : "";
+  const spotlight = aState.spotlight || "all";
+  const countKey = `${requestCategory}|${query}|${spotlight}`;
+  if (aState.directoryCountsKey === countKey || aState.directoryCountsLoadingKey === countKey) return;
+  aState.directoryCountsLoadingKey = countKey;
+
+  const scopes = isAdult ? ["western", "jav"] : ["all", "actor", "director"];
+  try {
+    const results = await Promise.all(scopes.map(async (scope) => {
+      const params = new URLSearchParams({ category: requestCategory, limit: "1", offset: "0" });
+      if (scope !== "all") params.set("sub_type", scope);
+      if (spotlight !== "all") params.set("spotlight", spotlight);
+      if (query) params.set("q", query);
+      const payload = await api(`/api/artists?${params.toString()}`);
+      return [scope, Number(payload.total)];
+    }));
+    if (n.category !== requestCategory || n.artistsState !== aState || aState.directoryCountsLoadingKey !== countKey) return;
+    if (results.every(([, total]) => Number.isFinite(total))) {
+      aState.directoryCounts = Object.fromEntries(results);
+      aState.directoryCountsKey = countKey;
+      const host = document.querySelector(".tmh-news-results");
+      if (host && n.category === requestCategory && !String(n.type || "").startsWith("artists")) renderNewsResults(host, ctx);
+    }
+  } catch {
+    // Counts are supplementary; keep the feed usable if the directory endpoint is unavailable.
+  } finally {
+    if (aState.directoryCountsLoadingKey === countKey) aState.directoryCountsLoadingKey = "";
+  }
+}
+
 async function loadArtistsDirectory(ctx, { reset = false } = {}) {
   const { state, api } = ctx;
   const n = state.news;
   const aState = ensureArtistsState(state);
+  const requestCategory = n.category || "general";
   if (reset) aState.offset = 0;
 
   const isAdult = n.category === "adult";
@@ -2263,6 +2303,7 @@ async function loadArtistsDirectory(ctx, { reset = false } = {}) {
   aState.loading = true;
   aState.error = "";
   aState.loadedKey = reqKey;
+  const isCurrentRequest = () => (n.category || "general") === requestCategory && n.artistsState === aState && aState.loadedKey === reqKey;
 
   const host = document.querySelector(".tmh-news-artists-slot");
   if (host) {
@@ -2280,12 +2321,42 @@ async function loadArtistsDirectory(ctx, { reset = false } = {}) {
     if (aState.spotlight && aState.spotlight !== "all") params.set("spotlight", aState.spotlight);
     if (aState.q) params.set("q", aState.q);
     const data = await api(`/api/artists?${params.toString()}`);
+    if (!isCurrentRequest()) return;
     aState.items = Array.isArray(data.artists) ? data.artists : [];
     aState.total = Number(data.total || 0);
     aState.spotlightCounts = data.spotlight_counts || {};
+    const countKey = `${requestCategory}|${aState.q || ""}|${aState.spotlight || "all"}`;
+    if (aState.directoryCountsKey !== countKey) {
+      const countScopes = isAdult ? ["western", "jav"] : ["all", "actor", "director"];
+      const activeScope = isAdult ? (activeType === "artists_western" ? "western" : "jav") : (aState.generalRole || "all");
+      const countResults = await Promise.allSettled(countScopes.map(async (scope) => {
+        if (scope === activeScope) return [scope, data];
+        const countParams = new URLSearchParams({
+          category: isAdult ? "adult" : "general",
+          limit: "1",
+          offset: "0",
+        });
+        if (scope !== "all") countParams.set("sub_type", scope);
+        if (aState.spotlight && aState.spotlight !== "all") countParams.set("spotlight", aState.spotlight);
+        if (aState.q) countParams.set("q", aState.q);
+        return [scope, await api(`/api/artists?${countParams.toString()}`)];
+      }));
+      if (!isCurrentRequest()) return;
+      const directoryCounts = {};
+      for (const result of countResults) {
+        if (result.status !== "fulfilled") continue;
+        const [scope, payload] = result.value;
+        if (Number.isFinite(Number(payload.total))) directoryCounts[scope] = Number(payload.total);
+      }
+      aState.directoryCounts = directoryCounts;
+      aState.directoryCountsKey = countScopes.every((scope) => Number.isFinite(directoryCounts[scope])) ? countKey : "";
+    }
   } catch (err) {
-    aState.error = err.message || "Failed to load artists.";
+    if (isCurrentRequest()) {
+      aState.error = err.message || "Failed to load artists.";
+    }
   } finally {
+    if (!isCurrentRequest()) return;
     aState.loading = false;
     const slot = document.querySelector(".tmh-news-artists-slot");
     if (slot) {
@@ -2627,6 +2698,9 @@ function buildArtistsDirectorySection(ctx) {
   const activeType = n.type || "all";
   const isJavTab = isAdult && activeType === "artists_jav";
   const isWesternTab = isAdult && activeType === "artists_western";
+  const directoryQuery = activeType.startsWith("artists") ? (aState.q || "") : "";
+  const directoryCountsKey = `${n.category || "general"}|${directoryQuery}|${aState.spotlight || "all"}`;
+  const directoryCounts = aState.directoryCountsKey === directoryCountsKey ? (aState.directoryCounts || {}) : {};
 
   const heading = isAdult
     ? (isWesternTab ? "English / Western Adult Performers (Non-JAV)" : "JAV Performers Directory")
@@ -2648,7 +2722,7 @@ function buildArtistsDirectorySection(ctx) {
           ...[["all", "All"], ["actor", "Actors"], ["director", "Directors"]].map(([rk, rl]) => el("button", {
             type: "button",
             class: `tmh-news-pill${aState.generalRole === rk ? " is-active" : ""}`,
-            text: rl,
+            text: Number.isFinite(directoryCounts[rk]) ? `${rl} (${directoryCounts[rk]})` : rl,
             onclick: () => {
               aState.generalRole = rk;
               loadArtistsDirectory(ctx, { reset: true });
@@ -2808,6 +2882,11 @@ function renderNewsResults(container, ctx) {
   const n = state.news;
   const isAdult = n.category === "adult";
   const activeType = n.type || "all";
+  const aState = ensureArtistsState(state);
+  const directoryQuery = activeType.startsWith("artists") ? (aState.q || "") : "";
+  const directoryCountsKey = `${n.category || "general"}|${directoryQuery}|${aState.spotlight || "all"}`;
+  const directoryCounts = aState.directoryCountsKey === directoryCountsKey ? (aState.directoryCounts || {}) : {};
+  if (!activeType.startsWith("artists")) void loadArtistFilterCounts(ctx);
 
   const feederRuns = Array.isArray(n.lastSync?.feeders) ? n.lastSync.feeders : [];
   if (feederRuns.length) {
@@ -2853,8 +2932,8 @@ function renderNewsResults(container, ctx) {
       ["recommendation", "Recommendations"],
       ["awards", "Awards"],
       ["hot_news", "Hot news"],
-      ["artists_western", "English Performers"],
-      ["artists_jav", "JAV Performers"],
+      ["artists_western", "English Performers", "western"],
+      ["artists_jav", "JAV Performers", "jav"],
     ]
     : [
       ["all", "All stories"],
@@ -3081,9 +3160,9 @@ function renderNewsResults(container, ctx) {
   container.append(
     el("div", { class: "tmh-news-story-tabs", role: "group", "aria-label": "Editorial filter" },
       el("div", { class: "tmh-news-story-tabs__list" },
-        ...filterTypes.map(([key, label]) => {
+        ...filterTypes.map(([key, label, directoryScope]) => {
           const active = activeType === key;
-          const count = articleFilterCounts[key];
+          const count = directoryScope ? directoryCounts[directoryScope] : articleFilterCounts[key];
           return el("button", {
             type: "button",
             "aria-pressed": String(active),
