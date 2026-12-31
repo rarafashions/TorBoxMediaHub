@@ -121,9 +121,16 @@ with tempfile.TemporaryDirectory(prefix="news_reader_qa_") as data:
             page.keyboard.press("Escape")
             dialog.wait_for(state="detached")
             page.get_by_role("button", name="Read Full Brief").click()
-            page.get_by_role("button", name="Explore titles from this brief").click()
+            curator_opener = page.get_by_role("button", name="Explore titles from this brief")
+            curator_opener.click()
             curator = page.get_by_role("dialog", name="List popular and most watched titles related to Fixture Article Detail")
             page.get_by_text("Fixture plan is ready.", exact=True).wait_for(timeout=15000)
+            curator_return_target = page.get_by_role("button", name="Read Full Brief")
+            assert curator.evaluate("node => node.contains(document.activeElement)"), "focus did not enter Curator dialog"
+            page.keyboard.press("Shift+Tab")
+            assert curator.evaluate("node => node.contains(document.activeElement)"), "Shift+Tab escaped Curator dialog"
+            page.keyboard.press("Tab")
+            assert curator.evaluate("node => node.contains(document.activeElement)"), "Tab escaped Curator dialog"
             chat_calls = [call for call in calls if call[1] == "/api/news/agent/chat"]
             assert len(chat_calls) == 1 and chat_calls[0][2].get("prompt") == "List popular and most watched titles related to Fixture Article Detail"
             assert not [call for call in calls if call[1] == "/api/news/agent/ask"]
@@ -145,6 +152,7 @@ with tempfile.TemporaryDirectory(prefix="news_reader_qa_") as data:
             # Short feed updates retain an honest label and do not look like a full article.
             curator.get_by_role("button", name="Close showcase").click()
             curator.wait_for(state="detached")
+            assert curator_return_target.evaluate("node => document.activeElement === node"), "focus was not restored after Curator closed"
             page.locator(".tmh-news-side-card").click()
             short_dialog = page.get_by_role("dialog", name="Fixture Short Update")
             short_dialog.get_by_text("Short feed update", exact=True).wait_for()

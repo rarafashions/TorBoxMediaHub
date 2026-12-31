@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import WSGIRequestHandler, make_server
@@ -72,9 +72,10 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
                 path = parsed.path
                 body = request.post_data_json if request.method == "POST" and request.post_data else None
                 if path.startswith("/api/"):
-                    calls.append((request.method, path, body or {}))
+                    calls.append((request.method, path, body or {}, parsed.query))
                 if path == "/api/news/feed":
-                    route.fulfill(json={"ok": True, "category": "adult", "articles": [], "picks": [], "keywords": [], "sources": [], "needs_refresh": False})
+                    category = parse_qs(parsed.query).get("category", ["general"])[0]
+                    route.fulfill(json={"ok": True, "category": category, "articles": [], "picks": [], "keywords": [], "sources": [], "needs_refresh": False})
                 elif path == "/api/artists":
                     route.fulfill(json={"ok": True, "artists": [artist], "total": 1, "spotlight_counts": {}})
                 elif path == "/api/artists/55123/sync-library":
@@ -96,7 +97,28 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
             page.route("**/*", handle)
             page.goto(f"http://127.0.0.1:{server.server_port}/news/adult", wait_until="domcontentloaded")
             page.get_by_role("button", name="JAV Performers").click(timeout=15000)
-            page.get_by_role("button", name="Fixture Performer").click(timeout=15000)
+            spotlight = page.get_by_role("group", name="Performer spotlight filter")
+            with page.expect_response(lambda response: "/api/artists?" in response.url and "spotlight=award_winner" in response.url):
+                spotlight.get_by_role("button", name="Award Winners").click()
+            award_queries = [call[3] for call in calls if call[1] == "/api/artists" and "spotlight=award_winner" in call[3]]
+            assert award_queries and all("category=adult" in query and "sub_type=jav" in query for query in award_queries), award_queries
+            with page.expect_response(lambda response: "/api/artists?" in response.url and "spotlight=" not in response.url):
+                spotlight.get_by_role("button", name="All").click()
+
+            performer_opener = page.get_by_role("button", name="Fixture Performer")
+            performer_opener.click(timeout=15000)
+            dialog = page.get_by_role("dialog", name="Fixture Performer")
+            page.get_by_role("heading", name="Fixture Performer").wait_for()
+            assert dialog.evaluate("node => node.contains(document.activeElement)"), "focus did not enter artist dialog"
+            page.keyboard.press("Shift+Tab")
+            assert dialog.evaluate("node => node.contains(document.activeElement)"), "Shift+Tab escaped artist dialog"
+            page.keyboard.press("Tab")
+            assert dialog.evaluate("node => node.contains(document.activeElement)"), "Tab escaped artist dialog"
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="detached")
+            assert performer_opener.evaluate("node => document.activeElement === node"), "focus was not restored to artist opener"
+            performer_opener.click()
+            dialog = page.get_by_role("dialog", name="Fixture Performer")
             page.get_by_role("heading", name="Fixture Performer").wait_for()
 
             # Local magnet is present and rendered from the detail response without Get Magnets.
@@ -137,6 +159,22 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
             assert len(submits) == 2, submits
             assert submits[0].get("kind") == "torrent" and submits[0].get("category") == "jav", submits[0]
             assert submits[1].get("kind") == "usenet" and submits[1].get("nzb_indexer") == "drunkenslug", submits[1]
+
+            general_page = browser.new_page(viewport={"width": 1280, "height": 800})
+            general_page.on("pageerror", lambda error: errors.append(str(error)))
+            general_page.route("**/*", handle)
+            general_page.goto(f"http://127.0.0.1:{server.server_port}/news/general", wait_until="domcontentloaded")
+            general_page.get_by_role("button", name="Artists & Directors").click(timeout=15000)
+            role_filter = general_page.get_by_role("group", name="Artist role filter")
+            for label, expected in (("Actors", "actor"), ("Directors", "director")):
+                with general_page.expect_response(lambda response, value=expected: "/api/artists?" in response.url and f"sub_type={value}" in response.url):
+                    role_filter.get_by_role("button", name=label).click()
+            general_role_queries = [call[3] for call in calls if call[1] == "/api/artists" and "category=general" in call[3] and ("sub_type=actor" in call[3] or "sub_type=director" in call[3])]
+            assert any("sub_type=actor" in query for query in general_role_queries), general_role_queries
+            assert any("sub_type=director" in query for query in general_role_queries), general_role_queries
+            general_spotlight = general_page.get_by_role("group", name="Performer spotlight filter")
+            with general_page.expect_response(lambda response: "/api/artists?" in response.url and "category=general" in response.url and "spotlight=fan_favorite" in response.url):
+                general_spotlight.get_by_role("button", name="Fan Favorites").click()
             assert not errors, errors
             print("PASS: local JAV magnet renders immediately; provider groups and mocked torrent/NZB TorBox actions work")
             second_page.close()
