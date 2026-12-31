@@ -144,6 +144,7 @@ import {
     classify: { path: "/api/tasks/naming-classification", label: "Reclassify pending" },
     enrich: { path: "/api/tasks/batch-enrich", label: "Enrich metadata" },
     enrichFilmAdult: { path: "/api/tasks/batch-enrich-film-adult", label: "Enrich film-adult" },
+    gradualEnrich: { path: "/api/tasks/gradual-reenrich", label: "Re-enrich gradually" },
     dsCatalog: { path: "/api/tasks/sync-drunkenslug-catalog", label: "Sync DrunkenSlug catalog" },
     selectedKeywords: { path: "/api/tasks/sync-selected-keywords", label: "Sync Selected keywords" },
     subtitle: { path: "/api/tasks/batch-subtitle", label: "Search subtitles" },
@@ -1414,7 +1415,7 @@ import {
   // ST-5: mirror the backend per-item conflict sets so matching actions are
   // visibly disabled while a batch/inventory task owns the same domain.
   const PER_ITEM_CONFLICT_TYPES = Object.freeze({
-    enrich: new Set(["batch_enrich", "batch_enrich_film_adult", "sync_torbox", "scan_local", "auto_import_torbox"]),
+    enrich: new Set(["batch_enrich", "batch_enrich_film_adult", "gradual_reenrich", "sync_torbox", "scan_local", "auto_import_torbox"]),
     subtitle: new Set(["batch_subtitle", "sync_torbox", "scan_local", "auto_import_torbox"]),
     task: null,
   });
