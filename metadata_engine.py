@@ -2907,12 +2907,8 @@ def enrich_media_item(
             existing_rt = int(item.get("runtime") or 0)
             if existing_rt > 0:
                 meta_dict["runtime"] = existing_rt
-            else:
-                probe_target = fpath if (fpath and os.path.isfile(fpath)) else (item.get("stream_url") or "")
-                if probe_target:
-                    probed_min = probe_video_duration_minutes(probe_target)
-                    if probed_min > 0:
-                        meta_dict["runtime"] = probed_min
+            # Runtime that is still 0 is left for the explicit cloud-inspection
+            # or builtin-retry task; enrichment never runs ffprobe on streams.
         else:
             existing_rt = int(item.get("runtime") or 0)
             provider_rt = int(meta_dict.get("runtime") or 0)
