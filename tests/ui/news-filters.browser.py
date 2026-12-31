@@ -109,6 +109,20 @@ with tempfile.TemporaryDirectory(prefix="news_filters_qa_") as data:
                 page.get_by_text("Fixture Western Pick", exact=False).wait_for()
                 assert page.get_by_text("Fixture JAV Pick", exact=False).count() == 0
                 assert western.get_attribute("aria-pressed") == "true"
+                category_tabs = page.get_by_role("tablist", name="News categories")
+                general_tab = category_tabs.get_by_role("tab", name="General Cinema")
+                adult_tab = category_tabs.get_by_role("tab", name="Adults 18+")
+                assert adult_tab.get_attribute("aria-selected") == "true"
+                general_tab.focus()
+                page.keyboard.press("ArrowRight")
+                assert adult_tab.get_attribute("aria-selected") == "true"
+                assert page.url.endswith("/news/adult"), page.url
+                page.keyboard.press("ArrowLeft")
+                assert general_tab.get_attribute("aria-selected") == "true"
+                assert page.url.endswith("/news/general"), page.url
+                page.go_back(wait_until="domcontentloaded")
+                assert adult_tab.get_attribute("aria-selected") == "true"
+                assert page.url.endswith("/news/adult"), page.url
                 assert not errors, errors
                 page.close()
             browser.close()
