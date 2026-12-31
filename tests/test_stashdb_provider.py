@@ -40,7 +40,45 @@ def _scene(title="College Rules Season 4 Episode 3", studio="College Rules",
 
 
 def _ok(scenes):
-    return _Resp(200, {"data": {"queryScenes": {"count": len(scenes), "scenes": scenes}}})
+    return _Resp(200, {"data": {"searchScenes": {"count": len(scenes), "scenes": scenes}}})
+
+
+class StashdbQueryShapeTests(unittest.TestCase):
+    """Regression: StashDB must be queried with searchScenes, not queryScenes.
+
+    Live verification (2027-01-01) showed ``queryScenes(input:{title})`` returns
+    0 rows for studio-name queries and ``parentStudio`` with a studio *name*
+    raises a UUID SQL error, so the provider silently never matched.
+    """
+
+    def setUp(self):
+        meta._tpdb_rate_gate.reset()
+        meta._stashdb_rate_gate.reset()
+        self.addCleanup(meta._tpdb_rate_gate.reset)
+        self.addCleanup(meta._stashdb_rate_gate.reset)
+
+    def test_uses_searchscenes_and_sends_no_parentstudio(self):
+        with patch.object(meta.HTTP_SESSION, "post", return_value=_ok([_scene()])) as p:
+            result = meta._fetch_stashdb_metadata(
+                "College Rules Season 4 Episode 3", "key", studio_hint="College Rules",
+            )
+        self.assertIsNotNone(result)
+        body = p.call_args.kwargs["json"]
+        self.assertIn("searchScenes(", body["query"])
+        self.assertNotIn("queryScenes", body["query"])
+        self.assertNotIn("parentStudio", body["query"])
+        self.assertNotIn("parentStudio", body["variables"])
+        # clean_search_title strips episode/season tokens, as intended.
+        self.assertEqual(body["variables"], {"term": "College Rules"})
+
+    def test_graphql_error_shape_is_recorded(self):
+        diag = []
+        with patch.object(meta.HTTP_SESSION, "post", return_value=_Resp(
+                200, {"errors": [{"message": 'invalid input syntax for type uuid: "Brazzers"'}]})):
+            self.assertIsNone(meta._fetch_stashdb_metadata("Any", "key", diagnostics=diag))
+        hit = [d for d in diag if d.get("status") == "graphql_error"]
+        self.assertTrue(hit)
+        self.assertIn("uuid", hit[0]["error"])
 
 
 class StashdbProviderTests(unittest.TestCase):

@@ -1606,16 +1606,20 @@ def _fetch_stashdb_metadata(
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
+    # StashDB's ``queryScenes`` filters ``title`` against scene titles only and
+    # its ``parentStudio`` argument expects a studio UUID, so a studio *name*
+    # there is a GraphQL error (verified live 2027-01-01). ``searchScenes`` is
+    # the full-text route that matches scene titles, studios and performers and
+    # is the shape that actually returns data; the studio hint stays a scoring
+    # signal instead of a server-side filter.
     body = {
         "query": (
-            "query($title: String!, $studio: String) { queryScenes(input: { "
-            "title: $title, parentStudio: $studio, page: 1, per_page: 5, "
-            "direction: DESC, sort: DATE }) { count scenes { "
+            "query($term: String!) { searchScenes(term: $term, page: 1, per_page: 8) { count scenes { "
             "id title details date release_date duration "
             "studio { name } tags { name } images { url } "
             "performers { performer { name } } } } }"
         ),
-        "variables": {"title": clean_q, "studio": (studio_hint or None)},
+        "variables": {"term": clean_q},
     }
     try:
         resp = _stashdb_rate_gate.post(
@@ -1638,7 +1642,7 @@ def _fetch_stashdb_metadata(
                 "error": str(payload["errors"][0].get("message") or "")[:120],
             })
             return None
-        result = ((payload or {}).get("data") or {}).get("queryScenes") or {}
+        result = ((payload or {}).get("data") or {}).get("searchScenes") or {}
         rows = [row for row in (result.get("scenes") or []) if isinstance(row, dict)]
         if not rows:
             diag.append({"provider": "stashdb", "endpoint": "graphql", "status": "no_results"})
