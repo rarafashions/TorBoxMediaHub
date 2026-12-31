@@ -127,6 +127,9 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     # TMDb metadata language (opt-in localized titles); default preserves en-US.
     "tmdb_language": "en-US",
     "tpdb_api_key": "",
+    # StashDB (stash-box GraphQL) is the adult-specific metadata fallback tried
+    # after ThePornDB; optional, empty default keeps installs provider-free.
+    "stashdb_api_key": "",
     "drunkenslug_api_key": "",
     "nzbgeek_api_key": "",
     "newznab_url": "",
@@ -3451,6 +3454,8 @@ def get_settings() -> Dict[str, str]:
         result["tmdb_api_key"] = os.environ["TMDB_API_KEY"].strip()
     if os.environ.get("TPDB_API_KEY") and not result.get("tpdb_api_key"):
         result["tpdb_api_key"] = os.environ["TPDB_API_KEY"].strip()
+    if os.environ.get("STASHDB_API_KEY") and not result.get("stashdb_api_key"):
+        result["stashdb_api_key"] = os.environ["STASHDB_API_KEY"].strip()
     if os.environ.get("DRUNKENSLUG_API_KEY") and not result.get("drunkenslug_api_key"):
         result["drunkenslug_api_key"] = os.environ["DRUNKENSLUG_API_KEY"].strip()
     if os.environ.get("NZBGEEK_API_KEY") and not result.get("nzbgeek_api_key"):
@@ -3493,6 +3498,7 @@ SECRET_SETTING_KEYS = (
     "torbox_api_key",
     "tmdb_api_key",
     "tpdb_api_key",
+    "stashdb_api_key",
     "drunkenslug_api_key",
     "nzbgeek_api_key",
     "newznab_api_key",
@@ -6761,7 +6767,7 @@ def reset_all_metadata() -> Dict[str, Any]:
     # left untouched.
     _RESETTABLE_SOURCES = (
         "tmdb", "tvmaze", "anilist", "theporndb", "theporndb_jav",
-        "javdatabase", "jav_provider", "adult_provider", "adult_scene_parser",
+        "stashdb", "javdatabase", "jav_provider", "adult_provider", "adult_scene_parser",
         "filename_parser", "jav_code_parser", "anime_parser",
         "indo_keyword_classifier", "unmatched_adult_fallback",
         "provider_match_repair", "tmdb_unavailable",

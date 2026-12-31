@@ -95,6 +95,13 @@ const SECRET_FIELDS = [
       hint: "Metadata fallback for English Adult and JAV.",
     },
     {
+      draft: "stashdb",
+      setting: "stashdb_api_key",
+      flag: "has_stashdb_api_key",
+      label: "StashDB API Key",
+      hint: "Optional English Adult fallback after ThePornDB (stash-box GraphQL).",
+    },
+    {
       draft: "nzbgeek",
       setting: "nzbgeek_api_key",
       flag: "has_nzbgeek_api_key",
