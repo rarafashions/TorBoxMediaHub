@@ -11,6 +11,7 @@ import classification_engine as class_eng
 import database_manager as db
 import dual_subtitle_engine as dual_subs
 import builtin_inspection as builtin
+import job_registry
 import metadata_engine as meta_eng
 import subtitle_engine as sub_eng
 from import_policy import (
@@ -599,6 +600,83 @@ def _naming_classification_worker() -> Dict[str, Any]:
 
 # Legacy compatibility alias for callers/tests importing the old worker name.
 _classify_pending_worker = _naming_classification_worker
+
+
+def _classifier_upgrade_reclassify_worker() -> Dict[str, Any]:
+    """Apply the active classifier to stale rows once per classifier revision.
+
+    The pass is the same deterministic, local-only, provider-free
+    ``_run_classification_pass`` used by inventories and the explicit
+    Reclassify Pending task. The persisted marker is written only after a
+    completed, non-cancelled pass so an interrupted upgrade retries on the next
+    startup.
+    """
+    version = str(getattr(class_eng, "CLASSIFIER_VERSION", "") or "")
+    try:
+        result = _run_classification_pass()
+        if TASK_MGR.cancellation_requested():
+            message = (
+                "Classifier upgrade reclassification stopped: "
+                f"{result['classified']} classified, {result['review']} needs review; "
+                "it will retry on the next startup."
+            )
+            TASK_MGR.finish(message)
+            return {
+                "task": "naming_classification", **result,
+                "summary": message, "cancelled": True,
+            }
+        if int(result.get("skipped") or 0) > 0:
+            message = (
+                "Classifier upgrade reclassification incomplete: "
+                f"{result['skipped']} item(s) skipped; it will retry on the next startup."
+            )
+            TASK_MGR.finish(message)
+            return {"task": "naming_classification", **result, "summary": message}
+        if version:
+            db.mark_classifier_version_applied(version)
+        message = (
+            f"Classifier {version} applied: {result['classified']} classified, "
+            f"{result['review']} needs review, {result['skipped']} skipped."
+        )
+        TASK_MGR.finish(message)
+        return {"task": "naming_classification", **result, "summary": message}
+    except Exception as exc:
+        TASK_MGR.fail(f"Classifier upgrade reclassification failed: {exc}")
+        return {"task": "naming_classification", "ok": False, "error": str(exc)}
+
+
+def maybe_start_classifier_upgrade_reclassification() -> bool:
+    """Start one automatic local reclassification after a classifier upgrade.
+
+    Called once at application startup. Returns False when the persisted marker
+    already matches the active classifier, when no row needs reclassification
+    (the marker is recorded immediately), or when another background task is
+    already active (the next startup retries). Returns True when the
+    single-flight ``naming_classification`` task was started.
+    """
+    version = str(getattr(class_eng, "CLASSIFIER_VERSION", "") or "")
+    if not version:
+        return False
+    if db.get_classifier_version_applied() == version:
+        return False
+    if db.count_needs_reclassify() <= 0:
+        db.mark_classifier_version_applied(version)
+        return False
+    if not TASK_MGR.start(
+        "naming_classification",
+        f"Classifier updated to {version}: reclassifying the library...",
+    ):
+        return False
+    try:
+        job_registry.spawn(
+            "classifier-upgrade-reclassify",
+            _classifier_upgrade_reclassify_worker,
+            label="Classifier upgrade reclassification",
+        )
+    except Exception:
+        TASK_MGR.fail("Failed to start the classifier upgrade reclassification.")
+        return False
+    return True
 
 
 def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:

@@ -828,6 +828,8 @@ if __name__ == "__main__":
     print(f"[INFO] Log file: {log_path}", flush=True)
     db.init_db()
     adult_disc.load_user_disabled_keys()
+    # One-time local reclassification after a classifier revision change.
+    library_workers.maybe_start_classifier_upgrade_reclassification()
     from news_scheduler import run_startup_prune, start_news_scheduler
     run_startup_prune()
     start_news_scheduler()

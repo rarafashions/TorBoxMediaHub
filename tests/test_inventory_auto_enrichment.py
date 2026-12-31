@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import classification_engine as class_eng
 import database_manager as db
 import library_workers
 import torbox_sync
@@ -421,7 +422,7 @@ class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
                 ],
             )
 
-        classification_pass.assert_not_called()
+        classification_pass.assert_called_once_with()
         auto_follow.assert_not_called()
         self.assertEqual(db.get_inventory_followup_pending_ids(), [])
         with db.get_connection() as conn:
@@ -437,6 +438,61 @@ class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
         movie = rows["Some.Movie.2024.1080p.mkv"]
         self.assertNotEqual(movie["classification_status"], "pending")
         self.assertTrue(movie["classifier_version"])
+
+    def test_incremental_sync_reclassifies_stale_rows_without_provider_follow_on(self):
+        self._set_api_key()
+        stale_id = self._insert_media("torbox:usenet:900:1", "uncategorized", "classified")
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET file_name=?, parent_name=?, title=?, "
+                "classification_method='legacy_import', classifier_version='d2-multicat-0', "
+                "metadata_source='none' WHERE id=?",
+                (
+                    "Apocalypse.Z.New.World.2024.1080p.mkv",
+                    "Apocalypse Z New World 2024",
+                    "Apocalypse Z New World",
+                    int(stale_id),
+                ),
+            )
+            conn.commit()
+        locked_id = self._insert_media("torbox:usenet:901:1", "tv_show", "manually_classified")
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET classification_locked=1, classification_method='manual', "
+                "classifier_version='d2-multicat-0' WHERE id=?",
+                (int(locked_id),),
+            )
+            conn.commit()
+        parent = {
+            "id": 902,
+            "name": "Fresh Movie 2026 1080p",
+            "download_finished": True,
+            "download_present": True,
+            "files": [{"id": 1, "short_name": "Fresh.Movie.2026.1080p.mkv", "size": 300}],
+        }
+        task = _FakeTaskManager()
+        inspect_patch, stream_patch, hints_patch = self._patch_sync_deps()
+        with inspect_patch, stream_patch, hints_patch, \
+                patch.object(torbox_sync, "TASK_MGR", task), \
+                patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(torbox_sync, "TORBOX_MONITOR", MagicMock()), \
+                patch.object(torbox_sync, "_inventory_post_enrichment") as auto_follow:
+            torbox_sync._sync_torbox_cloud_worker(
+                incremental_entries=[
+                    {"kind": "torrent", "item_id": "902", "_remote": parent},
+                ],
+            )
+        auto_follow.assert_not_called()
+        self.assertEqual(db.get_inventory_followup_pending_ids(), [])
+        stale = db.get_media_item(int(stale_id)) or {}
+        self.assertEqual(stale.get("classifier_version"), class_eng.CLASSIFIER_VERSION)
+        self.assertFalse(
+            stale.get("content_category") == "uncategorized"
+            and stale.get("classification_status") == "classified"
+        )
+        locked = db.get_media_item(int(locked_id)) or {}
+        self.assertEqual(locked.get("classification_status"), "manually_classified")
+        self.assertEqual(locked.get("classifier_version"), "d2-multicat-0")
 
     def test_full_sync_runs_classification_and_post_enrichment_for_new_imports(self):
         self._set_api_key()
@@ -570,6 +626,117 @@ class TorboxSyncAutoFollowOnTests(_TempDbMixin, unittest.TestCase):
         self.assertEqual(show["content_category"], "tv_show")
         self.assertEqual(show["classification_status"], "classified")
         self.assertEqual(show["classification_method"], "discovery_source_tv_show")
+
+
+class _StartableFakeTaskManager(_FakeTaskManager):
+    def __init__(self):
+        super().__init__()
+        self.started = []
+
+    def start(self, task_type, message, **kwargs):
+        self.started.append((task_type, message))
+        return True
+
+
+class ClassifierUpgradeAutoReclassifyTests(_TempDbMixin, unittest.TestCase):
+    def _insert_stale_row(self):
+        mid = self._insert_media("local:stale-upgrade", "uncategorized", "classified")
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET file_name=?, parent_name=?, title=?, "
+                "classification_method='legacy_import', classifier_version='d2-multicat-0', "
+                "metadata_source='none' WHERE id=?",
+                ("Battle.in.Heaven.2005.1080p.mkv", "Battle in Heaven 2005",
+                 "Battle in Heaven", int(mid)),
+            )
+            conn.commit()
+        return int(mid)
+
+    def test_startup_records_marker_without_task_when_nothing_is_stale(self):
+        fake = _StartableFakeTaskManager()
+        with patch.object(library_workers, "TASK_MGR", fake), \
+                patch.object(library_workers.job_registry, "spawn") as spawn:
+            started = library_workers.maybe_start_classifier_upgrade_reclassification()
+        self.assertFalse(started)
+        self.assertEqual(db.get_classifier_version_applied(), class_eng.CLASSIFIER_VERSION)
+        self.assertEqual(fake.started, [])
+        spawn.assert_not_called()
+
+    def test_startup_skips_when_marker_matches_active_classifier(self):
+        mid = self._insert_stale_row()
+        db.mark_classifier_version_applied(class_eng.CLASSIFIER_VERSION)
+        fake = _StartableFakeTaskManager()
+        with patch.object(library_workers, "TASK_MGR", fake), \
+                patch.object(library_workers.job_registry, "spawn") as spawn:
+            started = library_workers.maybe_start_classifier_upgrade_reclassification()
+        self.assertFalse(started)
+        self.assertEqual(fake.started, [])
+        spawn.assert_not_called()
+        row = db.get_media_item(mid) or {}
+        self.assertEqual(row.get("classifier_version"), "d2-multicat-0")
+
+    def test_startup_runs_one_auto_pass_and_writes_marker_after_success(self):
+        mid = self._insert_stale_row()
+        fake = _StartableFakeTaskManager()
+        with patch.object(library_workers, "TASK_MGR", fake), \
+                patch.object(library_workers.job_registry, "spawn") as spawn:
+            started = library_workers.maybe_start_classifier_upgrade_reclassification()
+        self.assertTrue(started)
+        self.assertEqual(len(fake.started), 1)
+        self.assertEqual(fake.started[0][0], "naming_classification")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], "classifier-upgrade-reclassify")
+        self.assertIs(
+            spawn.call_args.args[1],
+            library_workers._classifier_upgrade_reclassify_worker,
+        )
+        # The marker is written by the worker only after the pass completes.
+        self.assertEqual(db.get_classifier_version_applied(), "")
+        with patch.object(library_workers, "TASK_MGR", fake):
+            result = library_workers._classifier_upgrade_reclassify_worker()
+        self.assertEqual(result["task"], "naming_classification")
+        self.assertEqual(db.get_classifier_version_applied(), class_eng.CLASSIFIER_VERSION)
+        row = db.get_media_item(mid) or {}
+        self.assertEqual(row.get("classifier_version"), class_eng.CLASSIFIER_VERSION)
+        self.assertFalse(
+            row.get("content_category") == "uncategorized"
+            and row.get("classification_status") == "classified"
+        )
+        self.assertIn("applied", fake.message)
+        # Once the marker matches, later startups do nothing.
+        fake2 = _StartableFakeTaskManager()
+        with patch.object(library_workers, "TASK_MGR", fake2), \
+                patch.object(library_workers.job_registry, "spawn") as spawn2:
+            again = library_workers.maybe_start_classifier_upgrade_reclassification()
+        self.assertFalse(again)
+        self.assertEqual(fake2.started, [])
+        spawn2.assert_not_called()
+
+    def test_cancelled_upgrade_pass_does_not_write_marker(self):
+        mid = self._insert_stale_row()
+        fake = _StartableFakeTaskManager()
+        fake.cancelled = True
+        with patch.object(library_workers, "TASK_MGR", fake):
+            result = library_workers._classifier_upgrade_reclassify_worker()
+        self.assertTrue(result.get("cancelled"))
+        self.assertEqual(db.get_classifier_version_applied(), "")
+        row = db.get_media_item(mid) or {}
+        self.assertEqual(row.get("classifier_version"), "d2-multicat-0")
+
+    def test_skipped_rows_leave_marker_for_next_startup_retry(self):
+        self._insert_stale_row()
+        fake = _StartableFakeTaskManager()
+        partial = {"total": 1, "classified": 0, "review": 0, "skipped": 1}
+        with patch.object(library_workers, "TASK_MGR", fake), \
+                patch.object(library_workers, "_run_classification_pass", return_value=partial):
+            result = library_workers._classifier_upgrade_reclassify_worker()
+        self.assertIn("incomplete", result["summary"])
+        self.assertEqual(db.get_classifier_version_applied(), "")
+
+    def test_marker_survives_normal_settings_saves(self):
+        db.mark_classifier_version_applied("v-test")
+        db.save_settings({"classifier_version_applied": "", "ai_provider": "disabled"})
+        self.assertEqual(db.get_classifier_version_applied(), "v-test")
 
 
 if __name__ == "__main__":

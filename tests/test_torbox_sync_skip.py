@@ -170,6 +170,7 @@ class TorboxSyncWorkerSkipTests(unittest.TestCase):
                 patch.object(torbox_sync.db, "archive_media_items", return_value=0), \
                 patch.object(torbox_sync.db, "upsert_media_item") as upsert, \
                 patch.object(torbox_sync.db, "consolidate_series_groups") as consolidate, \
+                patch.object(torbox_sync, "_run_classification_pass"), \
                 patch.object(torbox_sync, "TASK_MGR", task_manager), \
                 patch.object(torbox_sync, "TORBOX_MONITOR", monitor):
             result = torbox_sync._sync_torbox_cloud_worker(

@@ -3487,6 +3487,40 @@ def mark_first_run_library_bootstrap_completed() -> None:
         conn.commit()
 
 
+CLASSIFIER_VERSION_APPLIED_SETTING = "classifier_version_applied"
+
+
+def get_classifier_version_applied() -> str:
+    """Classifier revision whose automatic upgrade pass already completed.
+
+    Stored outside ``DEFAULT_SETTINGS`` so normal settings saves never clear
+    it. An empty value means the automatic upgrade pass has not finished yet;
+    the next application startup retries it.
+    """
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT value FROM settings WHERE key = ?",
+                (CLASSIFIER_VERSION_APPLIED_SETTING,),
+            ).fetchone()
+    except sqlite3.OperationalError:
+        return ""
+    if not row:
+        return ""
+    return str(row["value"] or "").strip()
+
+
+def mark_classifier_version_applied(version: Optional[str] = None) -> None:
+    value = str(version or _classifier_version()).strip()
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (CLASSIFIER_VERSION_APPLIED_SETTING, value),
+        )
+        conn.commit()
+
+
 INVENTORY_FOLLOWUP_PENDING_SETTING = "inventory_followup_pending_ids"
 
 
