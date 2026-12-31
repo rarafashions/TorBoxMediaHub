@@ -539,6 +539,158 @@ class BulkClassificationTests(_TempDbAppMixin, unittest.TestCase):
         self.assertEqual(row["content_category"], "uncategorized")
 
 
+class LearnedRuleSyncTests(_TempDbAppMixin, unittest.TestCase):
+    def test_candidate_extraction_skips_numeric_bracket_tags(self):
+        candidates = class_eng.extract_learned_rule_candidates(
+            "Swallowed Star Season 4 - E164 - [249] Subtitles.mp4",
+            "Movies",
+            normalized_title="Swallowed Star",
+            metadata={"studio": "Sparkly Key Animation"},
+            target_category="donghua",
+        )
+        self.assertNotIn(("release_group", "249"), candidates)
+        self.assertIn(("studio", "sparkly key animation"), candidates)
+        named = class_eng.extract_learned_rule_candidates(
+            "Show [SubsGroup] 1080p.mkv", "Movies", target_category="donghua"
+        )
+        self.assertIn(("release_group", "subsgroup"), named)
+
+    def test_sync_learns_rules_from_current_manual_items_without_mutating_media(self):
+        with_metadata = self._insert_media(
+            key="sync:with-meta",
+            file_name="scene.mp4",
+            parent_name="MyFolder",
+            title="Scene",
+            category="english_adult",
+            status="manually_classified",
+            method="manual",
+            locked=1,
+        )
+        no_candidates = self._insert_media(
+            key="sync:no-candidates",
+            file_name="plain.mp4",
+            parent_name="Movies",
+            title="Plain",
+            category="english_adult",
+            status="manually_classified",
+            method="manual",
+            locked=1,
+        )
+        not_manual = self._insert_media(
+            key="sync:classified",
+            file_name="auto.mp4",
+            parent_name="AutoFolder",
+            title="Auto",
+            category="english_adult",
+            status="classified",
+            method="explicit_adult_keyword",
+        )
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET studio = ?, classification_updated_at = ? WHERE id = ?",
+                ("Deep's", "2026-12-31T19:46:03", with_metadata),
+            )
+            conn.commit()
+        before = {mid: db.get_media_item(mid) for mid in (with_metadata, no_candidates, not_manual)}
+
+        response = self.client.post("/api/classification/learned-rules/sync")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["scanned"], 2)
+        self.assertEqual(payload["rows_with_candidates"], 1)
+        self.assertEqual(payload["rows_without_candidates"], 1)
+        self.assertEqual(payload["rules_added"], 2)
+        self.assertEqual(payload["rules_updated"], 0)
+        self.assertEqual(payload["rules_unchanged"], 0)
+        added = {(r["rule_type"], r["pattern"], r["category"]) for r in payload["added_rules"]}
+        self.assertEqual(added, {
+            ("parent_folder", "myfolder", "english_adult"),
+            ("studio", "deep s", "english_adult"),
+        })
+        rules = db.get_learned_classification_rules()
+        self.assertEqual(len(rules), 2)
+        self.assertTrue(all(int(r["hit_count"]) == 1 for r in rules))
+        self.assertFalse(any("autofolder" in str(r["pattern"]) for r in rules))
+        for mid, previous in before.items():
+            current = db.get_media_item(mid)
+            for field in (
+                "content_category", "classification_status", "classification_method",
+                "classification_locked", "studio", "normalized_title",
+            ):
+                self.assertEqual(current[field], previous[field])
+        with db.get_connection() as conn:
+            history_count = conn.execute(
+                "SELECT COUNT(*) AS total FROM media_classification_history"
+            ).fetchone()["total"]
+        self.assertEqual(history_count, 0)
+
+        # A second call is a no-op: existing same-category rules keep hit_count.
+        again = self.client.post("/api/classification/learned-rules/sync")
+        self.assertEqual(again.status_code, 200)
+        repeated = again.get_json()
+        self.assertEqual(repeated["rules_added"], 0)
+        self.assertEqual(repeated["rules_updated"], 0)
+        self.assertEqual(repeated["rules_unchanged"], 2)
+        self.assertTrue(all(int(r["hit_count"]) == 1 for r in db.get_learned_classification_rules()))
+
+    def test_sync_updates_conflicting_rule_to_latest_manual_category(self):
+        media_id = self._insert_media(
+            key="sync:conflict",
+            file_name="plain.mp4",
+            parent_name="",
+            title="Manual Scene",
+            category="english_adult",
+            status="manually_classified",
+            method="manual",
+            locked=1,
+        )
+        now = "2026-12-31T20:00:00"
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET studio = ?, classification_updated_at = ? WHERE id = ?",
+                ("Shared Studio", now, media_id),
+            )
+            conn.execute(
+                """INSERT INTO classification_learned_rules
+                   (rule_type, pattern, category, hit_count, source_title, created_at, updated_at)
+                   VALUES ('studio', 'shared studio', 'general_movie', 5, 'old', ?, ?)""",
+                (now, now),
+            )
+            conn.commit()
+        response = self.client.post("/api/classification/learned-rules/sync")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["rules_added"], 0)
+        self.assertEqual(payload["rules_updated"], 1)
+        self.assertEqual(payload["updated_rules"][0]["category"], "english_adult")
+        self.assertEqual(payload["updated_rules"][0]["previous_category"], "general_movie")
+        rules = db.get_learned_classification_rules()
+        self.assertEqual(len(rules), 1)
+        self.assertEqual(rules[0]["category"], "english_adult")
+        self.assertEqual(int(rules[0]["hit_count"]), 1)
+
+    def test_sync_obeys_classification_write_lock_and_task_conflict(self):
+        acquired = routes_media._CLASSIFICATION_WRITE_LOCK.acquire(blocking=False)
+        self.assertTrue(acquired)
+        try:
+            busy = self.client.post("/api/classification/learned-rules/sync")
+        finally:
+            routes_media._CLASSIFICATION_WRITE_LOCK.release()
+        self.assertEqual(busy.status_code, 409)
+        self.assertFalse(busy.get_json()["ok"])
+        self.assertIn("active_task", busy.get_json())
+
+        self.assertTrue(self.task_mgr.start("sync_torbox", "Sync running"))
+        try:
+            conflict = self.client.post("/api/classification/learned-rules/sync")
+        finally:
+            self._drain_tasks()
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.get_json()["active_task"]["task_type"], "sync_torbox")
+        self.assertEqual(db.get_learned_classification_rules(), [])
+
+
 class LearnedRuleReuseTests(_TempDbAppMixin, unittest.TestCase):
     def _teach_jav_prefix_rule(self):
         media_id = self._insert_media(

@@ -879,6 +879,29 @@ def api_classification_learned_rules():
     return jsonify({"ok": True, "rules": db.get_learned_classification_rules(limit=500)})
 
 
+@bp.route("/api/classification/learned-rules/sync", methods=["POST"])
+def api_classification_learned_rules_sync():
+    """Learn missing rules from all existing manual classifications.
+
+    Re-reads current item fields (for example a studio filled by later
+    enrichment) and only adds/updates ``classification_learned_rules``. It
+    never changes media categories, locks, or classification history.
+    """
+    conflict = _domain_conflict_response(_CLASSIFICATION_CONFLICT_TASK_TYPES)
+    if conflict:
+        return conflict
+    if not _CLASSIFICATION_WRITE_LOCK.acquire(blocking=False):
+        return _classification_busy_response()
+    try:
+        summary = db.sync_learned_classification_rules_from_manual()
+    except Exception:
+        logger.exception("Learned-rule sync from manual classifications failed.")
+        return jsonify({"ok": False, "error": "Could not learn from manual classifications."}), 500
+    finally:
+        _CLASSIFICATION_WRITE_LOCK.release()
+    return jsonify({"ok": True, **summary})
+
+
 @bp.route("/api/classification/learned-rules/preview", methods=["POST"])
 def api_classification_learned_rules_preview():
     """Read-only preview of unresolved rows the learned rules would classify.

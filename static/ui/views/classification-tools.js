@@ -32,8 +32,9 @@ export function createClassificationTools({ el, api, jsonBody, confirmDialog, se
   const lock = el("input", { type: "checkbox", checked: true, "aria-label": "Lock classification" });
   const apply = el("button", { class: "v6-btn v6-btn--primary", type: "button", text: "Classify selected" });
   const load = el("button", { class: "v6-btn", type: "button", text: "Load learned rules" });
+  const sync = el("button", { class: "v6-btn", type: "button", text: "Learn from manual classifications" });
   const preview = el("button", { class: "v6-btn", type: "button", text: "Preview suggested classifications" });
-  const controls = [category, learn, lock, apply, load, preview];
+  const controls = [category, learn, lock, apply, load, sync, preview];
   function setBusy(value) {
     busy = value;
     controls.forEach((node) => { node.disabled = value; });
@@ -80,6 +81,35 @@ export function createClassificationTools({ el, api, jsonBody, confirmDialog, se
       report(`${rules.length} learned rule(s) loaded (maximum 500).`);
     } catch (_) { report("Could not load learned rules. Please try again."); }
     finally { setBusy(false); }
+  });
+  sync.addEventListener("click", async () => {
+    if (busy) return;
+    setBusy(true);
+    let confirmed = false;
+    try {
+      confirmed = await confirmDialog({
+        title: "Learn from manual classifications?",
+        message: "Add missing learned rules from every manually classified item. Existing categories, locks and history are not changed.",
+        confirmLabel: "Sync rules",
+        danger: false,
+      });
+    } catch (_) { report("Could not open confirmation. Learned rules were not changed."); }
+    if (!confirmed || disposed) { setBusy(false); return; }
+    try {
+      report("Learning from manual classifications...");
+      if (typeof beforeWrite === "function") await beforeWrite();
+      const response = await api("/api/classification/learned-rules/sync", jsonBody({}));
+      if (!response || response.ok === false) throw new Error("Invalid sync response");
+      const summary = `Scanned ${Number(response.scanned) || 0} manually classified item(s); added ${Number(response.rules_added) || 0}, updated ${Number(response.rules_updated) || 0}, unchanged ${Number(response.rules_unchanged) || 0} rule(s).`;
+      report(summary);
+      const loaded = await api("/api/classification/learned-rules");
+      if (loaded && Array.isArray(loaded.rules)) { rules = loaded.rules; drawRules(); }
+    } catch (error) {
+      report(error && error.classificationBusy ? "Another Library task or classification is running. Wait for it to finish." : "Could not learn from manual classifications. No media classifications were changed.");
+    } finally {
+      if (typeof afterWrite === "function") afterWrite();
+      setBusy(false);
+    }
   });
   preview.addEventListener("click", async () => {
     if (busy) return;
@@ -144,7 +174,7 @@ export function createClassificationTools({ el, api, jsonBody, confirmDialog, se
     el("div", { class: "v6-inline" }, category,
       el("label", {}, learn, " Learn from this"), el("label", {}, lock, " Lock classification"), apply),
     el("h3", { class: "v6-tool__title", text: "Learned rules" }),
-    el("div", { class: "v6-inline" }, load, preview), status, rulesHost, previewHost
+    el("div", { class: "v6-inline" }, load, sync, preview), status, rulesHost, previewHost
   );
   return { node, dispose() { disposed = true; } };
 }
