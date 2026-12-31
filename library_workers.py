@@ -1266,6 +1266,7 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
             enrich_ids = eligible
             subtitle_ids = eligible
 
+        deferred_enrich_ids: List[int] = []
         if enrich_ids:
             TASK_MGR.update(
                 stage="Enrich metadata",
@@ -1285,6 +1286,7 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
                 result["enrich_retry_after_seconds"] = int(
                     enrich_stats.get("retry_after_seconds") or 0
                 )
+                deferred_enrich_ids = list(enrich_ids)
 
         sub_cancelled = False
         if subtitle_ids and not TASK_MGR.cancellation_requested():
@@ -1300,17 +1302,31 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
             sub_cancelled = bool(sub_result.get("cancelled"))
 
         cancelled = bool(TASK_MGR.cancellation_requested()) or sub_cancelled
+        # A rate-limit deferral leaves the chain incomplete: do not mark the
+        # first run as bootstrapped and keep the deferred targets queued so the
+        # next inventory retries them automatically instead of leaving them for
+        # a manual full-library run.
+        enrich_deferred = bool(result.get("enrich_deferred"))
         if not cancelled:
-            if first_run:
+            if first_run and not enrich_deferred:
                 db.mark_first_run_library_bootstrap_completed()
-            try:
-                db.clear_inventory_followup_pending_ids()
-            except Exception as exc:
-                logger.warning(
-                    "Automatic inventory enrichment finished but its pending queue could not be cleared (%s).",
-                    type(exc).__name__,
-                )
-        result["completed"] = not cancelled
+            if enrich_deferred:
+                try:
+                    db.add_inventory_followup_pending_ids(deferred_enrich_ids)
+                except Exception as exc:
+                    logger.warning(
+                        "Automatic inventory enrichment deferred items could not be queued (%s).",
+                        type(exc).__name__,
+                    )
+            else:
+                try:
+                    db.clear_inventory_followup_pending_ids()
+                except Exception as exc:
+                    logger.warning(
+                        "Automatic inventory enrichment finished but its pending queue could not be cleared (%s).",
+                        type(exc).__name__,
+                    )
+        result["completed"] = not cancelled and not enrich_deferred
         if not cancelled:
             label = "First-run library setup" if first_run else "New videos"
             parts = [f"{result['enriched']} metadata-enriched"]
@@ -1326,6 +1342,8 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
                     f"{result['subtitle_downloaded']} subtitle(s) downloaded"
                 )
             result["summary"] = f"{label}: " + ", ".join(parts) + "."
+            if enrich_deferred:
+                result["summary"] += " Deferred items will be retried on the next inventory."
     except Exception as exc:
         logger.warning("Automatic inventory enrichment failed: %s", type(exc).__name__)
         result["error"] = type(exc).__name__
