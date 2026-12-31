@@ -106,6 +106,46 @@ class TaskRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(self.mgr.get_task(task_id)["cancel_requested"])
 
+    def test_gradual_reenrich_validates_payload_and_starts_task(self):
+        manager = BackgroundTaskManager()
+        bad_cases = (
+            ({"chunk_size": "abc"}, 400),
+            ({"chunk_size": 0}, 400),
+            ({"chunk_size": 101}, 400),
+            ({"pause_seconds": -1}, 400),
+            ({"pause_seconds": 601}, 400),
+        )
+        for body, status in bad_cases:
+            with self.subTest(body=body):
+                with patch.object(routes_tasks, "TASK_MGR", manager), patch.object(
+                    routes_tasks.job_registry, "spawn"
+                ) as spawn:
+                    response = self.client.post("/api/tasks/gradual-reenrich", json=body)
+                self.assertEqual(response.status_code, status)
+                self.assertFalse(response.get_json()["ok"])
+                spawn.assert_not_called()
+        with patch.object(routes_tasks, "TASK_MGR", manager), patch.object(
+            routes_tasks.job_registry, "spawn"
+        ) as spawn:
+            response = self.client.post(
+                "/api/tasks/gradual-reenrich", json={"chunk_size": 15, "pause_seconds": 30}
+            )
+        self.assertEqual(response.status_code, 200)
+        task = response.get_json()["task"]
+        self.assertEqual(task["task_type"], "gradual_reenrich")
+        self.assertEqual(task["label"], "Re-enrich gradually")
+        self.assertTrue(task["cancellable"])
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], "gradual_reenrich")
+        self.assertEqual(spawn.call_args.args[2], (15, 30))
+
+    def test_gradual_reenrich_is_heavy_single_flight(self):
+        self._start("scan_local")
+        with patch.object(routes_tasks, "TASK_MGR", self.mgr):
+            response = self.client.post("/api/tasks/gradual-reenrich", json={})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["active_task"]["task_type"], "scan_local")
+
     def test_task_start_conflicts_include_active_task(self):
         self._start("sync_torbox")
         for path, payload in (
@@ -113,6 +153,7 @@ class TaskRouteTests(unittest.TestCase):
             ("/api/tasks/classify-pending", {}),
             ("/api/tasks/scan-local", {}),
             ("/api/tasks/batch-enrich", {}),
+            ("/api/tasks/gradual-reenrich", {}),
             ("/api/tasks/batch-subtitle", {}),
             ("/api/tasks/retry-cloud-inspection", {}),
         ):
@@ -182,6 +223,7 @@ class TaskRouteTests(unittest.TestCase):
             ("/api/tasks/classify-pending", {}),
             ("/api/tasks/batch-enrich", {}),
             ("/api/tasks/batch-enrich-film-adult", {}),
+            ("/api/tasks/gradual-reenrich", {}),
             ("/api/tasks/batch-subtitle", {}),
             ("/api/tasks/sync-drunkenslug-catalog", {}),
             ("/api/tasks/sync-selected-keywords", {}),
@@ -259,6 +301,7 @@ class TaskApiContractTests(unittest.TestCase):
             "/api/tasks/naming-classification": "naming_classification",
             "/api/tasks/batch-enrich": "batch_enrich",
             "/api/tasks/batch-enrich-film-adult": "batch_enrich_film_adult",
+            "/api/tasks/gradual-reenrich": "gradual_reenrich",
             "/api/tasks/sync-drunkenslug-catalog": "sync_ds_catalog",
             "/api/tasks/sync-selected-keywords": "sync_selected_keywords",
             "/api/tasks/batch-subtitle": "batch_subtitle",

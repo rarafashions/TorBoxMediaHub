@@ -139,6 +139,11 @@ def provider_cooldown_for_item(item: Dict[str, Any]) -> Dict[str, Any]:
     return {"provider": "theporndb", "retry_after_seconds": max(1, int(remaining))}
 
 
+def tpdb_cooldown_remaining_seconds() -> int:
+    """Seconds until the shared ThePornDB circuit accepts requests again (0 = ready)."""
+    return _tpdb_rate_gate.remaining_seconds()
+
+
 def _series_identity_score(query: str, candidate: str) -> float:
     """Do not conflate a show with a podcast, documentary, or derived title."""
     def normalize(value):
