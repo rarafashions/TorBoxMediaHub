@@ -1747,7 +1747,7 @@ def api_series_manage():
                 return jsonify({"ok": False, "error": f"{flag} must be true or false."}), 400
         lock = bool(payload.get("lock", True))
         force = bool(payload.get("force", False))
-        learn = bool(payload.get("learn", False))
+        learn = bool(payload.get("learn", True))
         note = str(payload.get("note") or "Manual series edit").strip()[:300] or "Manual series edit"
         result_category = target_category
         for item in items:

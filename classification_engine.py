@@ -28,6 +28,9 @@ NEEDS_REVIEW = "needs_review"
 CLASSIFIED = "classified"
 REVIEW_THRESHOLD = 70
 # Bump when an engine rule or keyword set changes the expected outcome.
+# d2-multicat-9: purely numeric bracket tokens (e.g. [249]) are no longer
+# learned-rule release-group candidates, so index/episode numbers can neither
+# be learned as nor match release-group rules.
 # d2-multicat-8: the general_movie title_plus_year rule also accepts a release
 # year present in the source file name when the normalized title omits it.
 # d2-multicat-7: explicit Indonesian identity tokens in a direct title/tag/parent
@@ -35,7 +38,7 @@ REVIEW_THRESHOLD = 70
 # (ngentod, cantik, cewe, pasutri, ...) are scored as regional evidence.
 # d2-multicat-6: Indo uses explicit Indonesian adult vocabulary, field-weighted
 # scoring, nested-phrase dedupe, and direct-field evidence for weak clues.
-CLASSIFIER_VERSION = "d2-multicat-8"
+CLASSIFIER_VERSION = "d2-multicat-9"
 
 
 def _plain_tokens(value: str) -> str:
@@ -127,7 +130,12 @@ def extract_learned_rule_candidates(
     for text in (fname, title_hint):
         for bracket in re.findall(r"\[([^\]]{2,32})\]", text):
             token = re.sub(r"\s+", " ", bracket.strip().lower())
-            if token and token not in _GENERIC_GROUP_TAGS and not re.fullmatch(r"[0-9a-f]{6,10}", token):
+            if (
+                token
+                and token not in _GENERIC_GROUP_TAGS
+                and not re.fullmatch(r"[0-9a-f]{6,10}", token)
+                and not re.fullmatch(r"\d{1,4}", token)
+            ):
                 _add("release_group", token)
         site_match = re.match(r"^\s*([a-z0-9][a-z0-9-]{2,24})\.(?:\d{2}\.\d{2}\.\d{2}|com|net|org)\b", text, re.I)
         if site_match:

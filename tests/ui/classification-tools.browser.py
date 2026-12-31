@@ -37,6 +37,7 @@ try:
                 const body = options.body ? JSON.parse(options.body) : null;
                 window.calls.push({path, method: options.method || 'GET', body});
                 if (path === '/api/classification/learned-rules') return {ok:true, rules:[{id:9, rule_type:'studio', pattern:'<img src=x onerror=alert(1)>', category:'jav', hit_count:3}]};
+                if (path === '/api/classification/learned-rules/sync') return {ok:true, scanned:3, rules_added:2, rules_updated:0, rules_unchanged:1};
                 if (path.endsWith('/preview')) return {ok:true, scanned:2, rules_available:1, matches:[{id:1, title:'Example', current_category:'uncategorized', proposed_category:'jav', matched_rule:'studio'}]};
                 if (path === '/api/classification/learned-rules/9') return {ok:true};
                 if (path === '/api/media/bulk-classification') {
@@ -63,6 +64,9 @@ try:
             page.get_by_role('button', name='Preview suggested classifications').click()
             page.get_by_text('Scanned 2 (maximum 200); 1 suggestion(s). No classifications were changed.').wait_for()
             assert page.evaluate("window.calls.filter(c => c.path === '/api/media/bulk-classification').length") == 0
+            page.evaluate('window.decisions.push(true)')
+            page.get_by_role('button', name='Learn from manual classifications').click()
+            page.get_by_text('Scanned 3 manually classified item(s); added 2, updated 0, unchanged 1 rule(s).').wait_for()
             page.evaluate('window.decisions.push(false)')
             page.get_by_role('button', name='Delete rule', exact=False).click()
             assert page.evaluate("window.calls.filter(c => c.method === 'DELETE').length") == 0
