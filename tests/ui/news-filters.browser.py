@@ -92,6 +92,14 @@ with tempfile.TemporaryDirectory(prefix="news_filters_qa_") as data:
                 page.keyboard.press("Enter")
                 page.get_by_text("Awards fixture brief", exact=True).wait_for(timeout=15000)
                 assert awards.get_attribute("aria-pressed") == "true"
+                hot_news = filters.get_by_role("button", name="Hot news")
+                hot_news.click()
+                page.get_by_text("Hot_News fixture brief", exact=True).wait_for(timeout=15000)
+                assert hot_news.get_attribute("aria-pressed") == "true"
+                all_stories = filters.get_by_role("button", name="All stories")
+                all_stories.click()
+                page.get_by_text("All fixture brief", exact=True).wait_for(timeout=15000)
+                assert all_stories.get_attribute("aria-pressed") == "true"
                 assert calls[:4] == [("general", "all"), ("general", "recommendation"),
                                      ("general", "awards"), ("general", "hot_news")], calls
 
@@ -109,6 +117,11 @@ with tempfile.TemporaryDirectory(prefix="news_filters_qa_") as data:
                 page.get_by_text("Fixture Western Pick", exact=False).wait_for()
                 assert page.get_by_text("Fixture JAV Pick", exact=False).count() == 0
                 assert western.get_attribute("aria-pressed") == "true"
+                all_adult = segments.get_by_role("button", name="All 18+ (2)")
+                all_adult.click()
+                page.get_by_text("Fixture Western Pick", exact=False).wait_for()
+                page.get_by_text("Fixture JAV Pick", exact=False).wait_for()
+                assert all_adult.get_attribute("aria-pressed") == "true"
                 category_tabs = page.get_by_role("tablist", name="News categories")
                 general_tab = category_tabs.get_by_role("tab", name="General Cinema")
                 adult_tab = category_tabs.get_by_role("tab", name="Adults 18+")
