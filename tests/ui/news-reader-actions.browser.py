@@ -38,6 +38,13 @@ article = {
     "source_notice": "Original report from Fixture Publisher.",
     "badge_label": "Cinema News",
 }
+short_article = {
+    "id": "fixture-short-update", "category": "general", "title": "Fixture Short Update",
+    "summary": "A brief publisher update.", "body_text": "A brief publisher update with the confirmed event and date.",
+    "content_status": "short_update", "content_label": "Short feed update",
+    "content_notice": "The publisher provided a short update, not a full article.",
+    "source_name": "Fixture Wire", "published_at": "2026-12-30",
+}
 pick = {"title": "Fixture Film", "year": 2025, "category": "general_movie", "article_id": "fixture-article"}
 
 
@@ -66,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix="news_reader_qa_") as data:
                 if path.startswith("/api/"):
                     calls.append((request.method, path, body))
                 if path == "/api/news/feed":
-                    route.fulfill(json={"ok": True, "category": "general", "articles": [article], "picks": [pick], "keywords": [], "sources": [], "needs_refresh": False})
+                    route.fulfill(json={"ok": True, "category": "general", "articles": [article, short_article], "picks": [pick], "keywords": [], "sources": [], "needs_refresh": False})
                 elif path == "/api/news/agent/chat":
                     route.fulfill(json={"ok": True, "task": {"task_id": "fixture-chat", "status": "completed", "result": {
                         "ok": True, "provider": "fixture", "assistant_reply": "Fixture plan is ready.",
@@ -94,6 +101,7 @@ with tempfile.TemporaryDirectory(prefix="news_reader_qa_") as data:
             body = dialog.locator(".tmh-news-brief__body--full")
             assert body.locator("p").count() == 2
             assert body.evaluate("node => getComputedStyle(node).textAlign") == "justify"
+            assert dialog.locator(".tmh-news-brief__cover").count() == 0
             assert dialog.get_by_role("link", name="Visit Fixture Publisher").get_attribute("href") == article["source_url"]
             with page.expect_popup() as source_popup_info:
                 dialog.get_by_role("link", name="Visit Fixture Publisher").click()
@@ -133,8 +141,18 @@ with tempfile.TemporaryDirectory(prefix="news_reader_qa_") as data:
             page.get_by_text("Fixture Search Result", exact=False).wait_for(timeout=15000)
             ask_calls = [call[2] for call in calls if call[1] == "/api/news/agent/ask"]
             assert [body.get("refresh") for body in ask_calls] == [False, True], ask_calls
+
+            # Short feed updates retain an honest label and do not look like a full article.
+            curator.get_by_role("button", name="Close showcase").click()
+            curator.wait_for(state="detached")
+            page.locator(".tmh-news-side-card").click()
+            short_dialog = page.get_by_role("dialog", name="Fixture Short Update")
+            short_dialog.get_by_text("Short feed update", exact=True).wait_for()
+            short_dialog.get_by_text("The publisher provided a short update, not a full article.", exact=True).wait_for()
+            assert short_dialog.locator(".tmh-news-brief__body--full").count() == 0
+            assert short_dialog.locator(".tmh-news-brief__body p").count() == 1
             assert not errors, errors
-            print("PASS: article provenance/body/source link; related Discovery destination; Curator planning and explicit execution")
+            print("PASS: full/short article states, provenance/links, Discovery and Curator planning/execution actions")
             browser.close()
     finally:
         server.shutdown()

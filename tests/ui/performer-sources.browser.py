@@ -103,6 +103,10 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
             page.get_by_role("button", name="Magnets (1)").wait_for()
             page.get_by_text("JAV Local", exact=True).wait_for()
             assert not [c for c in calls if c[1] == "/api/artists/work-magnets"]
+            page.get_by_role("button", name="Follow artist").click()
+            page.get_by_role("button", name="Following ✓").wait_for(timeout=10000)
+            follow_calls = [call[2] for call in calls if call[1] == "/api/news/agent/watches" and call[0] == "POST"]
+            assert follow_calls and follow_calls[-1].get("label") == "Artist: Fixture Performer", follow_calls
 
             def search_groups_and_send(target_page, provider_index):
                 target_page.get_by_role("button", name="Search Prowlarr + DrunkenSlug").click()
