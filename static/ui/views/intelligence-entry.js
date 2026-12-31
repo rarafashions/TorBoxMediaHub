@@ -309,10 +309,77 @@ function promoAdsPanel(ctx) {
   );
 }
 
+function commandPanel(ctx) {
+  const { state, el, panel, numberLabel, goLibrary, runTask } = ctx;
+  const stats = state.stats || null;
+  const count = (key) => (stats ? numberLabel(Number(stats[key] || 0)) : "—");
+  const uncategorized = Number((stats || {}).uncategorized_count || 0);
+  const taskRunning = Boolean(state.task && state.task.running);
+  const openUncategorized = () => {
+    state.q = "";
+    const input = document.getElementById("v6-search-input");
+    if (input) input.value = "";
+    goLibrary({
+      cat: "uncategorized",
+      filters: {
+        scope: "all", source: "all", quality: "all", watched: "all",
+        sub: "all", meta: "all", poster: "all", review: "all", subq: "all",
+        genre: "", director: "", cast: "",
+      },
+    });
+  };
+  const statCell = (value, label, note) => el("div", { class: "tmh-command__stat" },
+    el("strong", { text: value }),
+    el("span", { text: label }),
+    el("small", { text: note })
+  );
+  const step = (number, title, description, actionLabel, kind, variant) => el("div", { class: "tmh-command__step" },
+    el("div", { class: "tmh-command__step-head" },
+      el("span", { class: "tmh-command__step-num", "aria-hidden": "true", text: String(number) }),
+      el("strong", { text: title })
+    ),
+    el("p", { text: description }),
+    el("button", {
+      class: "v6-btn v6-btn--sm " + variant,
+      type: "button",
+      text: actionLabel,
+      disabled: taskRunning,
+      title: taskRunning ? "Wait for the current task to finish" : null,
+      onclick: () => runTask(kind),
+    })
+  );
+  const viewButton = el("button", {
+    class: "v6-btn v6-btn--sm",
+    type: "button",
+    text: "View uncategorized",
+    disabled: Boolean(stats) && uncategorized === 0,
+    title: stats && uncategorized === 0 ? "No uncategorized videos" : "Open Library filtered to uncategorized videos",
+    onclick: openUncategorized,
+  });
+  return panel(
+    "Command",
+    [viewButton],
+    el("div", { class: "tmh-command" },
+      el("p", { class: "v6-panel__note", text: "Uncategorized videos are skipped by Re-Enrich Pending. Reclassify them first, then enrich metadata for the classified items." }),
+      el("div", { class: "tmh-command__stats" },
+        statCell(count("uncategorized_count"), "Uncategorized videos", "skipped by Re-Enrich Pending"),
+        statCell(count("needs_reclassify_count"), "Need reclassification", "pending or older classifier"),
+        statCell(count("classification_needs_review_count"), "Needs review", "low-confidence suggestions"),
+        statCell(count("missing_metadata_count"), "Missing metadata", "fetched by Re-Enrich Pending")
+      ),
+      el("div", { class: "tmh-command__steps" },
+        step(1, "Reclassify Pending", "Runs Naming & Classification locally — no providers. It re-checks uncategorized, pending and outdated rows; manual titles, locks and covers stay unchanged.", "Reclassify Pending", "classify", "tmh-action-primary"),
+        step(2, "Re-Enrich Pending", "Runs Enrich Metadata for classified items only. Uncategorized and needs-review rows stay skipped, so finish step 1 first.", "Re-Enrich Pending", "enrich", "tmh-action-secondary")
+      )
+    ),
+    stats ? `${numberLabel(uncategorized)} uncategorized` : ""
+  );
+}
+
 export function renderIntelligenceView(host, ctx) {
   const {
     state, el, row, panel, pill, emptyState, api, confirmDialog, toast,
-    numberLabel, openMediaDetail, discoveryDateLabel, discoveryRemovalReason, runAsyncAction,
+    numberLabel, openMediaDetail, discoveryDateLabel, discoveryRemovalReason, runAsyncAction, runTask,
     loadTasteProfile, goLibrary,
     dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
   } = ctx;
@@ -547,6 +614,7 @@ export function renderIntelligenceView(host, ctx) {
         }),
       ]
     ),
+    commandPanel(ctx),
     miniStats(
       miniStat(state.stats ? numberLabel(state.stats.classification_needs_review_count || 0) : "—", "Needs review", "classification suggestions"),
       miniStat(state.stats && Number(state.stats.total) ? `${Math.round(100 * Number(state.stats.has_metadata_count || 0) / Number(state.stats.total))}%` : "—", "Metadata coverage", "of library videos"),

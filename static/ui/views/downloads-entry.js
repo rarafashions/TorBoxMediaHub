@@ -603,7 +603,7 @@ export function renderDownloadsView(host, ctx) {
             el("p", { class: "v6-panel__note", text: "After scanning, enrich metadata first, then find subtitles." }),
             el("div", { class: "tmh-task-group" },
               el("div", { class: "v6-chips v6-chips--tasks" },
-                ...[["enrich", "Enrich metadata"], ["subtitle", "Find subtitles"]].map(([key, label]) => el("button", {
+                ...[["enrich", "Re-enrich Meta"], ["subtitle", "Find subtitles"]].map(([key, label]) => el("button", {
                   class: "v6-btn v6-btn--sm " + (key === "enrich" ? "tmh-action-primary" : "tmh-action-secondary"), type: "button", text: label,
                   disabled: running, title: running ? "Wait for the current task to finish" : null, onclick: () => runTask(key),
                 }))
