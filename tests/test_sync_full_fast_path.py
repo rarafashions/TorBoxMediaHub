@@ -425,7 +425,10 @@ class FullSyncFastPathTests(unittest.TestCase):
 
         http_get.assert_not_called()
         upsert_spy.assert_not_called()
-        classification_pass.assert_not_called()
+        # Naming & Classification now runs after every successful inventory,
+        # including incremental Sync Cloud; it is local-only and a no-op on
+        # unchanged rows, so the skip path still performs no provider work.
+        classification_pass.assert_called_once_with()
         auto_follow.assert_not_called()
         self.assertEqual(result["already_done"], 1)
         self.assertIn("0 new, 1 already imported skipped", task.message)
