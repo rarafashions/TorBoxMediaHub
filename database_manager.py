@@ -1169,7 +1169,7 @@ def _classifier_version() -> str:
 
         return CLASSIFIER_VERSION
     except Exception:
-        return "d2-multicat-8"
+        return "d2-multicat-9"
 
 
 def _run_vacuum_standalone() -> None:
@@ -2738,6 +2738,110 @@ def _learn_classification_rules_detailed(
 def learn_classification_rules_from_item(item: Dict[str, Any], category: str) -> int:
     """Persist durable local rules (folder/studio/code prefix) from a manual classification."""
     return len(_learn_classification_rules_detailed(item, category))
+
+
+def sync_learned_classification_rules_from_manual() -> Dict[str, Any]:
+    """Backfill learned rules from every currently manual classification.
+
+    Manual classification learns rules from the fields available at that moment.
+    Metadata enrichment can add a studio/code afterwards, and some manual paths
+    (for example series category edits) may have skipped learning. This pass is
+    idempotent: rules already present with the same category keep their
+    ``hit_count`` and timestamps, missing rules are inserted, and a pattern whose
+    category differs follows the latest manual classification. It only writes
+    ``classification_learned_rules``; media rows and history are untouched.
+    """
+    import classification_engine as class_eng
+
+    now = datetime.now().isoformat(timespec="seconds")
+    scanned = 0
+    rows_with_candidates = 0
+    rows_without_candidates = 0
+    desired: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT * FROM media_items
+               WHERE classification_status = 'manually_classified'
+                 AND content_category IN (
+                     'jav', 'english_adult', 'indo', 'indo_movie',
+                     'anime', 'donghua', 'tv_show', 'general_movie'
+                 )
+               ORDER BY COALESCE(classification_updated_at, updated_at, created_at, '') ASC, id ASC"""
+        ).fetchall()
+        existing = {
+            (str(r["rule_type"]), str(r["pattern"])): dict(r)
+            for r in conn.execute(
+                """SELECT id, rule_type, pattern, category, hit_count,
+                          source_title, created_at, updated_at
+                   FROM classification_learned_rules"""
+            ).fetchall()
+        }
+        for row in rows:
+            scanned += 1
+            item = dict(row)
+            category = str(item.get("content_category") or "").strip().lower()
+            candidates = class_eng.extract_learned_rule_candidates(
+                item.get("file_name") or "",
+                item.get("parent_name") or "",
+                normalized_title=(
+                    item.get("normalized_title") or item.get("title") or ""
+                ),
+                metadata={
+                    "studio": item.get("studio") or "",
+                    "code_id": item.get("code_id") or "",
+                },
+                target_category=category,
+            )
+            if not candidates:
+                rows_without_candidates += 1
+                continue
+            rows_with_candidates += 1
+            source_title = str(item.get("title") or item.get("file_name") or "")[:200]
+            for rule_type, pattern in candidates:
+                desired[(rule_type, pattern)] = {
+                    "rule_type": rule_type,
+                    "pattern": pattern,
+                    "category": category,
+                    "source_title": source_title,
+                }
+
+        added: List[Dict[str, Any]] = []
+        updated: List[Dict[str, Any]] = []
+        unchanged = 0
+        for key, rule in desired.items():
+            current = existing.get(key)
+            if current is None:
+                conn.execute(
+                    """INSERT INTO classification_learned_rules
+                       (rule_type, pattern, category, hit_count, source_title, created_at, updated_at)
+                       VALUES (?, ?, ?, 1, ?, ?, ?)""",
+                    (rule["rule_type"], rule["pattern"], rule["category"],
+                     rule["source_title"], now, now),
+                )
+                added.append(rule)
+                continue
+            if str(current.get("category") or "").lower() != rule["category"]:
+                conn.execute(
+                    """UPDATE classification_learned_rules
+                       SET category = ?, hit_count = 1, source_title = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (rule["category"], rule["source_title"], now, int(current["id"])),
+                )
+                updated.append({**rule, "previous_category": current.get("category")})
+                continue
+            unchanged += 1
+        conn.commit()
+
+    return {
+        "scanned": scanned,
+        "rows_with_candidates": rows_with_candidates,
+        "rows_without_candidates": rows_without_candidates,
+        "rules_added": len(added),
+        "rules_updated": len(updated),
+        "rules_unchanged": unchanged,
+        "added_rules": added,
+        "updated_rules": updated,
+    }
 
 
 BULK_CLASSIFICATION_MAX_BATCH = 500

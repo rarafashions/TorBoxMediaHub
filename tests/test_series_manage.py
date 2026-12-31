@@ -269,6 +269,37 @@ class SeriesManageRouteTests(SeriesRouteTestCase):
         self.assertEqual(db.get_media_item(ids[1])["content_category"], "donghua")
         self.assertEqual(db.get_media_item(ids[1])["classification_locked"], 0)
 
+    def test_set_category_learns_rules_by_default(self):
+        ids = self._seed(studio="Fixture Studio")
+        response = self.client.post("/api/series/manage", json={
+            "action": "set_category", "series_title": "Fixture",
+            "category": "tv_show", "new_category": "anime",
+        })
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["updated"], 3)
+        rules = db.get_learned_classification_rules()
+        self.assertTrue(any(
+            rule["rule_type"] == "studio"
+            and rule["pattern"] == "fixture studio"
+            and rule["category"] == "anime"
+            for rule in rules
+        ))
+        self.assertTrue(all(
+            db.get_media_item(mid)["classification_status"] == "manually_classified"
+            for mid in ids
+        ))
+
+    def test_set_category_can_opt_out_of_learning(self):
+        self._seed(studio="Fixture Studio")
+        response = self.client.post("/api/series/manage", json={
+            "action": "set_category", "series_title": "Fixture",
+            "category": "tv_show", "new_category": "anime", "learn": False,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["updated"], 3)
+        self.assertEqual(db.get_learned_classification_rules(), [])
+
     def test_set_category_rejects_invalid_target_and_flag_types(self):
         self._seed()
         for body in (

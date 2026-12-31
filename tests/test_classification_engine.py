@@ -195,7 +195,26 @@ class IndoKeywordPriorityTests(unittest.TestCase):
         )
         self.assertEqual(result["classification_status"], "classified", result)
         self.assertEqual(result["detected_category"], "indo")
-        self.assertEqual(result["classifier_version"], "d2-multicat-8")
+        self.assertEqual(result["classifier_version"], "d2-multicat-9")
+
+    def test_numeric_bracket_tags_never_become_or_match_release_group_rules(self):
+        numeric_rule = [{
+            "rule_type": "release_group", "pattern": "249",
+            "category": "donghua", "hit_count": 10,
+        }]
+        result = classify_media(
+            "Mystery Clip [249] 1080p.mkv", learned_rules=numeric_rule,
+        )
+        self.assertNotEqual(result["classification_method"], "learned_user_rule", result)
+        named_rule = [{
+            "rule_type": "release_group", "pattern": "subsgroup",
+            "category": "donghua", "hit_count": 10,
+        }]
+        matched = classify_media(
+            "Mystery Clip [SubsGroup] 1080p.mkv", learned_rules=named_rule,
+        )
+        self.assertEqual(matched["classification_method"], "learned_user_rule", matched)
+        self.assertEqual(matched["detected_category"], "donghua")
 
     def test_neutral_filename_does_not_flip_english_adult(self):
         result = classify_media(
