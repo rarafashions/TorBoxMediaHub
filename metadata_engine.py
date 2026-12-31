@@ -54,13 +54,25 @@ HTTP_SESSION.mount("https://", _adapter)
 
 class _TpdbRateGate:
     """One shared provider circuit; never turn throttling into a no-match."""
+
+    DEFAULT_COOLDOWN_SECONDS = 60
+    MAX_COOLDOWN_SECONDS = 900
+    MAX_BACKOFF_STEPS = 8
+
     def __init__(self):
         self.lock = threading.Lock()
         self.until = 0.0
+        self._consecutive_429 = 0
 
     def reset(self):
         with self.lock:
             self.until = 0.0
+            self._consecutive_429 = 0
+
+    def remaining_seconds(self) -> int:
+        """Seconds left in the shared cooldown (0 when requests may proceed)."""
+        remaining = self.until - time.monotonic()
+        return max(1, int(remaining + 0.999)) if remaining > 0 else 0
 
     def get(self, url, diagnostics, provider, **kwargs):
         with self.lock:
@@ -72,20 +84,32 @@ class _TpdbRateGate:
             response = HTTP_SESSION.get(url, **kwargs)
             if response.status_code == 429:
                 raw = str((getattr(response, "headers", {}) or {}).get("Retry-After", "")).strip()
-                try:
-                    seconds = float(raw)
-                except ValueError:
+                seconds = None
+                if raw:
                     try:
-                        dt = parsedate_to_datetime(raw)
-                        if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
-                        seconds = (dt - datetime.now(timezone.utc)).total_seconds()
-                    except (AttributeError, TypeError, ValueError, OverflowError):
-                        seconds = 60
+                        seconds = float(raw)
+                    except ValueError:
+                        try:
+                            dt = parsedate_to_datetime(raw)
+                            if dt.tzinfo is None: dt = dt.replace(tzinfo=timezone.utc)
+                            seconds = (dt - datetime.now(timezone.utc)).total_seconds()
+                        except (AttributeError, TypeError, ValueError, OverflowError):
+                            seconds = None
+                self._consecutive_429 = min(self._consecutive_429 + 1, self.MAX_BACKOFF_STEPS)
+                if seconds is None:
+                    # ThePornDB sends no Retry-After header; back off progressively
+                    # for consecutive 429s instead of retrying every 60 seconds.
+                    seconds = min(
+                        self.MAX_COOLDOWN_SECONDS,
+                        self.DEFAULT_COOLDOWN_SECONDS * (2 ** (self._consecutive_429 - 1)),
+                    )
                 seconds = max(1, min(86400, seconds))
                 self.until = time.monotonic() + seconds
                 diagnostics.append({"provider": provider, "status": "rate_limited", "http_status": 429,
                                     "retry_after_seconds": int(seconds)})
                 return None
+            if self._consecutive_429:
+                self._consecutive_429 = 0
             return response
 
 
@@ -93,6 +117,26 @@ _tpdb_rate_gate = _TpdbRateGate()
 # EM-04: TMDb shares the same provider circuit semantics as ThePornDB so a 429
 # stops further TMDb calls across workers instead of hammering the endpoint.
 _tmdb_rate_gate = _TpdbRateGate()
+
+
+def provider_cooldown_for_item(item: Dict[str, Any]) -> Dict[str, Any]:
+    """Active provider cooldown that would block this item's lookup, if any.
+
+    Only English Adult is pre-deferred because ThePornDB is its sole metadata
+    provider. JAV also uses the local JavWord catalog and JavDatabase before
+    ThePornDB, and mainstream categories may fall back to TVMaze/AniList, so
+    those are deferred only after an actual rate-limited lookup result.
+    """
+    if not isinstance(item, dict):
+        return {}
+    category = str(item.get("content_category") or "").strip().lower()
+    source = str(item.get("metadata_source") or "").strip().lower()
+    if category != "english_adult" or source == "unmatched_adult_fallback":
+        return {}
+    remaining = _tpdb_rate_gate.remaining_seconds()
+    if remaining <= 0:
+        return {}
+    return {"provider": "theporndb", "retry_after_seconds": max(1, int(remaining))}
 
 
 def _series_identity_score(query: str, candidate: str) -> float:
@@ -2536,6 +2580,8 @@ def _provider_hard_failure(
         status = str(entry.get("status") or "")
         if status in ("request_error", "detail_error"):
             return {"status": status, "http_status": 0}
+        if status == "rate_limited":
+            return {"status": status, "http_status": int(entry.get("http_status") or 429)}
         if status == "http_error" and int(entry.get("http_status") or 0) in (
             401, 403, 429, 500, 502, 503, 504
         ):
