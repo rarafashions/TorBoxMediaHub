@@ -1502,6 +1502,10 @@ _RELEASE_NOISE_TAIL_TOKENS = {
     "hq", "hd", "sd", "retail", "dksubs", "dubbed", "subbed",
     "sub", "subs", "multi", "proper", "repack", "extended", "unrated",
     "remux", "nf", "yify", "yts",
+    # Source/quality/codec labels that can survive in a stored normalized title.
+    "hdtc", "hdrip", "webrip", "web-dl", "webdl", "bluray", "blu-ray",
+    "dvdrip", "hdtv", "bdrip", "brrip", "x264", "x265", "h264", "h265",
+    "hevc", "avc", "10bit", "8bit", "aac", "ac3", "dts",
 }
 # Audio/subtitle language labels often trail a release name ("Barfi Hindi").
 # They are trimmed only from the end and only as an extra fallback candidate.
@@ -1513,12 +1517,26 @@ _LANGUAGE_TAIL_TOKENS = {
 }
 
 
-def _trim_release_tail(title: str, max_steps: int = 4) -> List[str]:
+def _is_release_tail_noise(token: str, year: Optional[int] = None) -> bool:
+    if token in _RELEASE_NOISE_TAIL_TOKENS or token in _LANGUAGE_TAIL_TOKENS:
+        return True
+    if re.fullmatch(r"\d{3,4}p", token):
+        return True
+    if year and re.fullmatch(r"\d{4}", token) and int(token) == int(year):
+        return True
+    return False
+
+
+def _trim_release_tail(
+    title: str, max_steps: int = 4, year: Optional[int] = None
+) -> List[str]:
     """Return progressively shorter variants of a noisy release title.
 
     Only trailing, well-known release noise is removed; the original title is
     never mutated. Callers keep the untouched title as the first candidate, so
     these variants merely widen the provider search instead of replacing it.
+    A trailing four-digit token is treated as release noise only when it equals
+    the known release year, so a year that belongs to the title stays intact.
     """
     current = re.sub(r"\s+", " ", title or "").strip(" :.-_")
     variants: List[str] = []
@@ -1535,7 +1553,7 @@ def _trim_release_tail(title: str, max_steps: int = 4) -> List[str]:
         if len(parts) < 2:
             break
         tail = parts[-1].strip("()[]{}.,:;-_").casefold()
-        if tail not in _RELEASE_NOISE_TAIL_TOKENS and tail not in _LANGUAGE_TAIL_TOKENS:
+        if not _is_release_tail_noise(tail, year):
             break
         current = " ".join(parts[:-1]).strip(" -_")
         if len(current) < 3:
@@ -1583,7 +1601,7 @@ def _build_tmdb_search_candidates(title_query: str, year: Optional[int] = None) 
     # Release-noise variants ("... HQ", "... RETAIL DKSUBS", "... Hindi") and
     # titles carrying a "Subtitle Indonesia" blurb. These run after the exact
     # title so a clean match always wins first.
-    for variant in _trim_release_tail(clean):
+    for variant in _trim_release_tail(clean, year=year):
         add(variant)
 
     # Remove a trailing standalone sequel index for a fallback query. The year

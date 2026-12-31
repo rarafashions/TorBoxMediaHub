@@ -1169,7 +1169,7 @@ def _classifier_version() -> str:
 
         return CLASSIFIER_VERSION
     except Exception:
-        return "d2-multicat-6"
+        return "d2-multicat-8"
 
 
 def _run_vacuum_standalone() -> None:
@@ -2536,6 +2536,15 @@ def save_classification_result(
         new_category = (
             category if (category is not None and apply_category) else old["content_category"]
         )
+        # A classified verdict may never be stored against an empty bucket: an
+        # uncategorized stored category is provisional, not authoritative.
+        if (
+            status == "classified"
+            and category is not None
+            and not apply_category
+            and str(old.get("content_category") or "uncategorized").strip() in ("", "uncategorized")
+        ):
+            new_category = category
         new_title = normalized_title if apply_title else old.get("normalized_title")
         new_status = status
         conn.execute(
@@ -2977,10 +2986,11 @@ def get_pending_classification_candidates(limit: int = 500) -> List[Dict[str, An
 def get_reclassify_candidates(limit: int = 5000) -> List[Dict[str, Any]]:
     """Return locked-free rows that need a verdict recorded.
 
-    Includes rows whose stored verdict predates the active classifier and every
-    row still in ``pending``: a pending status means the category was written by
-    an import/enrich path that never recorded the classifier verdict, so the
-    version stamp alone cannot retire it.
+    Includes rows whose stored verdict predates the active classifier, every
+    row still in ``pending`` (a pending status means the category was written
+    by an import/enrich path that never recorded the classifier verdict), and
+    any ``classified`` row left in ``uncategorized`` so an inconsistent legacy
+    verdict is re-evaluated on the next pass.
     """
     safe_limit = max(1, min(int(limit), 5000))
     version = _classifier_version()
@@ -2992,6 +3002,10 @@ def get_reclassify_candidates(limit: int = 5000) -> List[Dict[str, Any]]:
                  AND (
                      COALESCE(classifier_version, '') <> ?
                      OR classification_status = 'pending'
+                     OR (
+                         classification_status = 'classified'
+                         AND COALESCE(content_category, 'uncategorized') = 'uncategorized'
+                     )
                  )
                ORDER BY id ASC LIMIT ?""",
             (version, safe_limit),

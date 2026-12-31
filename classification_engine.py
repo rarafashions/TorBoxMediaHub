@@ -28,9 +28,14 @@ NEEDS_REVIEW = "needs_review"
 CLASSIFIED = "classified"
 REVIEW_THRESHOLD = 70
 # Bump when an engine rule or keyword set changes the expected outcome.
+# d2-multicat-8: the general_movie title_plus_year rule also accepts a release
+# year present in the source file name when the normalized title omits it.
+# d2-multicat-7: explicit Indonesian identity tokens in a direct title/tag/parent
+# field classify on their own, and common Indonesian slang/vocabulary variants
+# (ngentod, cantik, cewe, pasutri, ...) are scored as regional evidence.
 # d2-multicat-6: Indo uses explicit Indonesian adult vocabulary, field-weighted
 # scoring, nested-phrase dedupe, and direct-field evidence for weak clues.
-CLASSIFIER_VERSION = "d2-multicat-6"
+CLASSIFIER_VERSION = "d2-multicat-8"
 
 
 def _plain_tokens(value: str) -> str:
@@ -401,8 +406,10 @@ def classify_media(
         generic = normalized.lower().strip() in meta.GENERIC_FILE_STEMS
         if not generic and not opaque_code and len(normalized) >= 3:
             # Rule 7: a release year is required. A multiword or single-word name
-            # alone is not enough corroboration to write a content category.
-            if re.search(r"\b(?:19[5-9]\d|20[0-3]\d)\b", combined):
+            # alone is not enough corroboration to write a content category. The
+            # year may sit in the source file name even when the normalized title
+            # omits it (for example "Battle in Heaven" from Battle.in.Heaven.2005).
+            if re.search(r"\b(?:19[5-9]\d|20[0-3]\d)\b", f"{filename} {combined}"):
                 category, confidence, method = "general_movie", 82, "title_plus_year"
                 signals.extend(["recognizable_title", "release_year"])
         if category:
