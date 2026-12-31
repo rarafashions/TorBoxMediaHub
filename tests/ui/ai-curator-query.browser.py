@@ -70,6 +70,7 @@ with tempfile.TemporaryDirectory(prefix="ai_query_qa_") as data:
             page.wait_for_timeout(500)
             page.get_by_label("Ask AI Curator").fill("fixture")
             page.get_by_role("button", name="Ask AI", exact=True).click()
+            page.get_by_text("Fixture plan", exact=True).wait_for(timeout=15000)
             page.get_by_role("button", name="Approve & Execute Search").click()
             for pick in picks:
                 page.get_by_label(f"Select {pick['title']} for source search").check(force=True)

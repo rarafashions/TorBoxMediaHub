@@ -1448,9 +1448,10 @@ function openReleaseRadarSources(ctx, item, category, plan = {}, categoryOverrid
   });
 }
 
-function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false, initialPlan = null } = {}) {
+function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeInLibrary = false, initialPlan = null, useTaste: initialUseTaste = null } = {}) {
   const { state, el, api, jsonBody, toast, runAsyncAction } = ctx;
   const category = (state.news && state.news.category) || "general";
+  let useTaste = initialUseTaste == null ? Boolean(state.news && state.news.useTaste) : Boolean(initialUseTaste);
   let showcase = null;
   let activePrompt = initialPrompt;
   let proposedPlan = initialPlan || null;
@@ -1541,8 +1542,26 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
       }
     },
   });
+  const tasteToggle = el("input", {
+    type: "checkbox",
+    checked: useTaste,
+    "aria-label": "Use my category taste profile",
+    onchange: (e) => {
+      useTaste = Boolean(e.target.checked);
+      if (state.news) state.news.useTaste = useTaste;
+      const pagePreference = document.querySelector(".tmh-news-curator__taste-toggle input");
+      if (pagePreference) pagePreference.checked = useTaste;
+    },
+  });
   const chatBox = el("section", { class: "tmh-news-chat" },
     collapsedBar,
+    el("label", { class: "tmh-news-chat__taste" },
+      tasteToggle,
+      el("span", {},
+        el("strong", { text: "Use my category taste profile" }),
+        el("small", { text: "Includes this category’s taste summary in the AI plan and uses it to rank results." })
+      )
+    ),
     chatThread,
     planPreview,
     chipsRow,
@@ -1622,6 +1641,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         category,
         prompt: activePrompt,
         messages: chatHistory,
+        use_taste: useTaste,
       }, {
         onUpdate: (task) => {
           if (task.task_id) {
@@ -1694,6 +1714,7 @@ function openAiCuratorModal(ctx, initialPrompt, { usePlaywright = true, excludeI
         exclude_in_library: excludeLibraryFilter,
         refresh,
         approved_plan: proposedPlan,
+        use_taste: useTaste,
       }, {
         onUpdate: (task) => {
           if (task.task_id) {
@@ -3188,12 +3209,15 @@ function renderNewsResults(container, ctx) {
     "aria-label": "Ask AI Curator",
   });
   let usePlaywright = true;
+  let useTaste = Boolean(n.useTaste);
   let hideLibrary = false;
   const submitAiPrompt = (textOverride) => {
     const q = String(textOverride != null ? textOverride : aiInput.value).trim();
     if (!q) return;
     aiInput.value = q;
-    openAiCuratorModal(ctx, q, { usePlaywright, excludeInLibrary: hideLibrary });
+    useTaste = Boolean(n.useTaste);
+    n.useTaste = useTaste;
+    openAiCuratorModal(ctx, q, { usePlaywright, excludeInLibrary: hideLibrary, useTaste });
   };
 
   container.append(
@@ -3231,6 +3255,18 @@ function renderNewsResults(container, ctx) {
             onchange: (e) => { hideLibrary = e.target.checked; },
           }),
           el("span", { text: "Hide in library" })
+        ),
+        el("label", { class: "tmh-news-curator__check tmh-news-curator__taste-toggle" },
+          el("input", {
+            type: "checkbox",
+            checked: useTaste,
+            "aria-label": "Personalize AI Curator with my taste",
+            onchange: (e) => {
+              useTaste = Boolean(e.target.checked);
+              n.useTaste = useTaste;
+            },
+          }),
+          el("span", { text: "Personalize with my taste" })
         ),
         el("div", { class: "tmh-news-curator__chips" },
           ...promptExamples.map((ex) => el("button", {
