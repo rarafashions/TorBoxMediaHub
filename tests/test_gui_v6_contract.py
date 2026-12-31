@@ -2704,6 +2704,35 @@ class GuiV6ContractTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, entry)
 
+    def test_intelligence_command_section_guides_classify_then_re_enrich(self):
+        # The Intelligence page leads with a Command section: the uncategorized
+        # count and breakdown, a deep link into the uncategorized Library slice,
+        # and the ordered Reclassify Pending -> Re-Enrich Pending actions.
+        entry = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
+        for needle in (
+            "function commandPanel(ctx)",
+            'return panel(\n    "Command",',
+            "commandPanel(ctx),",
+            "runTask(kind)",
+            '"classify", "tmh-action-primary"',
+            '"enrich", "tmh-action-secondary"',
+            '"Reclassify Pending"',
+            '"Re-Enrich Pending"',
+            '"View uncategorized"',
+            'cat: "uncategorized"',
+            "uncategorized_count",
+            "needs_reclassify_count",
+            "classification_needs_review_count",
+            "missing_metadata_count",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, entry)
+        context = self.js.split("function intelligenceContext()", 1)[1].split("function statsContext()", 1)[0]
+        self.assertIn("runTask", context)
+        for css_rule in (".tmh-command__stats", ".tmh-command__steps", ".tmh-command__stat strong"):
+            with self.subTest(css_rule=css_rule):
+                self.assertIn(css_rule, self.css)
+
     def test_your_videos_grid_pages_in_40_card_batches(self):
         # UX-10 (#18): the grid rendered a hard 200 cards while the label read
         # "Menampilkan 1120 dari 1120 video", so 920 titles had no way in and
@@ -3521,7 +3550,7 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_task_panel_renders_task_buttons(self):
         # A missing spread turned the task chips into "[object HTMLButtonElement]".
         downloads_entry = (ROOT / "static" / "ui" / "views" / "downloads-entry.js").read_text(encoding="utf-8")
-        self.assertIn('[["enrich", "Enrich metadata"], ["subtitle", "Find subtitles"]]', downloads_entry)
+        self.assertIn('[["enrich", "Re-enrich Meta"], ["subtitle", "Find subtitles"]]', downloads_entry)
         self.assertIn('["classify", "enrichFilmAdult", "dsCatalog", "selectedKeywords"]', downloads_entry)
         self.assertIn('el("section", { class: "tmh-monitor-actions"', downloads_entry)
         self.assertNotIn('el("details", { class: "tmh-monitor-actions"', downloads_entry)

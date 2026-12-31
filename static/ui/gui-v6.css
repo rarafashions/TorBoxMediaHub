@@ -3634,6 +3634,23 @@ html.is-api-busy .v6-busy-indicator { display: inline-flex; }
 
 .v6-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .tmh-reclassify-banner { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--v6-border); border-radius: var(--v6-radius); justify-content: space-between; }
+/* Intelligence Command section: guided classify -> re-enrich flow. */
+.tmh-command { display: flex; flex-direction: column; gap: 12px; }
+.tmh-command__stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.tmh-command__stat { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px 14px; border: 1px solid var(--v6-border); border-radius: var(--v6-radius); background: var(--v6-white-a030); }
+.tmh-command__stat strong { font-size: var(--v6-text-2xl); line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--v6-text); }
+.tmh-command__stat span { font-size: var(--v6-text-xs); color: var(--v6-text-muted); }
+.tmh-command__stat small { font-size: var(--v6-text-2xs); line-height: var(--v6-leading-snug); color: var(--v6-text-dim); }
+.tmh-command__steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.tmh-command__step { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 12px 14px; border: 1px solid var(--v6-border); border-radius: var(--v6-radius); background: var(--v6-white-a030); }
+.tmh-command__step-head { display: flex; align-items: center; gap: 8px; }
+.tmh-command__step-num { display: inline-grid; place-items: center; width: 22px; height: 22px; flex: none; border-radius: 50%; background: var(--v6-accent-a180); color: var(--v6-accent-strong); font-size: var(--v6-text-2xs); font-weight: 700; }
+.tmh-command__step p { margin: 0; font-size: var(--v6-text-xs); line-height: var(--v6-leading); color: var(--v6-text-muted); }
+.tmh-command__step .v6-btn { margin-top: auto; }
+@media (max-width: 860px) {
+  .tmh-command__stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tmh-command__steps { grid-template-columns: minmax(0, 1fr); }
+}
 .tmh-task-monitor__list { display: grid; gap: 10px; }
 .tmh-task-monitor__item { border: 1px solid var(--v6-border); border-radius: var(--v6-radius); padding: 10px 12px; display: grid; gap: 8px; }
 .tmh-task-monitor__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

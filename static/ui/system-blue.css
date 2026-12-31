@@ -116,6 +116,11 @@
 @media(max-width:760px){.tmh-dashboard-activity{grid-template-columns:1fr}.tmh-inspection-details{position:static;text-align:right}.tmh-inspection__name small{white-space:normal}}
 .tmh-intel-feature{display:grid;grid-template-columns:1.25fr 1fr;gap:16px}.tmh-insight-row{display:flex;align-items:center;gap:13px;padding:15px 0;border-top:1px solid #293e58}.tmh-insight-copy{display:flex;flex-direction:column;gap:5px;flex:1;min-width:0}.tmh-insight-copy strong{font-size:.84rem}.tmh-insight-copy small{font-size:.75rem;color:#a5b9d0}.tmh-system-content--intelligence .v6-mini-stat{min-height:140px;padding:20px}.tmh-system-content--intelligence .v6-mini-stat__label{text-transform:none;letter-spacing:0}.tmh-system-content--intelligence .v6-mini-stat__note{margin-top:auto}.tmh-coverage-note{padding:13px;border-radius:10px;border:1px solid #6d5d40;background:rgba(111,85,41,.13);color:#ebc990;font-size:.76rem;line-height:1.5}.tmh-system-content--stats .v6-stats-wrap>.v6-panel:nth-child(-n+2){min-height:270px}
 @media(max-width:760px){.tmh-intel-feature{grid-template-columns:1fr}}
+.tmh-system-content--intelligence .tmh-command__stat,.tmh-system-content--intelligence .tmh-command__step{background:rgba(9,19,35,.32);border-color:rgba(157,192,232,.14)}
+.tmh-system-content--intelligence .tmh-command__stat strong{color:#f0f6ff}
+.tmh-system-content--intelligence .tmh-command__stat span,.tmh-system-content--intelligence .tmh-command__step p{color:#b5c7db}
+.tmh-system-content--intelligence .tmh-command__stat small{color:#9fb2ca}
+.tmh-system-content--intelligence .tmh-command__step-num{background:rgba(57,123,230,.22);color:#9bcfff}
 .tmh-source-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}.tmh-source-summary>div{display:flex;flex-direction:column;gap:10px}.tmh-source-summary strong{color:#eff6ff}.tmh-source-summary span{font-size:.85rem;color:#d2e0f1}
 /* Settings: contained panels, clear hierarchy, and adjacent controls. */
 .tmh-system-content--settings .v6-setup-flow .v6-dash__head{border-bottom:0;padding-bottom:22px}

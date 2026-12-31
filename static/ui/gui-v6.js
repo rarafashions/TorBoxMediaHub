@@ -12989,7 +12989,7 @@ function selectCuratedSub(subId) {
     return {
       state, api, jsonBody, el, render, toast, panel, row, pill, emptyState,
       numberLabel, formatBytes, confirmDialog, openMediaDetail, loadTasteProfile, goLibrary, refreshBootstrap,
-      discoveryDateLabel, discoveryRemovalReason, recordSearch, showView, runAsyncAction,
+      discoveryDateLabel, discoveryRemovalReason, recordSearch, showView, runAsyncAction, runTask,
       dashWrap, dashHead, dashGrid, dashCol, miniStats, miniStat,
     };
   }
