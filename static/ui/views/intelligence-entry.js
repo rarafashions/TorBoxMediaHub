@@ -369,7 +369,8 @@ function commandPanel(ctx) {
       ),
       el("div", { class: "tmh-command__steps" },
         step(1, "Reclassify Pending", "Runs Naming & Classification locally — no providers. It re-checks uncategorized, pending and outdated rows; manual titles, locks and covers stay unchanged.", "Reclassify Pending", "classify", "tmh-action-primary"),
-        step(2, "Re-Enrich Pending", "Runs Enrich Metadata for classified items only. Uncategorized and needs-review rows stay skipped, so finish step 1 first.", "Re-Enrich Pending", "enrich", "tmh-action-secondary")
+        step(2, "Re-Enrich Pending", "Runs Enrich Metadata for classified items only. Uncategorized and needs-review rows stay skipped, so finish step 1 first.", "Re-Enrich Pending", "enrich", "tmh-action-secondary"),
+        step(3, "Re-enrich Gradually", "Retries rate-limited metadata lookups in small paced batches with cooldown-aware waits, so ThePornDB limits are respected. Safe to stop anytime; already-saved results stay.", "Re-enrich Gradually", "gradualEnrich", "tmh-action-secondary")
       )
     ),
     stats ? `${numberLabel(uncategorized)} uncategorized` : ""

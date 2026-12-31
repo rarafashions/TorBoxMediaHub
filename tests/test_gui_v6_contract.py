@@ -2707,7 +2707,8 @@ class GuiV6ContractTests(unittest.TestCase):
     def test_intelligence_command_section_guides_classify_then_re_enrich(self):
         # The Intelligence page leads with a Command section: the uncategorized
         # count and breakdown, a deep link into the uncategorized Library slice,
-        # and the ordered Reclassify Pending -> Re-Enrich Pending actions.
+        # and the ordered Reclassify Pending -> Re-Enrich Pending -> Re-enrich
+        # Gradually actions.
         entry = (ROOT / "static" / "ui" / "views" / "intelligence-entry.js").read_text(encoding="utf-8")
         for needle in (
             "function commandPanel(ctx)",
@@ -2718,6 +2719,8 @@ class GuiV6ContractTests(unittest.TestCase):
             '"enrich", "tmh-action-secondary"',
             '"Reclassify Pending"',
             '"Re-Enrich Pending"',
+            '"Re-enrich Gradually"',
+            '"gradualEnrich"',
             '"View uncategorized"',
             'cat: "uncategorized"',
             "uncategorized_count",
