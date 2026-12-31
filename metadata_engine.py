@@ -75,13 +75,19 @@ class _TpdbRateGate:
         return max(1, int(remaining + 0.999)) if remaining > 0 else 0
 
     def get(self, url, diagnostics, provider, **kwargs):
+        return self._request("get", url, diagnostics, provider, **kwargs)
+
+    def post(self, url, diagnostics, provider, **kwargs):
+        return self._request("post", url, diagnostics, provider, **kwargs)
+
+    def _request(self, method, url, diagnostics, provider, **kwargs):
         with self.lock:
             remaining = self.until - time.monotonic()
             if remaining > 0:
                 diagnostics.append({"provider": provider, "status": "rate_limited", "http_status": 429,
                                     "retry_after_seconds": max(1, int(remaining + 0.999))})
                 return None
-            response = HTTP_SESSION.get(url, **kwargs)
+            response = getattr(HTTP_SESSION, method)(url, **kwargs)
             if response.status_code == 429:
                 raw = str((getattr(response, "headers", {}) or {}).get("Retry-After", "")).strip()
                 seconds = None
@@ -1414,6 +1420,137 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
     }
 
 
+def _fetch_tpdb_graphql_metadata(
+    query_text: str,
+    tpdb_api_key: str,
+    studio_hint: Optional[str] = None,
+    diagnostics: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Search ThePornDB through its stash-box GraphQL ``searchScene`` query.
+
+    The GraphQL index returns scene, studio, cover, tags, performers and
+    duration in one request and matches studio-qualified titles better than the
+    REST ``q`` search. It is tried first; the REST endpoints stay the fallback.
+    The shared ``_tpdb_rate_gate`` circuit is reused so both transports can
+    never double-burst the provider.
+    """
+    diag = diagnostics if diagnostics is not None else []
+    clean_q = clean_search_title(query_text)
+    if not tpdb_api_key or not clean_q:
+        return None
+    headers = {
+        "Authorization": None,
+        "ApiKey": tpdb_api_key.strip(),
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    headers = {k: v for k, v in headers.items() if v is not None}
+    body = {
+        "query": (
+            "query($term: String!, $limit: Int) { searchScene(term: $term, limit: $limit) { "
+            "id title details date release_date duration "
+            "studio { name } tags { name } images { url } "
+            "performers { performer { name } } } }"
+        ),
+        "variables": {"term": clean_q, "limit": 5},
+    }
+    try:
+        resp = _tpdb_rate_gate.post(
+            "https://theporndb.net/graphql", diag, "theporndb",
+            json=body, headers=headers, timeout=12,
+        )
+        if resp is None:
+            return None
+        if resp.status_code != 200:
+            diag.append({
+                "provider": "theporndb", "endpoint": "graphql",
+                "status": "http_error", "http_status": int(resp.status_code),
+            })
+            return None
+        payload = resp.json() if hasattr(resp, "json") else json.loads(resp.text)
+        if isinstance(payload, dict) and payload.get("errors"):
+            diag.append({
+                "provider": "theporndb", "endpoint": "graphql",
+                "status": "graphql_error",
+                "error": str(payload["errors"][0].get("message") or "")[:120],
+            })
+            return None
+        rows = ((payload or {}).get("data") or {}).get("searchScene") or []
+        rows = [row for row in rows if isinstance(row, dict)]
+        if not rows:
+            diag.append({"provider": "theporndb", "endpoint": "graphql", "status": "no_results"})
+            return None
+
+        def _row_score(row: Dict[str, Any]) -> float:
+            row_title = str(row.get("title") or "")
+            score = _title_similarity(clean_q, row_title)
+            studio_obj = row.get("studio") if isinstance(row.get("studio"), dict) else {}
+            studio_name = str(studio_obj.get("name") or "")
+            if studio_hint and studio_name:
+                score = max(
+                    score,
+                    _title_similarity(f"{studio_hint} {clean_q}", f"{studio_name} {row_title}"),
+                )
+            return score
+
+        best = max(rows, key=_row_score)
+        match_score = _row_score(best)
+        if match_score < 0.35:
+            diag.append({
+                "provider": "theporndb", "endpoint": "graphql",
+                "status": "low_confidence", "match_score": round(match_score, 3),
+            })
+            return None
+        studio_obj = best.get("studio") if isinstance(best.get("studio"), dict) else {}
+        site = studio_obj.get("name") or studio_hint
+        performers = [
+            (p.get("performer") or {}).get("name")
+            for p in (best.get("performers") or [])
+            if isinstance(p, dict) and (p.get("performer") or {}).get("name")
+        ]
+        tags = [t.get("name") for t in (best.get("tags") or []) if isinstance(t, dict) and t.get("name")]
+        images = [
+            img.get("url") for img in (best.get("images") or [])
+            if isinstance(img, dict) and img.get("url")
+        ]
+        rel_date = best.get("release_date") or best.get("date")
+        duration_sec = int(best.get("duration") or 0)
+        t_val = best.get("title") or clean_q
+        diag.append({
+            "provider": "theporndb", "endpoint": "graphql",
+            "status": "matched", "match_score": round(match_score, 3),
+        })
+        return {
+            "title": t_val,
+            "series_title": t_val,
+            # ThePornDB has no separate original title; never duplicate the scene title.
+            "original_title": "",
+            "year": _extract_year(rel_date or ""),
+            "release_date": rel_date,
+            "runtime": max(0, round(duration_sec / 60)) if duration_sec else 0,
+            "studio": site,
+            "plot": best.get("details") or "",
+            "content_category": "english_adult",
+            "is_adult": 1,
+            "has_metadata": 1,
+            "metadata_source": "theporndb",
+            "poster_url": images[0] if images else None,
+            "actresses": performers,
+            "genres": tags[:15] or ["Adult"],
+            "_lookup": {
+                "provider": "theporndb",
+                "status": "metadata_found",
+                "diagnostics": diag,
+            },
+        }
+    except Exception as exc:
+        diag.append({
+            "provider": "theporndb", "endpoint": "graphql",
+            "status": "request_error", "error": type(exc).__name__,
+        })
+        return None
+
+
 def _fetch_tpdb_metadata(
     query_text: str,
     tpdb_api_key: str,
@@ -1433,6 +1570,14 @@ def _fetch_tpdb_metadata(
         "Authorization": f"Bearer {tpdb_api_key.strip()}",
         "Accept": "application/json",
     }
+    # GraphQL searchScene first: one request returns studio/cover/tags/performers
+    # and matches studio-qualified titles better. REST stays the fallback so an
+    # empty or throttled GraphQL answer never loses the older lookup path.
+    graphql_meta = _fetch_tpdb_graphql_metadata(
+        clean_q, tpdb_api_key, studio_hint=studio_hint, diagnostics=diag,
+    )
+    if graphql_meta:
+        return graphql_meta
     search_queries = [f"{studio_hint} {clean_q}".strip(), clean_q] if studio_hint else [clean_q]
 
     for sq in search_queries:

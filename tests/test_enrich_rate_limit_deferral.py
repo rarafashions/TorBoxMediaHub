@@ -241,6 +241,7 @@ class EnrichBatchDeferralTests(_TempDbMixin, unittest.TestCase):
                     library_workers.db, "get_settings",
                     return_value={"tpdb_api_key": "test-key"},
                 ), \
+                patch.object(meta, "_fetch_tpdb_graphql_metadata", return_value=None), \
                 patch.object(
                     meta.HTTP_SESSION, "get",
                     return_value=_Resp(429, headers={"Retry-After": "30"}),
