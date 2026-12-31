@@ -1,9 +1,14 @@
 """StashDB stash-box provider: mapping, circuit, and fallback order after ThePornDB."""
 
+import os
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+import database_manager as db
+import library_workers
 import metadata_engine as meta
 
 
@@ -183,6 +188,223 @@ class StashdbEnrichmentOrderTests(unittest.TestCase):
             result = meta.resolve_cover_url(item, {"tpdb_api_key": "k", "stashdb_api_key": "sd-key"})
         sd.assert_called_once()
         self.assertEqual(result["url"], "https://cdn.stashdb.org/cover.jpg")
+
+
+class _FakeTaskManager:
+    def __init__(self):
+        self.updates = []
+        self.finished = []
+
+    def update(self, **kwargs):
+        self.updates.append(kwargs)
+
+    def finish(self, message):
+        self.finished.append(message)
+
+    def cancellation_requested(self):
+        return False
+
+
+class _TempDbMixin:
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        path = Path(self.tmp.name)
+        changes = {
+            "DB_DIR": str(path / "database"),
+            "DB_PATH": str(path / "database" / "torbox_media_hub.db"),
+            "BACKUP_DIR": str(path / "backups"),
+            "CACHE_DIR": str(path / "cache"),
+            "PLAYLIST_DIR": str(path / "playlists"),
+        }
+        self._db_patches = patch.multiple(db, **changes)
+        self._db_patches.start()
+        self.addCleanup(self._db_patches.stop)
+        os.makedirs(db.CACHE_DIR, exist_ok=True)
+        db.init_db()
+
+    def _insert_media(self, key, category, status="classified", source=""):
+        mid = db.upsert_media_item({
+            "unique_key": key,
+            "source_type": "local",
+            "file_name": f"{key.split(':')[-1]}.mkv",
+            "title": key.split(":")[-1],
+            "content_category": category,
+            "metadata_source": source,
+        })
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET classification_status=?, has_metadata=0 WHERE id=?",
+                (status, mid),
+            )
+            conn.commit()
+        return int(mid)
+
+    def _insert_pending(self, key, category="english_adult"):
+        return self._insert_media(key, category, source="adult_scene_parser")
+
+    def _metadata_events(self, media_id):
+        with db.get_connection() as conn:
+            rows = conn.execute(
+                "SELECT status, message, source FROM media_process_events "
+                "WHERE media_id=? AND stage='metadata' ORDER BY id",
+                (media_id,),
+            ).fetchall()
+        return [tuple(r) for r in rows]
+
+
+class StashdbCooldownPassthroughTests(unittest.TestCase):
+    """TPDB cooling must not pre-defer when the StashDB fallback is ready."""
+
+    def setUp(self):
+        meta._tpdb_rate_gate.reset()
+        meta._stashdb_rate_gate.reset()
+        self.addCleanup(meta._tpdb_rate_gate.reset)
+        self.addCleanup(meta._stashdb_rate_gate.reset)
+
+    def _adult(self):
+        return {"content_category": "english_adult", "metadata_source": "adult_scene_parser"}
+
+    def test_tpdb_cooling_without_key_still_defers(self):
+        meta._tpdb_rate_gate.until = time.monotonic() + 30
+        self.assertEqual(meta.provider_cooldown_for_item(self._adult(), {})["provider"], "theporndb")
+        self.assertEqual(meta.provider_cooldown_for_item(self._adult())["provider"], "theporndb")
+
+    def test_tpdb_cooling_with_ready_stashdb_proceeds(self):
+        meta._tpdb_rate_gate.until = time.monotonic() + 30
+        self.assertEqual(meta.provider_cooldown_for_item(self._adult(), {"stashdb_api_key": "sd"}), {})
+        self.assertTrue(meta.adult_fallback_available({"stashdb_api_key": "sd"}))
+
+    def test_tpdb_cooling_with_cooling_stashdb_defers(self):
+        meta._tpdb_rate_gate.until = time.monotonic() + 30
+        meta._stashdb_rate_gate.until = time.monotonic() + 20
+        result = meta.provider_cooldown_for_item(self._adult(), {"stashdb_api_key": "sd"})
+        self.assertEqual(result["provider"], "theporndb")
+        self.assertFalse(meta.adult_fallback_available({"stashdb_api_key": "sd"}))
+
+    def test_unmatched_adult_fallback_source_never_predefers(self):
+        meta._tpdb_rate_gate.until = time.monotonic() + 30
+        item = {"content_category": "english_adult", "metadata_source": "unmatched_adult_fallback"}
+        self.assertEqual(meta.provider_cooldown_for_item(item, {"stashdb_api_key": "sd"}), {})
+
+
+class StashdbPassthroughEnrichmentTests(_TempDbMixin, unittest.TestCase):
+    """End-to-end: TPDB cooling, StashDB answers or honestly defers."""
+
+    def setUp(self):
+        super().setUp()
+        meta._tpdb_rate_gate.reset()
+        meta._stashdb_rate_gate.reset()
+        self.addCleanup(meta._tpdb_rate_gate.reset)
+        self.addCleanup(meta._stashdb_rate_gate.reset)
+
+    def _insert_adult(self, key, scene_title):
+        mid = db.upsert_media_item({
+            "unique_key": key,
+            "source_type": "local",
+            "file_name": scene_title.replace(" ", ".") + ".mkv",
+            "title": scene_title,
+            "normalized_title": scene_title,
+            "content_category": "english_adult",
+            "metadata_source": "adult_scene_parser",
+        })
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET classification_status='classified', has_metadata=0 WHERE id=?",
+                (mid,),
+            )
+            conn.commit()
+        return int(mid)
+
+    def test_tpdb_cooling_stashdb_match_saves_item(self):
+        mid = self._insert_adult("local:passthrough-1", "College Rules Season 4 Episode 3")
+        meta._tpdb_rate_gate.until = time.monotonic() + 30
+        task = _FakeTaskManager()
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers.db, "get_settings",
+                             return_value={"tpdb_api_key": "k", "stashdb_api_key": "sd"}), \
+                patch.object(meta.HTTP_SESSION, "post", return_value=_ok([_scene()])), \
+                patch.object(meta.HTTP_SESSION, "get") as g, \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
+            count = library_workers._enrich_ids_internal([mid])
+        g.assert_not_called()  # ThePornDB short-circuited by its own gate
+        self.assertEqual(int(count), 1)
+        self.assertEqual(count.stats["deferred"], 0)
+        item = db.get_media_item(mid)
+        self.assertEqual(item["metadata_source"], "stashdb")
+        self.assertEqual(item["has_metadata"], 1)
+
+    def test_tpdb_cooling_stashdb_no_match_defers_without_failed_event(self):
+        mid = self._insert_adult("local:passthrough-2", "College Rules Season 4 Episode 3")
+        meta._tpdb_rate_gate.until = time.monotonic() + 30
+        before = self._metadata_events(mid)
+        task = _FakeTaskManager()
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers.db, "get_settings",
+                             return_value={"tpdb_api_key": "k", "stashdb_api_key": "sd"}), \
+                patch.object(meta.HTTP_SESSION, "post", return_value=_ok([])), \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
+            count = library_workers._enrich_ids_internal([mid])
+        self.assertEqual(int(count), 0)
+        self.assertEqual(count.stats["deferred"], 1)
+        self.assertEqual(self._metadata_events(mid), before)  # no false failed record
+        item = db.get_media_item(mid)
+        self.assertEqual(item["has_metadata"], 0)
+
+    def test_both_circuits_cooling_predefers_without_http(self):
+        mid = self._insert_adult("local:passthrough-3", "College Rules Season 4 Episode 3")
+        meta._tpdb_rate_gate.until = time.monotonic() + 30
+        meta._stashdb_rate_gate.until = time.monotonic() + 20
+        task = _FakeTaskManager()
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers.db, "get_settings",
+                             return_value={"tpdb_api_key": "k", "stashdb_api_key": "sd"}), \
+                patch.object(meta.HTTP_SESSION, "post") as p, \
+                patch.object(meta.HTTP_SESSION, "get") as g:
+            count = library_workers._enrich_ids_internal([mid])
+        p.assert_not_called()
+        g.assert_not_called()
+        self.assertEqual(count.stats["deferred"], 1)
+
+
+class GradualReenrichPassthroughTests(_TempDbMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        meta._tpdb_rate_gate.reset()
+        meta._stashdb_rate_gate.reset()
+        self.addCleanup(meta._tpdb_rate_gate.reset)
+        self.addCleanup(meta._stashdb_rate_gate.reset)
+
+    def test_wait_uses_pause_only_when_stashdb_ready(self):
+        for index in range(30):
+            self._insert_pending(f"passthru:{index}")
+        meta._tpdb_rate_gate.until = time.monotonic() + 400
+        sleeps = []
+        with patch.object(library_workers, "TASK_MGR", _FakeTaskManager()), \
+                patch.object(library_workers.db, "get_settings", return_value={"stashdb_api_key": "sd"}), \
+                patch.object(library_workers, "_enrich_ids_internal",
+                             return_value=library_workers._EnrichCount(20)), \
+                patch.object(library_workers, "_sleep_interruptible",
+                             side_effect=lambda s: sleeps.append(s) or True):
+            library_workers._gradual_reenrich_worker(chunk_size=20, pause_seconds=45)
+        self.assertEqual(sleeps, [45])  # not 415: StashDB absorbs the load meanwhile
+
+    def test_wait_respects_cooldown_without_fallback(self):
+        for index in range(30):
+            self._insert_pending(f"passthru:{index}")
+        meta._tpdb_rate_gate.until = time.monotonic() + 400
+        sleeps = []
+        with patch.object(library_workers, "TASK_MGR", _FakeTaskManager()), \
+                patch.object(library_workers.db, "get_settings", return_value={}), \
+                patch.object(library_workers, "_enrich_ids_internal",
+                             return_value=library_workers._EnrichCount(20)), \
+                patch.object(library_workers, "_sleep_interruptible",
+                             side_effect=lambda s: sleeps.append(s) or True):
+            library_workers._gradual_reenrich_worker(chunk_size=20, pause_seconds=45)
+        self.assertGreaterEqual(sleeps[0], 400)
 
 
 if __name__ == "__main__":

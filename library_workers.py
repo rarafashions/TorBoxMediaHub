@@ -760,7 +760,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
         try:
             # Do not burn an item (or record a false provider failure) while the
             # shared provider circuit is already cooling down after a 429.
-            cooldown = meta_eng.provider_cooldown_for_item(it)
+            cooldown = meta_eng.provider_cooldown_for_item(it, settings)
             if cooldown:
                 return it, None, None, cooldown
             probe_ready_item = _attach_cloud_stream_for_probe(it, settings)
@@ -945,6 +945,7 @@ def _gradual_reenrich_worker(
     """
     chunk_size = max(1, min(int(chunk_size or GRADUAL_REENRICH_DEFAULT_CHUNK), 100))
     pause_seconds = max(0, min(int(pause_seconds if pause_seconds is not None else GRADUAL_REENRICH_DEFAULT_PAUSE), 600))
+    settings = db.get_settings()
     targets = [
         int(item["id"])
         for item in db.query_media_items(needs_enrichment=True)
@@ -1003,6 +1004,10 @@ def _gradual_reenrich_worker(
             cancelled = True
             break
         wait = max(pause_seconds, meta_eng.tpdb_cooldown_remaining_seconds() + 15)
+        if meta_eng.adult_fallback_available(settings):
+            # StashDB can serve the backlog while ThePornDB recovers, so do not
+            # idle through the whole TPDB cooldown; keep the configured pause.
+            wait = pause_seconds
         if wait > 0:
             logger.info("Gradual re-enrichment: waiting %d second(s) before the next chunk.", wait)
             if not _sleep_interruptible(wait):

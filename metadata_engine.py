@@ -128,13 +128,18 @@ _stashdb_rate_gate = _TpdbRateGate()
 _tmdb_rate_gate = _TpdbRateGate()
 
 
-def provider_cooldown_for_item(item: Dict[str, Any]) -> Dict[str, Any]:
+def provider_cooldown_for_item(item: Dict[str, Any], settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Active provider cooldown that would block this item's lookup, if any.
 
-    Only English Adult is pre-deferred because ThePornDB is its sole metadata
-    provider. JAV also uses the local JavWord catalog and JavDatabase before
-    ThePornDB, and mainstream categories may fall back to TVMaze/AniList, so
-    those are deferred only after an actual rate-limited lookup result.
+    Only English Adult is pre-deferred. ThePornDB is its primary provider, but
+    when the optional StashDB fallback is configured and its own circuit is
+    ready, the item is NOT pre-deferred: the lookup proceeds, ThePornDB calls
+    short-circuit on their gate, and StashDB can still answer. Items StashDB
+    cannot match stay pending through the normal rate-limit deferral, so a
+    cooldown never becomes a false no-match. JAV also uses the local JavWord
+    catalog and JavDatabase before ThePornDB, and mainstream categories may
+    fall back to TVMaze/AniList, so those are deferred only after an actual
+    rate-limited lookup result.
     """
     if not isinstance(item, dict):
         return {}
@@ -145,7 +150,20 @@ def provider_cooldown_for_item(item: Dict[str, Any]) -> Dict[str, Any]:
     remaining = _tpdb_rate_gate.remaining_seconds()
     if remaining <= 0:
         return {}
+    if adult_fallback_available(settings):
+        return {}
     return {"provider": "theporndb", "retry_after_seconds": max(1, int(remaining))}
+
+
+def adult_fallback_available(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """True when StashDB can currently serve English Adult lookups (key + ready circuit)."""
+    key = str((settings or {}).get("stashdb_api_key") or "").strip()
+    return bool(key) and _stashdb_rate_gate.remaining_seconds() <= 0
+
+
+def stashdb_cooldown_remaining_seconds() -> int:
+    """Seconds until the StashDB circuit accepts requests again (0 = ready)."""
+    return _stashdb_rate_gate.remaining_seconds()
 
 
 def tpdb_cooldown_remaining_seconds() -> int:
