@@ -107,7 +107,7 @@ ADULT_SOURCES: List[Dict[str, Any]] = [
         "source_key": "avn_news",
         "name": "AVN News",
         "category": "adult",
-        "base_url": "https://avn.com/rss",
+        "base_url": "https://avn.com/feed/articles.rss",
         "source_type": "editorial",
         "description": "AVN editorial reporting on adult video releases, performers, studios, and industry developments.",
     },
@@ -1011,7 +1011,7 @@ _REFERENCE_FEEDS = {
     ),
     "adult": (
         "https://avn.com/awards",
-        "https://xbizawards.xbiz.com/",
+        "https://www.xbiz.com/p/xbiz-awards",
     ),
 }
 
@@ -1156,7 +1156,7 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
 
         if cat in ("adult", "all"):
             adult_rss_feeds = (
-                ("avn_news", "AVN News", "https://avn.com/rss", "Live AVN"),
+                ("avn_news", "AVN News", "https://avn.com/feed/articles.rss", "Live AVN"),
                 ("xbiz_movies_stars", "XBIZ Movies & Stars", "https://www.xbiz.com/rss/news/movies-stars.xml", "Live XBIZ · Movies & Stars"),
                 ("xbiz_european_market", "XBIZ European Market", "https://www.xbiz.com/rss/news/europe.xml", "Live XBIZ · European Market"),
             )
