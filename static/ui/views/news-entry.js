@@ -101,6 +101,7 @@ export async function loadNewsFeed(ctx, force = false) {
     n.picks = Array.isArray(data.picks) ? data.picks : [];
     n.keywords = Array.isArray(data.keywords) ? data.keywords : [];
     n.sources = Array.isArray(data.sources) ? data.sources : [];
+    n.feederHealth = Array.isArray(data.feeder_health) ? data.feeder_health : [];
     n.curatedExtras = data.curated_extras || {};
     n.lastSync = data.last_sync || null;
     n.needsRefresh = Boolean(data.needs_refresh);
@@ -1948,6 +1949,9 @@ function openArticleReader(ctx, article, relatedPicks) {
     if (activeModal && typeof activeModal.close === "function") activeModal.close();
   };
   const briefPoints = Array.isArray(article.brief_points) ? article.brief_points : [];
+  const bodyText = String(article.body_text || article.summary || "").trim();
+  const bodyParagraphs = bodyText.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
+  if (!bodyParagraphs.length && bodyText) bodyParagraphs.push(bodyText);
   const briefCover = safeHref(article.cover_url) || (relatedPicks[0] && safeHref(relatedPicks[0].poster_url)) || "";
   const body = el("div", { class: "tmh-news-brief" },
     briefCover
@@ -1965,10 +1969,16 @@ function openArticleReader(ctx, article, relatedPicks) {
       : null,
     el("div", { class: "tmh-news-hero__meta" },
       article.badge_label ? el("span", { class: "tmh-news-badge", text: article.badge_label }) : null,
+      article.content_label ? el("span", { class: "tmh-news-content-label", text: article.content_label }) : null,
       el("span", { text: [article.source_name || "Editorial", article.published_at].filter(Boolean).join(" · ") })
     ),
     article.subtitle ? el("p", { class: "v6-panel__note", style: "margin:0", text: article.subtitle }) : null,
-    el("p", { style: "margin:0;line-height:1.65;max-width:68ch", text: article.body_text || article.summary || "" }),
+    article.content_notice
+      ? el("p", { class: "tmh-news-brief__content-note", role: "note", text: article.content_notice })
+      : null,
+    el("div", {
+      class: `tmh-news-brief__body${article.content_status === "full_article" ? " tmh-news-brief__body--full" : ""}`,
+    }, ...bodyParagraphs.map((paragraph) => el("p", { text: paragraph }))),
     article.source_notice
       ? el("div", { class: "tmh-news-brief__notice", role: "status" },
         el("span", { text: article.source_notice }),
@@ -1985,6 +1995,7 @@ function openArticleReader(ctx, article, relatedPicks) {
       : null,
     briefPoints.length
       ? el("div", { class: "tmh-news-brief__editorial" },
+        el("p", { class: "tmh-news-brief__editorial-label", text: article.brief_points_origin === "tmh_editorial" ? "TMH editorial context" : "Source-derived context" }),
         ...briefPoints.map((pt) => el("div", { class: "tmh-news-brief__point" },
           el("strong", { text: pt.heading || "Editorial note" }),
           el("span", { text: pt.text || "" })
@@ -2697,6 +2708,43 @@ function renderNewsResults(container, ctx) {
   const isAdult = n.category === "adult";
   const activeType = n.type || "all";
 
+  const feederRuns = Array.isArray(n.lastSync?.feeders) ? n.lastSync.feeders : [];
+  if (feederRuns.length) {
+    const status = String(n.lastSync?.status || "completed");
+    const statusLabel = status === "partial"
+      ? "Some feeders need attention"
+      : status === "failed" ? "No feeder completed successfully" : "Latest feeder check";
+    container.append(el("section", {
+      class: `tmh-news-feeder-health${status === "completed" ? "" : " is-warning"}`,
+      "aria-label": "News feeder health",
+    },
+      el("div", { class: "tmh-news-feeder-health__head" },
+        el("strong", { text: statusLabel }),
+        el("span", { text: n.lastSync?.finished_at ? `Checked ${formatSyncTime(n.lastSync.finished_at)}` : "Check time unavailable" })
+      ),
+      el("div", { class: "tmh-news-feeder-health__items" },
+        ...feederRuns.map((feeder) => {
+          const feederStatus = String(feeder.status || "unknown");
+          const health = (n.feederHealth || []).find((item) => item.key === feeder.key);
+          const label = feederStatus === "updated"
+            ? `Updated ${Number(feeder.items_upserted) || 0} article(s)`
+            : feederStatus === "no_new_items" || feederStatus === "success"
+              ? (feeder.message || "No new items")
+              : `${feederStatus.replace(/_/g, " ")}: ${feeder.message || "Source unavailable"}`;
+          const lastGood = health?.last_success_at
+            ? ` · Last good ${formatSyncTime(health.last_success_at)}`
+            : " · No successful check recorded";
+          return el("div", {
+            class: `tmh-news-feeder-health__item${["error", "blocked", "rate_limited", "invalid_xml", "empty", "no_items", "not_configured"].includes(feederStatus) ? " is-error" : ""}`,
+          },
+            el("strong", { text: feeder.name || "News feeder" }),
+            el("span", { text: label + (feederStatus === "updated" || feederStatus === "no_new_items" || feederStatus === "success" ? "" : lastGood) })
+          );
+        })
+      )
+    ));
+  }
+
   const isArtistsTab = activeType.startsWith("artists");
   const filterTypes = isAdult
     ? [
@@ -3147,6 +3195,7 @@ function renderNewsResults(container, ctx) {
                 ),
                 el("div", { class: "tmh-news-card__meta" },
                   el("span", { class: "tmh-news-badge", text: art.badge_label || "Editorial" }),
+                  art.content_label ? el("span", { class: "tmh-news-content-label", text: art.content_label }) : null,
                   el("span", { text: [art.source_name, art.published_at].filter(Boolean).join(" · ") })
                 ),
                 el("h3", { class: "tmh-news-card__title", text: art.title }),
@@ -3180,8 +3229,8 @@ function renderNewsResults(container, ctx) {
     container.append(
       el("section", { class: "tmh-news-section" },
         el("div", { class: "tmh-news-section__head" },
-          el("h2", { class: "tmh-news-section__title", text: "Reference curation portals" }),
-          el("p", { class: "tmh-news-section__note", text: "Trusted sources powering Smart App recommendations" })
+          el("h2", { class: "tmh-news-section__title", text: "Configured reference sources" }),
+          el("p", { class: "tmh-news-section__note", text: "This registry includes references and catalogs; feeder health above lists sources actually checked by the latest refresh." })
         ),
         el("div", { class: "tmh-news-sources-grid" },
           ...n.sources.map((src) => el("div", { class: "tmh-news-source" },
