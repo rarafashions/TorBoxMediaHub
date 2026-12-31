@@ -4,6 +4,7 @@ from flask import Blueprint, jsonify, request
 from library_workers import (
     _batch_enrich_worker,
     _batch_subtitle_worker,
+    _gradual_reenrich_worker,
     _naming_classification_worker,
     _scan_local_folders_worker,
 )
@@ -259,6 +260,31 @@ def api_task_batch_enrich():
         result["media_ids"] = media_ids
         result["ignored_media_ids"] = ignored_ids
     return jsonify(result)
+
+
+@bp.route("/api/tasks/gradual-reenrich", methods=["POST"])
+def api_task_gradual_reenrich():
+    """Paced metadata re-enrichment for the rate-limit-deferred backlog."""
+    payload = request.get_json(silent=True)
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "A JSON object body is required."}), 400
+    try:
+        chunk_size = int(payload.get("chunk_size", 20))
+        pause_seconds = int(payload.get("pause_seconds", 90))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "chunk_size and pause_seconds must be integers."}), 400
+    if not 1 <= chunk_size <= 100:
+        return jsonify({"ok": False, "error": "chunk_size must be between 1 and 100."}), 400
+    if not 0 <= pause_seconds <= 600:
+        return jsonify({"ok": False, "error": "pause_seconds must be between 0 and 600."}), 400
+    if not TASK_MGR.start("gradual_reenrich", "Starting gradual metadata re-enrichment..."):
+        return _task_conflict("Another background task is already running.")
+    _spawn_or_fail(
+        "gradual_reenrich", _gradual_reenrich_worker, (chunk_size, pause_seconds),
+    )
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
 @bp.route("/api/tasks/batch-enrich-film-adult", methods=["POST"])

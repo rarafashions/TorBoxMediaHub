@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import threading
+import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -898,6 +900,135 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
         "providers": tuple(deferred_providers),
         "retry_after_seconds": deferred_retry_after,
     })
+
+
+GRADUAL_REENRICH_DEFAULT_CHUNK = 20
+GRADUAL_REENRICH_DEFAULT_PAUSE = 90
+GRADUAL_REENRICH_MAX_ROUNDS = 12
+
+
+def _sleep_interruptible(seconds: int) -> bool:
+    """Sleep up to ``seconds`` in small slices; False when cancellation hit."""
+    end = time.monotonic() + max(0, int(seconds or 0))
+    while True:
+        if TASK_MGR.cancellation_requested():
+            return False
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(2.0, remaining))
+
+
+def _media_still_needs_enrichment(media_id: int) -> bool:
+    item = db.get_media_item(int(media_id))
+    if not item:
+        return False
+    return not (
+        item.get("has_metadata") == 1
+        and str(item.get("content_category") or "").strip().lower() not in ("", "uncategorized")
+        and (item.get("has_poster") or int(item.get("poster_is_manual") or 0))
+        and int(item.get("runtime") or 0) > 0
+    )
+
+
+def _gradual_reenrich_worker(
+    chunk_size: int = GRADUAL_REENRICH_DEFAULT_CHUNK,
+    pause_seconds: int = GRADUAL_REENRICH_DEFAULT_PAUSE,
+) -> Dict[str, Any]:
+    """Re-enrich the pending backlog in small, cooldown-aware paced chunks.
+
+    Rate-limited metadata lookups are deferred, not failed; this worker walks
+    the same default targets as ``batch_enrich`` but waits for the shared
+    ThePornDB circuit to clear (plus a fixed pause) between chunks so a large
+    backlog can be retried without provoking another 429 burst. Cancellation
+    stops after the current chunk; saved changes remain.
+    """
+    chunk_size = max(1, min(int(chunk_size or GRADUAL_REENRICH_DEFAULT_CHUNK), 100))
+    pause_seconds = max(0, min(int(pause_seconds if pause_seconds is not None else GRADUAL_REENRICH_DEFAULT_PAUSE), 600))
+    targets = [
+        int(item["id"])
+        for item in db.query_media_items(needs_enrichment=True)
+        if _batch_target_eligible(item)
+    ]
+    total = len(targets)
+    if not total:
+        message = "No media items need metadata enrichment."
+        TASK_MGR.finish(message)
+        return {
+            "task": "gradual_reenrich", "processed": 0, "total": 0, "rounds": 0,
+            "deferred": 0, "remaining": 0, "cancelled": False, "summary": message,
+        }
+    TASK_MGR.update(
+        total=total, current=0,
+        message=f"Gradual re-enrichment prepared for {total} item(s) ({chunk_size}/chunk).",
+    )
+    queue = deque(targets)
+    enriched_total = 0
+    deferred_total = 0
+    attempted = 0
+    rounds = 0
+    cancelled = False
+    while queue and rounds < GRADUAL_REENRICH_MAX_ROUNDS:
+        if TASK_MGR.cancellation_requested():
+            cancelled = True
+            break
+        rounds += 1
+        chunk = [queue.popleft() for _ in range(min(chunk_size, len(queue)))]
+        count = _enrich_ids_internal(chunk, force=False)
+        stats = getattr(count, "stats", None) or {}
+        deferred = int(stats.get("deferred") or 0)
+        deferred_total += deferred
+        enriched_total += int(count)
+        attempted += len(chunk)
+        if deferred:
+            # Best-effort: at most ``deferred`` items of this chunk never got a
+            # real lookup because the circuit was cooling down. Re-queue that
+            # many still-pending ids so a later round in this run retries them.
+            still_pending = [mid for mid in chunk if _media_still_needs_enrichment(mid)]
+            queue.extend(still_pending[:deferred])
+        TASK_MGR.update(
+            current=min(attempted, total),
+            message=(
+                f"Gradual re-enrichment: {attempted}/{total} attempted, "
+                f"{enriched_total} enriched, {deferred_total} deferred."
+            ),
+            log_line=(
+                f"Round {rounds}: chunk of {len(chunk)} finished "
+                f"({deferred} deferred)" if deferred else f"Round {rounds}: chunk of {len(chunk)} finished"
+            ),
+        )
+        if not queue:
+            break
+        if TASK_MGR.cancellation_requested():
+            cancelled = True
+            break
+        wait = max(pause_seconds, meta_eng.tpdb_cooldown_remaining_seconds() + 15)
+        if wait > 0:
+            logger.info("Gradual re-enrichment: waiting %d second(s) before the next chunk.", wait)
+            if not _sleep_interruptible(wait):
+                cancelled = True
+                break
+    remaining = len(queue)
+    if cancelled:
+        message = (
+            f"Gradual re-enrichment stopped: {attempted}/{total} item(s) attempted, "
+            f"{enriched_total} enriched; saved changes remain."
+        )
+    elif remaining:
+        message = (
+            f"Gradual re-enrichment finished {rounds} round(s): {enriched_total}/{total} enriched, "
+            f"{remaining} item(s) still pending (run again or let the next inventory retry)."
+        )
+    else:
+        message = (
+            f"Gradual re-enrichment finished: {enriched_total}/{total} item(s) enriched across {rounds} round(s)."
+        )
+    TASK_MGR.finish(message)
+    return {
+        "task": "gradual_reenrich", "processed": enriched_total, "total": total,
+        "rounds": rounds, "deferred": deferred_total, "remaining": remaining,
+        "cancelled": cancelled, "summary": message,
+    }
 
 
 def _batch_target_eligible(item: Dict[str, Any]) -> bool:
