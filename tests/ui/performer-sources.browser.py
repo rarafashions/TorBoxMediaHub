@@ -1,0 +1,142 @@
+"""Isolated performer modal regression for local magnets and provider groups.
+
+All API responses, indexer results, and TorBox submissions are intercepted.
+This test never calls real providers or creates a real download job.
+"""
+
+import json
+import os
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+from werkzeug.serving import WSGIRequestHandler, make_server
+
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+
+class Quiet(WSGIRequestHandler):
+    def log_request(self, *args, **kwargs):
+        pass
+
+
+with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
+    os.environ["TBH_DATA_DIR"] = os.path.abspath(data)
+    import app as app_module
+
+    server = make_server("127.0.0.1", 0, app_module.app, threaded=True, request_handler=Quiet)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as p:
+            options = {"headless": True, "args": ["--no-sandbox"]}
+            if os.environ.get("TMH_QA_CHROMIUM"):
+                options["executable_path"] = os.environ["TMH_QA_CHROMIUM"]
+            browser = p.chromium.launch(**options)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.add_init_script("localStorage.setItem('tbh_adult_v2_gate','1')")
+            calls, errors = [], []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+
+            artist = {"id": 55123, "name": "Fixture Performer", "category": "adult", "sub_type": "jav", "works_count": 1}
+            local_magnet = {
+                "quality": "FHD", "release_name": "SDMM-120 Local Release", "size": "2.1 GB",
+                "seeds": 20, "source": "JAV Local", "has_sub": True,
+                "magnet": "magnet:?xt=urn:btih:" + "a" * 40,
+            }
+            detail = {"ok": True, "artist": artist, "works": [{
+                "release_code": "SDMM-120", "title": "Fixture Local Release", "year": 2025,
+                "poster_url": "", "media_id": None, "has_sub": 1, "magnets": [local_magnet],
+            }]}
+            provider_rows = {
+                "local": {"ok": True, "torrents": {"cached": [], "uncached": [], "unknown": []}, "nzb": [{
+                    "kind": "usenet", "title": "SDMM-120 DrunkenSlug Release", "indexer": "drunkenslug",
+                    "nzb_indexer": "drunkenslug", "nzb_item_id": "fixture-ds-guid", "indexer_label": "DrunkenSlug",
+                    "file_size": 2000000000, "tags": ["1080p"],
+                }], "provider_notices": []},
+                "configured": {"ok": True, "torrents": {"cached": [], "uncached": [{
+                    "kind": "torrent", "title": "SDMM-120 Prowlarr Release", "source": "Prowlarr",
+                    "sources": ["Indexer A"], "magnet": "magnet:?xt=urn:btih:" + "b" * 40,
+                    "hash": "b" * 40, "seeders": 30, "tags": ["1080p", "HEVC"], "cached": False,
+                }], "unknown": []}, "nzb": [], "provider_notices": []},
+            }
+
+            def handle(route):
+                request = route.request
+                parsed = urlparse(request.url)
+                path = parsed.path
+                body = request.post_data_json if request.method == "POST" and request.post_data else None
+                if path.startswith("/api/"):
+                    calls.append((request.method, path, body or {}))
+                if path == "/api/news/feed":
+                    route.fulfill(json={"ok": True, "category": "adult", "articles": [], "picks": [], "keywords": [], "sources": [], "needs_refresh": False})
+                elif path == "/api/artists":
+                    route.fulfill(json={"ok": True, "artists": [artist], "total": 1, "spotlight_counts": {}})
+                elif path == "/api/artists/55123/sync-library":
+                    route.fulfill(json={"ok": True, "synced": 0})
+                elif path == "/api/artists/55123":
+                    route.fulfill(json=detail)
+                elif path == "/api/adult/availability/search":
+                    stage = (body or {}).get("stage")
+                    route.fulfill(json=provider_rows[stage])
+                elif path == "/api/download/submit":
+                    route.fulfill(json={"ok": True, "queued": True})
+                elif path.startswith("/api/news/"):
+                    route.fulfill(json={"ok": True, "watches": [], "items": [], "picks": [], "articles": [], "sources": []})
+                elif parsed.hostname not in ("127.0.0.1", "localhost"):
+                    route.abort()
+                else:
+                    route.continue_()
+
+            page.route("**/*", handle)
+            page.goto(f"http://127.0.0.1:{server.server_port}/news/adult", wait_until="domcontentloaded")
+            page.get_by_role("button", name="JAV Performers").click(timeout=15000)
+            page.get_by_role("button", name="Fixture Performer").click(timeout=15000)
+            page.get_by_role("heading", name="Fixture Performer").wait_for()
+
+            # Local magnet is present and rendered from the detail response without Get Magnets.
+            page.get_by_role("button", name="Magnets (1)").wait_for()
+            page.get_by_text("JAV Local", exact=True).wait_for()
+            assert not [c for c in calls if c[1] == "/api/artists/work-magnets"]
+
+            def search_groups_and_send(target_page, provider_index):
+                target_page.get_by_role("button", name="Search Prowlarr + DrunkenSlug").click()
+                target_page.get_by_text("Prowlarr", exact=True).wait_for()
+                target_page.get_by_text("DrunkenSlug", exact=True).wait_for()
+                target_page.get_by_role("button", name="Send to TorBox").nth(provider_index).click()
+
+            # Keep each submit on a fresh page: the real UI's live queue bar intentionally overlays briefly after a handoff.
+            search_groups_and_send(page, 0)
+            page.get_by_text("Release sent to TorBox.", exact=True).wait_for()
+            second_page = browser.new_page(viewport={"width": 1440, "height": 900})
+            second_page.on("pageerror", lambda error: errors.append(str(error)))
+            second_page.add_init_script("localStorage.setItem('tbh_adult_v2_gate','1')")
+            second_page.route("**/*", handle)
+            second_page.goto(f"http://127.0.0.1:{server.server_port}/news/adult", wait_until="domcontentloaded")
+            second_page.get_by_role("button", name="JAV Performers").click(timeout=15000)
+            second_page.get_by_role("button", name="Fixture Performer").click(timeout=15000)
+            second_page.get_by_role("heading", name="Fixture Performer").wait_for()
+            search_groups_and_send(second_page, 1)
+            second_page.get_by_text("Release sent to TorBox.", exact=True).wait_for()
+
+            searches = [call for call in calls if call[1] == "/api/adult/availability/search"]
+            assert len(searches) == 4
+            assert all(call[2].get("q") == "SDMM-120" and call[2].get("content") == "jav" for call in searches)
+            assert [call[2].get("stage") for call in searches] == ["local", "configured", "local", "configured"]
+
+            submits = [call[2] for call in calls if call[1] == "/api/download/submit"]
+            assert len(submits) == 2, submits
+            assert submits[0].get("kind") == "torrent" and submits[0].get("category") == "jav", submits[0]
+            assert submits[1].get("kind") == "usenet" and submits[1].get("nzb_indexer") == "drunkenslug", submits[1]
+            assert not errors, errors
+            print("PASS: local JAV magnet renders immediately; provider groups and mocked torrent/NZB TorBox actions work")
+            second_page.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join()
