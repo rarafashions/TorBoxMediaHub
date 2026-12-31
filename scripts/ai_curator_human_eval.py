@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import posixpath
 import re
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
@@ -16,10 +19,12 @@ LABEL_FIELDS = {
     "relevance_label": {"relevant", "not_relevant", "uncertain"},
     "market_label": {"match", "mismatch", "unknown"},
     "year_label": {"match", "mismatch", "unknown"},
+    "subtitle_label": {"match", "mismatch", "unknown"},
 }
 ANNOTATION_COLUMNS = [
     "query_id", "category", "prompt", "rank", "title", "year", "source_name",
-    "evidence", "relevance_label", "market_label", "year_label", "reviewer", "note",
+    "evidence", "relevance_label", "market_label", "year_label", "subtitle_label",
+    "reviewer", "note",
 ]
 _SAFE_TEXT_FIELDS = ("description", "overview", "summary", "reason", "plot", "tags", "genres")
 
@@ -72,6 +77,7 @@ def prepare_rows(
             "relevance_label": "",
             "market_label": "",
             "year_label": "",
+            "subtitle_label": "",
             "reviewer": "",
             "note": "",
         })
@@ -111,6 +117,7 @@ def evaluate_rows(rows: Iterable[Dict[str, str]], *, cutoff: int = 20) -> Dict[s
         _label(row, "relevance_label", required=True)
         _label(row, "market_label", required=False)
         _label(row, "year_label", required=False)
+        _label(row, "subtitle_label", required=False)
         grouped[str(row.get("query_id") or "unassigned")].append(row)
 
     summaries = []
@@ -134,6 +141,16 @@ def evaluate_rows(rows: Iterable[Dict[str, str]], *, cutoff: int = 20) -> Dict[s
             "coverage_at_cutoff": len(decisive) / len(top) if top else 0.0,
             "market_mismatches": sum(str(row.get("market_label") or "").strip().lower() == "mismatch" for row in top),
             "year_mismatches": sum(str(row.get("year_label") or "").strip().lower() == "mismatch" for row in top),
+            "subtitle_assessed_at_cutoff": sum(
+                str(row.get("subtitle_label") or "").strip().lower() in LABEL_FIELDS["subtitle_label"]
+                for row in top
+            ),
+            "subtitle_unknown_at_cutoff": sum(
+                str(row.get("subtitle_label") or "").strip().lower() == "unknown" for row in top
+            ),
+            "subtitle_mismatches": sum(
+                str(row.get("subtitle_label") or "").strip().lower() == "mismatch" for row in top
+            ),
         })
 
     ranked = [summary for summary in summaries if summary["available_at_cutoff"]]
@@ -158,13 +175,91 @@ def evaluate_rows(rows: Iterable[Dict[str, str]], *, cutoff: int = 20) -> Dict[s
         "precision_on_decisive_labels": relevant_total / decisive_total if decisive_total else None,
         "market_mismatches": sum(item["market_mismatches"] for item in summaries),
         "year_mismatches": sum(item["year_mismatches"] for item in summaries),
+        "subtitle_assessed_at_cutoff": sum(item["subtitle_assessed_at_cutoff"] for item in summaries),
+        "subtitle_unknown_at_cutoff": sum(item["subtitle_unknown_at_cutoff"] for item in summaries),
+        "subtitle_mismatches": sum(item["subtitle_mismatches"] for item in summaries),
         "queries": summaries,
     }
+
+
+def _column_index(reference: str) -> int:
+    index = 0
+    for character in reference:
+        if not character.isalpha():
+            break
+        index = index * 26 + ord(character.upper()) - ord("A") + 1
+    return index - 1
+
+
+def _read_xlsx_sheet(path: Path) -> List[Dict[str, str]]:
+    namespaces = {
+        "main": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+        "office_rel": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "package_rel": "http://schemas.openxmlformats.org/package/2006/relationships",
+    }
+    with zipfile.ZipFile(path) as workbook:
+        workbook_xml = ET.fromstring(workbook.read("xl/workbook.xml"))
+        relationships_xml = ET.fromstring(workbook.read("xl/_rels/workbook.xml.rels"))
+        relationships = {
+            relationship.attrib["Id"]: relationship.attrib["Target"]
+            for relationship in relationships_xml.findall("package_rel:Relationship", namespaces)
+        }
+        sheet = workbook_xml.find("main:sheets/main:sheet", namespaces)
+        if sheet is None:
+            raise ValueError(f"Workbook contains no worksheets: {path}")
+        target = relationships.get(sheet.attrib.get(f"{{{namespaces['office_rel']}}}id"), "")
+        if not target:
+            raise ValueError(f"Workbook worksheet relationship is missing: {path}")
+        worksheet_path = target.lstrip("/")
+        if not worksheet_path.startswith("xl/"):
+            worksheet_path = posixpath.normpath(posixpath.join("xl", worksheet_path))
+        worksheet_xml = ET.fromstring(workbook.read(worksheet_path))
+
+        shared_strings: List[str] = []
+        if "xl/sharedStrings.xml" in workbook.namelist():
+            shared_xml = ET.fromstring(workbook.read("xl/sharedStrings.xml"))
+            shared_strings = [
+                "".join(node.text or "" for node in item.findall(".//main:t", namespaces))
+                for item in shared_xml.findall("main:si", namespaces)
+            ]
+
+        data_rows: List[Dict[int, str]] = []
+        for row in worksheet_xml.findall(".//main:sheetData/main:row", namespaces):
+            values: Dict[int, str] = {}
+            for cell in row.findall("main:c", namespaces):
+                cell_type = cell.attrib.get("t")
+                value_node = cell.find("main:v", namespaces)
+                if cell_type == "inlineStr":
+                    value = "".join(node.text or "" for node in cell.findall(".//main:t", namespaces))
+                elif cell_type == "s" and value_node is not None:
+                    value = shared_strings[int(value_node.text or "0")]
+                else:
+                    value = value_node.text if value_node is not None else ""
+                values[_column_index(cell.attrib.get("r", ""))] = value
+            data_rows.append(values)
+
+    if not data_rows:
+        return []
+    column_count = max((max(row, default=-1) for row in data_rows), default=-1) + 1
+    headers = [data_rows[0].get(index, "").strip() for index in range(column_count)]
+    rows: List[Dict[str, str]] = []
+    for values in data_rows[1:]:
+        row = {
+            header: values.get(index, "")
+            for index, header in enumerate(headers)
+            if header
+        }
+        if any(row.values()):
+            rows.append(row)
+    return rows
 
 
 def _read_sheet(paths: List[Path]) -> List[Dict[str, str]]:
     rows: List[Dict[str, str]] = []
     for path in paths:
+        if path.suffix.lower() == ".xlsx":
+            rows.extend(_read_xlsx_sheet(path))
+            continue
         with path.open(encoding="utf-8-sig", newline="") as handle:
             rows.extend(dict(row) for row in csv.DictReader(handle))
     return rows
@@ -182,7 +277,7 @@ def main(argv: List[str] | None = None) -> int:
     prepare.add_argument("--offset", type=int, default=0)
     prepare.add_argument("--limit", type=int, default=50)
     prepare.add_argument("--append", action="store_true")
-    score = commands.add_parser("score", help="Compute metrics from completed human annotation CSV files.")
+    score = commands.add_parser("score", help="Compute metrics from completed human annotation CSV or XLSX files.")
     score.add_argument("sheets", nargs="+", type=Path)
     score.add_argument("--cutoff", type=int, default=20)
     args = parser.parse_args(argv)
@@ -201,7 +296,7 @@ def main(argv: List[str] | None = None) -> int:
             raise ValueError("cutoff must be positive.")
         print(json.dumps(evaluate_rows(_read_sheet(args.sheets), cutoff=args.cutoff), indent=2))
         return 0
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
+    except (OSError, zipfile.BadZipFile, KeyError, IndexError, ET.ParseError, json.JSONDecodeError, ValueError) as exc:
         print(f"Evaluation error: {exc}", file=sys.stderr)
         return 2
 
