@@ -10,6 +10,76 @@ export const NEWS_DOMAIN = Object.freeze({ name: "news", status: "migrated" });
 
 let newsSearchTimer = null;
 
+export function resetNewsCategory(state, category) {
+  const n = state.news;
+  const nextCategory = category === "adult" ? "adult" : "general";
+  if (n.category === nextCategory) return false;
+  n.loadRequestSeq = (Number(n.loadRequestSeq) || 0) + 1;
+  n.category = nextCategory;
+  n.type = "all";
+  n.segment = "all";
+  n.q = "";
+  n.articles = [];
+  n.picks = [];
+  n.keywords = [];
+  n.sources = [];
+  n.feederHealth = [];
+  n.lastSync = null;
+  n.needsRefresh = false;
+  n.curatedExtras = {};
+  n.articleFilterCounts = {};
+  n.articleFilterCountsKey = "";
+  n.forYou = null;
+  n.forYouCategory = "";
+  n.watches = [];
+  n.watchesCategory = "";
+  n.artistsState = null;
+  n.loading = false;
+  n.loaded = false;
+  n.loadedKey = "";
+  n.error = "";
+  return true;
+}
+
+function containNewsOverlayFocus(overlay, onEscape) {
+  const opener = document.activeElement;
+  let closed = false;
+  const focusable = () => Array.from(overlay.querySelectorAll(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  )).filter((node) => !node.hidden && node.getAttribute("aria-hidden") !== "true" && node.offsetParent !== null);
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onEscape();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = focusable();
+    if (!items.length) {
+      event.preventDefault();
+      overlay.focus();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !overlay.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !overlay.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  overlay.addEventListener("keydown", onKeyDown);
+  (focusable()[0] || overlay).focus();
+  return () => {
+    if (closed) return;
+    closed = true;
+    overlay.removeEventListener("keydown", onKeyDown);
+    if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+  };
+}
+
 async function runNewsTask(path, body, opts = {}) {
   let payload = body;
   if (payload && typeof payload === "object" && typeof payload.body === "string" && payload.method) {
@@ -84,19 +154,50 @@ export async function loadNewsFeed(ctx, force = false) {
   const { state, api, render } = ctx;
   const n = state.news;
   if (n.loading && !force) return;
-  const key = `${n.category}|${n.type}|${n.q}`;
+  const requestCategory = n.category || "general";
+  const requestType = n.type || "all";
+  const requestQuery = n.q || "";
+  const key = `${requestCategory}|${requestType}|${requestQuery}`;
   if (!force && n.loaded && n.loadedKey === key) return;
+  const requestSeq = (Number(n.loadRequestSeq) || 0) + 1;
+  n.loadRequestSeq = requestSeq;
   n.loading = true;
   n.error = "";
   const existingResults = document.querySelector(".tmh-news-results");
   if (state.view === "news" && !existingResults) render();
   try {
     const params = new URLSearchParams({
-      category: n.category || "general",
-      type: n.type || "all",
-      q: n.q || "",
+      category: requestCategory,
+      type: requestType,
+      q: requestQuery,
     });
     const data = await api(`/api/news/feed?${params.toString()}`);
+    if (requestSeq !== n.loadRequestSeq) return;
+    const countKey = `${requestCategory}|${requestQuery}`;
+    if (n.articleFilterCountsKey !== countKey) {
+      const countTypes = ["all", "recommendation", "awards", "hot_news"];
+      const countResults = await Promise.allSettled(countTypes.map(async (type) => {
+        if (type === requestType) return [type, data];
+        const countParams = new URLSearchParams({
+          category: requestCategory,
+          type,
+          q: requestQuery,
+        });
+        return [type, await api(`/api/news/feed?${countParams.toString()}`)];
+      }));
+      if (requestSeq !== n.loadRequestSeq) return;
+      const counts = {};
+      for (const result of countResults) {
+        if (result.status !== "fulfilled") continue;
+        const [type, payload] = result.value;
+        if (Array.isArray(payload.articles)) counts[type] = payload.articles.length;
+      }
+      if (requestSeq === n.loadRequestSeq && countKey === `${n.category || "general"}|${n.q || ""}`) {
+        n.articleFilterCounts = counts;
+        n.articleFilterCountsKey = countTypes.every((type) => Number.isFinite(counts[type])) ? countKey : "";
+      }
+    }
+    if (requestSeq !== n.loadRequestSeq) return;
     n.articles = Array.isArray(data.articles) ? data.articles : [];
     n.picks = Array.isArray(data.picks) ? data.picks : [];
     n.keywords = Array.isArray(data.keywords) ? data.keywords : [];
@@ -117,10 +218,10 @@ export async function loadNewsFeed(ctx, force = false) {
       }
     }
   } catch (err) {
-    n.error = err.message || "Failed to load news feed.";
+    if (requestSeq === n.loadRequestSeq) n.error = err.message || "Failed to load news feed.";
   } finally {
-    n.loading = false;
-    if (state.view === "news") {
+    if (requestSeq === n.loadRequestSeq) n.loading = false;
+    if (requestSeq === n.loadRequestSeq && state.view === "news") {
       const resultsHost = document.querySelector(".tmh-news-results");
       if (resultsHost) {
         resultsHost.replaceChildren();
@@ -201,6 +302,7 @@ export async function loadWatches(ctx, force = false) {
   if (!force && n.watches && n.watchesCategory === cat) return;
   try {
     const res = await api(`/api/news/agent/watches?category=${encodeURIComponent(cat)}`);
+    if ((n.category || "general") !== cat) return;
     n.watches = Array.isArray(res.watches) ? res.watches : [];
     n.watchesCategory = cat;
     if (state.view === "news") {
@@ -386,6 +488,7 @@ export async function loadForYouTaste(ctx, force = false) {
   if (!force && n.forYou && n.forYouCategory === cat) return;
   try {
     const res = await api(`/api/news/agent/for-you?category=${encodeURIComponent(cat)}&limit=10`);
+    if ((n.category || "general") !== cat) return;
     n.forYou = res;
     n.forYouCategory = cat;
     if (state.view === "news") {
@@ -532,20 +635,18 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
   let currentOnNavigate = null;
   let availabilityMap = {};
 
+  let restoreShowcaseFocus = () => {};
   const close = () => {
-    document.removeEventListener("keydown", onKeyDown);
+    restoreShowcaseFocus();
     if (overlay.parentNode) overlay.remove();
   };
-  const onKeyDown = (e) => {
-    if (e.key === "Escape") close();
-  };
-  document.addEventListener("keydown", onKeyDown);
 
   const overlay = el("div", {
     class: `tmh-news-showcase-backdrop${isAdult ? " is-adult" : ""}`,
     role: "dialog",
     "aria-modal": "true",
     "aria-label": title || "Curated picks",
+    tabindex: "-1",
     onclick: (e) => {
       if (e.target === overlay) close();
     },
@@ -573,6 +674,7 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     )
   );
   document.body.append(overlay);
+  restoreShowcaseFocus = containNewsOverlayFocus(overlay, close);
 
   const formatSizeMb = (bytesVal) => {
     const n = Number(bytesVal || 0);
@@ -2245,20 +2347,18 @@ async function openArtistDetailModal(ctx, artistSeed) {
     el("p", { class: "v6-panel__note", text: "Loading filmography & works..." })
   );
 
+  let restoreArtistFocus = () => {};
   const close = () => {
-    document.removeEventListener("keydown", onKeyDown);
+    restoreArtistFocus();
     if (overlay.parentNode) overlay.remove();
   };
-  const onKeyDown = (e) => {
-    if (e.key === "Escape") close();
-  };
-  document.addEventListener("keydown", onKeyDown);
 
   const overlay = el("div", {
     class: `tmh-news-showcase-backdrop${isAdult ? " is-adult" : ""}`,
     role: "dialog",
     "aria-modal": "true",
     "aria-label": artistSeed.name || "Artist details",
+    tabindex: "-1",
     onclick: (e) => { if (e.target === overlay) close(); },
   },
     el("div", { class: "tmh-news-showcase tmh-news-artist-modal" },
@@ -2300,6 +2400,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
     )
   );
   document.body.append(overlay);
+  restoreArtistFocus = containNewsOverlayFocus(overlay, close);
 
   try {
     try {
@@ -2966,16 +3067,28 @@ function renderNewsResults(container, ctx) {
   }
 
   const activeSegment = isAdult ? (n.segment || "all") : "all";
+  const articleFilterCounts = n.articleFilterCountsKey === `${n.category || "general"}|${n.q || ""}`
+    ? (n.articleFilterCounts || {})
+    : {};
+  const segmentCounts = visiblePicks.reduce((counts, pick) => {
+    const segment = pick.segment || "western";
+    counts[segment] = (counts[segment] || 0) + 1;
+    return counts;
+  }, { western: 0, jav: 0 });
+  const segmentPicks = activeSegment === "all"
+    ? visiblePicks
+    : visiblePicks.filter((pick) => (pick.segment || "western") === activeSegment);
   container.append(
     el("div", { class: "tmh-news-story-tabs", role: "group", "aria-label": "Editorial filter" },
       el("div", { class: "tmh-news-story-tabs__list" },
         ...filterTypes.map(([key, label]) => {
           const active = activeType === key;
+          const count = articleFilterCounts[key];
           return el("button", {
             type: "button",
             "aria-pressed": String(active),
             class: "tmh-news-story-tab" + (active ? " is-active" : ""),
-            text: label,
+            text: Number.isFinite(count) ? `${label} (${count})` : label,
             onclick: () => {
               n.type = key;
               if (key.startsWith("artists")) {
@@ -2998,11 +3111,11 @@ function renderNewsResults(container, ctx) {
       ),
       isAdult && !isArtistsTab
         ? el("div", { class: "tmh-news-pills", role: "group", "aria-label": "18+ release segment" },
-          ...[["all", "All 18+"], ["western", "Western / Awards"], ["jav", "JAV & Fanza"]].map(([segKey, segLabel]) => el("button", {
+          ...[["all", "All 18+", visiblePicks.length], ["western", "Western / Awards", segmentCounts.western], ["jav", "JAV & Fanza", segmentCounts.jav]].map(([segKey, segLabel, count]) => el("button", {
             type: "button",
             class: `tmh-news-pill${activeSegment === segKey ? " is-active" : ""}`,
             "aria-pressed": String(activeSegment === segKey),
-            text: segLabel,
+            text: `${segLabel} (${count})`,
             onclick: () => {
               n.segment = segKey;
               const resultsHost = document.querySelector(".tmh-news-results");
@@ -3026,6 +3139,24 @@ function renderNewsResults(container, ctx) {
       loadArtistsDirectory(ctx, { reset: true });
     }
     return;
+  }
+
+  const activeFilterLabel = filterTypes.find(([key]) => key === activeType)?.[1] || "All stories";
+  const activeArticleCount = Number.isFinite(articleFilterCounts[activeType])
+    ? articleFilterCounts[activeType]
+    : uniqueArticles.length;
+  const shownPickCount = Math.min(segmentPicks.length, 18);
+  const filterSummaryText = activeType === "all"
+    ? `Showing ${activeArticleCount} ${activeArticleCount === 1 ? "story" : "stories"}; ${shownPickCount} of ${segmentPicks.length} available curated ${segmentPicks.length === 1 ? "pick" : "picks"} shown.`
+    : `Showing ${activeArticleCount} ${activeArticleCount === 1 ? "story" : "stories"} in ${activeFilterLabel}; ${shownPickCount} of ${segmentPicks.length} available curated ${segmentPicks.length === 1 ? "pick" : "picks"} shown.`;
+  if (n.loaded && !n.loading) {
+    container.append(el("p", {
+      class: "tmh-news-filter-summary",
+      role: "status",
+      "aria-live": "polite",
+      "aria-atomic": "true",
+      text: filterSummaryText,
+    }));
   }
 
   if (!n.articles.length && !visiblePicks.length) {
@@ -3057,16 +3188,13 @@ function renderNewsResults(container, ctx) {
   if (initialWatches) watchesSlot.append(initialWatches);
   container.append(forYouSlot, watchesSlot);
 
-  if (visiblePicks.length) {
-    const segmentPicks = activeSegment === "all"
-      ? visiblePicks
-      : visiblePicks.filter((p) => (p.segment || "western") === activeSegment);
+  if (segmentPicks.length) {
     container.append(
       el("section", { class: "tmh-news-section" },
         el("div", { class: "tmh-news-section__head" },
           el("div", {},
             el("h2", { class: "tmh-news-section__title", text: isAdult ? "Curated 18+ & awards picks" : "Curated & award-winning picks" }),
-            el("p", { class: "tmh-news-section__note", text: "Cross-checked with your Library" })
+            el("p", { class: "tmh-news-section__note", text: `Cross-checked with your Library · Showing ${shownPickCount} of ${segmentPicks.length} available picks` })
           )
         ),
         el("div", { class: "tmh-news-poster-grid" },
@@ -3271,11 +3399,7 @@ export function renderNewsView(host, ctx) {
   const isAdult = n.category === "adult";
 
   const switchCategory = (cat) => {
-    if (n.category === cat) return;
-    n.category = cat;
-    n.type = "all";
-    n.segment = "all";
-    n.loaded = false;
+    if (!resetNewsCategory(state, cat)) return;
     if (typeof ctx.syncNewsRoute === "function") ctx.syncNewsRoute(cat);
     if (typeof ctx.render === "function") ctx.render();
     loadNewsFeed(ctx, true);

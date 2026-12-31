@@ -491,6 +491,13 @@
   border-bottom-color: var(--news-text);
 }
 
+.tmh-news-filter-summary {
+  color: var(--news-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 10px 0 0;
+}
+
 /* Filter Pills (used in 18+ segment toggle & modals) */
 .tmh-news-pills {
   display: flex;
