@@ -37,7 +37,7 @@ class ProviderRateLimitTests(unittest.TestCase):
         meta._tpdb_rate_gate.reset()
     def test_429_opens_shared_cooldown_and_prevents_repeated_requests(self):
         diagnostics=[]
-        with patch.object(meta.HTTP_SESSION,"get",return_value=Response(429,headers={"Retry-After":"30"})) as get:
+        with patch.object(meta.HTTP_SESSION,"get",return_value=Response(429,headers={"Retry-After":"30"})) as get,patch.object(meta,"_fetch_tpdb_graphql_metadata",return_value=None):
             self.assertIsNone(meta._fetch_tpdb_metadata("Example scene","key",diagnostics=diagnostics))
             self.assertIsNone(meta._fetch_tpdb_jav_metadata("ABP-123","key",diagnostics=diagnostics))
         self.assertEqual(get.call_count,1)
@@ -45,13 +45,13 @@ class ProviderRateLimitTests(unittest.TestCase):
     def test_concurrent_workers_share_one_rate_limit_gate(self):
         def lookup(_):
             return meta._fetch_tpdb_metadata("Example scene","key",diagnostics=[])
-        with patch.object(meta.HTTP_SESSION,"get",return_value=Response(429,headers={"Retry-After":"30"})) as get:
+        with patch.object(meta.HTTP_SESSION,"get",return_value=Response(429,headers={"Retry-After":"30"})) as get,patch.object(meta,"_fetch_tpdb_graphql_metadata",return_value=None):
             with ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(lookup,range(8)))
         self.assertEqual(get.call_count,1)
 
     def test_real_mixed_responses_produce_unavailable(self):
         item={"unique_key":"x","file_name":"Pure Taboo sample scene.mp4","content_category":"english_adult"}
-        with patch.object(meta.HTTP_SESSION,"get",side_effect=[Response(200,{"data":[]}),Response(429,headers={"Retry-After":"30"})]) as get, patch.object(meta,"download_poster_image_result",return_value={"poster_status":"missing","local_poster_path":None}):
+        with patch.object(meta.HTTP_SESSION,"get",side_effect=[Response(200,{"data":[]}),Response(429,headers={"Retry-After":"30"})]) as get, patch.object(meta,"_fetch_tpdb_graphql_metadata",return_value=None), patch.object(meta,"download_poster_image_result",return_value={"poster_status":"missing","local_poster_path":None}):
             result=meta.enrich_media_item(item,{"tpdb_api_key":"key"})
         self.assertEqual(result["_lookup"]["status"],"provider_unavailable")
         self.assertEqual(get.call_count,2)
