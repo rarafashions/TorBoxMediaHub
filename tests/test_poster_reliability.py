@@ -246,7 +246,6 @@ class PosterDownloadTests(unittest.TestCase):
 
 
 class MetadataEnrichmentPosterIntegrationTests(unittest.TestCase):
-    @patch.object(meta, "probe_video_duration_minutes", return_value=0)
     @patch.object(meta, "download_poster_image_result", return_value={
         "local_poster_path": None, "poster_status": "missing", "poster_error": "No poster"
     })
@@ -255,7 +254,7 @@ class MetadataEnrichmentPosterIntegrationTests(unittest.TestCase):
         "content_category": "anime", "has_metadata": 1, "metadata_source": "anilist",
         "poster_url": None,
     })
-    def test_confirmed_category_and_normalized_title_drive_metadata_lookup(self, _anilist, _poster, _probe):
+    def test_confirmed_category_and_normalized_title_drive_metadata_lookup(self, _anilist, _poster):
         item = {
             "unique_key": "anime-1", "file_name": "random_name_2024.mkv",
             "normalized_title": "My Confirmed Anime", "content_category": "anime",
@@ -267,7 +266,6 @@ class MetadataEnrichmentPosterIntegrationTests(unittest.TestCase):
         self.assertEqual(result["series_title"], "My Confirmed Anime")
         self.assertEqual(result["poster_status"], "missing")
 
-    @patch.object(meta, "probe_video_duration_minutes", return_value=0)
     @patch.object(meta, "download_poster_image_result", return_value={
         "local_poster_path": None, "poster_status": "missing", "poster_error": "No poster"
     })
@@ -276,7 +274,7 @@ class MetadataEnrichmentPosterIntegrationTests(unittest.TestCase):
         "content_category": "jav", "has_metadata": 1, "metadata_source": "jav_provider",
         "poster_url": None,
     })
-    def test_manual_title_override_remains_canonical_after_provider_lookup(self, _jav, _poster, _probe):
+    def test_manual_title_override_remains_canonical_after_provider_lookup(self, _jav, _poster):
         item = {
             "unique_key": "jav-manual-1", "file_name": "081326-001.mp4",
             "normalized_title": "Corrected Human Title", "title_is_manual": 1,
@@ -286,14 +284,13 @@ class MetadataEnrichmentPosterIntegrationTests(unittest.TestCase):
         _jav.assert_called_once_with("081326-001", "", item={"unique_key": "jav-manual-1", "file_name": "081326-001.mp4", "normalized_title": "Corrected Human Title", "title_is_manual": 1, "code_id": "081326-001", "content_category": "jav", "poster_is_manual": 0}, diagnostics=[])
         self.assertEqual(result["series_title"], "Corrected Human Title")
 
-    @patch.object(meta, "probe_video_duration_minutes", return_value=0)
     @patch.object(meta, "download_poster_image_result")
     @patch.object(meta, "_fetch_tmdb_metadata", return_value={
         "title": "Confirmed Show", "series_title": "Confirmed Show",
         "content_category": "tv_show", "has_metadata": 1, "metadata_source": "tmdb",
         "poster_url": "https://cdn.example/automatic.jpg",
     })
-    def test_manual_poster_is_not_redownloaded_or_replaced(self, _tmdb, poster_download, _probe):
+    def test_manual_poster_is_not_redownloaded_or_replaced(self, _tmdb, poster_download):
         item = {
             "unique_key": "show-1", "file_name": "unknown_file.mkv",
             "normalized_title": "Confirmed Show", "content_category": "tv_show",
