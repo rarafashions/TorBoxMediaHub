@@ -221,6 +221,34 @@ def _probe_api_key(setting: str, value: str, url: str = "") -> Dict[str, Any]:
             "valid": None,
             "message": f"ThePornDB replied HTTP {resp.status_code}; the key could not be verified.",
         }
+    if setting == "stashdb_api_key":
+        # Canonical stash-box GraphQL: the `me` query proves the ApiKey header
+        # authenticates without depending on any scene data.
+        try:
+            resp = meta_eng.HTTP_SESSION.post(
+                "https://stashdb.org/graphql",
+                headers={"ApiKey": key, "Content-Type": "application/json", "Accept": "application/json"},
+                json={"query": "{ me { id name } }"},
+                timeout=12,
+            )
+        except Exception:
+            return {"valid": None, "message": "Could not reach StashDB."}
+        if resp.status_code == 200:
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = {}
+            if isinstance(payload, dict) and (payload.get("data") or {}).get("me"):
+                return {"valid": True, "message": "StashDB key is valid."}
+            if isinstance(payload, dict) and payload.get("errors"):
+                return {"valid": False, "message": "StashDB rejected the API key."}
+            return {"valid": None, "message": "StashDB replied without a user; the key could not be verified."}
+        if resp.status_code in (401, 403):
+            return {"valid": False, "message": f"StashDB rejected the API key (HTTP {resp.status_code})."}
+        return {
+            "valid": None,
+            "message": f"StashDB replied HTTP {resp.status_code}; the key could not be verified.",
+        }
     if setting == "opensubtitles_api_key":
         try:
             resp = meta_eng.HTTP_SESSION.get(
