@@ -120,6 +120,9 @@ class _TpdbRateGate:
 
 
 _tpdb_rate_gate = _TpdbRateGate()
+# Slice B (2027-01-01): StashDB is a separate stash-box instance with its own
+# quota, so it gets its own circuit instead of sharing ThePornDB's.
+_stashdb_rate_gate = _TpdbRateGate()
 # EM-04: TMDb shares the same provider circuit semantics as ThePornDB so a 429
 # stops further TMDb calls across workers instead of hammering the endpoint.
 _tmdb_rate_gate = _TpdbRateGate()
@@ -1056,6 +1059,14 @@ def resolve_cover_url(
                 title, settings.get("tpdb_api_key", ""), studio_hint=studio or None,
                 diagnostics=diagnostics,
             ) or {}
+            if not meta.get("poster_url") and (settings.get("stashdb_api_key") or "").strip():
+                # StashDB fallback only when ThePornDB gave no usable cover.
+                stash_meta = _fetch_stashdb_metadata(
+                    title, settings.get("stashdb_api_key", ""), studio_hint=studio or None,
+                    diagnostics=diagnostics,
+                )
+                if stash_meta:
+                    meta = stash_meta
         elif title and allow_tmdb:
             year = item.get("year")
             try:
@@ -1546,6 +1557,140 @@ def _fetch_tpdb_graphql_metadata(
     except Exception as exc:
         diag.append({
             "provider": "theporndb", "endpoint": "graphql",
+            "status": "request_error", "error": type(exc).__name__,
+        })
+        return None
+
+
+def _fetch_stashdb_metadata(
+    query_text: str,
+    stashdb_api_key: str,
+    studio_hint: Optional[str] = None,
+    diagnostics: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Query StashDB (canonical stash-box GraphQL) for an English Adult scene.
+
+    Adult-specific fallback tried after ThePornDB REST/GraphQL, never a public
+    mainstream provider (AGENTS.md §1.2.3). Uses ``queryScenes`` with a
+    studio-qualified title; the shared ``_stashdb_rate_gate`` circuit keeps a
+    429 here from turning into a false no-match.
+    """
+    diag = diagnostics if diagnostics is not None else []
+    clean_q = clean_search_title(query_text)
+    if not stashdb_api_key:
+        diag.append({"provider": "stashdb", "status": "skipped", "reason": "api_key_missing"})
+        return None
+    if not clean_q:
+        diag.append({"provider": "stashdb", "status": "skipped", "reason": "empty_query"})
+        return None
+    headers = {
+        "ApiKey": stashdb_api_key.strip(),
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    body = {
+        "query": (
+            "query($title: String!, $studio: String) { queryScenes(input: { "
+            "title: $title, parentStudio: $studio, page: 1, per_page: 5, "
+            "direction: DESC, sort: DATE }) { count scenes { "
+            "id title details date release_date duration "
+            "studio { name } tags { name } images { url } "
+            "performers { performer { name } } } } }"
+        ),
+        "variables": {"title": clean_q, "studio": (studio_hint or None)},
+    }
+    try:
+        resp = _stashdb_rate_gate.post(
+            "https://stashdb.org/graphql", diag, "stashdb",
+            json=body, headers=headers, timeout=12,
+        )
+        if resp is None:
+            return None
+        if resp.status_code != 200:
+            diag.append({
+                "provider": "stashdb", "endpoint": "graphql",
+                "status": "http_error", "http_status": int(resp.status_code),
+            })
+            return None
+        payload = resp.json() if hasattr(resp, "json") else json.loads(resp.text)
+        if isinstance(payload, dict) and payload.get("errors"):
+            diag.append({
+                "provider": "stashdb", "endpoint": "graphql",
+                "status": "graphql_error",
+                "error": str(payload["errors"][0].get("message") or "")[:120],
+            })
+            return None
+        result = ((payload or {}).get("data") or {}).get("queryScenes") or {}
+        rows = [row for row in (result.get("scenes") or []) if isinstance(row, dict)]
+        if not rows:
+            diag.append({"provider": "stashdb", "endpoint": "graphql", "status": "no_results"})
+            return None
+
+        def _row_score(row: Dict[str, Any]) -> float:
+            row_title = str(row.get("title") or "")
+            score = _title_similarity(clean_q, row_title)
+            studio_obj = row.get("studio") if isinstance(row.get("studio"), dict) else {}
+            studio_name = str(studio_obj.get("name") or "")
+            if studio_hint and studio_name:
+                score = max(
+                    score,
+                    _title_similarity(f"{studio_hint} {clean_q}", f"{studio_name} {row_title}"),
+                )
+            return score
+
+        best = max(rows, key=_row_score)
+        match_score = _row_score(best)
+        if match_score < 0.35:
+            diag.append({
+                "provider": "stashdb", "endpoint": "graphql",
+                "status": "low_confidence", "match_score": round(match_score, 3),
+            })
+            return None
+        studio_obj = best.get("studio") if isinstance(best.get("studio"), dict) else {}
+        site = studio_obj.get("name") or studio_hint
+        performers = [
+            (p.get("performer") or {}).get("name")
+            for p in (best.get("performers") or [])
+            if isinstance(p, dict) and (p.get("performer") or {}).get("name")
+        ]
+        tags = [t.get("name") for t in (best.get("tags") or []) if isinstance(t, dict) and t.get("name")]
+        images = [
+            img.get("url") for img in (best.get("images") or [])
+            if isinstance(img, dict) and img.get("url")
+        ]
+        rel_date = best.get("release_date") or best.get("date")
+        duration_sec = int(best.get("duration") or 0)
+        t_val = best.get("title") or clean_q
+        diag.append({
+            "provider": "stashdb", "endpoint": "graphql",
+            "status": "matched", "match_score": round(match_score, 3),
+        })
+        return {
+            "title": t_val,
+            "series_title": t_val,
+            # StashDB has no separate original title; never duplicate the scene title.
+            "original_title": "",
+            "year": _extract_year(rel_date or ""),
+            "release_date": rel_date,
+            "runtime": max(0, round(duration_sec / 60)) if duration_sec else 0,
+            "studio": site,
+            "plot": best.get("details") or "",
+            "content_category": "english_adult",
+            "is_adult": 1,
+            "has_metadata": 1,
+            "metadata_source": "stashdb",
+            "poster_url": images[0] if images else None,
+            "actresses": performers,
+            "genres": tags[:15] or ["Adult"],
+            "_lookup": {
+                "provider": "stashdb",
+                "status": "metadata_found",
+                "diagnostics": diag,
+            },
+        }
+    except Exception as exc:
+        diag.append({
+            "provider": "stashdb", "endpoint": "graphql",
             "status": "request_error", "error": type(exc).__name__,
         })
         return None
@@ -3153,13 +3298,23 @@ def enrich_media_item(
             studio_hint=adult_info.get("studio"),
             diagnostics=provider_diagnostics,
         )
+        stashdb_key = (settings.get("stashdb_api_key") or "").strip()
+        if not meta and stashdb_key:
+            # Slice B: StashDB is the adult-specific stash-box fallback, tried
+            # only after ThePornDB GraphQL/REST produced no confident match.
+            meta = _fetch_stashdb_metadata(
+                adult_info["title"],
+                stashdb_key,
+                studio_hint=adult_info.get("studio"),
+                diagnostics=provider_diagnostics,
+            )
         if not meta:
             failed_attempts = [
                 d for d in provider_diagnostics
-                if d.get("provider") == "theporndb"
+                if d.get("provider") in ("theporndb", "stashdb")
                 and d.get("status") in ("http_error", "request_error", "rate_limited")
             ]
-            if not tpdb_key:
+            if not tpdb_key and not stashdb_key:
                 lookup_status = "provider_unavailable"
                 lookup_message = "ThePornDB API key is not set."
             elif failed_attempts:
