@@ -9,6 +9,9 @@ provider tags) count in full; long descriptions, overviews, and URLs count less
 because they are easier to stuff with keywords. A phrase is counted once at its
 best field, nested phrases such as "bokep" inside "bokep indo" are collapsed,
 and weak clues need a second independent clue before they can classify a title.
+An explicit Indonesian identity token (Indo/Indonesia/Indonesian) in the title,
+tags, or parent folder counts as identity evidence on its own; a hyphenated
+compound such as "Indo-European" does not.
 """
 from __future__ import annotations
 
@@ -41,7 +44,7 @@ DEFAULT_KEYWORDS: Dict[str, Dict[str, int]] = {
         "memek": 5, "meki": 4, "pepek": 4, "puki": 4, "itil": 4, "tempik": 4,
         "jilmek": 5, "jilat memek": 5,
         "kontol": 5, "titit": 4,
-        "ngentot": 5, "entot": 4, "ngewe": 4, "diewe": 4,
+        "ngentot": 5, "ngentod": 5, "entot": 4, "ngewe": 4, "diewe": 4,
         "colmek": 4,
         "bokep": 4,
         "igo": 3, "koleksi igo": 5, "igo collection": 5, "koleksi igo": 5,
@@ -56,7 +59,7 @@ DEFAULT_KEYWORDS: Dict[str, Dict[str, int]] = {
     "supporting": {
         "curhat": 2,
         "indo": 2,
-        "indonesia": 1, "indonesian": 1,
+        "indonesia": 2, "indonesian": 2,
         "hijab": 1, "jilbab": 1, "berhijab": 1, "jilbob": 1,
         "lokal": 1, "amatir": 1,
         # Kinship and household roles. These are regional vocabulary, not
@@ -111,6 +114,12 @@ DEFAULT_KEYWORDS: Dict[str, Dict[str, int]] = {
         "abg": 1,
         "anak": 1,
         "cewek": 1, "cowok": 1,
+        "cewe": 1, "cantik": 1,
+        "pasutri": 2, "pengantin": 1,
+        "siswi": 1, "sekolah": 1, "dipaksa": 1,
+        "rezeki": 1, "nomplok": 1,
+        "tapi": 1, "bareng": 1, "habis": 1, "mandi": 1,
+        "muka": 1, "judes": 1, "kenceng": 1, "ngulek": 1,
         "koleksi": 1,
         "pijat": 1,
         "pamer": 1,
@@ -133,7 +142,7 @@ ADULT_KEYWORDS = frozenset({
     "bokep", "bokep indo", "bokep indonesia", "video indo",
     "indonesian porn", "indonesia porn", "indo porn", "porn indonesia", "porn indo",
     "panlok", "pan lok", "memek", "meki", "pepek", "puki", "itil", "tempik",
-    "jilmek", "jilat memek", "kontol", "titit", "ngentot", "entot", "ngewe",
+    "jilmek", "jilat memek", "kontol", "titit", "ngentot", "ngentod", "entot", "ngewe",
     "ewe", "diewe", "colmek", "coli", "igo", "koleksi igo", "igo collection",
     "sange", "sangean", "sepong", "crot dalem", "crot dalam",
     "bogel", "bugil", "telanjang", "mesum", "sundal", "pelacur", "jablay",
@@ -168,6 +177,14 @@ _FIELD_WEIGHTS: Tuple[Tuple[str, float], ...] = (
 )
 _FIELD_WEIGHT_MAP: Dict[str, float] = dict(_FIELD_WEIGHTS)
 _DIRECT_FIELDS = frozenset({"title", "filename", "tags", "parent_name"})
+# An explicit regional identity word in the title, tags, or parent folder is
+# strong enough on its own. The file name is deliberately excluded: provider SEO
+# often stuffs "Indonesian" into JAV file names. Hyphenated compounds such as
+# "Indo-European" or "Indo-China" are not identity claims.
+_IDENTITY_RAW_PATTERN = re.compile(
+    r"(?i)(?<![a-z0-9-])(?:indonesian|indonesia|indo)(?![a-z0-9-])"
+)
+_IDENTITY_FIELDS = ("title", "tags", "parent_name")
 
 # Indonesian titles routinely attach possessive and emphatic suffixes to a
 # base word ("tetangganya", "jandanya", "tantenya"). Exact phrase matching
@@ -216,6 +233,20 @@ _build_phrase_index()
 def _contains_phrase(text: str, phrase: str) -> bool:
     # Word-boundary-like matching prevents e.g. 'bali' matching inside a longer word.
     return f" {normalize_text(phrase)} " in f" {text} "
+
+
+def _has_explicit_indo_identity(item: Dict[str, Any]) -> bool:
+    """True when title/tags/parent carry a standalone Indo/Indonesia/Indonesian token."""
+    if not isinstance(item, dict):
+        return False
+    for key in _IDENTITY_FIELDS:
+        value = item.get(key)
+        if isinstance(value, (list, tuple, set)):
+            value = " ".join(str(part) for part in value)
+        raw = str(value or "")
+        if raw and _IDENTITY_RAW_PATTERN.search(raw):
+            return True
+    return False
 
 
 def _field_texts(item: Dict[str, Any]) -> Dict[str, str]:
@@ -291,11 +322,12 @@ def _ordered(matches: Dict[str, Dict[str, Any]], phrases: Iterable[str]) -> List
 def classify_indo(item: Dict[str, Any], min_score: float = 2) -> Dict[str, Any]:
     """Return field-weighted Indo evidence; never mutates the input item.
 
-    A strong regional/adult phrase may classify a title on its own. Without a
-    strong phrase, two independent supporting clues are required, and at least
-    one of them must come from a direct identifier (title, file name, parent
-    folder, or provider tags). This blocks keyword-stuffed descriptions from
-    turning an unrelated scene into Indo.
+    A strong regional/adult phrase may classify a title on its own, and so may
+    an explicit Indonesian identity token in the title, tags, or parent folder.
+    Otherwise two independent supporting clues are required, and at least one of
+    them must come from a direct identifier (title, file name, parent folder, or
+    provider tags). This blocks keyword-stuffed descriptions from turning an
+    unrelated scene into Indo.
     """
     field_texts = _field_texts(item if isinstance(item, dict) else {})
     matches = _without_nested_matches(_collect_matches(field_texts))
@@ -312,11 +344,15 @@ def classify_indo(item: Dict[str, Any], min_score: float = 2) -> Dict[str, Any]:
     has_direct_support = any(
         set(matches[phrase]["fields"]) & _DIRECT_FIELDS for phrase in supporting_matches
     )
+    identity_signal = _has_explicit_indo_identity(item) and has_direct_support
     # A single generic clue is never enough. Explicit regional/adult vocabulary
-    # may pass alone; otherwise two independent supporting clues are required,
+    # may pass alone; an explicit Indonesian identity token in title/tags/parent
+    # also passes alone; otherwise two independent supporting clues are required,
     # including at least one direct identifier rather than a synopsis only.
     accepted = score >= threshold and bool(
-        strong_matches or (len(supporting_matches) >= 2 and has_direct_support)
+        strong_matches
+        or identity_signal
+        or (len(supporting_matches) >= 2 and has_direct_support)
     )
     return {
         "category": "indo" if accepted else None,

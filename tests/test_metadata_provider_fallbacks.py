@@ -34,6 +34,23 @@ class MovieTitleNormalizationTests(unittest.TestCase):
         candidates = meta._build_tmdb_search_candidates("Barfi Hindi", 2012)
         self.assertIn("Barfi", candidates)
 
+    def test_trailing_release_year_and_quality_tokens_are_trimmed(self):
+        candidates = meta._build_tmdb_search_candidates("Barfi 2012 Hindi", 2012)
+        self.assertEqual(candidates[0], "Barfi 2012 Hindi")
+        self.assertIn("Barfi", candidates)
+
+        candidates = meta._build_tmdb_search_candidates(
+            "Ramayana Rise of a Legend 2026 HDTC Hindi", 2026
+        )
+        self.assertEqual(candidates[0], "Ramayana Rise of a Legend 2026 HDTC Hindi")
+        self.assertIn("Ramayana Rise of a Legend", candidates)
+
+    def test_title_year_that_differs_from_release_year_is_kept(self):
+        candidates = meta._build_tmdb_search_candidates("Barfi 2012 Hindi", 1999)
+        self.assertNotIn("Barfi", candidates)
+        self.assertIn("Barfi 2012", candidates)
+        self.assertIn("2012", meta._build_tmdb_search_candidates("2012", 2012))
+
     def test_embedded_subtitle_blurb_is_trimmed_from_fallback_candidate(self):
         candidates = meta._build_tmdb_search_candidates(
             "Swallowed Star Movie 2: Battle of the Primordial Star Subtitle Indonesia Sub Bagus"
