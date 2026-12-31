@@ -1162,7 +1162,7 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
           new_category: category,
           lock,
           force,
-          learn: false,
+          learn: true,
           note: "Manual series edit from GUI v6",
         });
         setBulkNote(summarize(res));
