@@ -1144,19 +1144,27 @@ def _run_cloud_sync(
                 )
 
     auto_inventory_note = ""
-    if not incremental_entries and not TASK_MGR.cancellation_requested():
-        classification_ok = False
+    # Naming & Classification is deterministic, local-only and provider-free,
+    # so every successful inventory runs it, including an incremental Sync
+    # Cloud. Only the Enrich Metadata -> Search Subtitles follow-on stays
+    # limited to a full sync's newly discovered outside-app imports.
+    classification_ok = False
+    if not TASK_MGR.cancellation_requested():
         try:
             _run_classification_pass()
             classification_ok = True
         except Exception as exc:
             logger.warning("Cloud sync classification phase failed: %s", type(exc).__name__)
             errors.append("Some videos could not be classified.")
-        if classification_ok and not TASK_MGR.cancellation_requested():
-            new_external_ids = [int(mid) for mid, _entry in new_import_targets]
-            auto_result = _inventory_post_enrichment(new_external_ids)
-            if auto_result.get("summary"):
-                auto_inventory_note = " " + str(auto_result["summary"])
+    if (
+        classification_ok
+        and not incremental_entries
+        and not TASK_MGR.cancellation_requested()
+    ):
+        new_external_ids = [int(mid) for mid, _entry in new_import_targets]
+        auto_result = _inventory_post_enrichment(new_external_ids)
+        if auto_result.get("summary"):
+            auto_inventory_note = " " + str(auto_result["summary"])
 
     TASK_MGR.update(stage="Finalizing", message="Saving the sync report...")
     new_count = len(new_import_targets)
