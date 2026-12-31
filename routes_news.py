@@ -315,6 +315,44 @@ def api_news_agent_taste_reset():
     return jsonify({"ok": True, "message": "Learned taste profile reset."})
 
 
+@bp.route("/api/news/agent/feedback", methods=["POST"])
+def api_news_agent_feedback():
+    import taste_profile_service as taste_svc
+
+    data = request.get_json(silent=True) or {}
+    category = _clean_category(data.get("category"), "general")
+    title = _clean_text(data.get("title"), 200)
+    feedback = str(data.get("feedback") or "").strip().lower()
+    if not title:
+        return jsonify({"ok": False, "error": "A title is required."}), 400
+    if feedback not in ("like", "dislike", "clear"):
+        return jsonify({"ok": False, "error": "Feedback must be like, dislike, or clear."}), 400
+    raw_year = data.get("year")
+    year = None
+    if raw_year is not None and raw_year != "":
+        if isinstance(raw_year, bool):
+            return jsonify({"ok": False, "error": "Year must be between 1900 and 2100."}), 400
+        try:
+            year = int(raw_year)
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Year must be between 1900 and 2100."}), 400
+        if not 1900 <= year <= 2100:
+            return jsonify({"ok": False, "error": "Year must be between 1900 and 2100."}), 400
+    raw_genres = data.get("genres")
+    if raw_genres is not None and not isinstance(raw_genres, list):
+        return jsonify({"ok": False, "error": "Genres must be a list."}), 400
+    genres = []
+    for item in (raw_genres or [])[:10]:
+        if isinstance(item, str) and item.strip():
+            value = _clean_text(item, 80)
+            if value.casefold() not in {g.casefold() for g in genres}:
+                genres.append(value)
+    key = taste_svc.pick_feedback_target_key(category, title, year)
+    import smart_news_db as smart_db
+    smart_db.set_pick_feedback(category, key, feedback, label=title, metadata={"genres": genres, "year": year})
+    return jsonify({"ok": True, "feedback": None if feedback == "clear" else feedback})
+
+
 @bp.route("/api/news/agent/signal", methods=["POST"])
 def api_news_agent_signal():
     import taste_profile_service as taste_svc

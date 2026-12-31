@@ -19,7 +19,7 @@ import { durationText, renderLibraryCard, renderLibraryContent } from "./views/l
 import { renderLibraryFilters } from "./views/home-library-components.js";
 import { cancelHomeRequests } from "./views/home-rails.js";
 import { renderRoxxyView } from "./views/roxxy-native-entry.js";
-import { loadNewsFeed, renderNewsView } from "./views/news-entry.js";
+import { loadNewsFeed, renderNewsView, resetNewsCategory } from "./views/news-entry.js";
 import {
   finderManualNode as renderFinderManual,
   finderAvailabilityPanel as renderFinderAvailabilityPanel,
@@ -13566,10 +13566,7 @@ function selectCuratedSub(subId) {
       event.preventDefault();
       const newsCat = target.getAttribute("data-news-cat");
       const targetView = newsCat ? "news" : (target.getAttribute("data-v6-view") || "home");
-      if (targetView === "news") {
-        state.news.category = newsCat === "adult" ? "adult" : "general";
-        state.news.loaded = false;
-      }
+      if (newsCat) resetNewsCategory(state, newsCat === "adult" ? "adult" : "general");
       showView(targetView);
     });
     const taskChip = document.getElementById("v6-task-chip");
@@ -13699,6 +13696,7 @@ function selectCuratedSub(subId) {
         state.discover.tab = route.tab || "mainstream";
         if (state.discover.tab === "drunkenslug") applyDiscoverDsRoute(route.ds);
       }
+      if (route.view === "news") resetNewsCategory(state, route.tab === "adult" ? "adult" : "general");
       showView(route.view, { history: "none" });
       if (route.view === "discover") primeDiscoverTab(state.discover.tab);
     });

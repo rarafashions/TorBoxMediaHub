@@ -268,6 +268,7 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
         (2, "smart_app_pruning_indexes"),
         (3, "smart_topic_watches_new_titles"),
         (4, "download_sources"),
+        (5, "smart_news_feeder_results"),
     ]
     applied = {
         int(row[0])
@@ -343,6 +344,16 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_download_source_links_lookup "
             "ON download_source_links(category, association_scope, association_key)"
         )
+    if 5 not in applied:
+        cols = {
+            str(r[1])
+            for r in conn.execute("PRAGMA table_info(smart_sync_runs)").fetchall()
+        }
+        if "feeder_results_json" not in cols:
+            conn.execute(
+                "ALTER TABLE smart_sync_runs ADD COLUMN "
+                "feeder_results_json TEXT NOT NULL DEFAULT '[]'"
+            )
     for version, name in migrations:
         if version in applied:
             continue
@@ -623,14 +634,26 @@ def record_sync_run(
     articles_upserted: int = 0,
     picks_upserted: int = 0,
     note: str = "",
+    feeder_results: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     with get_connection() as conn:
         conn.execute(
             """INSERT INTO smart_sync_runs
-               (category, status, sources_checked, articles_upserted, picks_upserted, note, started_at, finished_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (category, status, sources_checked, articles_upserted, picks_upserted, note, now, now),
+               (category, status, sources_checked, articles_upserted, picks_upserted, note,
+                started_at, finished_at, feeder_results_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                category,
+                status,
+                sources_checked,
+                articles_upserted,
+                picks_upserted,
+                note,
+                now,
+                now,
+                json.dumps(feeder_results or [], ensure_ascii=False),
+            ),
         )
         conn.commit()
 
@@ -712,10 +735,46 @@ def get_news_feed(category: str, *, article_type: str = "all", query: str = "") 
                 (cat,),
             ).fetchall()
         ]
-        last_sync_row = conn.execute(
-            "SELECT * FROM smart_sync_runs WHERE category IN (?, 'all') ORDER BY id DESC LIMIT 1",
+        sync_rows = conn.execute(
+            "SELECT * FROM smart_sync_runs WHERE category IN (?, 'all') ORDER BY id DESC LIMIT 50",
             (cat,),
-        ).fetchone()
+        ).fetchall()
+
+    last_sync = dict(sync_rows[0]) if sync_rows else None
+    feeder_health: Dict[str, Dict[str, Any]] = {}
+    for run in sync_rows:
+        run_time = str(run["finished_at"] or run["started_at"] or "")
+        raw_results = _safe_json_loads(run["feeder_results_json"], [])
+        if not isinstance(raw_results, list):
+            continue
+        for result in raw_results:
+            if not isinstance(result, dict):
+                continue
+            feeder_key = str(result.get("key") or result.get("url") or result.get("name") or "").strip()
+            if not feeder_key:
+                continue
+            health = feeder_health.setdefault(
+                feeder_key,
+                {
+                    "key": feeder_key,
+                    "name": str(result.get("name") or feeder_key),
+                    "url": str(result.get("url") or ""),
+                    "last_status": str(result.get("status") or "unknown"),
+                    "last_checked_at": run_time,
+                    "last_success_at": "",
+                    "last_error": "",
+                    "items_last_run": int(result.get("items_upserted") or 0),
+                },
+            )
+            if not health["last_success_at"] and result.get("status") in ("success", "updated", "no_new_items"):
+                health["last_success_at"] = run_time
+            if not health["last_error"] and result.get("status") in (
+                "error", "blocked", "rate_limited", "invalid_xml", "empty", "no_items", "not_configured"
+            ):
+                health["last_error"] = str(result.get("message") or result.get("status") or "")[:240]
+
+    if last_sync is not None:
+        last_sync["feeders"] = _safe_json_loads(last_sync.pop("feeder_results_json", "[]"), [])
 
     return {
         "category": cat,
@@ -723,7 +782,8 @@ def get_news_feed(category: str, *, article_type: str = "all", query: str = "") 
         "picks": picks,
         "keywords": keywords,
         "sources": sources,
-        "last_sync": dict(last_sync_row) if last_sync_row else None,
+        "last_sync": last_sync,
+        "feeder_health": list(feeder_health.values()),
     }
 
 
@@ -778,6 +838,68 @@ def list_behavior_events(category: str, *, limit: int = 150) -> List[Dict[str, A
         item["metadata"] = _safe_json_loads(item.pop("metadata_json", "{}"), {})
         out.append(item)
     return out
+
+
+def set_pick_feedback(
+    category: str,
+    target_key: str,
+    feedback: str,
+    *,
+    label: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Replace or clear a user's explicit taste feedback for one category-scoped pick."""
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    key = str(target_key or "").strip()[:240]
+    value = str(feedback or "").strip().lower()
+    if not key or value not in ("like", "dislike", "clear"):
+        raise ValueError("Invalid pick feedback.")
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """DELETE FROM user_behavior_events
+               WHERE category = ? AND target_key = ?
+                 AND event_type IN ('pick_like', 'pick_dislike')""",
+            (cat, key),
+        )
+        if value != "clear":
+            conn.execute(
+                """INSERT INTO user_behavior_events
+                   (category, event_type, target_key, label, metadata_json, weight, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (cat, "pick_like" if value == "like" else "pick_dislike", key,
+                 str(label or "").strip()[:240], json.dumps(metadata or {}), 3.0, now),
+            )
+        # The cached profile is derived data. Remove only this category's cache row;
+        # retain all behavior events and user-authored feedback.
+        conn.execute("DELETE FROM user_taste_profile WHERE category = ?", (cat,))
+        conn.commit()
+
+
+def get_pick_feedback(category: str, target_keys: List[str]) -> Dict[str, str]:
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    keys = list(dict.fromkeys(str(key or "").strip()[:240] for key in target_keys if str(key or "").strip()))
+    if not keys:
+        return {}
+    result: Dict[str, str] = {}
+    with get_connection() as conn:
+        for start in range(0, len(keys), 400):
+            batch = keys[start:start + 400]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"""SELECT target_key, event_type FROM user_behavior_events
+                    WHERE category = ? AND target_key IN ({placeholders})
+                      AND event_type IN ('pick_like', 'pick_dislike')
+                    ORDER BY id DESC""",
+                (cat, *batch),
+            ).fetchall()
+            for row in rows:
+                key = str(row["target_key"] or "")
+                if key not in result:
+                    result[key] = "like" if row["event_type"] == "pick_like" else "dislike"
+    return result
 
 
 def upsert_taste_profile(

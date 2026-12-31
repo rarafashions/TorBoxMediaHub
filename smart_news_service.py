@@ -104,6 +104,30 @@ GENERAL_SOURCES: List[Dict[str, Any]] = [
 
 ADULT_SOURCES: List[Dict[str, Any]] = [
     {
+        "source_key": "avn_news",
+        "name": "AVN News",
+        "category": "adult",
+        "base_url": "https://avn.com/feed/articles.rss",
+        "source_type": "editorial",
+        "description": "AVN editorial reporting on adult video releases, performers, studios, and industry developments.",
+    },
+    {
+        "source_key": "xbiz_movies_stars",
+        "name": "XBIZ Movies & Stars",
+        "category": "adult",
+        "base_url": "https://www.xbiz.com/rss/news/movies-stars.xml",
+        "source_type": "editorial",
+        "description": "XBIZ Movies & Stars news and feature reporting on adult video releases and performers.",
+    },
+    {
+        "source_key": "xbiz_european_market",
+        "name": "XBIZ European Market",
+        "category": "adult",
+        "base_url": "https://www.xbiz.com/rss/news/europe.xml",
+        "source_type": "editorial",
+        "description": "XBIZ European Market reporting, kept separate from JAV/FANZA and U.S. studio coverage.",
+    },
+    {
         "source_key": "avn_awards",
         "name": "AVN Awards",
         "category": "adult",
@@ -432,6 +456,113 @@ def _extract_rss_image(item: ET.Element, raw_desc: str = "") -> str:
     return ""
 
 
+def _rss_child_text(item: ET.Element, names: tuple[str, ...]) -> str:
+    for child in item:
+        local_name = str(child.tag or "").rsplit("}", 1)[-1].split(":")[-1].lower()
+        if local_name not in names:
+            continue
+        value = "".join(child.itertext()).strip()
+        if value:
+            return value
+        if local_name == "link":
+            href = _safe_source_url(child.attrib.get("href"))
+            if href:
+                return href
+    return ""
+
+
+def _rss_entries(root: ET.Element) -> List[ET.Element]:
+    items = [node for node in root.iter() if str(node.tag or "").rsplit("}", 1)[-1].lower() == "item"]
+    if items:
+        return items
+    return [node for node in root.iter() if str(node.tag or "").rsplit("}", 1)[-1].lower() == "entry"]
+
+
+def _canonical_article_url(value: str) -> str:
+    safe = _safe_source_url(value)
+    if not safe:
+        return ""
+    parsed = urllib.parse.urlsplit(safe)
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        return ""
+    if port and not ((parsed.scheme.lower() == "http" and port == 80) or (parsed.scheme.lower() == "https" and port == 443)):
+        host = f"{host}:{port}"
+    query = [
+        (key, val)
+        for key, val in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.lower().startswith("utm_") and key.lower() not in {"fbclid", "gclid", "mc_cid", "mc_eid", "ref"}
+    ]
+    path = parsed.path or "/"
+    if path != "/":
+        path = path.rstrip("/")
+    return urllib.parse.urlunsplit((parsed.scheme.lower(), host, path, urllib.parse.urlencode(sorted(query)), ""))
+
+
+def _rss_article_key(category: str, source_url: str, title: str) -> str:
+    canonical = _canonical_article_url(source_url)
+    if canonical:
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+        return f"rss_{category}_{digest}"
+    key_slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:48]
+    return f"rss_{category}_title_{key_slug}"
+
+
+def _summary_from_source(summary: str, body_text: str) -> str:
+    source_summary = _clean_html_snippet(summary, limit=240)
+    if len(source_summary) >= 120:
+        return source_summary
+    blocks = [part.strip() for part in re.split(r"\n\s*\n", str(body_text or "")) if part.strip()]
+    candidate = source_summary
+    for block in blocks:
+        clean = _clean_html_snippet(block, limit=240)
+        if clean and clean not in candidate:
+            candidate = f"{candidate} {clean}".strip()
+        if len(candidate) >= 120:
+            break
+    if len(candidate) > 240:
+        candidate = candidate[:240].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    return candidate or source_summary
+
+
+def _associate_article_picks(article_id: int, category: str, article_text: str, conn: Any) -> int:
+    """Associate only exact, multi-word pick titles present in this source article."""
+    normalized_text = re.sub(r"[^a-z0-9]+", " ", str(article_text or "").casefold()).strip()
+    if not normalized_text:
+        return 0
+    padded_text = f" {normalized_text} "
+    rows = conn.execute(
+        "SELECT id, title FROM smart_curated_picks WHERE category = ? AND (article_id IS NULL OR article_id = ?) "
+        "ORDER BY updated_at DESC LIMIT 240",
+        (category, article_id),
+    ).fetchall()
+    linked = 0
+    for row in rows:
+        pick_title = re.sub(r"\s*\(\d{4}\)\s*$", "", str(row["title"] or "").strip())
+        normalized_pick = re.sub(r"[^a-z0-9]+", " ", pick_title.casefold()).strip()
+        if len(normalized_pick) < 12 or len(normalized_pick.split()) < 2:
+            continue
+        if f" {normalized_pick} " not in padded_text:
+            continue
+        cursor = conn.execute(
+            "UPDATE smart_curated_picks SET article_id = ? WHERE id = ? AND (article_id IS NULL OR article_id = ?)",
+            (article_id, row["id"], article_id),
+        )
+        linked += max(0, cursor.rowcount)
+        if linked >= 6:
+            break
+    return linked
+
+
+def _finish_feeder_result(result: Dict[str, Any], result_out: Optional[Dict[str, Any]]) -> int:
+    if result_out is not None:
+        result_out.clear()
+        result_out.update(result)
+    return int(result.get("items_upserted") or 0)
+
+
 def _fetch_rss_articles(
     feed_url: str,
     *,
@@ -439,42 +570,70 @@ def _fetch_rss_articles(
     article_type: str,
     source_name: str,
     badge_label: str,
+    source_key: str = "",
     limit: int = 5,
     conn: Any = None,
+    result_out: Optional[Dict[str, Any]] = None,
 ) -> int:
     """Fetch live editorial articles from an RSS/Atom feed and enrich shallow stories via article scraper."""
     try:
         resp = meta_eng.HTTP_SESSION.get(feed_url, timeout=6)
-        if resp.status_code != 200 or not resp.text:
-            return 0
+        status_code = int(getattr(resp, "status_code", 0) or 0)
+        if status_code != 200:
+            status = "blocked" if status_code in (401, 403) else "rate_limited" if status_code == 429 else "error"
+            return _finish_feeder_result({
+                "key": source_key or feed_url,
+                "name": source_name,
+                "url": feed_url,
+                "status": status,
+                "items_seen": 0,
+                "items_upserted": 0,
+                "message": f"HTTP {status_code}",
+            }, result_out)
+        if not getattr(resp, "text", ""):
+            return _finish_feeder_result({"key": source_key or feed_url, "name": source_name, "url": feed_url, "status": "empty", "items_seen": 0, "items_upserted": 0, "message": "Feed response was empty."}, result_out)
         root = ET.fromstring(resp.text)
-    except Exception:
-        return 0
+    except ET.ParseError:
+        return _finish_feeder_result({"key": source_key or feed_url, "name": source_name, "url": feed_url, "status": "invalid_xml", "items_seen": 0, "items_upserted": 0, "message": "Feed response was not valid RSS/Atom XML."}, result_out)
+    except Exception as exc:
+        return _finish_feeder_result({"key": source_key or feed_url, "name": source_name, "url": feed_url, "status": "error", "items_seen": 0, "items_upserted": 0, "message": str(exc)[:240] or "Request failed."}, result_out)
 
-    upserted = 0
-    items = root.findall(".//item")[:limit]
+    items = _rss_entries(root)[:limit]
+    if not items:
+        return _finish_feeder_result({"key": source_key or feed_url, "name": source_name, "url": feed_url, "status": "empty", "items_seen": 0, "items_upserted": 0, "message": "Feed returned no entries."}, result_out)
+    changed_count = 0
+    new_count = 0
+    known_rows = []
+    if conn is not None:
+        known_rows = conn.execute(
+            "SELECT article_key, source_url FROM smart_news_articles WHERE category = ? AND article_key LIKE 'rss\\_%' ESCAPE '\\'",
+            (category,),
+        ).fetchall()
     for idx, item in enumerate(items, start=1):
-        title = str(item.findtext("title") or "").strip()
-        link = str(item.findtext("link") or "").strip()
-        raw_desc = str(item.findtext("description") or "")
+        title = _rss_child_text(item, ("title",))
+        link = _rss_child_text(item, ("link", "guid", "id"))
+        raw_desc = _rss_child_text(item, ("description", "summary", "content", "encoded"))
         desc = _clean_html_snippet(raw_desc)
         cover_url = _extract_rss_image(item, raw_desc)
-        pub_raw = str(item.findtext("pubDate") or "").strip()
+        pub_raw = _rss_child_text(item, ("pubdate", "published", "updated", "date"))
         pub_date = datetime.now().strftime("%Y-%m-%d")
         if pub_raw:
             try:
                 from email.utils import parsedate_to_datetime
                 pub_date = parsedate_to_datetime(pub_raw).strftime("%Y-%m-%d")
             except Exception:
-                pass
+                try:
+                    pub_date = datetime.fromisoformat(pub_raw.replace("Z", "+00:00")).strftime("%Y-%m-%d")
+                except ValueError:
+                    pass
         if not title:
             continue
 
         body_text = desc
-        safe_link = _safe_source_url(link)
-        if safe_link and (len(desc) < 140 or not cover_url):
+        item_link = _safe_source_url(link)
+        if item_link and (len(desc) < 140 or not cover_url):
             scraped = scraper_eng.scrape_article_content(
-                safe_link,
+                item_link,
                 source_name=source_name,
                 category=category,
                 timeout_s=6.0,
@@ -488,28 +647,59 @@ def _fetch_rss_articles(
                 if scraped.get("body_text"):
                     body_text = str(scraped["body_text"])
 
-        key_slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:48]
-        smart_db.upsert_article(
-            {
-                "article_key": f"rss_{category}_{key_slug}",
-                "category": category,
-                "article_type": article_type,
-                "title": title,
-                "subtitle": f"Live from {source_name}",
-                "summary": desc or f"Editorial feature from {source_name}.",
-                "body_text": body_text or desc or f"Read the full story at {source_name}.",
-                "source_name": source_name,
-                "source_url": safe_link or _safe_source_url(feed_url),
-                "cover_url": cover_url,
-                "badge_label": badge_label,
-                "published_at": pub_date,
-                "featured": 1 if idx == 1 else 0,
-                "tags": [category, article_type, "live"],
-            },
-            conn=conn,
+        safe_link = item_link or _safe_source_url(feed_url)
+        canonical_link = _canonical_article_url(item_link)
+        existing = next(
+            (row for row in known_rows if canonical_link and _canonical_article_url(str(row["source_url"] or "")) == canonical_link),
+            None,
         )
-        upserted += 1
-    return upserted
+        article_key = str(existing["article_key"]) if existing else _rss_article_key(category, item_link, title)
+        summary = _summary_from_source(desc, body_text)
+        article = {
+            "article_key": article_key,
+            "category": category,
+            "article_type": article_type,
+            "title": title,
+            "subtitle": f"Live from {source_name}",
+            "summary": summary or f"Editorial update from {source_name}.",
+            "body_text": body_text or desc,
+            "source_name": source_name,
+            "source_url": safe_link,
+            "cover_url": cover_url,
+            "badge_label": badge_label,
+            "published_at": pub_date,
+            "featured": 1 if idx == 1 else 0,
+            "tags": [category, article_type, "live", source_key or source_name],
+        }
+        old_row = conn.execute(
+            "SELECT title, summary, body_text, cover_url, published_at, source_name FROM smart_news_articles WHERE article_key = ?",
+            (article_key,),
+        ).fetchone() if conn is not None else None
+        if old_row is not None and not article["cover_url"]:
+            article["cover_url"] = str(old_row["cover_url"] or "")
+        changed = old_row is None or any(
+            str(old_row[field] or "") != str(article[field] or "")
+            for field in ("title", "summary", "body_text", "cover_url", "published_at", "source_name")
+        )
+        article_id = smart_db.upsert_article(article, conn=conn)
+        if conn is not None:
+            _associate_article_picks(article_id, category, f"{title}\n\n{summary}\n\n{body_text}", conn)
+        changed_count += int(changed)
+        new_count += int(old_row is None)
+        if existing is None and item_link:
+            known_rows.append({"article_key": article_key, "source_url": safe_link})
+
+    status = "updated" if changed_count else "no_new_items"
+    message = f"{new_count} new, {changed_count - new_count} updated, {len(items)} checked."
+    return _finish_feeder_result({
+        "key": source_key or feed_url,
+        "name": source_name,
+        "url": feed_url,
+        "status": status,
+        "items_seen": len(items),
+        "items_upserted": changed_count,
+        "message": message,
+    }, result_out)
 
 
 def _sync_local_discovery_picks(category: str, conn: Any) -> int:
@@ -749,7 +939,31 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
         rel_picks = picks_by_article.get(art.get("id"), [])
         if not art.get("cover_url"):
             art["cover_url"] = next((p.get("poster_url") for p in rel_picks if p.get("poster_url")), "") or ""
-        art["brief_points"] = ARTICLE_BRIEF_POINTS.get(key) or _build_dynamic_brief_points(art, rel_picks)
+        saved_brief_points = ARTICLE_BRIEF_POINTS.get(key)
+        art["brief_points"] = saved_brief_points or _build_dynamic_brief_points(art, rel_picks)
+        art["brief_points_origin"] = "tmh_editorial" if saved_brief_points else "source_derived"
+
+        body_text = str(art.get("body_text") or "").strip()
+        meaningful_body = re.sub(r"\s+", " ", body_text).strip()
+        body_paragraphs = [
+            paragraph.strip()
+            for paragraph in re.split(r"\n\s*\n", body_text)
+            if len(re.sub(r"\s+", " ", paragraph).strip()) >= 45
+            and not paragraph.strip().lower().startswith("featured in this guide:")
+        ]
+        full_article = len(meaningful_body) >= 400 and len(body_paragraphs) >= 2
+        if full_article:
+            art["content_status"] = "full_article"
+            art["content_label"] = "Full article text captured"
+            art["content_notice"] = ""
+        elif str(key).startswith("rss_"):
+            art["content_status"] = "short_update"
+            art["content_label"] = "Short feed update"
+            art["content_notice"] = "The source text is brief; open the original source for full coverage."
+        else:
+            art["content_status"] = "curated_guide"
+            art["content_label"] = "Curated guide"
+            art["content_notice"] = "This is a curated guide, not a captured full article."
 
         src_url = _safe_source_url(art.get("source_url"))
         src_name = str(art.get("source_name") or "source").strip()
@@ -768,7 +982,7 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
                     reason = str(c_payload.get("note") or c_status or "blocked or unreachable").strip()
                     source_notice = (
                         f"Live data could not be retrieved from {src_name} ({reason}). "
-                        "Showing related imagery and curated titles only — visit the source link below to read the original page."
+                        "Showing the saved feed text or guide and related picks — visit the source link below for the publisher's current page."
                     )
             elif str(key).startswith("rss_") and len(str(art.get("body_text") or "")) < 140:
                 scrape_status = "unavailable"
@@ -779,8 +993,8 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
             elif not str(key).startswith("rss_") and key != "gen_tmdb_weekly_trending":
                 scrape_status = "unscraped"
                 source_notice = (
-                    f"Live page content from {src_name} has not been fetched yet (or is not directly scrapable). "
-                    "Showing related imagery and curated titles — visit the source link below."
+                    f"The publisher's full page from {src_name} has not been captured (or is not directly scrapable). "
+                    "Showing the saved guide and related picks — visit the source link below."
                 )
         art["scrape_status"] = scrape_status
         art["source_notice"] = source_notice
@@ -797,7 +1011,7 @@ _REFERENCE_FEEDS = {
     ),
     "adult": (
         "https://avn.com/awards",
-        "https://xbizawards.xbiz.com/",
+        "https://www.xbiz.com/p/xbiz-awards",
     ),
 }
 
@@ -807,12 +1021,17 @@ def _reference_scrape_picks(category: str, *, query: str = "", force: bool = Fal
     catalog = ref_cat.load_reference_catalog().get(category, {})
     sources = {str(row.get("url") or ""): row for row in catalog.get("sources", []) if isinstance(row, dict)}
     terms = ref_cat._tokens(query)
-    picks, notices, checked = [], [], 0
+    picks, notices, checked, feeder_results = [], [], 0, []
     for url in _REFERENCE_FEEDS.get(category, ()):
         TASK_MGR.raise_if_cancelled()
         source = sources.get(url)
         if not source:
             notices.append("Reference feed: not present in the local catalog")
+            feeder_results.append({
+                "key": f"reference:{category}:{url}", "name": "Reference feed", "url": url,
+                "status": "not_configured", "items_seen": 0, "items_upserted": 0,
+                "message": "URL is not present in the local reference catalog.",
+            })
             continue
         name = str(source.get("source_title") or source.get("publisher") or "Reference feed")
         checked += 1
@@ -822,14 +1041,26 @@ def _reference_scrape_picks(category: str, *, query: str = "", force: bool = Fal
             )
         except TaskCancelled:
             raise
-        except Exception:
-            result = {"ok": False, "status": "error"}
+        except Exception as exc:
+            result = {"ok": False, "status": "error", "note": str(exc)[:240]}
         if not result.get("ok"):
-            notices.append(f"{name}: {result.get('status') or 'unavailable'}")
+            status = str(result.get("status") or "error")
+            message = str(result.get("note") or status)[:240]
+            notices.append(f"{name}: {message}")
+            feeder_results.append({
+                "key": f"reference:{category}:{url}", "name": name, "url": url,
+                "status": status, "items_seen": 0, "items_upserted": 0, "message": message,
+            })
             continue
         if not result.get("items"):
             notices.append(f"{name}: no entries extracted")
+            feeder_results.append({
+                "key": f"reference:{category}:{url}", "name": name, "url": url,
+                "status": "no_items", "items_seen": 0, "items_upserted": 0,
+                "cached": bool(result.get("cached")), "message": "No entries extracted.",
+            })
             continue
+        before_count = len(picks)
         for item in result.get("items") or []:
             if not isinstance(item, dict):
                 continue
@@ -860,7 +1091,15 @@ def _reference_scrape_picks(category: str, *, query: str = "", force: bool = Fal
                 "award_status": "Cached reference feed" if result.get("cached") else "Reference feed", "genres": [],
                 "keywords": [query.lower()] if query else [], "rank_order": 50 + len(picks),
             })
-    return picks, notices, checked
+        matched = len(picks) - before_count
+        feeder_results.append({
+            "key": f"reference:{category}:{url}", "name": name, "url": url,
+            "status": "success" if matched else "no_new_items",
+            "items_seen": len(result.get("items") or []), "items_upserted": matched,
+            "cached": bool(result.get("cached")),
+            "message": f"{matched} matching pick(s) from {len(result.get('items') or [])} extracted item(s).",
+        })
+    return picks, notices, checked, feeder_results
 
 
 def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
@@ -869,12 +1108,11 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
     cat = str(category or "all").strip().lower()
     if cat not in ("general", "adult", "all"):
         cat = "all"
-    scraped_picks, scrape_notices, sources_checked = [], [], 0
+    scraped_picks, feeder_results = [], []
     for scrape_cat in (("general", "adult") if cat == "all" else (cat,)):
-        rows, notices, checked = _reference_scrape_picks(scrape_cat)
+        rows, _notices, _checked, results = _reference_scrape_picks(scrape_cat)
         scraped_picks.extend(rows)
-        scrape_notices.extend(notices)
-        sources_checked += checked
+        feeder_results.extend(results)
     articles_upserted = 0
     picks_upserted = 0
     notes: List[str] = []
@@ -889,41 +1127,61 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
             TASK_MGR.raise_if_cancelled()
             smart_db.upsert_pick(pick, conn=conn)
             picks_upserted += 1
-        if scraped_picks:
-            notes.append(f"Reference feeds ({len(scraped_picks)} picks)")
-        notes.extend(scrape_notices)
         TASK_MGR.raise_if_cancelled()
 
         if cat in ("general", "all"):
-            sources_checked += 1
+            rt_result: Dict[str, Any] = {}
             rt_count = _fetch_rss_articles(
                 "https://editorial.rottentomatoes.com/feed/",
                 category="general",
                 article_type="hot_news",
                 source_name="Rotten Tomatoes",
                 badge_label="Live Editorial",
+                source_key="rotten_tomatoes_editorial_rss",
                 limit=4,
                 conn=conn,
+                result_out=rt_result,
             )
-            if rt_count:
-                articles_upserted += rt_count
-                notes.append(f"Rotten Tomatoes ({rt_count} stories)")
+            if not rt_result:
+                rt_result = {
+                    "key": "rotten_tomatoes_editorial_rss", "name": "Rotten Tomatoes",
+                    "url": "https://editorial.rottentomatoes.com/feed/",
+                    "status": "updated" if rt_count else "no_new_items",
+                    "items_seen": rt_count, "items_upserted": rt_count,
+                    "message": f"{rt_count} article(s) processed.",
+                }
+            feeder_results.append(rt_result)
+            articles_upserted += int(rt_result.get("items_upserted") or 0)
             TASK_MGR.raise_if_cancelled()
 
         if cat in ("adult", "all"):
-            sources_checked += 1
-            avn_count = _fetch_rss_articles(
-                "https://avn.com/rss",
-                category="adult",
-                article_type="hot_news",
-                source_name="AVN News",
-                badge_label="Live AVN",
-                limit=4,
-                conn=conn,
+            adult_rss_feeds = (
+                ("avn_news", "AVN News", "https://avn.com/feed/articles.rss", "Live AVN"),
+                ("xbiz_movies_stars", "XBIZ Movies & Stars", "https://www.xbiz.com/rss/news/movies-stars.xml", "Live XBIZ · Movies & Stars"),
+                ("xbiz_european_market", "XBIZ European Market", "https://www.xbiz.com/rss/news/europe.xml", "Live XBIZ · European Market"),
             )
-            if avn_count:
-                articles_upserted += avn_count
-                notes.append(f"AVN News ({avn_count} stories)")
+            for source_key, source_name, feed_url, badge_label in adult_rss_feeds:
+                result: Dict[str, Any] = {}
+                item_count = _fetch_rss_articles(
+                    feed_url,
+                    category="adult",
+                    article_type="hot_news",
+                    source_name=source_name,
+                    badge_label=badge_label,
+                    source_key=source_key,
+                    limit=4,
+                    conn=conn,
+                    result_out=result,
+                )
+                if not result:
+                    result = {
+                        "key": source_key, "name": source_name, "url": feed_url,
+                        "status": "updated" if item_count else "no_new_items",
+                        "items_seen": item_count, "items_upserted": item_count,
+                        "message": f"{item_count} article(s) processed.",
+                    }
+                feeder_results.append(result)
+                articles_upserted += int(result.get("items_upserted") or 0)
             TASK_MGR.raise_if_cancelled()
 
         # Enrich any existing RSS articles missing cover_url or with shallow body_text (< 140 chars).
@@ -970,20 +1228,49 @@ def refresh_news_feed(category: str = "all") -> Dict[str, Any]:
 
         conn.commit()
 
-    note = "Refreshed: " + ", ".join(notes) if notes else "Curated picks & local discovery cache synced."
+    sources_checked = sum(
+        1 for result in feeder_results if result.get("status") != "not_configured"
+    )
+    failures = [
+        result for result in feeder_results
+        if result.get("status") not in ("success", "updated", "no_new_items")
+    ]
+    successful = [
+        result for result in feeder_results
+        if result.get("status") in ("success", "updated", "no_new_items")
+    ]
+    sync_status = "failed" if feeder_results and not successful else "partial" if failures else "completed"
+    feeder_notes = [
+        f"{result.get('name')}: {result.get('message') or result.get('status')}"
+        for result in feeder_results
+    ]
+    if scraped_picks:
+        notes.append(f"Reference feeds ({len(scraped_picks)} picks)")
+    if picks_upserted:
+        notes.append(f"Local discovery ({picks_upserted} picks)")
+    notes.extend(feeder_notes)
+    note = "Refresh " + sync_status + (": " + "; ".join(notes) if notes else ". No feeder results were recorded.")
     smart_db.record_sync_run(
         cat,
-        "completed",
+        sync_status,
         sources_checked=max(1, sources_checked),
         articles_upserted=articles_upserted,
         picks_upserted=picks_upserted,
         note=note,
+        feeder_results=feeder_results,
     )
     try:
         smart_db.prune_smart_data()
     except Exception:
         logger.warning("Smart App pruning after News refresh failed.")
-    return {"ok": True, "articles_upserted": articles_upserted, "picks_upserted": picks_upserted, "note": note}
+    return {
+        "ok": sync_status != "failed",
+        "status": sync_status,
+        "articles_upserted": articles_upserted,
+        "picks_upserted": picks_upserted,
+        "feeders": feeder_results,
+        "note": note,
+    }
 
 
 def _normalize_tmdb_row(row: Dict[str, Any], default_source: str = "TMDB") -> Optional[Dict[str, Any]]:
@@ -1157,7 +1444,7 @@ def explore_topic(
     topic_label = str(label or q or "Curated Picks").strip()
     tag = re.sub(r"[^a-z0-9]+", "_", (keyword_key or q or topic_label).lower()).strip("_")[:48]
 
-    scraped_picks, scrape_notices, _ = _reference_scrape_picks(cat, query=q, force=refresh, use_playwright=use_playwright) if q else ([], [], 0)
+    scraped_picks, scrape_notices, _, _ = _reference_scrape_picks(cat, query=q, force=refresh, use_playwright=use_playwright) if q else ([], [], 0, [])
 
     with smart_db.get_connection() as conn:
         tag_pattern = smart_db._like_contains(tag) if tag else "%\x00%"
