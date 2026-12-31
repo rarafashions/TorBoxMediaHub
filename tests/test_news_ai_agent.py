@@ -588,6 +588,37 @@ class NewsAiAgentTests(unittest.TestCase):
         self.assertTrue(result["fallback"])
         self.assertTrue(result["degraded"])
 
+    def test_indonesian_prompt_gets_english_curator_copy_and_english_only_instruction(self):
+        response = {"assistant_reply": "Saya sudah menyiapkan rencana pencarian.",
+                    "suggested_refinements": ["Pilih tahun rilis"],
+                    "proposed_plan": {"search_query": "mystery film", "content_hint": "all"}}
+        captured = {}
+
+        def generate_json(system_prompt, user_prompt, **kwargs):
+            captured["system_prompt"] = system_prompt
+            captured["user_prompt"] = user_prompt
+            return {"data": response, "provider": "fixture", "fallback": False}
+
+        with patch.object(agent.llm_client, "generate_json", side_effect=generate_json):
+            result = agent.chat_narrow_down("general", "tolong cari film misteri")
+
+        self.assertIn("Always reply in English", captured["system_prompt"])
+        self.assertIn("tolong cari film misteri", captured["user_prompt"])
+        self.assertIn("I prepared a curation plan", result["assistant_reply"])
+        self.assertTrue(all("tahun" not in item.lower() for item in result["suggested_refinements"]))
+        self.assertEqual(result["proposed_plan"]["search_query"], "mystery film")
+
+    def test_english_model_copy_and_proper_title_are_preserved(self):
+        response = {"assistant_reply": "I found a useful direction.",
+                    "suggested_refinements": ["Focus on mystery"],
+                    "proposed_plan": {"search_query": "mystery", "content_hint": "all"}}
+        with patch.object(agent.llm_client, "generate_json", return_value={
+            "data": response, "provider": "fixture", "fallback": False,
+        }):
+            result = agent.chat_narrow_down("general", "film misteri")
+        self.assertEqual(result["assistant_reply"], "I found a useful direction.")
+        self.assertEqual(result["suggested_refinements"], ["Focus on mystery"])
+
     def test_short_theme_prompt_uses_theme_in_fallback(self):
         messages = [{"role": "user", "content": "show me a defloration videos"}]
         plan = agent._heuristic_chat_narrow("adult", messages, {})["proposed_plan"]

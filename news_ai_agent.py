@@ -422,7 +422,7 @@ def _heuristic_plan(category: str, prompt: str, taste_record: Dict[str, Any]) ->
 
     profile = (taste_record or {}).get("profile") or {}
     top_genres = [g["name"] for g in (profile.get("top_genres") or [])[:2]]
-    note = f"Searching reference feeds and local catalogs for '{person_name or cleaned}'"
+    note = "Searching reference feeds and local catalogs for the requested topic."
     if target_sources:
         note += f" and {', '.join(target_sources)}"
     if hints:
@@ -462,6 +462,7 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
     if category == "adult":
         sys_prompt = (
             "You are an adult & cinema erotica media search planner for TorBoxMediaHub (covering International/Western/European scenes, JAV, and classic arthouse erotica). "
+            "All user-facing text, including agent_note and recommendation reasons, must be in English regardless of the language used in the user's prompt. Do not quote or translate the prompt. Preserve proper titles and release codes. "
             "CRITICAL: NEVER invent, translate, or fabricate English movie titles (such as 'Street Scouting Survival' or 'Audition Trap'). "
             "NEVER recommend Gay, homosexual, or LGBT titles. "
             "Deprioritize hardcore, BDSM, and anal content; strongly prefer softcore, story-driven drama, cinema erotica, narrative features, reality-style, variety/game-show, and documentary-style formats. "
@@ -485,6 +486,7 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
     else:
         sys_prompt = (
             "You are an expert film, TV, and media curator for TorBoxMediaHub. "
+            "All user-facing text, including agent_note and recommendation reasons, must be in English regardless of the language used in the user's prompt. Do not quote or translate the prompt. Preserve proper titles. "
             "Given the user's request and their taste profile, directly recommend real, accurate titles AND provide a structured search plan. "
             "Return a compact JSON object with keys: "
             "recommended_titles (array of 6-10 objects: {\"title\": string, \"year\": integer|null, \"media_type\": \"movie\"|\"tv\", \"reason\": string}), "
@@ -540,6 +542,11 @@ def _llm_plan(category: str, prompt: str, taste_record: Optional[Dict[str, Any]]
         plan = _heuristic_plan(category, prompt, taste_record)
     plan = dict(plan)
     plan["agent_note"] = _reference_plan_note(plan.get("agent_note"))
+    if _contains_indonesian_text(plan.get("agent_note")):
+        plan["agent_note"] = "Searching reference feeds and local catalogs for the requested topic."
+    for recommendation in plan.get("recommended_titles") or []:
+        if isinstance(recommendation, dict) and _contains_indonesian_text(recommendation.get("reason")):
+            recommendation["reason"] = "Suggested match for the search plan."
     return {
         "plan": plan,
         "provider": res.get("provider") or "local_heuristic",
@@ -579,13 +586,13 @@ def _heuristic_chat_narrow(category: str, messages: List[Dict[str, str]], taste_
             ]
         else:
             reply = (
-                f"I prepared a search plan for '{last_user}'. "
+                "I prepared a search plan for your request. "
                 "Reply to narrow down year, sub-genre, or performer, or click Approve & Execute Search."
             )
             refinements = ["2023–2026 releases only", "Exclude titles in Library"]
     else:
         reply = (
-            f"I prepared a curation plan for '{last_user}'. "
+            "I prepared a curation plan for your request. "
             "Would you like to narrow down release years, mood, or sub-genre, or click Approve & Execute Search?"
         )
         refinements = ["2020–2026 releases only", "Focus on drama & mystery", "Exclude titles in Library"]
@@ -595,6 +602,20 @@ def _heuristic_chat_narrow(category: str, messages: List[Dict[str, str]], taste_
         "proposed_plan": plan,
         "ready_to_execute": True,
     }
+
+
+_INDONESIAN_RESPONSE_WORDS = re.compile(
+    r"\b(?:saya|anda|kamu|yang|untuk|dengan|dari|lebih|ingin|apakah|silakan|"
+    r"pilih|cari|judul|tahun|hasil|bisa|mau|berikut|tentang|sesuai|tersebut|"
+    r"atau|dan|cerita|tema|pencarian|rekomendasi|tolong|cocok|suka|tidak|"
+    r"akan|bantu|menyukai|adalah|ini|itu|filmnya|serialnya)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _contains_indonesian_text(value: Any) -> bool:
+    """Detect common Indonesian function words in user-facing AI copy."""
+    return bool(_INDONESIAN_RESPONSE_WORDS.search(str(value or "")))
 
 
 def chat_narrow_down(
@@ -628,11 +649,11 @@ def chat_narrow_down(
     if cat == "adult":
         sys_prompt = (
             "You are an interactive media curation assistant for TorBoxMediaHub (Adults 18+: International/Western/European scenes, JAV, and cinema erotica). "
+            "Always reply in English, regardless of the language used by the user. All user-facing text and suggested refinements must be English. Do not quote or translate the user's prompt; preserve original titles and release codes. "
             "Your job is to have a brief narrow-down Q&A with the user BEFORE running the search, and propose an accurate search plan. "
             "CRITICAL: NEVER invent fake English movie titles and NEVER use generic studio prefixes (like MIGD/SSIS/MIDV) for thematic requests. "
             "Use content_hint='jav' ONLY when the user explicitly asks for JAV, Japanese releases, or a JAV code; use 'english_adult' for Western/European/Czech themes; otherwise use 'all' for balanced International + JAV search. "
             "Use concise ENGLISH thematic keywords that match ThePornDB titles/descriptions (e.g. 'defloration', 'cheating wife', 'married woman', 'blackmail'). "
-            "Reply in the same language as the user (Indonesian if user writes Indonesian, English if English). "
             "Return JSON only with keys: "
             "assistant_reply (1-2 friendly sentences clarifying/narrowing down sub-themes or confirming the search plan), "
             "suggested_refinements (array of 2-4 short clickable follow-up options to narrow down), "
@@ -643,8 +664,8 @@ def chat_narrow_down(
     else:
         sys_prompt = (
             "You are an interactive film & TV curation assistant for TorBoxMediaHub. "
+            "Always reply in English, regardless of the language used by the user. All user-facing text and suggested refinements must be English. Do not quote or translate the user's prompt; preserve original titles. "
             "Have a brief narrow-down Q&A with the user BEFORE running the search, and propose a structured curation plan. "
-            "Reply in the same language as the user (Indonesian if user writes Indonesian, English if English). "
             "Return JSON only with keys: "
             "assistant_reply (1-2 friendly sentences asking a helpful narrow-down question or confirming the plan), "
             "suggested_refinements (array of 2-4 short clickable follow-up options to narrow down), "
@@ -678,6 +699,11 @@ def chat_narrow_down(
     first_user = active_turns[0] if active_turns else prompt
     stabilized_plan = _stabilize_short_theme_plan(data.get("proposed_plan") or {}, first_user, cat)
     stabilized_plan["agent_note"] = _reference_plan_note(stabilized_plan.get("agent_note"))
+    if _contains_indonesian_text(stabilized_plan.get("agent_note")):
+        stabilized_plan["agent_note"] = "Searching reference feeds and local catalogs for the requested topic."
+    for recommendation in stabilized_plan.get("recommended_titles") or []:
+        if isinstance(recommendation, dict) and _contains_indonesian_text(recommendation.get("reason")):
+            recommendation["reason"] = "Suggested match for the search plan."
     if cat == "adult":
         # Apply explicit refinements to the plan shown for approval, even when
         # the model omitted them. Unknown market remains unknown at execution.
@@ -690,6 +716,14 @@ def chat_narrow_down(
             years = [int(y) for y in re.findall(r"\b(?:19\d{2}|20\d{2})\b", text)]
             if len(years) >= 2:
                 stabilized_plan["year_min"], stabilized_plan["year_max"] = min(years), max(years)
+    assistant_reply = str(data.get("assistant_reply") or "")
+    suggested_refinements = list(data.get("suggested_refinements") or [])[:4]
+    if _contains_indonesian_text(assistant_reply) or any(
+        _contains_indonesian_text(item) for item in suggested_refinements
+    ):
+        fallback_copy = _heuristic_chat_narrow(cat, history, taste_record)
+        assistant_reply = fallback_copy["assistant_reply"]
+        suggested_refinements = fallback_copy["suggested_refinements"]
     return {
         "ok": True,
         "category": cat,
@@ -697,8 +731,8 @@ def chat_narrow_down(
         "model": "" if invalid_response or res.get("fallback") else (res.get("model") or ""),
         "fallback": invalid_response or bool(res.get("fallback", True)),
         "degraded": invalid_response or bool(res.get("degraded", res.get("fallback", True))),
-        "assistant_reply": _reference_plan_note(data.get("assistant_reply")),
-        "suggested_refinements": list(data.get("suggested_refinements") or [])[:4],
+        "assistant_reply": _reference_plan_note(assistant_reply),
+        "suggested_refinements": suggested_refinements,
         "ready_to_execute": bool(data.get("ready_to_execute", True)),
         "proposed_plan": stabilized_plan,
         "scraper_capabilities": scraper.get_scraper_capabilities(),
