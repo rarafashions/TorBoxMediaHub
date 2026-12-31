@@ -840,6 +840,68 @@ def list_behavior_events(category: str, *, limit: int = 150) -> List[Dict[str, A
     return out
 
 
+def set_pick_feedback(
+    category: str,
+    target_key: str,
+    feedback: str,
+    *,
+    label: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Replace or clear a user's explicit taste feedback for one category-scoped pick."""
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    key = str(target_key or "").strip()[:240]
+    value = str(feedback or "").strip().lower()
+    if not key or value not in ("like", "dislike", "clear"):
+        raise ValueError("Invalid pick feedback.")
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        conn.execute(
+            """DELETE FROM user_behavior_events
+               WHERE category = ? AND target_key = ?
+                 AND event_type IN ('pick_like', 'pick_dislike')""",
+            (cat, key),
+        )
+        if value != "clear":
+            conn.execute(
+                """INSERT INTO user_behavior_events
+                   (category, event_type, target_key, label, metadata_json, weight, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (cat, "pick_like" if value == "like" else "pick_dislike", key,
+                 str(label or "").strip()[:240], json.dumps(metadata or {}), 3.0, now),
+            )
+        # The cached profile is derived data. Remove only this category's cache row;
+        # retain all behavior events and user-authored feedback.
+        conn.execute("DELETE FROM user_taste_profile WHERE category = ?", (cat,))
+        conn.commit()
+
+
+def get_pick_feedback(category: str, target_keys: List[str]) -> Dict[str, str]:
+    init_smart_db()
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    keys = list(dict.fromkeys(str(key or "").strip()[:240] for key in target_keys if str(key or "").strip()))
+    if not keys:
+        return {}
+    result: Dict[str, str] = {}
+    with get_connection() as conn:
+        for start in range(0, len(keys), 400):
+            batch = keys[start:start + 400]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"""SELECT target_key, event_type FROM user_behavior_events
+                    WHERE category = ? AND target_key IN ({placeholders})
+                      AND event_type IN ('pick_like', 'pick_dislike')
+                    ORDER BY id DESC""",
+                (cat, *batch),
+            ).fetchall()
+            for row in rows:
+                key = str(row["target_key"] or "")
+                if key not in result:
+                    result[key] = "like" if row["event_type"] == "pick_like" else "dislike"
+    return result
+
+
 def upsert_taste_profile(
     category: str,
     profile: Dict[str, Any],

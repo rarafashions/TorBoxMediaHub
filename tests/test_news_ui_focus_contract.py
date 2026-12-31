@@ -8,6 +8,13 @@ NEWS_JS = (Path(__file__).resolve().parents[1] / "static" / "ui" / "views" / "ne
 
 
 class NewsOverlayFocusContractTests(unittest.TestCase):
+    def test_taste_feedback_controls_are_present_and_accessible(self):
+        self.assertIn('"/api/news/agent/feedback"', NEWS_JS)
+        self.assertIn('"aria-pressed": String(pick.user_feedback === value)', NEWS_JS)
+        self.assertIn('["like", "More like this"], ["dislike", "Not for me"]', NEWS_JS)
+        self.assertIn('showTaste: true', NEWS_JS)
+        self.assertIn('text: `${pick.taste_score}% Taste fit`', NEWS_JS)
+
     def test_custom_detail_overlays_share_keyboard_focus_management(self):
         self.assertIn("function containNewsOverlayFocus(overlay, onEscape)", NEWS_JS)
         self.assertIn('overlay.addEventListener("keydown", onKeyDown)', NEWS_JS)

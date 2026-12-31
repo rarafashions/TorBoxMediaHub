@@ -33,6 +33,7 @@ with tempfile.TemporaryDirectory(prefix="smart_ai_taste_qa_") as data:
             browser = p.chromium.launch(**options)
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             calls, errors = [], []
+            feedback_state = {}
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             def handle(route):
@@ -41,9 +42,21 @@ with tempfile.TemporaryDirectory(prefix="smart_ai_taste_qa_") as data:
                 body = request.post_data_json if request.method == "POST" and request.post_data else {}
                 if path in ("/api/news/agent/chat", "/api/news/agent/ask"):
                     calls.append((path, body))
+                if path == "/api/news/agent/feedback":
+                    calls.append((path, body))
+                    key = f"{body.get('category')}|{body.get('title')}|{body.get('year')}"
+                    feedback_state[key] = None if body.get("feedback") == "clear" else body.get("feedback")
+                    route.fulfill(json={"ok": True, "feedback": feedback_state[key]})
+                    return
                 if path == "/api/news/feed":
                     route.fulfill(json={"ok": True, "category": "general", "articles": [], "picks": [],
                                         "keywords": [], "sources": [], "needs_refresh": False})
+                elif path == "/api/news/agent/for-you":
+                    key = "general|For You Feedback Fixture|2024"
+                    route.fulfill(json={"ok": True, "category": "general", "taste_summary": "Fixture profile", "picks": [
+                        {"title": "For You Feedback Fixture", "year": 2024, "genres": ["Drama"],
+                         "taste_score": 71, "taste_reason": "Matches Drama", "user_feedback": feedback_state.get(key)}
+                    ]})
                 elif path == "/api/news/agent/chat":
                     route.fulfill(json={"ok": True, "task": {"status": "completed", "result": {
                         "ok": True, "assistant_reply": "Fixture plan is ready.",
@@ -51,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix="smart_ai_taste_qa_") as data:
                     }}})
                 elif path == "/api/news/agent/ask":
                     route.fulfill(json={"ok": True, "task": {"status": "completed", "result": {
-                        "ok": True, "picks": [{"title": "Fixture Taste Result", "year": 2025}], "total": 1,
+                        "ok": True, "picks": [{"title": "Fixture Taste Result", "year": 2025, "genres": ["Drama"]}], "total": 1,
                     }}})
                 elif path.startswith("/api/news/"):
                     route.fulfill(json={"ok": True, "watches": [], "sources": [], "picks": []})
@@ -63,6 +76,19 @@ with tempfile.TemporaryDirectory(prefix="smart_ai_taste_qa_") as data:
             page.route("**/*", handle)
             page.goto(f"http://127.0.0.1:{server.server_port}/news/general", wait_until="domcontentloaded")
             page.get_by_role("button", name="Ask AI").wait_for(timeout=15000)
+            page.get_by_role("button", name="More like this").first.wait_for(timeout=15000)
+            for selection in ("More like this", "Not for me", "Not for me"):
+                feedback_button = page.get_by_role("button", name=selection).first
+                feedback_button.click()
+                page.wait_for_timeout(80)
+                if selection == "More like this":
+                    assert feedback_button.get_attribute("aria-pressed") == "true"
+                elif selection == "Not for me" and feedback_state.get("general|For You Feedback Fixture|2024") == "dislike":
+                    assert feedback_button.get_attribute("aria-pressed") == "true"
+            for expected in ("like", "dislike", "clear"):
+                assert any(path == "/api/news/agent/feedback" and body.get("feedback") == expected
+                           and body.get("category") == "general" for path, body in calls), calls
+            calls.clear()
             page_preference = page.get_by_label("Personalize AI Curator with my taste")
             assert not page_preference.is_checked()
 
@@ -77,6 +103,11 @@ with tempfile.TemporaryDirectory(prefix="smart_ai_taste_qa_") as data:
             modal = ask_ai("Default profile behavior")
             modal.get_by_role("button", name="Approve & Execute Search").click()
             page.get_by_text("Fixture Taste Result", exact=False).wait_for(timeout=15000)
+            curated_like = modal.get_by_role("button", name="More like this")
+            curated_like.click()
+            curated_like.wait_for(state="attached")
+            assert any(path == "/api/news/agent/feedback" and body.get("title") == "Fixture Taste Result"
+                       for path, body in calls), calls
             assert [(path, body.get("use_taste")) for path, body in calls[:2]] == [
                 ("/api/news/agent/chat", False), ("/api/news/agent/ask", False)
             ], calls
@@ -123,7 +154,7 @@ with tempfile.TemporaryDirectory(prefix="smart_ai_taste_qa_") as data:
             assert calls[-1][1].get("category") == "adult" and calls[-1][1].get("use_taste") is True, calls[-1]
             adult_page.close()
             browser.close()
-            print("PASS: category taste is opt-in, flows into Curator plan/search, and stays in sync across controls")
+            print("PASS: Curator taste opt-in and reversible like/dislike feedback work across For You and Curator")
     finally:
         server.shutdown()
         thread.join()

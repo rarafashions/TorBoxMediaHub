@@ -52,6 +52,42 @@ class TasteProfileServiceTests(unittest.TestCase):
         smart_db.reset_taste_data("general")
         self.assertIsNone(smart_db.get_taste_profile("general"))
 
+    def test_explicit_feedback_replaces_previous_choice_and_changes_taste_score(self):
+        like_key = taste_svc.pick_feedback_target_key("general", "Fixture Space Opera", 2024)
+        same_key = taste_svc.pick_feedback_target_key("general", "  FIXTURE   SPACE OPERA ", 2024)
+        self.assertEqual(like_key, same_key)
+        adult_key = taste_svc.pick_feedback_target_key("adult", "Fixture Space Opera", 2024)
+        self.assertNotEqual(like_key, adult_key)
+        self.assertEqual(
+            taste_svc.pick_feedback_target_key("general", "x" * 200 + " one", 2024),
+            taste_svc.pick_feedback_target_key("general", "x" * 200 + " two", 2024),
+        )
+        self.assertEqual(
+            taste_svc.pick_feedback_target_key("general", "Fixture", "unknown"),
+            taste_svc.pick_feedback_target_key("general", "Fixture", None),
+        )
+
+        smart_db.set_pick_feedback("general", like_key, "like", label="Fixture Space Opera", metadata={"genres": ["Sci-Fi"]})
+        liked_profile = taste_svc.build_taste_profile("general", force=True)
+        liked = taste_svc.score_pick_for_taste(
+            {"title": "Fixture Space Opera II", "genres": ["Sci-Fi"]}, liked_profile
+        )
+        self.assertIn("Sci-Fi", liked["taste_reason"])
+
+        smart_db.set_pick_feedback("general", like_key, "dislike", label="Fixture Space Opera", metadata={"genres": ["Sci-Fi"]})
+        disliked_profile = taste_svc.build_taste_profile("general", force=True)
+        disliked = taste_svc.score_pick_for_taste(
+            {"title": "Fixture Space Opera II", "genres": ["Sci-Fi"]}, disliked_profile
+        )
+        self.assertIn("Sci-Fi", disliked_profile["profile"]["avoid_genres"])
+        self.assertLess(disliked["taste_score"], liked["taste_score"])
+        self.assertIn("avoided", disliked["taste_reason"])
+        self.assertEqual(smart_db.get_pick_feedback("general", [like_key]), {like_key: "dislike"})
+
+        smart_db.set_pick_feedback("general", like_key, "clear")
+        self.assertEqual(smart_db.get_pick_feedback("general", [like_key]), {})
+        self.assertIsNone(smart_db.get_taste_profile("general"))
+
 
 if __name__ == "__main__":
     unittest.main()

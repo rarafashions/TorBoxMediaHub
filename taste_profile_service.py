@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import unicodedata
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -50,6 +52,29 @@ def _extract_tokens(text: str) -> List[str]:
     return [t for t in tokens if t not in _STOPWORDS]
 
 
+def pick_feedback_target_key(category: str, title: str, year: Optional[int] = None) -> str:
+    cat = "adult" if str(category or "").lower() == "adult" else "general"
+    normalized = " ".join(unicodedata.normalize("NFKC", str(title or "")[:200]).casefold().split())
+    clean_year = None
+    if year is not None and not isinstance(year, bool):
+        try:
+            candidate_year = int(year)
+            if 1900 <= candidate_year <= 2100:
+                clean_year = candidate_year
+        except (TypeError, ValueError):
+            pass
+    identity = f"{cat}|{clean_year or ''}|{normalized}"
+    return "pick_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def attach_pick_feedback(category: str, picks: List[Dict[str, Any]]) -> None:
+    keyed = [(pick, pick_feedback_target_key(category, pick.get("title"), pick.get("year")))
+             for pick in picks if str(pick.get("title") or "").strip()]
+    saved = smart_db.get_pick_feedback(category, [key for _, key in keyed])
+    for pick, key in keyed:
+        pick["user_feedback"] = saved.get(key)
+
+
 def record_event(
     category: str,
     event_type: str,
@@ -90,6 +115,7 @@ def build_taste_profile(category: str, *, force: bool = False) -> Dict[str, Any]
     decade_weights: Counter[str] = Counter()
     keyword_weights: Counter[str] = Counter()
     negative_tokens: Counter[str] = Counter()
+    negative_genres: Counter[str] = Counter()
     signals_count = 0
 
     with db.get_connection() as conn:
@@ -168,10 +194,16 @@ def build_taste_profile(category: str, *, force: bool = False) -> Dict[str, Any]
         ev_type = str(ev.get("event_type") or "")
         boost = 2.0 if ev_type in ("send_to_finder", "ai_prompt") else 1.2
         for tok in _extract_tokens(f"{ev.get('label', '')} {ev.get('target_key', '')}"):
-            keyword_weights[tok] += ew * boost
+            if ev_type == "pick_dislike":
+                negative_tokens[tok] += ew
+            else:
+                keyword_weights[tok] += ew * (3.0 if ev_type == "pick_like" else boost)
         meta = ev.get("metadata") or {}
         for g in _safe_list(meta.get("genres")):
-            genre_weights[g] += ew * boost
+            if ev_type == "pick_dislike":
+                negative_genres[g] += ew
+            else:
+                genre_weights[g] += ew * (3.0 if ev_type == "pick_like" else boost)
 
     top_genres = [{"name": k, "score": round(v, 1)} for k, v in genre_weights.most_common(6)]
     top_creators = [{"name": k, "score": round(v, 1)} for k, v in creator_weights.most_common(6)]
@@ -200,6 +232,7 @@ def build_taste_profile(category: str, *, force: bool = False) -> Dict[str, Any]
         "top_decades": top_decades,
         "top_keywords": top_keywords,
         "avoid_tokens": avoid_tokens,
+        "avoid_genres": [k for k, _ in negative_genres.most_common(10)],
         "signals_count": signals_count,
     }
     smart_db.upsert_taste_profile(cat, profile, summary_text, signals_count)
@@ -223,6 +256,7 @@ def score_pick_for_taste(pick: Dict[str, Any], taste_record: Dict[str, Any]) -> 
     top_decades = {x["name"].lower() for x in (profile.get("top_decades") or [])[:2]}
     top_keywords = {x["name"].lower() for x in (profile.get("top_keywords") or [])[:8]}
     avoid_tokens = set(profile.get("avoid_tokens") or [])
+    avoid_genres = {str(g).casefold() for g in (profile.get("avoid_genres") or [])}
 
     score = 45.0
     reasons: List[str] = []
@@ -258,6 +292,11 @@ def score_pick_for_taste(pick: Dict[str, Any], taste_record: Dict[str, Any]) -> 
 
     if any(t in kw_pool for t in avoid_tokens):
         score -= 20.0
+        reasons.append("Avoids a title pattern you marked")
+    avoided = [g for g in pick_genres if g.casefold() in avoid_genres]
+    if avoided:
+        score -= min(30.0, 20.0 * len(avoided))
+        reasons.append(f"Includes avoided {', '.join(avoided[:2])}")
 
     clamped = max(10, min(99, int(round(score))))
     return {

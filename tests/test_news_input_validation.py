@@ -59,6 +59,27 @@ class NewsInputValidationTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         record.assert_called_once()
 
+    def test_pick_feedback_validates_and_replaces_category_scoped_choice(self):
+        missing_title = self.client.post("/api/news/agent/feedback", json={"feedback": "like"})
+        self.assertEqual(missing_title.status_code, 400)
+        bad_feedback = self.client.post(
+            "/api/news/agent/feedback", json={"title": "Fixture", "feedback": "boost"}
+        )
+        self.assertEqual(bad_feedback.status_code, 400)
+        bad_year = self.client.post(
+            "/api/news/agent/feedback", json={"title": "Fixture", "year": True, "feedback": "like"}
+        )
+        self.assertEqual(bad_year.status_code, 400)
+
+        for feedback in ("like", "dislike", "clear"):
+            response = self.client.post(
+                "/api/news/agent/feedback",
+                json={"category": "adult", "title": "Fixture", "year": 2024,
+                      "genres": ["Drama", "DRAMA", "x" * 90], "feedback": feedback},
+            )
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()["feedback"], None if feedback == "clear" else feedback)
+
     def test_approved_plan_is_filtered_to_known_bounded_fields(self):
         raw_plan = {
             "content_hint": "jav",
