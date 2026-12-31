@@ -80,6 +80,26 @@ class JavWordCatalogTests(unittest.TestCase):
             self.assertEqual(meta["poster_url"], "https://img.javword.com/works/SNOS-535/cover.webp")
             self.assertEqual(diag[0]["provider"], "javword_local")
 
+    def test_existing_local_magnets_are_returned_without_network_fetch(self):
+        magnet = {
+            "quality": "FHD",
+            "release_name": "SNOS-535 Test Release",
+            "btih": "fa04ce08d96722ec54195daf6352a050952904f1",
+            "magnet": "magnet:?xt=urn:btih:fa04ce08d96722ec54195daf6352a050952904f1",
+            "has_sub": True,
+        }
+        jw_cat.upsert_jav_catalog_entry({
+            "code_id": "SNOS-535",
+            "title": "SNOS-535 Test Release",
+            "magnets": [magnet],
+        })
+
+        with patch.object(jw_cat.requests, "get", side_effect=AssertionError("local magnet should avoid network")):
+            result = jw_cat.fetch_and_cache_javword_movie("snos-535")
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result["magnets"], [magnet])
+
     def test_skips_unreleased_future_movie_without_magnets(self):
         html = """
         <html>

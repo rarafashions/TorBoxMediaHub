@@ -2273,7 +2273,16 @@ async function loadArtistFilterCounts(ctx) {
       aState.directoryCounts = Object.fromEntries(results);
       aState.directoryCountsKey = countKey;
       const host = document.querySelector(".tmh-news-results");
-      if (host && n.category === requestCategory && !String(n.type || "").startsWith("artists")) renderNewsResults(host, ctx);
+      if (host && n.category === requestCategory && !String(n.type || "").startsWith("artists")) {
+        const labels = isAdult
+          ? [["artists_western", "English Performers", "western"], ["artists_jav", "JAV Performers", "jav"]]
+          : [["artists", "Artists & Directors", "all"]];
+        for (const [key, label, scope] of labels) {
+          const button = host.querySelector(`[data-news-filter-key="${key}"]`);
+          const total = aState.directoryCounts[scope];
+          if (button && Number.isFinite(total)) button.textContent = `${label} (${total})`;
+        }
+      }
     }
   } catch {
     // Counts are supplementary; keep the feed usable if the directory endpoint is unavailable.
@@ -2529,71 +2538,155 @@ async function openArtistDetailModal(ctx, artistSeed) {
         }));
         return;
       }
-      for (const m of magnets) {
-        const metaLine = [
-          m.size || "",
-          m.bitrate ? `≈ ${m.bitrate}` : "",
-          m.seeds != null ? `▲ ${m.seeds} seeds` : "",
-          m.source || "",
-        ].filter(Boolean).join(" · ");
-        drawer.append(
-          el("div", { class: "tmh-news-magnet-item" },
-            el("div", { class: "tmh-news-magnet-item__info" },
-              el("div", { class: "tmh-news-work-row__badges" },
-                el("span", { class: "tmh-news-badge tmh-news-badge--qual", text: m.quality || "SD" }),
-                m.has_sub ? el("span", { class: "tmh-news-badge tmh-news-badge--ok", text: "SUB" }) : null,
-                metaLine ? el("span", { class: "tmh-news-magnet-item__meta", text: metaLine }) : null
-              ),
-              el("div", { class: "tmh-news-magnet-item__name", text: m.release_name || work.release_code || work.title })
-            ),
-            el("div", { class: "v6-inline" },
-              el("button", {
-                type: "button",
-                class: "v6-btn v6-btn--sm",
-                text: "Copy",
-                onclick: async () => {
-                  try {
-                    await navigator.clipboard.writeText(m.magnet || "");
-                    ctx.toast("Magnet link copied.");
-                  } catch (_) {
-                    ctx.toast("Copy failed — clipboard unavailable.");
-                  }
-                },
+      const sources = new Map();
+      for (const magnet of magnets) {
+        const sourceName = String(magnet.source || "JavWord").trim() || "JavWord";
+        if (!sources.has(sourceName)) sources.set(sourceName, []);
+        sources.get(sourceName).push(magnet);
+      }
+
+      for (const [sourceName, sourceMagnets] of sources) {
+        const variants = new Map();
+        for (const magnet of sourceMagnets) {
+          const quality = String(magnet.quality || "SD").trim() || "SD";
+          const hasSub = Boolean(magnet.has_sub);
+          const key = `${quality.toLowerCase()}|${hasSub ? "sub" : "no-sub"}`;
+          if (!variants.has(key)) variants.set(key, { quality, hasSub, magnets: [] });
+          variants.get(key).magnets.push(magnet);
+        }
+
+        drawer.append(el("section", { class: "tmh-news-magnet-source-group" },
+          el("h4", { class: "tmh-news-magnet-source-group__title" },
+            el("span", { text: sourceName }),
+            el("span", { class: "tmh-news-magnet-source-group__count", text: `${sourceMagnets.length} options` })
+          ),
+          ...[...variants.values()].map((variant) => el("div", { class: "tmh-news-magnet-variant" },
+            el("div", { class: "tmh-news-magnet-variant__head" },
+              el("span", { class: "tmh-news-badge tmh-news-badge--qual", text: variant.quality }),
+              el("span", {
+                class: `tmh-news-badge${variant.hasSub ? " tmh-news-badge--ok" : ""}`,
+                text: variant.hasSub ? "Subtitled" : "No subtitles",
               }),
-              el("button", {
-                type: "button",
-                class: "v6-btn v6-btn--sm v6-btn--primary",
-                text: "Send to TorBox",
-                onclick: (e) => ctx.runAsyncAction(e.currentTarget, async () => {
-                  const fullTitle = work.release_code && !String(work.title || "").toUpperCase().includes(work.release_code.toUpperCase())
-                    ? `${work.release_code} ${work.title}`
-                    : (work.title || work.release_code || "JAV Release");
-                  const res = await api("/api/download/submit", ctx.jsonBody({
-                    kind: "torrent",
-                    magnet: m.magnet,
-                    title: fullTitle,
-                    category: "jav",
-                    poster_url: work.poster_url || artist.avatar_url || "",
-                    metadata: {
-                      code_id: work.release_code || "",
-                      title: fullTitle,
-                      actresses: artist.name ? [artist.name] : [],
-                      _metadataSource: "javword",
+              el("span", { class: "tmh-news-magnet-variant__count", text: `${variant.magnets.length} ${variant.magnets.length === 1 ? "release" : "releases"}` })
+            ),
+            ...variant.magnets.map((m) => {
+              const metaLine = [
+                m.size || "",
+                m.bitrate ? `≈ ${m.bitrate}` : "",
+                m.seeds != null ? `▲ ${m.seeds} seeds` : "",
+              ].filter(Boolean).join(" · ");
+              return el("div", { class: "tmh-news-magnet-item" },
+                el("div", { class: "tmh-news-magnet-item__info" },
+                  el("div", { class: "tmh-news-magnet-item__name", text: m.release_name || work.release_code || work.title }),
+                  metaLine ? el("div", { class: "tmh-news-magnet-item__meta", text: metaLine }) : null
+                ),
+                el("div", { class: "v6-inline" },
+                  el("button", {
+                    type: "button",
+                    class: "v6-btn v6-btn--sm",
+                    text: "Copy",
+                    onclick: async () => {
+                      try {
+                        await navigator.clipboard.writeText(m.magnet || "");
+                        ctx.toast("Magnet link copied.");
+                      } catch (_) {
+                        ctx.toast("Copy failed — clipboard unavailable.");
+                      }
                     },
-                  }));
-                  if (res && res.ok !== false) {
-                    ctx.toast(`Sent ${work.release_code || fullTitle} (${m.quality || "magnet"}) to TorBox.`);
-                  } else {
-                    ctx.toast((res && res.error) || "Failed to send magnet to TorBox.");
-                  }
-                }, { busyText: "Sending..." }),
-              })
-            )
-          )
-        );
+                  }),
+                  el("button", {
+                    type: "button",
+                    class: "v6-btn v6-btn--sm v6-btn--primary",
+                    text: "Send to TorBox",
+                    onclick: (e) => ctx.runAsyncAction(e.currentTarget, async () => {
+                      const fullTitle = work.release_code && !String(work.title || "").toUpperCase().includes(work.release_code.toUpperCase())
+                        ? `${work.release_code} ${work.title}`
+                        : (work.title || work.release_code || "JAV Release");
+                      const res = await api("/api/download/submit", ctx.jsonBody({
+                        kind: "torrent",
+                        magnet: m.magnet,
+                        title: fullTitle,
+                        category: "jav",
+                        poster_url: work.poster_url || artist.avatar_url || "",
+                        metadata: {
+                          code_id: work.release_code || "",
+                          title: fullTitle,
+                          actresses: artist.name ? [artist.name] : [],
+                          _metadataSource: "javword",
+                        },
+                      }));
+                      if (res && res.ok !== false) {
+                        ctx.toast(`Sent ${work.release_code || fullTitle} (${m.quality || "magnet"}) to TorBox.`);
+                      } else {
+                        ctx.toast((res && res.error) || "Failed to send magnet to TorBox.");
+                      }
+                    }, { busyText: "Sending..." }),
+                  })
+                )
+              );
+            })
+          ))
+        ));
       }
     };
 
+    const renderIndexerResults = (drawer, work, rows, notices = []) => {
+      const groups = new Map([["Prowlarr", []], ["DrunkenSlug", []]]);
+      for (const row of rows || []) {
+        const identity = `${row.source || ""} ${row.source_name || ""} ${row.indexer || ""} ${row.indexer_label || ""} ${row.nzb_indexer || ""}`.toLowerCase();
+        const group = row._sourceGroup || (identity.includes("drunkenslug") ? "DrunkenSlug" : "Prowlarr");
+        if (groups.has(group)) groups.get(group).push(row);
+      }
+      const sections = [];
+      for (const [name, items] of groups) {
+        if (!items.length) continue;
+        sections.push(el("section", { class: "tmh-news-magnet-source-group" },
+          el("h4", { class: "tmh-news-magnet-source-group__title" },
+            el("span", { text: name }),
+            el("span", { class: "tmh-news-magnet-source-group__count", text: `${items.length} results` })
+          ),
+          ...items.map((item) => {
+            const isUsenet = item.kind === "usenet" || Boolean(item.nzb_url || item.nzb_item_id);
+            const quality = String(item.quality || item.resolution || (Array.isArray(item.tags) && item.tags.length ? item.tags.join(" · ") : "Quality unknown"));
+            const hasSub = Boolean(item.has_sub || item.subtitles || item.subtitled);
+            const meta = [item.size || "", item.seeders != null ? `${item.seeders} seeds` : "", item.indexer_label || item.nzb_indexer || ""]
+              .filter(Boolean).join(" · ");
+            return el("div", { class: "tmh-news-magnet-item" },
+              el("div", { class: "tmh-news-magnet-item__info" },
+                el("div", { class: "tmh-news-magnet-item__name", text: item.title || work.release_code || work.title }),
+                el("div", { class: "tmh-news-magnet-item__meta", text: `${quality} · ${hasSub ? "Subtitled" : "Subtitle not listed"}${meta ? ` · ${meta}` : ""}` })
+              ),
+              el("button", {
+                type: "button", class: "v6-btn v6-btn--sm v6-btn--primary", text: "Send to TorBox",
+                onclick: (e) => ctx.runAsyncAction(e.currentTarget, async () => {
+                  const { body } = torboxRequest({
+                    kind: isUsenet ? "usenet" : "torrent",
+                    cacheMode: item.cached ? "cached" : "uncached",
+                    magnet: item.magnet || "",
+                    nzbUrl: item.nzb_url || "",
+                    nzbIndexer: item.nzb_indexer || item.indexer || "",
+                    nzbItemId: item.nzb_item_id || "",
+                    title: item.title || `${work.release_code} ${work.title || ""}`.trim(),
+                    category: "jav",
+                    posterUrl: work.poster_url || artist.avatar_url || "",
+                  });
+                  const result = await api("/api/download/submit", ctx.jsonBody(body));
+                  if (result && result.ok !== false) ctx.toast("Release sent to TorBox.");
+                  else ctx.toast((result && result.error) || "Failed to send release to TorBox.");
+                }, { busyText: "Sending..." }),
+              })
+            );
+          })
+        ));
+      }
+      drawer.replaceChildren(...sections, ...(notices || []).map((notice) => el("div", { class: "tmh-news-magnet-empty", text: notice })));
+      if (!sections.length && !(notices || []).length) {
+        drawer.append(el("div", { class: "tmh-news-magnet-empty", text: "No configured Prowlarr or DrunkenSlug releases found." }));
+      }
+    };
+
+    const workCards = [];
+    let updateFilmography = () => {};
     const worksList = works.length
       ? el("div", { class: "tmh-news-artist-works" },
         ...works.map((w) => {
@@ -2602,6 +2695,25 @@ async function openArtistDetailModal(ctx, artistSeed) {
           const initialMagnets = Array.isArray(w.magnets) ? w.magnets : [];
           const magnetDrawer = el("div", { class: "tmh-news-magnet-drawer", hidden: !initialMagnets.length });
           if (initialMagnets.length) renderMagnetItems(magnetDrawer, w, initialMagnets);
+          const createWorkCover = () => {
+            const coverUrl = safeHref(w.poster_url);
+            return el("div", { class: "tmh-news-work-card__cover" },
+              coverUrl
+                ? el("img", {
+                  src: coverUrl,
+                  alt: w.title ? `Cover: ${w.title}` : "Film cover",
+                  loading: "lazy",
+                  onerror: (e) => {
+                    const img = e.currentTarget;
+                    if (img && img.parentElement) {
+                      img.replaceWith(posterFallbackNode(el, { title: w.title || w.release_code }, false));
+                    }
+                  },
+                })
+                : posterFallbackNode(el, { title: w.title || w.release_code }, false)
+            );
+          };
+          let workCover = createWorkCover();
 
           const magnetBtn = (isAdult && w.release_code)
             ? el("button", {
@@ -2625,7 +2737,13 @@ async function openArtistDetailModal(ctx, artistSeed) {
                     const res = await api(url);
                     const mags = Array.isArray(res.magnets) ? res.magnets : [];
                     w.magnets = mags;
-                    if (res.poster_url && !w.poster_url) w.poster_url = res.poster_url;
+                    if (res.poster_url && !w.poster_url) {
+                      w.poster_url = res.poster_url;
+                      const nextCover = createWorkCover();
+                      workCover.replaceWith(nextCover);
+                      workCover = nextCover;
+                      updateFilmography();
+                    }
                     renderMagnetItems(magnetDrawer, w, mags, res.message || "");
                     magnetDrawer.hidden = false;
                     nextLabel = `Magnets (${mags.length})`;
@@ -2639,9 +2757,50 @@ async function openArtistDetailModal(ctx, artistSeed) {
               },
             })
             : null;
+          const indexerBtn = (isAdult && w.release_code)
+            ? el("button", {
+              type: "button", class: "v6-btn v6-btn--sm", text: "Search Prowlarr + DrunkenSlug",
+              onclick: async (e) => {
+                const btn = e.currentTarget;
+                await ctx.runAsyncAction(btn, async () => {
+                  try {
+                    const responses = await Promise.all(["local", "configured"].map((stage) => api("/api/adult/availability/search", {
+                      ...ctx.jsonBody({ q: w.release_code, content: "jav", stage, nzb: true }),
+                      timeout: 120000,
+                      retry: false,
+                    })));
+                    const rows = [];
+                    const notices = [];
+                    for (const [index, response] of responses.entries()) {
+                      if (response && response.ok === false) {
+                        notices.push(response.error || "Indexer search failed.");
+                        continue;
+                      }
+                      const buckets = response.torrents || {};
+                      const stageRows = [...(buckets.cached || []), ...(buckets.uncached || []), ...(buckets.unknown || []), ...(response.nzb || [])];
+                      for (const row of stageRows) {
+                        const identity = `${row.source || ""} ${row.source_name || ""} ${row.indexer || ""} ${row.indexer_label || ""} ${row.nzb_indexer || ""}`.toLowerCase();
+                        if (index === 0 && identity.includes("drunkenslug")) rows.push({ ...row, _sourceGroup: "DrunkenSlug" });
+                        if (index === 1) rows.push({ ...row, _sourceGroup: "Prowlarr" });
+                      }
+                      for (const notice of (Array.isArray(response.provider_notices) ? response.provider_notices : [])) {
+                        if (!notices.includes(notice)) notices.push(notice);
+                      }
+                    }
+                    renderIndexerResults(magnetDrawer, w, rows, notices);
+                    magnetDrawer.hidden = false;
+                  } catch (err) {
+                    renderIndexerResults(magnetDrawer, w, [], [(err && err.message) || "Indexer search failed."]);
+                    magnetDrawer.hidden = false;
+                  }
+                }, { busyText: "Searching indexers..." });
+              },
+            })
+            : null;
 
-          return el("div", { class: "tmh-news-work-card" },
+          const card = el("div", { class: "tmh-news-work-card" },
             el("div", { class: "tmh-news-work-row" },
+              workCover,
               el("div", { class: "tmh-news-work-row__main" },
                 el("div", { class: "tmh-news-work-row__badges" },
                   w.release_code ? el("span", { class: "tmh-news-badge", text: w.release_code }) : null,
@@ -2657,6 +2816,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
               ),
               el("div", { class: "v6-inline" },
                 magnetBtn,
+                indexerBtn,
                 inLib
                   ? el("button", {
                     type: "button",
@@ -2680,11 +2840,75 @@ async function openArtistDetailModal(ctx, artistSeed) {
             ),
             magnetDrawer
           );
+          workCards.push({ work: w, card });
+          return card;
         })
       )
       : el("p", { class: "v6-panel__note", text: "No recorded works yet for this artist." });
 
-    bodyHost.replaceChildren(profileHeader, worksList);
+    if (works.length) {
+      const filterInput = el("input", {
+        type: "search",
+        class: "v6-input tmh-news-filmography__search",
+        placeholder: "Filter by title or release code...",
+        "aria-label": "Filter filmography by title or release code",
+      });
+      const statusFilter = el("select", {
+        class: "v6-input tmh-news-filmography__status",
+        "aria-label": "Filter filmography by status",
+      },
+        el("option", { value: "all", text: "All works" }),
+        el("option", { value: "in_library", text: "In Library" }),
+        el("option", { value: "not_in_library", text: "Not in Library" }),
+        el("option", { value: "subtitled", text: "Subtitled" }),
+        el("option", { value: "with_cover", text: "With cover" })
+      );
+      const resultCount = el("p", {
+        class: "tmh-news-filmography__count",
+        role: "status",
+        "aria-live": "polite",
+        "aria-atomic": "true",
+      });
+      const emptyFilterNote = el("p", {
+        class: "v6-panel__empty tmh-news-filmography__empty",
+        text: "No films match these filters. Try another title or status.",
+        hidden: true,
+      });
+      updateFilmography = () => {
+        const query = String(filterInput.value || "").trim().toLocaleLowerCase();
+        const mode = statusFilter.value;
+        let visible = 0;
+        for (const { work, card } of workCards) {
+          const text = [work.title, work.release_code, work.year].filter(Boolean).join(" ").toLocaleLowerCase();
+          const matchesText = !query || text.includes(query);
+          const matchesStatus = mode === "all"
+            || (mode === "in_library" && Boolean(work.media_id))
+            || (mode === "not_in_library" && !work.media_id)
+            || (mode === "subtitled" && Boolean(work.has_sub))
+            || (mode === "with_cover" && Boolean(safeHref(work.poster_url)));
+          card.hidden = !(matchesText && matchesStatus);
+          if (matchesText && matchesStatus) visible += 1;
+        }
+        resultCount.textContent = `Showing ${visible} of ${works.length} films`;
+        emptyFilterNote.hidden = visible > 0;
+      };
+      filterInput.addEventListener("input", updateFilmography);
+      statusFilter.addEventListener("change", updateFilmography);
+      updateFilmography();
+
+      bodyHost.replaceChildren(
+        profileHeader,
+        el("div", { class: "tmh-news-filmography__heading" },
+          el("h3", { class: "tmh-news-section__title", text: "Filmography" }),
+          resultCount
+        ),
+        el("div", { class: "tmh-news-filmography__filters" }, filterInput, statusFilter),
+        emptyFilterNote,
+        worksList
+      );
+    } else {
+      bodyHost.replaceChildren(profileHeader, worksList);
+    }
   } catch (err) {
     bodyHost.replaceChildren(el("p", { class: "v6-panel__empty", text: err.message || "Failed to load artist details." }));
   }
@@ -3165,6 +3389,7 @@ function renderNewsResults(container, ctx) {
           const count = directoryScope ? directoryCounts[directoryScope] : articleFilterCounts[key];
           return el("button", {
             type: "button",
+            "data-news-filter-key": key,
             "aria-pressed": String(active),
             class: "tmh-news-story-tab" + (active ? " is-active" : ""),
             text: Number.isFinite(count) ? `${label} (${count})` : label,
