@@ -315,16 +315,20 @@ def _process_import_subtitles(
     failure_reasons: List[str] = []
     for language in missing:
         diagnostics: List[str] = []
-        result = sub_eng.fetch_subtitle_for_language(
-            item,
-            language,
-            torbox_api_key=(settings.get("torbox_api_key") or "").strip(),
-            torbox_sub_index=torbox_sub_index,
-            opensubtitles_api_key=(settings.get("opensubtitles_api_key") or "").strip(),
-            subdl_api_key=(settings.get("subdl_api_key") or "").strip(),
-            available_tracks=usable,
-            diagnostics=diagnostics,
-        )
+        try:
+            result = sub_eng.fetch_subtitle_for_language(
+                item,
+                language,
+                torbox_api_key=(settings.get("torbox_api_key") or "").strip(),
+                torbox_sub_index=torbox_sub_index,
+                opensubtitles_api_key=(settings.get("opensubtitles_api_key") or "").strip(),
+                subdl_api_key=(settings.get("subdl_api_key") or "").strip(),
+                available_tracks=usable,
+                diagnostics=diagnostics,
+            )
+        except sub_eng.SubtitleProviderError:
+            failure_reasons.append("provider_unavailable")
+            continue
         if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
             db.upsert_media_subtitle(
                 media_id,

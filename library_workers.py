@@ -7,6 +7,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 import classification_engine as class_eng
@@ -1152,6 +1153,57 @@ def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = N
     return result
 
 
+def _subtitle_failure_kind(event: Dict[str, Any]) -> str:
+    status = str((event or {}).get("status") or "").strip().lower()
+    message = str((event or {}).get("message") or "").strip().lower()
+    if status in ("failed", "deferred") or any(
+        token in message
+        for token in (
+            "provider_unavailable",
+            "provider_error",
+            "rate_limit",
+            "rate limit",
+            "cooling",
+            "http_error",
+            "request_error",
+            "unavailable",
+        )
+    ):
+        return "provider"
+    return "no_match"
+
+
+def _subtitle_failure_backoff_seconds(event: Dict[str, Any]) -> int:
+    if _subtitle_failure_kind(event) == "provider":
+        return int(sub_eng.SUBTITLE_PROVIDER_FAILURE_BACKOFF_SECONDS)
+    return int(sub_eng.SUBTITLE_NO_MATCH_BACKOFF_SECONDS)
+
+
+def _subtitle_recent_failure(media_id: int, language: str) -> Optional[Tuple[str, int]]:
+    """Return (failure kind, remaining backoff seconds) for a recent failure.
+
+    Provider failures are treated as deferred retries; genuine no-matches are
+    skipped within their longer backoff window without blocking first-run
+    completion.
+    """
+    try:
+        event = db.get_latest_subtitle_failure(int(media_id), language)
+    except Exception:
+        return None
+    if not event:
+        return None
+    try:
+        created = datetime.fromisoformat(str(event.get("created_at") or ""))
+    except (TypeError, ValueError):
+        return None
+    now = datetime.now(created.tzinfo) if created.tzinfo else datetime.now()
+    age = (now - created).total_seconds()
+    window = _subtitle_failure_backoff_seconds(event)
+    if age >= window:
+        return None
+    return _subtitle_failure_kind(event), max(1, int(window - max(0.0, age)))
+
+
 def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, Any]:
     """Language-aware subtitle batch: scan first, fetch only missing targets.
 
@@ -1161,6 +1213,8 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
     result: Dict[str, Any] = {
         "summary": "", "processed": 0, "downloaded": 0,
         "total": 0, "indo_skipped": 0, "cancelled": False,
+        "deferred": 0, "deferred_media_ids": [],
+        "retry_after_seconds": 0, "skipped_recent_failures": 0,
     }
     settings = db.get_settings()
     prefs = db.get_subtitle_preferences()
@@ -1210,17 +1264,25 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
     opensubtitles_key = (settings.get("opensubtitles_api_key") or "").strip()
     subdl_key = (settings.get("subdl_api_key") or "").strip()
     processed = found_count = downloaded_count = 0
+    deferred_count = 0
+    deferred_media_ids: List[int] = []
+    deferred_retry_after = 0
+    skipped_recent_failures = 0
     cloud_targets = any(item.get("source_type") == "cloud" for item in targets)
     torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key and cloud_targets else None
     progress_lock = threading.Lock()
 
     def _process_subtitle_target(item: Dict[str, Any]) -> None:
         nonlocal processed, found_count, downloaded_count
+        nonlocal deferred_count, deferred_retry_after, skipped_recent_failures
         if TASK_MGR.cancellation_requested():
             return
         media_id = int(item["id"])
         local_found = 0
         local_downloaded = 0
+        local_deferred = False
+        local_retry_after = 0
+        local_skipped_recent = 0
         msg = ""
         log_msg = ""
         try:
@@ -1257,14 +1319,52 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
                 for language in missing:
                     if TASK_MGR.cancellation_requested():
                         break
+                    recent_failure = _subtitle_recent_failure(media_id, language)
+                    if recent_failure:
+                        # SUB-02: avoid re-querying every batch for the same
+                        # recent failure. Provider failures stay deferred until
+                        # their short backoff expires; genuine no-matches are
+                        # skipped for the longer no-match window without
+                        # blocking first-run completion. Per-item searches
+                        # remain explicit and are not throttled by this check.
+                        failure_kind, remaining_backoff = recent_failure
+                        if failure_kind == "provider":
+                            local_deferred = True
+                            failure_reasons.append("provider_unavailable_backoff")
+                            local_retry_after = max(local_retry_after, int(remaining_backoff))
+                            break
+                        local_skipped_recent += 1
+                        failure_reasons.append("recent_failure_backoff")
+                        continue
                     diagnostics = []
-                    result = sub_eng.fetch_subtitle_for_language(
-                        item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
-                        opensubtitles_api_key=opensubtitles_key,
-                        subdl_api_key=subdl_key,
-                        available_tracks=known,
-                        diagnostics=diagnostics,
-                    )
+                    try:
+                        result = sub_eng.fetch_subtitle_for_language(
+                            item, language, torbox_api_key=torbox_key, torbox_sub_index=torbox_sub_index,
+                            opensubtitles_api_key=opensubtitles_key,
+                            subdl_api_key=subdl_key,
+                            available_tracks=known,
+                            diagnostics=diagnostics,
+                        )
+                    except sub_eng.SubtitleProviderError:
+                        # SUB-01: provider outage/cooldown is not a genuine
+                        # no-match. Keep the item retryable and record a
+                        # distinct failed event instead of "missing".
+                        local_deferred = True
+                        failure_reasons.append("provider_unavailable")
+                        retry_after = max(
+                            (
+                                int(row.get("retry_after_seconds") or 0)
+                                for row in sub_eng.subtitle_provider_states()
+                            ),
+                            default=0,
+                        )
+                        local_retry_after = max(local_retry_after, retry_after)
+                        db.record_media_process_event(
+                            media_id, "subtitle", "failed",
+                            f"Subtitle provider unavailable for {language.upper()}. Reason: provider_unavailable.",
+                            language=language,
+                        )
+                        break
                     if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
                         db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
                             result.get("subtitle_source") or "auto",
@@ -1307,6 +1407,11 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
             processed += 1
             found_count += local_found
             downloaded_count += local_downloaded
+            skipped_recent_failures += local_skipped_recent
+            if local_deferred:
+                deferred_count += 1
+                deferred_media_ids.append(media_id)
+                deferred_retry_after = max(deferred_retry_after, local_retry_after)
             prefix = f"Dual subtitles ({processed}/{total}): " if not msg.startswith("Subtitle error:") else ""
             TASK_MGR.update(
                 current=processed,
@@ -1340,6 +1445,10 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
     stats = db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
     result["processed"] = processed
     result["downloaded"] = downloaded_count
+    result["deferred"] = deferred_count
+    result["deferred_media_ids"] = sorted(set(deferred_media_ids))
+    result["retry_after_seconds"] = deferred_retry_after
+    result["skipped_recent_failures"] = skipped_recent_failures
     if TASK_MGR.cancellation_requested():
         result["cancelled"] = True
         result["summary"] = (
@@ -1347,11 +1456,19 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
             f"downloaded this run: {downloaded_count}. Saved changes remain in the library."
         )
         return result
-    result["summary"] = (
+    summary = (
         f"Dual-language subtitle scan completed. English-ready: {stats['ready'] + stats['complete']}; "
         f"Complete: {stats['complete']}; downloaded this run: {downloaded_count}; "
         f"Indo skipped: {indo_skipped}."
     )
+    if deferred_count:
+        summary += (
+            f" {deferred_count} item(s) deferred because a subtitle provider was unavailable"
+            + (f" (retry after {deferred_retry_after}s)." if deferred_retry_after > 0 else ".")
+        )
+    if skipped_recent_failures:
+        summary += f" Skipped {skipped_recent_failures} recent failure(s) within backoff."
+    result["summary"] = summary
     return result
 
 
@@ -1388,6 +1505,8 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
         "enriched": 0,
         "subtitle_processed": 0,
         "subtitle_downloaded": 0,
+        "subtitle_deferred": 0,
+        "subtitle_retry_after_seconds": 0,
         "completed": False,
         "summary": "",
     }
@@ -1471,6 +1590,8 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
                 deferred_enrich_ids = list(enrich_ids)
 
         sub_cancelled = False
+        sub_deferred = False
+        sub_deferred_ids: List[int] = []
         if subtitle_ids and not TASK_MGR.cancellation_requested():
             TASK_MGR.update(
                 stage="Search subtitles",
@@ -1481,20 +1602,39 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
             sub_result = _execute_subtitle_batch(subtitle_ids)
             result["subtitle_processed"] = int(sub_result.get("processed") or 0)
             result["subtitle_downloaded"] = int(sub_result.get("downloaded") or 0)
+            result["subtitle_deferred"] = int(sub_result.get("deferred") or 0)
+            result["subtitle_retry_after_seconds"] = int(
+                sub_result.get("retry_after_seconds") or 0
+            )
+            sub_deferred = bool(result.get("subtitle_deferred"))
+            if sub_deferred:
+                for raw_id in (sub_result.get("deferred_media_ids") or []):
+                    try:
+                        media_id = int(raw_id)
+                    except (TypeError, ValueError):
+                        continue
+                    if media_id > 0 and media_id not in sub_deferred_ids:
+                        sub_deferred_ids.append(media_id)
+                if not sub_deferred_ids:
+                    sub_deferred_ids = [int(mid) for mid in subtitle_ids]
             sub_cancelled = bool(sub_result.get("cancelled"))
 
         cancelled = bool(TASK_MGR.cancellation_requested()) or sub_cancelled
-        # A rate-limit deferral leaves the chain incomplete: do not mark the
-        # first run as bootstrapped and keep the deferred targets queued so the
-        # next inventory retries them automatically instead of leaving them for
-        # a manual full-library run.
+        # A rate-limit/provider-unavailable deferral leaves the chain
+        # incomplete: do not mark the first run as bootstrapped and keep the
+        # deferred targets queued so the next inventory retries them.
         enrich_deferred = bool(result.get("enrich_deferred"))
         if not cancelled:
-            if first_run and not enrich_deferred:
+            if first_run and not enrich_deferred and not sub_deferred:
                 db.mark_first_run_library_bootstrap_completed()
-            if enrich_deferred:
+            if enrich_deferred or sub_deferred:
+                pending_to_add = list(deferred_enrich_ids)
+                for media_id in sub_deferred_ids:
+                    if media_id not in pending_to_add:
+                        pending_to_add.append(media_id)
                 try:
-                    db.add_inventory_followup_pending_ids(deferred_enrich_ids)
+                    if pending_to_add:
+                        db.add_inventory_followup_pending_ids(pending_to_add)
                 except Exception as exc:
                     logger.warning(
                         "Automatic inventory enrichment deferred items could not be queued (%s).",
@@ -1508,7 +1648,7 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
                         "Automatic inventory enrichment finished but its pending queue could not be cleared (%s).",
                         type(exc).__name__,
                     )
-        result["completed"] = not cancelled and not enrich_deferred
+        result["completed"] = not cancelled and not enrich_deferred and not sub_deferred
         if not cancelled:
             label = "First-run library setup" if first_run else "New videos"
             parts = [f"{result['enriched']} metadata-enriched"]
@@ -1518,13 +1658,19 @@ def _inventory_post_enrichment(new_media_ids: Optional[List[int]] = None) -> Dic
                     f"{result['enrich_deferred']} deferred for provider rate limit"
                     + (f" (retry after {retry_after}s)" if retry_after > 0 else "")
                 )
+            if result.get("subtitle_deferred"):
+                retry_after = int(result.get("subtitle_retry_after_seconds") or 0)
+                parts.append(
+                    f"{result['subtitle_deferred']} subtitle-provider deferred"
+                    + (f" (retry after {retry_after}s)" if retry_after > 0 else "")
+                )
             if subtitle_ids:
                 parts.append(
                     f"{result['subtitle_processed']} subtitle-checked, "
                     f"{result['subtitle_downloaded']} subtitle(s) downloaded"
                 )
             result["summary"] = f"{label}: " + ", ".join(parts) + "."
-            if enrich_deferred:
+            if enrich_deferred or sub_deferred:
                 result["summary"] += " Deferred items will be retried on the next inventory."
     except Exception as exc:
         logger.warning("Automatic inventory enrichment failed: %s", type(exc).__name__)

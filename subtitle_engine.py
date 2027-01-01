@@ -40,6 +40,19 @@ def subtitle_cache_dir() -> str:
 
 SUBTITLE_EXTS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
 
+# SUB-02: keep repeated batch runs from re-querying recent failures. Per-item
+# explicit searches are not throttled by these windows.
+SUBTITLE_NO_MATCH_BACKOFF_SECONDS = 6 * 60 * 60
+SUBTITLE_PROVIDER_FAILURE_BACKOFF_SECONDS = 30 * 60
+SUBTITLE_FAILURE_DIAGNOSTICS = frozenset({
+    "subtitledb_cooling_down",
+    "subtitledb_error",
+    "subtitledb_rate_limited",
+    "subdl_error",
+    "subdl_rate_limited",
+    "subdl_auth_failed",
+})
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -1146,8 +1159,12 @@ def _search_subdl_api(
             return None
         if resp.status_code >= 500:
             record_subtitle_provider_failure("SubDL", status=resp.status_code, message=f"HTTP {resp.status_code}", retry_after=60)
+            if diagnostics is not None:
+                diagnostics.append("subdl_error")
             return None
         if resp.status_code != 200:
+            if diagnostics is not None:
+                diagnostics.append("subdl_error")
             return None
         payload = resp.json() if "json" in (resp.headers.get("content-type") or "").lower() else {}
         if payload.get("status") is False:
@@ -1205,21 +1222,29 @@ def _search_external_subtitle(
     diagnostics: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str, str]]:
     """Try SubtitleDB, SubtitleCat (for adult), SubDL, then OpenSubtitles."""
-    before_diagnostics = len(diagnostics) if diagnostics is not None else 0
+    diag = diagnostics if diagnostics is not None else []
+    before_diagnostics = len(diag)
+
+    def _raise_provider_failure_if_needed() -> None:
+        failed = sorted(set(diag[before_diagnostics:]) & SUBTITLE_FAILURE_DIAGNOSTICS)
+        if failed:
+            raise SubtitleProviderError(
+                "A subtitle provider is temporarily unavailable; try again later."
+            )
+
     try:
         result = _search_subtitledb(
             query_title, dest_base_name, season=season, episode=episode,
-            target_language=target_language, item=item, diagnostics=diagnostics,
+            target_language=target_language, item=item, diagnostics=diag,
         )
     except Exception as exc:
         LOGGER.warning("SubtitleDB provider failed (%s)", type(exc).__name__)
-        if diagnostics is not None:
-            diagnostics.append("subtitledb_error")
+        diag.append("subtitledb_error")
         result = None
     if result:
         return result[0], result[1], "subtitledb"
-    if diagnostics is not None and len(diagnostics) == before_diagnostics:
-        diagnostics.append("subtitledb_no_match")
+    if len(diag) == before_diagnostics:
+        diag.append("subtitledb_no_match")
 
     category = str((item or {}).get("content_category") or "").lower()
     if category == "english_adult":
@@ -1233,12 +1258,13 @@ def _search_external_subtitle(
         subdl_result = _search_subdl_api(
             query_title, dest_base_name, season=season, episode=episode,
             target_language=target_language, subdl_api_key=subdl_api_key,
-            item=item, diagnostics=diagnostics,
+            item=item, diagnostics=diag,
         )
         if subdl_result:
             return subdl_result[0], subdl_result[1], "subdl"
 
     if not str(opensubtitles_api_key or "").strip():
+        _raise_provider_failure_if_needed()
         return None
     result = _search_opensubtitles_api(
         query_title, dest_base_name, season=season, episode=episode,
@@ -1247,6 +1273,7 @@ def _search_external_subtitle(
     )
     if result:
         return result[0], result[1], "opensubtitles"
+    _raise_provider_failure_if_needed()
     return None
 
 
@@ -1357,7 +1384,7 @@ def fetch_subtitle_for_language(
             diagnostics.append("provider_error")
             if _provider_cooldown_remaining("OpenSubtitles"):
                 diagnostics.append("opensubtitles_cooling_down")
-        return _forced_fallback_result(forced_fallback, language)
+        raise
     if external_result and external_result[1] == language:
         return {"subtitle_path": external_result[0], "subtitle_lang": language,
                 "subtitle_source": external_result[2], "is_embedded": False,
