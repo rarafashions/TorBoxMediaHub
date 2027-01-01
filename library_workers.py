@@ -921,7 +921,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     })
 
 
-GRADUAL_REENRICH_DEFAULT_CHUNK = 20
+GRADUAL_REENRICH_DEFAULT_CHUNK = 50
 GRADUAL_REENRICH_DEFAULT_PAUSE = 90
 GRADUAL_REENRICH_MAX_ROUNDS = 12
 
@@ -1031,11 +1031,19 @@ def _gradual_reenrich_worker(
         if TASK_MGR.cancellation_requested():
             cancelled = True
             break
-        wait = max(pause_seconds, meta_eng.tpdb_cooldown_remaining_seconds() + 15)
+        if rounds >= GRADUAL_REENRICH_MAX_ROUNDS:
+            # No further round will run in this pass; do not sleep through a
+            # trailing pause after the round cap has been reached.
+            break
         if meta_eng.adult_fallback_available(settings):
-            # StashDB can serve the backlog while ThePornDB recovers, so do not
-            # idle through the whole TPDB cooldown; keep the configured pause.
+            # One configured adult provider can serve the backlog while the
+            # other circuit recovers, so keep the configured pause.
             wait = pause_seconds
+        else:
+            wait = max(
+                pause_seconds,
+                meta_eng.adult_provider_ready_wait_seconds(settings) + 15,
+            )
         if wait > 0:
             logger.info("Gradual re-enrichment: waiting %d second(s) before the next chunk.", wait)
             if not _sleep_interruptible(wait):

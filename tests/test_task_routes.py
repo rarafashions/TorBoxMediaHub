@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app as app_module
+import library_workers
 import routes_playlists
 import routes_tasks
 from task_state import BackgroundTaskManager, HEAVY_TASK_TYPES, TASK_LABELS, task_label
@@ -138,6 +139,22 @@ class TaskRouteTests(unittest.TestCase):
         spawn.assert_called_once()
         self.assertEqual(spawn.call_args.args[0], "gradual_reenrich")
         self.assertEqual(spawn.call_args.args[2], (15, 30))
+
+    def test_gradual_reenrich_defaults_use_worker_constants(self):
+        manager = BackgroundTaskManager()
+        with patch.object(routes_tasks, "TASK_MGR", manager), patch.object(
+            routes_tasks.job_registry, "spawn"
+        ) as spawn:
+            response = self.client.post("/api/tasks/gradual-reenrich", json={})
+        self.assertEqual(response.status_code, 200)
+        spawn.assert_called_once()
+        self.assertEqual(
+            spawn.call_args.args[2],
+            (
+                library_workers.GRADUAL_REENRICH_DEFAULT_CHUNK,
+                library_workers.GRADUAL_REENRICH_DEFAULT_PAUSE,
+            ),
+        )
 
     def test_gradual_reenrich_is_heavy_single_flight(self):
         self._start("scan_local")
