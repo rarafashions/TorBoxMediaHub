@@ -82,6 +82,7 @@ class TestEnglishAdultSubtitles(unittest.TestCase):
             ],
         }
         dl_resp = mock.MagicMock(status_code=200, content=zip_bytes)
+        dl_resp.iter_content = None
 
         item = {
             "id": 1,
@@ -93,7 +94,8 @@ class TestEnglishAdultSubtitles(unittest.TestCase):
         }
         with mock.patch.object(sub_eng, "_search_subtitledb", return_value=None), mock.patch.object(
             sub_eng, "_search_subtitlecat", return_value=None
-        ), mock.patch.object(sub_eng.HTTP_SESSION, "get", side_effect=[api_resp, dl_resp]) as m_get:
+        ), mock.patch.object(sub_eng.HTTP_SESSION, "get", side_effect=[api_resp, dl_resp]) as m_get, \
+                mock.patch.object(sub_eng, "_provided_subtitle_url_is_public", return_value=True):
             res = sub_eng._search_external_subtitle(
                 "Czech Harem Part 1",
                 "sub_test_czech",

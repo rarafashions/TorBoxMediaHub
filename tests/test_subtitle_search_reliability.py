@@ -1,14 +1,17 @@
 """SUB-01/SUB-02: subtitle provider honesty, deferral, and retry backoff."""
 
+import io
 import os
 import tempfile
 import unittest
+import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 import app as tbh
 import database_manager as db
+import dual_subtitle_engine as dual_subs
 import library_workers
 import routes_media
 import subtitle_engine as sub_eng
@@ -371,6 +374,162 @@ class InventorySubtitleDeferralTests(_TempDbMixin, unittest.TestCase):
             retry = library_workers._inventory_post_enrichment([])
         self.assertTrue(retry["completed"])
         self.assertEqual(db.get_inventory_followup_pending_ids(), [])
+
+
+class _FakeResponse:
+    def __init__(self, status_code=200, text="", content=b"", payload=None, headers=None):
+        self.status_code = status_code
+        self.text = text
+        self.content = content
+        self._payload = payload if payload is not None else {}
+        self.headers = headers or {}
+
+    def json(self):
+        return self._payload
+
+    def close(self):
+        pass
+
+
+class SubtitleSecurityAndValidationTests(unittest.TestCase):
+    def test_subtitlecat_rejects_non_allowlisted_detail_host(self):
+        search_html = (
+            '<table class="sub-table"><tbody><tr><td>'
+            '<a href="http://127.0.0.1:15051/detail">ABC-123</a>'
+            '</td></tr></tbody></table>'
+        )
+        with patch.object(sub_eng.HTTP_SESSION, "get",
+                          return_value=_FakeResponse(200, text=search_html)) as get, \
+                patch.object(sub_eng, "_provided_subtitle_url_is_public", return_value=True):
+            result = sub_eng._search_subtitlecat("ABC-123", "fixture", "en")
+        self.assertIsNone(result)
+        self.assertEqual(get.call_count, 1)
+
+    def test_subdl_rejects_non_allowlisted_download_host(self):
+        api = _FakeResponse(200, payload={
+            "status": True,
+            "subtitles": [{
+                "release_name": "Fixture.2026.en.srt",
+                "url": "http://127.0.0.1:15051/evil.zip",
+            }],
+        }, headers={"content-type": "application/json"})
+        with patch.object(sub_eng.HTTP_SESSION, "get", return_value=api) as get, \
+                patch.object(sub_eng, "_provided_subtitle_url_is_public", return_value=True):
+            result = sub_eng._search_subdl_api(
+                "Fixture", "fixture", target_language="en", subdl_api_key="key"
+            )
+        self.assertIsNone(result)
+        self.assertEqual(get.call_count, 1)
+
+    def test_zip_extraction_rejects_oversized_member(self):
+        body = b"1\n00:00:01,000 --> 00:00:02,000\n" + (b"A" * (sub_eng.PROVIDED_SUBTITLE_MAX_BYTES + 100))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("Big.en.srt", body)
+        with patch.object(sub_eng, "_save_subtitle_bytes") as save:
+            result = sub_eng._extract_subtitle_from_zip(buf.getvalue(), "fixture", target_language="en")
+        self.assertIsNone(result)
+        save.assert_not_called()
+
+    def test_provider_download_rejects_redirect_to_disallowed_host(self):
+        redirect = _FakeResponse(302, headers={"Location": "http://127.0.0.1:15051/x.srt"})
+        with patch.object(sub_eng.HTTP_SESSION, "get", return_value=redirect) as get, \
+                patch.object(sub_eng, "_provided_subtitle_url_is_public", return_value=True):
+            result = sub_eng._download_provider_subtitle(
+                "https://dl.subdl.com/start.srt",
+                "fixture",
+                allowed_hosts=sub_eng.SUBDL_ALLOWED_HOSTS,
+            )
+        self.assertIsNone(result)
+        self.assertEqual(get.call_count, 1)
+
+    def test_provider_download_enforces_size_cap(self):
+        big = _FakeResponse(200, content=b"x" * 200)
+        with patch.object(sub_eng.HTTP_SESSION, "get", return_value=big), \
+                patch.object(sub_eng, "_provided_subtitle_url_is_public", return_value=True), \
+                patch.object(sub_eng, "_save_subtitle_bytes") as save:
+            result = sub_eng._download_provider_subtitle(
+                "https://dl.subdl.com/big.srt",
+                "fixture",
+                allowed_hosts=sub_eng.SUBDL_ALLOWED_HOSTS,
+                max_bytes=100,
+            )
+        self.assertIsNone(result)
+        save.assert_not_called()
+
+    def test_sidecar_corrupt_html_is_skipped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            video = os.path.join(folder, "Movie.mkv")
+            open(video, "wb").close()
+            with open(os.path.join(folder, "Movie.en.srt"), "wb") as handle:
+                handle.write(b"<html><body>404 Not Found access denied</body></html>")
+            with open(os.path.join(folder, "Movie.id.srt"), "wb") as handle:
+                handle.write(b"1\n00:00:01,000 --> 00:00:02,000\nHalo dunia\n")
+            rows = dual_subs.scan_local_sidecars(video)
+        self.assertEqual([row["language"] for row in rows], ["id"])
+
+    def test_filter_usable_does_not_mutate_input_rows(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "Movie.en.srt")
+            with open(path, "wb") as handle:
+                handle.write(b"1\n00:00:01,000 --> 00:00:02,000\nHello world\n")
+            row = {"language": "en", "subtitle_path": path, "subtitle_source": "local_sidecar", "verified": True}
+            usable = dual_subs.filter_usable_subtitle_tracks([row], folder)
+        self.assertEqual(usable[0]["track_kind"], "full")
+        self.assertNotIn("track_kind", row)
+
+    def test_fetch_for_language_filters_raw_scan_when_tracks_not_supplied(self):
+        missing_track = {
+            "language": "en",
+            "subtitle_path": os.path.join(tempfile.gettempdir(), "definitely-missing-sub.srt"),
+            "subtitle_source": "local_sidecar",
+            "verified": True,
+        }
+        item = {"id": 1, "source_type": "remote", "content_category": "general_movie", "title": "Example"}
+        with patch.object(dual_subs, "scan_item_subtitles", return_value=[missing_track]), \
+                patch.object(sub_eng, "_search_external_subtitle", return_value=None) as search:
+            result = sub_eng.fetch_subtitle_for_language(item, "en")
+        self.assertIsNone(result)
+        search.assert_called_once()
+
+    def test_cloud_index_tries_next_candidate_when_top_fails_audit(self):
+        item = {
+            "id": 1, "unique_key": "cloud:1", "source_type": "cloud",
+            "torbox_kind": "torrent", "torbox_item_id": "77", "file_name": "Film.2026.mkv",
+        }
+        index = {("torrent", "77"): [
+            {"file_id": "10", "file_name": "Film.2026.en.srt"},
+            {"file_id": "11", "file_name": "Film.2026.en.alt.srt"},
+        ]}
+        request_resp = _FakeResponse(200, payload={"data": "https://cdn.example/sub"})
+        download_resp = _FakeResponse(200, content=b"1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+        with patch.object(sub_eng.HTTP_SESSION, "get",
+                          side_effect=[request_resp, download_resp, request_resp, download_resp]) as get, \
+                patch.object(sub_eng, "_save_subtitle_bytes", side_effect=["/tmp/bad.srt", "/tmp/good.srt"]), \
+                patch.object(sub_eng, "_downloaded_subtitle_passes_audit", side_effect=[False, True]) as audit:
+            result = sub_eng.download_torbox_cloud_subtitle_from_index(item, "key", index, "en")
+        self.assertEqual(result, ("/tmp/good.srt", "en"))
+        self.assertEqual(get.call_count, 4)
+        self.assertEqual(audit.call_count, 2)
+
+    def test_torbox_subtitle_index_includes_webdl(self):
+        by_url = {
+            "https://api.torbox.app/v1/api/torrents/mylist": _FakeResponse(200, payload={"data": []}),
+            "https://api.torbox.app/v1/api/usenet/mylist": _FakeResponse(200, payload={"data": []}),
+            "https://api.torbox.app/v1/api/webdl/mylist": _FakeResponse(200, payload={"data": [
+                {"id": 9, "files": [{"id": 1, "short_name": "Film.en.srt"}]}
+            ]}),
+        }
+        with patch.object(sub_eng.HTTP_SESSION, "get", side_effect=lambda url, **kwargs: by_url[url]):
+            index = sub_eng.build_torbox_subtitle_index("key")
+        self.assertIn(("webdl", "9"), index)
+        self.assertEqual(index[("webdl", "9")][0]["file_name"], "Film.en.srt")
+
+    def test_english_adult_sources_hint_matches_actual_providers(self):
+        hint = routes_media._subtitle_sources_hint({"content_category": "english_adult"})
+        self.assertNotIn("skipped for English Adult", hint)
+        self.assertIn("SubtitleCat", hint)
+        self.assertIn("SubDL", hint)
 
 
 if __name__ == "__main__":

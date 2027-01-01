@@ -9,9 +9,10 @@ class Phase6B7RetrievalTests(unittest.TestCase):
         self.assertEqual(se._detect_lang_from_name('Movie.2026.en.srt'), 'en')
         self.assertEqual(se._detect_lang_from_name('Movie.2026.id.srt'), 'id')
 
+    @patch('subtitle_engine._downloaded_subtitle_passes_audit', return_value=True)
     @patch('subtitle_engine._save_subtitle_bytes', return_value='/tmp/cloud.srt')
     @patch('subtitle_engine.HTTP_SESSION.get')
-    def test_cloud_index_downloads_only_requested_language(self, get, save):
+    def test_cloud_index_downloads_only_requested_language(self, get, save, audit):
         item = {'id': 1, 'unique_key': 'x', 'source_type': 'cloud', 'torbox_kind': 'torrent',
                 'torbox_item_id': '77', 'file_name': 'Film.2026.mkv'}
         index = {('torrent', '77'): [
@@ -27,6 +28,7 @@ class Phase6B7RetrievalTests(unittest.TestCase):
         result = se.download_torbox_cloud_subtitle_from_index(item, 'key', index, 'id')
         self.assertEqual(result, ('/tmp/cloud.srt', 'id'))
         self.assertEqual(get.call_args_list[0].kwargs['params']['file_id'], '11')
+        audit.assert_called_once_with('/tmp/cloud.srt', 'id')
 
     def test_cloud_rejects_unknown_language_filename(self):
         item = {'id': 1, 'source_type': 'cloud', 'torbox_kind': 'torrent',
@@ -201,10 +203,11 @@ class Phase6B7RetrievalTests(unittest.TestCase):
         cloud_download.assert_called_once()
         opensubs.assert_not_called()
 
+    @patch('subtitle_engine._provided_subtitle_url_is_public', return_value=True)
     @patch('subtitle_engine._downloaded_subtitle_passes_audit', return_value=True)
     @patch('subtitle_engine._save_subtitle_bytes', return_value='/tmp/sc.srt')
     @patch('subtitle_engine.HTTP_SESSION.get')
-    def test_subtitlecat_uses_only_explicit_requested_language(self, get, save, audit):
+    def test_subtitlecat_uses_only_explicit_requested_language(self, get, save, audit, _public):
         class Response:
             status_code = 200
             content = b'1\n00:00:01,000 --> 00:00:02,000\nSubtitle text long enough\n'
