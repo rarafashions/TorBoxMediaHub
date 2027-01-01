@@ -61,7 +61,7 @@ class ReferenceScraperTests(unittest.TestCase):
         self.assertEqual(sum(r[0] == "Fixture Mystery Film" for r in matches), 1)
         self.assertTrue(any(r[0] == "Fixture Adult Award" and r[1] == "adult" for r in matches))
         self.assertTrue(any(r[0] == "Old saved fixture" and r[2] == "TMDB" for r in matches))
-        self.assertEqual(run["sources_checked"], 6)
+        self.assertEqual(run["sources_checked"], 8)
 
     def test_topic_filters_by_query_and_reports_unavailable_sources(self):
         with mock.patch.object(news.scraper_eng, "scrape_source_live", side_effect=self.scrape), \

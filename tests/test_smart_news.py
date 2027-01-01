@@ -32,6 +32,150 @@ class TestSmartNewsApp(unittest.TestCase):
         db.DB_PATH = self._orig_db_path
         self._tmpdir.cleanup()
 
+    def test_rss_article_identity_uses_publisher_guid_and_keeps_same_title_stories_separate(self):
+        first_key = smart_svc._rss_article_key(
+            "adult", "", "publisher-item-001", "Industry update", "2026-12-31", "https://feeds.example.test/news.xml", "example_news"
+        )
+        same_story_key = smart_svc._rss_article_key(
+            "adult", "", "publisher-item-001", "Updated headline", "2027-01-01", "https://feeds.example.test/news.xml", "example_news"
+        )
+        other_story_key = smart_svc._rss_article_key(
+            "adult", "", "publisher-item-002", "Industry update", "2026-12-31", "https://feeds.example.test/news.xml", "example_news"
+        )
+        same_guid_other_feed_key = smart_svc._rss_article_key(
+            "adult", "", "publisher-item-001", "Industry update", "2026-12-31", "https://feeds.example.test/news.xml", "other_news"
+        )
+
+        self.assertEqual(first_key, same_story_key)
+        self.assertNotEqual(first_key, other_story_key)
+        self.assertNotEqual(first_key, same_guid_other_feed_key)
+
+        fallback_first = smart_svc._rss_article_key(
+            "adult", "", "", "Industry update", "2026-12-31", "https://feeds.example.test/news.xml", "example_news"
+        )
+        fallback_different_day = smart_svc._rss_article_key(
+            "adult", "", "", "Industry update", "2027-01-01", "https://feeds.example.test/news.xml", "example_news"
+        )
+        fallback_different_publisher = smart_svc._rss_article_key(
+            "adult", "", "", "Industry update", "2026-12-31", "https://feeds.example.test/news.xml", "other_news"
+        )
+        self.assertNotEqual(fallback_first, fallback_different_day)
+        self.assertNotEqual(fallback_first, fallback_different_publisher)
+
+    def test_canonical_article_url_collapses_tracking_and_www_aliases(self):
+        first = smart_svc._canonical_article_url(
+            "https://www.example.test/story/?utm_source=feed&fbclid=tracking&edition=weekly#comments"
+        )
+        second = smart_svc._canonical_article_url("http://example.test/story?edition=weekly")
+
+        self.assertEqual(first, second)
+
+    def test_atom_entry_prefers_alternate_link_and_reads_opaque_id(self):
+        entry = smart_svc.ET.fromstring(
+            "<entry xmlns='http://www.w3.org/2005/Atom'>"
+            "<link rel='self' href='https://feed.example.test/items/1'/>"
+            "<link rel='alternate' href='https://publisher.example.test/story/1?utm_source=feed'/>"
+            "<id>tag:publisher.example.test,2026:story-1</id>"
+            "</entry>"
+        )
+
+        self.assertEqual(
+            smart_svc._rss_entry_link_and_guid(entry),
+            ("https://publisher.example.test/story/1?utm_source=feed", "tag:publisher.example.test,2026:story-1"),
+        )
+
+    def test_rss_refresh_keeps_distinct_same_title_guids_and_is_idempotent(self):
+        rss_xml = (
+            "<rss version='2.0'><channel>"
+            "<item><title>Industry Update</title><guid>story-001</guid>"
+            "<description>First separately published report.</description>"
+            "<pubDate>Wed, 31 Dec 2026 10:00:00 GMT</pubDate></item>"
+            "<item><title>Industry Update</title><guid>story-002</guid>"
+            "<description>Second report with a different publisher identifier.</description>"
+            "<pubDate>Wed, 31 Dec 2026 11:00:00 GMT</pubDate></item>"
+            "</channel></rss>"
+        )
+        rss_response = mock.MagicMock(status_code=200, text=rss_xml)
+        with mock.patch("metadata_engine.HTTP_SESSION.get", return_value=rss_response):
+            with smart_db.get_connection() as conn:
+                first_result = {}
+                first_count = smart_svc._fetch_rss_articles(
+                    "https://feeds.example.test/news.xml",
+                    category="adult",
+                    article_type="hot_news",
+                    source_name="Example Publisher",
+                    badge_label="Live Example",
+                    source_key="example_news",
+                    conn=conn,
+                    result_out=first_result,
+                )
+                conn.commit()
+
+                second_result = {}
+                second_count = smart_svc._fetch_rss_articles(
+                    "https://feeds.example.test/news.xml",
+                    category="adult",
+                    article_type="hot_news",
+                    source_name="Example Publisher",
+                    badge_label="Live Example",
+                    source_key="example_news",
+                    conn=conn,
+                    result_out=second_result,
+                )
+                conn.commit()
+                rows = conn.execute(
+                    "SELECT article_key FROM smart_news_articles "
+                    "WHERE category = 'adult' AND source_name = 'Example Publisher'"
+                ).fetchall()
+
+        self.assertEqual(first_count, 2)
+        self.assertEqual(first_result["items_upserted"], 2)
+        self.assertEqual(second_count, 0)
+        self.assertEqual(second_result["status"], "no_new_items")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(len({row["article_key"] for row in rows}), 2)
+
+    def test_rss_refresh_reuses_legacy_key_for_canonical_url_alias(self):
+        legacy_key = "rss_adult_title_legacy_story"
+        smart_db.upsert_article(
+            {
+                "article_key": legacy_key,
+                "category": "adult",
+                "article_type": "hot_news",
+                "title": "Legacy Story",
+                "summary": "Previously stored source text.",
+                "source_name": "Example Publisher",
+                "source_url": "https://www.example.test/story/?utm_source=old",
+            }
+        )
+        rss_xml = (
+            "<rss version='2.0'><channel><item>"
+            "<title>Legacy Story</title>"
+            "<link>http://example.test/story/?fbclid=new-tracking</link>"
+            "<guid>legacy-story-001</guid>"
+            "<description>Updated source text for this existing story.</description>"
+            "</item></channel></rss>"
+        )
+        rss_response = mock.MagicMock(status_code=200, text=rss_xml)
+        with mock.patch("metadata_engine.HTTP_SESSION.get", return_value=rss_response):
+            with smart_db.get_connection() as conn:
+                smart_svc._fetch_rss_articles(
+                    "https://feeds.example.test/news.xml",
+                    category="adult",
+                    article_type="hot_news",
+                    source_name="Example Publisher",
+                    badge_label="Live Example",
+                    source_key="example_news",
+                    conn=conn,
+                )
+                conn.commit()
+                rows = conn.execute(
+                    "SELECT article_key FROM smart_news_articles "
+                    "WHERE category = 'adult' AND source_name = 'Example Publisher'"
+                ).fetchall()
+
+        self.assertEqual([row["article_key"] for row in rows], [legacy_key])
+
     def test_smart_db_created_and_seeded_with_general_and_adult(self):
         self.assertTrue(os.path.isfile(smart_db.get_smart_db_path()))
         with mock.patch("metadata_engine.HTTP_SESSION.get", side_effect=OSError("offline")):

@@ -471,6 +471,26 @@ def _rss_child_text(item: ET.Element, names: tuple[str, ...]) -> str:
     return ""
 
 
+def _rss_entry_link_and_guid(item: ET.Element) -> tuple[str, str]:
+    """Read a usable article link and publisher ID from RSS or Atom entries."""
+    link_candidates: List[tuple[int, str]] = []
+    guid = ""
+    for child in item:
+        local_name = str(child.tag or "").rsplit("}", 1)[-1].split(":")[-1].lower()
+        if local_name == "link":
+            href = _safe_source_url(child.attrib.get("href"))
+            text_link = _safe_source_url("".join(child.itertext()).strip())
+            candidate = href or text_link
+            if candidate:
+                rel = str(child.attrib.get("rel") or "alternate").strip().lower()
+                if rel in ("", "alternate"):
+                    link_candidates.append((0 if rel == "alternate" else 1, candidate))
+        elif local_name in ("guid", "id") and not guid:
+            guid = "".join(child.itertext()).strip()
+    link_candidates.sort(key=lambda pair: pair[0])
+    return (link_candidates[0][1] if link_candidates else "", guid)
+
+
 def _rss_entries(root: ET.Element) -> List[ET.Element]:
     items = [node for node in root.iter() if str(node.tag or "").rsplit("}", 1)[-1].lower() == "item"]
     if items:
@@ -484,6 +504,8 @@ def _canonical_article_url(value: str) -> str:
         return ""
     parsed = urllib.parse.urlsplit(safe)
     host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
     try:
         port = parsed.port
     except ValueError:
@@ -493,21 +515,40 @@ def _canonical_article_url(value: str) -> str:
     query = [
         (key, val)
         for key, val in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
-        if not key.lower().startswith("utm_") and key.lower() not in {"fbclid", "gclid", "mc_cid", "mc_eid", "ref"}
+        if not key.lower().startswith("utm_")
+        and key.lower() not in {"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "ref_src", "igshid"}
     ]
     path = parsed.path or "/"
     if path != "/":
         path = path.rstrip("/")
-    return urllib.parse.urlunsplit((parsed.scheme.lower(), host, path, urllib.parse.urlencode(sorted(query)), ""))
+    return urllib.parse.urlunsplit(("https", host, path, urllib.parse.urlencode(sorted(query)), ""))
 
 
-def _rss_article_key(category: str, source_url: str, title: str) -> str:
-    canonical = _canonical_article_url(source_url)
+def _rss_article_key(
+    category: str,
+    source_url: str,
+    guid: str,
+    title: str,
+    published_at: str,
+    feed_url: str,
+    source_key: str = "",
+) -> str:
+    canonical = _canonical_article_url(source_url) or _canonical_article_url(guid)
     if canonical:
         digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
         return f"rss_{category}_{digest}"
-    key_slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:48]
-    return f"rss_{category}_title_{key_slug}"
+    feed_host = (urllib.parse.urlsplit(_safe_source_url(feed_url)).hostname or "unknown-feed").lower()
+    feed_scope = str(source_key or feed_host).strip().casefold()
+    stable_id = re.sub(r"\s+", " ", str(guid or "")).strip()
+    if stable_id:
+        identity = f"{feed_scope}\0guid\0{stable_id}"
+        prefix = "guid"
+    else:
+        normalized_title = re.sub(r"[^a-z0-9]+", " ", str(title or "").casefold()).strip()
+        identity = f"{feed_scope}\0title\0{normalized_title}\0{str(published_at or '')[:10]}"
+        prefix = "fallback"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
+    return f"rss_{category}_{prefix}_{digest}"
 
 
 def _summary_from_source(summary: str, body_text: str) -> str:
@@ -611,7 +652,7 @@ def _fetch_rss_articles(
         ).fetchall()
     for idx, item in enumerate(items, start=1):
         title = _rss_child_text(item, ("title",))
-        link = _rss_child_text(item, ("link", "guid", "id"))
+        link, guid = _rss_entry_link_and_guid(item)
         raw_desc = _rss_child_text(item, ("description", "summary", "content", "encoded"))
         desc = _clean_html_snippet(raw_desc)
         cover_url = _extract_rss_image(item, raw_desc)
@@ -653,7 +694,9 @@ def _fetch_rss_articles(
             (row for row in known_rows if canonical_link and _canonical_article_url(str(row["source_url"] or "")) == canonical_link),
             None,
         )
-        article_key = str(existing["article_key"]) if existing else _rss_article_key(category, item_link, title)
+        article_key = str(existing["article_key"]) if existing else _rss_article_key(
+            category, item_link, guid, title, pub_date, feed_url, source_key
+        )
         summary = _summary_from_source(desc, body_text)
         article = {
             "article_key": article_key,
