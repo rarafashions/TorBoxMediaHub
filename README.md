@@ -371,7 +371,7 @@ You can customize how TorBox Media Hub runs by setting environment variables bef
 
 1. Open the **Settings & DB** tab in the web interface.
 2. Enter your **TorBox API Key** from [TorBox Settings](https://torbox.app/settings) *(Don't have an account yet? [Sign up via our referral link](https://torbox.app/subscription?referral=d8962fcc-d39e-43f6-9a8a-f565bab5f809) to get **7 free bonus days**!)*.
-3. Enter your **TMDb** and **ThePornDB** API keys as needed for the configured workflows. Other providers have their own optional settings.
+3. Enter the **TMDb** key for Movies/TV discovery and metadata, and the **ThePornDB** key for adult/JAV metadata lookup. Other metadata, subtitle, and indexer providers are optional.
 4. Click **Auto-Detect Players** (or browse/enter your player executable path) and optionally add **Local Scan Folders**.
 
 ---

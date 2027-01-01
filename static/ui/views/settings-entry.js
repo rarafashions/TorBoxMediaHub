@@ -1291,7 +1291,7 @@ export function renderSettingsView(host, ctx) {
         field.urlDraft ? () => s.indexerDrafts[field.urlDraft] : null
       ),
       config: { cfg, setting: field.setting, flag: field.flag },
-      hint: field.setting === "tpdb_api_key" ? "Required for adult and JAV metadata." : field.hint,
+      hint: field.setting === "tpdb_api_key" ? "Required for adult/JAV metadata lookup." : field.hint,
       docsUrl: field.docs,
       docsLabel: field.docsLabel,
     });
@@ -1443,7 +1443,7 @@ export function renderSettingsView(host, ctx) {
   const apiPanel = settingsPanel(
     ctx,
     "Core & metadata connections",
-    "TorBox powers cloud sync; TMDb can supply library posters and metadata. ThePornDB is optional for adult/JAV metadata. Saved keys remain hidden; leave a field empty to keep its current value.",
+    "TorBox powers cloud sync; TMDb supports Movies/TV discovery and metadata. ThePornDB is required for adult/JAV metadata lookup, but not for other workflows. Other listed providers are optional. Saved keys stay hidden; leave a field empty to keep its current value.",
     requiredKeys
   );
 
@@ -1798,14 +1798,22 @@ export function renderSettingsView(host, ctx) {
     content.append(section);
   });
 
-  const requiredCount = [cfg.has_torbox_api_key, cfg.has_tmdb_api_key].filter(Boolean).length;
+  const requiredProviderKeys = [
+    ["TorBox", cfg.has_torbox_api_key],
+    ["TMDb", cfg.has_tmdb_api_key],
+    ["ThePornDB", cfg.has_tpdb_api_key],
+  ];
+  const requiredCount = requiredProviderKeys.filter(([, configured]) => configured).length;
+  const missingRequired = requiredProviderKeys.filter(([, configured]) => !configured).map(([label]) => label);
   const overviewCards = [
     {
       section: "connections",
-      label: "Core API keys",
-      value: `${requiredCount} / 2 saved`,
-      tone: requiredCount === 2 ? "ok" : requiredCount > 0 ? "warn" : "muted",
-      note: requiredCount === 2 ? "TorBox & TMDb ready" : "Add TorBox & TMDb keys for sync & library metadata",
+      label: "Required workflow keys",
+      value: `${requiredCount} / ${requiredProviderKeys.length} saved`,
+      tone: requiredCount === requiredProviderKeys.length ? "ok" : requiredCount > 0 ? "warn" : "muted",
+      note: requiredCount === requiredProviderKeys.length
+        ? "TorBox, TMDb & ThePornDB ready"
+        : `Add ${missingRequired.join(", ")} for their listed workflows`,
     },
     {
       section: "folders",
