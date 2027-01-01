@@ -3393,15 +3393,32 @@ def enrich_media_item(
                 if d.get("provider") in ("theporndb", "stashdb")
                 and d.get("status") in ("http_error", "request_error", "rate_limited")
             ]
+            attempted_providers = []
+            if tpdb_key:
+                attempted_providers.append("theporndb")
+            if stashdb_key:
+                attempted_providers.append("stashdb")
+            provider_label = {
+                ("stashdb",): "StashDB",
+                ("theporndb", "stashdb"): "ThePornDB and StashDB",
+            }.get(tuple(attempted_providers), "ThePornDB")
             if not tpdb_key and not stashdb_key:
                 lookup_status = "provider_unavailable"
                 lookup_message = "ThePornDB API key is not set."
             elif failed_attempts:
                 lookup_status = "provider_unavailable"
-                lookup_message = "ThePornDB could not complete the search; check the provider status in the log."
+                failed_labels = []
+                for failed in failed_attempts:
+                    failed_label = "StashDB" if failed.get("provider") == "stashdb" else "ThePornDB"
+                    if failed_label not in failed_labels:
+                        failed_labels.append(failed_label)
+                lookup_message = (
+                    f"{' and '.join(failed_labels)} could not complete the search; "
+                    "check the provider status in the log."
+                )
             else:
                 lookup_status = "not_found"
-                lookup_message = "ThePornDB found no matching metadata."
+                lookup_message = f"{provider_label} found no matching metadata."
             meta = {
                 "title": adult_info["title"],
                 "series_title": adult_info["title"],
@@ -3413,7 +3430,7 @@ def enrich_media_item(
                 "has_metadata": 0,
                 "metadata_source": "adult_scene_parser",
                 "_lookup": {
-                    "provider": "theporndb",
+                    "provider": "+".join(attempted_providers) or "theporndb",
                     "status": lookup_status,
                     "message": lookup_message,
                     "diagnostics": provider_diagnostics,

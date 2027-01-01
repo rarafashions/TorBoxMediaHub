@@ -258,6 +258,40 @@ class StashdbEnrichmentOrderTests(unittest.TestCase):
                     "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
             result = meta.enrich_media_item(self._item(), {"tpdb_api_key": "k", "stashdb_api_key": "sd-key"})
         self.assertEqual(result["_lookup"]["status"], "provider_unavailable")
+        self.assertEqual(result["_lookup"]["provider"], "theporndb+stashdb")
+        self.assertIn("ThePornDB and StashDB", result["_lookup"]["message"])
+
+    def test_no_match_attribution_lists_both_providers(self):
+        def fake_tpdb(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "theporndb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        def fake_sd(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "stashdb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        with patch.object(meta, "_fetch_tpdb_metadata", side_effect=fake_tpdb), \
+                patch.object(meta, "_fetch_stashdb_metadata", side_effect=fake_sd), \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
+            result = meta.enrich_media_item(self._item(), {"tpdb_api_key": "k", "stashdb_api_key": "sd-key"})
+        lookup = result["_lookup"]
+        self.assertEqual(lookup["status"], "not_found")
+        self.assertEqual(lookup["provider"], "theporndb+stashdb")
+        self.assertIn("ThePornDB and StashDB", lookup["message"])
+
+    def test_no_match_with_only_stashdb_key_names_stashdb(self):
+        with patch.object(meta, "_fetch_tpdb_metadata", return_value=None), \
+                patch.object(meta, "_fetch_stashdb_metadata", return_value=None), \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
+            result = meta.enrich_media_item(self._item(), {"stashdb_api_key": "sd-key"})
+        lookup = result["_lookup"]
+        self.assertEqual(lookup["status"], "not_found")
+        self.assertEqual(lookup["provider"], "stashdb")
+        self.assertEqual(lookup["message"], "StashDB found no matching metadata.")
 
     def test_cover_resolution_falls_back_to_stashdb(self):
         item = {"title": "College Rules S4E3", "category": "english_adult", "site": "College Rules"}
@@ -418,9 +452,41 @@ class StashdbPassthroughEnrichmentTests(_TempDbMixin, unittest.TestCase):
         g.assert_not_called()  # ThePornDB short-circuited by its own gate
         self.assertEqual(int(count), 1)
         self.assertEqual(count.stats["deferred"], 0)
+        self.assertEqual(count.stats["sources"], {"stashdb": 1})
         item = db.get_media_item(mid)
         self.assertEqual(item["metadata_source"], "stashdb")
         self.assertEqual(item["has_metadata"], 1)
+
+    def test_no_match_task_log_surfaces_stashdb_attempt(self):
+        mid = self._insert_adult("local:tasklog-nomatch", "College Rules Season 4 Episode 3")
+        task = _FakeTaskManager()
+        def fake_tpdb(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "theporndb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        def fake_sd(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "stashdb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers.db, "get_settings",
+                             return_value={"tpdb_api_key": "k", "stashdb_api_key": "sd"}), \
+                patch.object(meta, "_fetch_tpdb_metadata", side_effect=fake_tpdb), \
+                patch.object(meta, "_fetch_stashdb_metadata", side_effect=fake_sd), \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}), \
+                self.assertLogs(library_workers.logger.name, level="INFO") as logs:
+            count = library_workers._enrich_ids_internal([mid])
+        self.assertEqual(int(count), 1)
+        self.assertEqual(count.stats["sources"], {"adult_scene_parser": 1})
+        task_logs = [str(u.get("log_line") or "") for u in task.updates]
+        self.assertTrue(
+            any("not_found via theporndb+stashdb" in line for line in task_logs),
+            task_logs,
+        )
+        self.assertIn("stashdb:graphql:no_results", "\n".join(logs.output))
 
     def test_tpdb_cooling_stashdb_no_match_defers_without_failed_event(self):
         mid = self._insert_adult("local:passthrough-2", "College Rules Season 4 Episode 3")
