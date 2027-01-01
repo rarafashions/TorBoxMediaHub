@@ -5655,6 +5655,36 @@ button.v6-taste__bar--link:hover {
   background: var(--v6-white-a030);
 }
 .v6-sd-pack + .v6-sd-pack { margin-top: 10px; }
+
+.v6-pack-review { display: flex; flex-direction: column; gap: 8px; }
+.v6-pack-review__row {
+  border: 1px solid var(--v6-border);
+  border-radius: 12px;
+  background: var(--v6-white-a030);
+}
+.v6-pack-review__row > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.v6-pack-review__row > summary::-webkit-details-marker { display: none; }
+.v6-pack-review__row > summary::after {
+  content: "▾";
+  margin-left: auto;
+  color: var(--v6-text-muted);
+}
+.v6-pack-review__row[open] > summary::after { content: "▴"; }
+.v6-pack-review__row > summary > strong { min-width: 0; overflow-wrap: anywhere; }
+.v6-pack-review__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 12px 12px;
+}
 .v6-sd-pack .v6-curate { width: 100%; }
 .series-sheet .v6-sd-season { min-height: 42px; }
 

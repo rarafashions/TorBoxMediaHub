@@ -1059,14 +1059,127 @@ def pack_settings_set(
     return pack_settings_get(kind_value, item_value)
 
 
-def pack_settings_delete(kind: Any, item_id: Any) -> bool:
-    key = pack_key(kind, item_id)
+def pack_settings_delete(
+    kind: Any,
+    item_id: Any,
+    *,
+    pack_key_value: Optional[str] = None,
+) -> bool:
+    base_key = pack_key(kind, item_id)
+    key = base_key
+    if pack_key_value is not None:
+        candidate = str(pack_key_value or "").strip()
+        if candidate != base_key and not candidate.startswith(base_key + ":"):
+            raise ValueError("pack_key does not belong to this TorBox parent.")
+        key = candidate
     with get_connection() as conn:
         if not _pack_table_exists(conn, "pack_settings"):
             return False
         cur = conn.execute("DELETE FROM pack_settings WHERE pack_key = ?", (key,))
         conn.commit()
         return cur.rowcount > 0
+
+
+def pack_lock_summaries() -> Dict[str, Dict[str, int]]:
+    """Per-parent pack lock counts, distinguishing manually edited titles.
+
+    Counts only eligible pack video rows (the same population used by
+    ``_apply_pack_series_grouping``); a manually classified JAV child of an
+    adult pack is not counted as a pack lock.
+    """
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT torbox_kind, torbox_item_id, file_name, content_category,
+                      classification_locked, title_is_manual
+                 FROM media_items
+                WHERE torbox_kind IS NOT NULL AND torbox_item_id IS NOT NULL"""
+        ).fetchall()
+    summaries: Dict[str, Dict[str, int]] = {}
+    for raw in rows:
+        row = dict(raw)
+        kind = str(row.get("torbox_kind") or "").strip().lower()
+        item_id = str(row.get("torbox_item_id") or "").strip()
+        if not kind or not item_id:
+            continue
+        if str(row.get("content_category") or "") not in _PACK_ELIGIBLE_CATEGORIES:
+            continue
+        if os.path.splitext(str(row.get("file_name") or ""))[1].lower() not in _PACK_VIDEO_EXTENSIONS:
+            continue
+        entry = summaries.setdefault(
+            pack_key(kind, item_id),
+            {"video_files": 0, "classification_locked_files": 0, "manual_title_files": 0},
+        )
+        entry["video_files"] += 1
+        if int(row.get("classification_locked") or 0):
+            entry["classification_locked_files"] += 1
+        if int(row.get("title_is_manual") or 0):
+            entry["manual_title_files"] += 1
+    return summaries
+
+
+def unlock_pack_classification_locks(
+    kind: Any,
+    item_id: Any,
+    *,
+    changed_by: str = "pack_override",
+    note: str = "Pack grouping override unlocked classification",
+) -> int:
+    """Clear classification locks for eligible video rows under one pack.
+
+    Only ``classification_locked`` is cleared; manually edited titles remain
+    protected. Each row gets a normal classification-history entry so the
+    override is auditable. Returns the number of unlocked rows.
+    """
+    kind_value = str(kind or "").strip().lower()
+    item_value = str(item_id or "").strip()
+    if not kind_value or not item_value:
+        raise ValueError("kind and item_id are required.")
+    now = datetime.now().isoformat(timespec="seconds")
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT * FROM media_items
+                WHERE torbox_kind = ? AND torbox_item_id = ?
+                  AND classification_locked = 1""",
+            (kind_value, item_value),
+        ).fetchall()
+        unlocked = 0
+        for raw in rows:
+            row = dict(raw)
+            if str(row.get("content_category") or "") not in _PACK_ELIGIBLE_CATEGORIES:
+                continue
+            if os.path.splitext(str(row.get("file_name") or ""))[1].lower() not in _PACK_VIDEO_EXTENSIONS:
+                continue
+            conn.execute(
+                "UPDATE media_items SET classification_locked = 0, updated_at = ? WHERE id = ?",
+                (now, int(row["id"])),
+            )
+            conn.execute(
+                """INSERT INTO media_classification_history (
+                    media_id, previous_category, new_category,
+                    previous_normalized_title, new_normalized_title,
+                    previous_status, new_status, previous_locked, new_locked,
+                    classification_method, category_confidence, signals_json,
+                    changed_by, note, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?)""",
+                (
+                    int(row["id"]),
+                    row.get("content_category"),
+                    row.get("content_category"),
+                    row.get("normalized_title"),
+                    row.get("normalized_title"),
+                    row.get("classification_status"),
+                    row.get("classification_status"),
+                    row.get("classification_method"),
+                    row.get("category_confidence"),
+                    row.get("classification_signals_json") or "[]",
+                    str(changed_by or "pack_override")[:80],
+                    str(note or "Pack grouping override")[:300],
+                    now,
+                ),
+            )
+            unlocked += 1
+        conn.commit()
+    return unlocked
 
 
 SYNC_RESUME_TTL_SEC = 3600

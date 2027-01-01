@@ -182,6 +182,195 @@ function maintenancePanel(ctx) {
   ));
 }
 
+const PACK_REASON_LABELS = {
+  auto: "automatic",
+  sequential: "sequential",
+  manual: "manual",
+  grouped: "grouped",
+  sxxe: "already SxxExx (unchanged)",
+  split_scenes: "movie split by scene",
+  no_evidence: "no pack evidence",
+  manual_title: "manual title protected",
+  classification_locked: "classification locked",
+  no_title: "unusable parent name",
+  off: "off",
+};
+
+async function loadPackReview(ctx, force = false) {
+  const { state, api, render } = ctx;
+  const intel = state.intelligence;
+  if (!intel.packs) intel.packs = { rows: null, loading: false, error: "" };
+  const packs = intel.packs;
+  if (packs.loading || (packs.rows !== null && !force)) return;
+  packs.loading = true;
+  packs.error = "";
+  if (force && state.view === "intelligence") render();
+  try {
+    const payload = await api("/api/packs");
+    packs.rows = Array.isArray(payload.items) ? payload.items : [];
+  } catch (error) {
+    packs.error = (error && error.message) || "Failed to load series packs.";
+  } finally {
+    packs.loading = false;
+    if (state.view === "intelligence") render();
+  }
+}
+
+function packReviewPanel(ctx) {
+  const {
+    state, el, api, jsonBody, panel, numberLabel, toast, confirmDialog, render,
+    runAsyncAction,
+  } = ctx;
+  const intel = state.intelligence;
+  if (!intel.packs) intel.packs = { rows: null, loading: false, error: "" };
+  const packs = intel.packs;
+  if (packs.rows === null && !packs.loading && !packs.error) {
+    loadPackReview(ctx).catch(() => {});
+  }
+  const rows = Array.isArray(packs.rows) ? packs.rows : [];
+  const needsAttention = rows.filter((pack) => pack.decision !== "grouped");
+  const grouped = rows.length - needsAttention.length;
+  const lockedPacks = needsAttention.filter((pack) => Number(pack.classification_locked_files || 0) > 0).length;
+  const refresh = el("button", {
+    class: "v6-btn v6-btn--sm",
+    type: "button",
+    text: packs.loading ? "Refreshing..." : "Refresh",
+    disabled: packs.loading,
+    onclick: () => loadPackReview(ctx, true),
+  });
+  let body;
+  if (packs.error && !rows.length) {
+    body = el("p", { class: "v6-panel__empty", text: `Series packs could not load: ${packs.error}` });
+  } else if (packs.rows === null) {
+    body = el("p", { class: "v6-panel__note", text: packs.loading ? "Loading series packs..." : "No pack data loaded yet." });
+  } else if (!rows.length) {
+    body = el("p", { class: "v6-panel__empty", text: "No multi-file TorBox packs have been detected yet." });
+  } else if (!needsAttention.length) {
+    body = el("p", { class: "v6-panel__empty", text: `All ${numberLabel(rows.length)} detected packs are already grouped.` });
+  } else {
+    const field = (label, control) => el("label", { class: "v6-field" },
+      el("span", { class: "v6-field__label", text: label }),
+      control
+    );
+    const list = needsAttention.map((pack) => {
+      const lockedFiles = Number(pack.classification_locked_files || 0);
+      const manualFiles = Number(pack.manual_title_files || 0);
+      const mode = el("select", { class: "v6-input", "aria-label": `Pack mode for ${pack.parent_name || pack.pack_key}` },
+        ...[["auto", "Automatic"], ["sequential", "Sequential"], ["manual", "Manual"], ["off", "Off"]].map(([value, label]) =>
+          el("option", { value, text: label, selected: value === (pack.mode || "auto") })
+        )
+      );
+      const start = el("input", {
+        class: "v6-input", type: "number", min: "1", value: String(pack.episode_start || 1),
+        "aria-label": `Pack episode start for ${pack.parent_name || pack.pack_key}`,
+      });
+      const title = el("input", {
+        class: "v6-input", type: "text", value: pack.series_title || "",
+        "aria-label": `Pack series title for ${pack.parent_name || pack.pack_key}`,
+      });
+      const override = el("input", {
+        type: "checkbox",
+        "aria-label": `Override lock for ${pack.parent_name || pack.pack_key}`,
+        disabled: manualFiles > 0,
+      });
+      const badges = el("span", { class: "v6-inline" },
+        lockedFiles
+          ? el("span", { class: "v6-tag v6-tag--warn", text: `LOCKED · ${numberLabel(lockedFiles)}` })
+          : el("span", { class: "v6-tag v6-tag--ok", text: "UNLOCKED" }),
+        manualFiles
+          ? el("span", { class: "v6-tag v6-tag--failed", text: `MANUAL TITLE · ${numberLabel(manualFiles)}` })
+          : null,
+        pack.overridden ? el("span", { class: "v6-tag", text: "OVERRIDE ACTIVE" }) : null
+      );
+      const save = el("button", {
+        class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Save pack",
+        onclick: (event) => runAsyncAction(event.currentTarget, async () => {
+          if (manualFiles > 0) {
+            toast("Manually edited titles protect this pack. Resolve them in Series Manage first.");
+            return;
+          }
+          if (lockedFiles > 0 && !override.checked) {
+            toast("Enable Override lock to unlock and regroup this pack.");
+            return;
+          }
+          if (override.checked && lockedFiles > 0) {
+            const confirmed = await confirmDialog({
+              title: "Override pack lock",
+              message: `Unlock ${numberLabel(lockedFiles)} classification-locked file(s) in "${pack.parent_name || pack.pack_key}" and regroup this pack? Manually edited titles stay protected.`,
+              confirmLabel: "Override lock",
+            });
+            if (!confirmed) return;
+          }
+          const res = await api("/api/packs/update", jsonBody({
+            kind: pack.kind,
+            item_id: pack.item_id,
+            pack_key: pack.pack_key,
+            mode: mode.value,
+            series_title: title.value.trim(),
+            episode_start: Number(start.value) || 1,
+            force: Boolean(override.checked),
+          }));
+          toast(res.message || "Pack updated");
+          await loadPackReview(ctx, true);
+        }, { busyText: "Updating..." }).catch((error) => toast(error.message)),
+      });
+      const syncSave = () => {
+        save.disabled = manualFiles > 0 || (lockedFiles > 0 && !override.checked);
+        save.title = manualFiles > 0
+          ? "Manually edited titles protect this pack."
+          : (lockedFiles > 0 && !override.checked ? "Enable Override lock to regroup this pack." : "");
+      };
+      override.addEventListener("change", syncSave);
+      syncSave();
+      const reset = pack.overridden ? el("button", {
+        class: "v6-btn v6-btn--sm", type: "button", text: "Reset override",
+        onclick: (event) => runAsyncAction(event.currentTarget, async () => {
+          const res = await api("/api/packs/reset", jsonBody({
+            kind: pack.kind, item_id: pack.item_id, pack_key: pack.pack_key,
+          }));
+          toast(res.message || "Pack override removed");
+          await loadPackReview(ctx, true);
+        }, { busyText: "Resetting..." }).catch((error) => toast(error.message)),
+      }) : null;
+      return el("details", { class: "v6-pack-review__row" },
+        el("summary", null,
+          el("strong", { text: pack.parent_name || pack.pack_key || "Pack" }),
+          el("span", {
+            class: "v6-panel__note",
+            text: `${numberLabel(pack.video_files || 0)} files · ${pack.decision || "unknown"}${pack.reason ? ` · ${PACK_REASON_LABELS[pack.reason] || pack.reason}` : ""}`,
+          }),
+          badges
+        ),
+        el("div", { class: "v6-pack-review__body" },
+          el("p", { class: "v6-panel__note", text: "Saving re-consolidates the affected rows. Override lock clears classification locks for locked file(s) in this pack; manually edited titles remain protected." }),
+          el("div", { class: "v6-curate" },
+            field("Mode", mode),
+            field("Episode start", start),
+            field("Series title", title)
+          ),
+          lockedFiles > 0 ? el("label", { class: "v6-toggle-row" },
+            override,
+            el("span", { text: `Override lock (unlock ${numberLabel(lockedFiles)} classification lock${lockedFiles === 1 ? "" : "s"} for this pack)` })
+          ) : null,
+          manualFiles > 0 ? el("p", {
+            class: "v6-panel__note",
+            text: `${numberLabel(manualFiles)} manually edited title${manualFiles === 1 ? "" : "s"} remain protected; resolve them in Series Manage.`,
+          }) : null,
+          el("div", { class: "v6-inline" }, save, reset)
+        )
+      );
+    });
+    body = el("div", null,
+      el("p", {
+        class: "v6-panel__note",
+        text: `${numberLabel(rows.length)} packs · ${numberLabel(grouped)} grouped · ${numberLabel(needsAttention.length)} need attention · ${numberLabel(lockedPacks)} locked. Expand a pack to review numbering and lock status.`,
+      }),
+      el("div", { class: "v6-pack-review" }, ...list)
+    );
+  }
+  return panel("Series packs", [refresh], body, rows.length ? `${numberLabel(rows.length)} packs` : "");
+}
+
 function openLibrarySearch(ctx, keyword) {
   const { state, recordSearch, showView } = ctx;
   state.q = String(keyword || "").trim();
@@ -640,6 +829,7 @@ export function renderIntelligenceView(host, ctx) {
       dashCol(
         promoAdsPanel(ctx),
         maintenancePanel(ctx),
+        packReviewPanel(ctx),
         panel("Tombstone failures", [], tombstoneFailures.length
           ? el("div", { class: "v6-rowlist" }, ...failureRows)
           : el("p", { class: "v6-panel__empty", text: intel.deletionsError || "No tombstone failures." }), `${numberLabel(tombstoneFailures.length)} recent`),

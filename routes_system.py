@@ -618,14 +618,18 @@ def api_system_list_fs():
 
 def _pack_rows_payload() -> list:
     settings = {row["pack_key"]: row for row in db.pack_settings_list()}
+    locks = db.pack_lock_summaries()
     payload = []
     for row in db.pack_audit_rows():
         key = row.get("pack_key") or ""
+        kind = str(row.get("torbox_kind") or "").strip().lower()
+        item_id = str(row.get("torbox_item_id") or "").strip()
+        lock_info = locks.get(db.pack_key(kind, item_id), {}) if kind and item_id else {}
         setting = settings.get(key) or {}
         payload.append({
             "pack_key": key,
-            "kind": row.get("torbox_kind") or "",
-            "item_id": row.get("torbox_item_id") or "",
+            "kind": kind,
+            "item_id": item_id,
             "parent_name": row.get("parent_name") or "",
             "series_title": (
                 setting.get("series_title")
@@ -638,6 +642,8 @@ def _pack_rows_payload() -> list:
             "mode": setting.get("numbering_mode") or "auto",
             "episode_start": int(setting.get("episode_start") or 1),
             "overridden": bool(setting),
+            "classification_locked_files": int(lock_info.get("classification_locked_files") or 0),
+            "manual_title_files": int(lock_info.get("manual_title_files") or 0),
             "updated_at": row.get("updated_at") or "",
         })
     return payload
@@ -673,18 +679,67 @@ def api_packs_update():
         return jsonify({"ok": False, "error": "episode_start must be a number."}), 400
     if start < 1:
         return jsonify({"ok": False, "error": "episode_start must be at least 1."}), 400
+    raw_force = data.get("force", data.get("override_lock", False))
+    if not isinstance(raw_force, bool):
+        return jsonify({"ok": False, "error": "force must be true or false."}), 400
+    force = bool(raw_force)
+    pack_key_arg = str(data.get("pack_key") or "").strip()
+    base_key = db.pack_key(kind, item_id)
+    if pack_key_arg and pack_key_arg != base_key and not pack_key_arg.startswith(base_key + ":"):
+        return jsonify({"ok": False, "error": "pack_key does not belong to this TorBox parent."}), 400
     try:
-        db.pack_settings_set(kind, item_id, mode, title, start)
+        lock_info = db.pack_lock_summaries().get(base_key) or {}
+    except Exception:
+        return jsonify({"ok": False, "error": "Pack lock state is unavailable."}), 500
+    locked_files = int(lock_info.get("classification_locked_files") or 0)
+    manual_title_files = int(lock_info.get("manual_title_files") or 0)
+    if manual_title_files:
+        return jsonify({
+            "ok": False,
+            "error": (
+                "This pack contains manually edited titles; "
+                "resolve those titles in Series Manage before regrouping."
+            ),
+        }), 409
+    if locked_files and not force:
+        return jsonify({
+            "ok": False,
+            "error": (
+                f"This pack has {locked_files} classification-locked file(s). "
+                "Enable Override lock to unlock and regroup it."
+            ),
+            "classification_locked_files": locked_files,
+        }), 409
+    unlocked = 0
+    try:
+        if force and locked_files:
+            unlocked = db.unlock_pack_classification_locks(kind, item_id)
+        if pack_key_arg:
+            db.pack_settings_set(
+                kind, item_id, mode, title, start, pack_key_value=pack_key_arg
+            )
+        else:
+            db.pack_settings_set(kind, item_id, mode, title, start)
         updated = db.consolidate_series_groups()
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500
-    key = db.pack_key(kind, item_id)
+    key = pack_key_arg or base_key
     row = next((r for r in _pack_rows_payload() if r["pack_key"] == key), None)
     message = (
         f"Pack updated ({updated} rows)." if updated
         else "Pack updated; no rows to change."
     )
-    return jsonify({"ok": True, "message": message, "item": row, "updated_rows": updated})
+    if unlocked:
+        message += f" {unlocked} classification lock(s) overridden."
+    return jsonify({
+        "ok": True,
+        "message": message,
+        "item": row,
+        "updated_rows": updated,
+        "unlocked_files": unlocked,
+    })
 
 
 @bp.route("/api/packs/reset", methods=["POST"])
@@ -695,8 +750,15 @@ def api_packs_reset():
     item_id = str(data.get("item_id") or "").strip()
     if not kind or not item_id:
         return jsonify({"ok": False, "error": "kind and item_id are required."}), 400
+    pack_key_arg = str(data.get("pack_key") or "").strip()
+    base_key = db.pack_key(kind, item_id)
+    if pack_key_arg and pack_key_arg != base_key and not pack_key_arg.startswith(base_key + ":"):
+        return jsonify({"ok": False, "error": "pack_key does not belong to this TorBox parent."}), 400
     try:
-        removed = db.pack_settings_delete(kind, item_id)
+        if pack_key_arg:
+            removed = db.pack_settings_delete(kind, item_id, pack_key_value=pack_key_arg)
+        else:
+            removed = db.pack_settings_delete(kind, item_id)
         updated = db.consolidate_series_groups()
     except Exception as exc:
         return jsonify({"ok": False, "error": str(exc)}), 500

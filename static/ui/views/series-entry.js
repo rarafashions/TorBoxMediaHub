@@ -1500,6 +1500,8 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
         return;
       }
       const rows = relevant.map((pack) => {
+        const lockedFiles = Number(pack.classification_locked_files || 0);
+        const manualFiles = Number(pack.manual_title_files || 0);
         const modeSelect = el("select", { class: "v6-input", "aria-label": `Pack mode for ${pack.parent_name || pack.pack_key}` },
           ...[["auto", "Automatic"], ["sequential", "Sequential"], ["manual", "Manual"], ["off", "Off"]].map(([value, label]) =>
             el("option", { value, text: label, selected: value === (pack.mode || "auto") })
@@ -1512,13 +1514,36 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
         const packTitleInput = el("input", {
           class: "v6-input", type: "text", value: pack.series_title || "", "aria-label": "Pack series title",
         });
+        const overrideLockInput = el("input", {
+          type: "checkbox",
+          "aria-label": `Override lock for ${pack.parent_name || pack.pack_key}`,
+          disabled: manualFiles > 0,
+        });
         const saveButton = el("button", {
           class: "v6-btn v6-btn--sm v6-btn--primary", type: "button", text: "Save Pack",
           onclick: (e) => runAsyncAction(e.currentTarget, async () => {
+            if (manualFiles > 0) {
+              toast("Manually edited titles protect this pack. Resolve them in the library first.");
+              return;
+            }
+            if (lockedFiles > 0 && !overrideLockInput.checked) {
+              toast("Enable Override lock to unlock and regroup this pack.");
+              return;
+            }
+            if (lockedFiles > 0 && overrideLockInput.checked) {
+              const confirmed = await askConfirm({
+                title: "Override pack lock",
+                message: `Unlock ${numberLabel(lockedFiles)} classification-locked file(s) in this pack and regroup it? Manually edited titles stay protected.`,
+                confirmLabel: "Override lock",
+              });
+              if (!confirmed) return;
+            }
             const nextTitle = packTitleInput.value.trim();
             const res = await api("/api/packs/update", jsonBody({
-              kind: pack.kind, item_id: pack.item_id, mode: modeSelect.value,
+              kind: pack.kind, item_id: pack.item_id, pack_key: pack.pack_key,
+              mode: modeSelect.value,
               series_title: nextTitle, episode_start: Number(startInput.value) || 1,
+              force: Boolean(overrideLockInput.checked),
             }));
             toast(res.message || "Pack updated");
             packRequest = null;
@@ -1526,10 +1551,20 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
             await reopenSeries(nextTitle || group.title);
           }, { busyText: "Updating..." }).catch((err) => toast(err.message)),
         });
+        const syncSave = () => {
+          saveButton.disabled = manualFiles > 0 || (lockedFiles > 0 && !overrideLockInput.checked);
+          saveButton.title = manualFiles > 0
+            ? "Manually edited titles protect this pack."
+            : (lockedFiles > 0 && !overrideLockInput.checked ? "Enable Override lock to regroup this pack." : "");
+        };
+        overrideLockInput.addEventListener("change", syncSave);
+        syncSave();
         const resetButton = pack.overridden ? el("button", {
           class: "v6-btn v6-btn--sm", type: "button", text: "Reset override",
           onclick: (e) => runAsyncAction(e.currentTarget, async () => {
-            const res = await api("/api/packs/reset", jsonBody({ kind: pack.kind, item_id: pack.item_id }));
+            const res = await api("/api/packs/reset", jsonBody({
+              kind: pack.kind, item_id: pack.item_id, pack_key: pack.pack_key,
+            }));
             toast(res.message || "Pack override removed");
             packRequest = null;
             modalCtx.seriesData = null;
@@ -1554,7 +1589,13 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
             el("span", {
               class: "v6-panel__note",
               text: `${numberLabel(pack.video_files || 0)} files \u00B7 ${pack.decision || "unknown"}${pack.overridden ? " \u00B7 Override active" : ""}`,
-            })
+            }),
+            lockedFiles
+              ? el("span", { class: "v6-tag v6-tag--warn", text: `LOCKED \u00B7 ${numberLabel(lockedFiles)}` })
+              : el("span", { class: "v6-tag v6-tag--ok", text: "UNLOCKED" }),
+            manualFiles
+              ? el("span", { class: "v6-tag v6-tag--failed", text: `MANUAL TITLE \u00B7 ${numberLabel(manualFiles)}` })
+              : null
           ),
           pack.reason ? el("p", { class: "v6-panel__note", text: pack.reason }) : null,
           el("div", { class: "v6-curate" },
@@ -1562,6 +1603,14 @@ export async function openSeriesDetailView(ctx, group, initialTab = "episodes") 
             packField("Episode start", startInput),
             packField("Series title", packTitleInput)
           ),
+          lockedFiles > 0 ? el("label", { class: "v6-toggle-row" },
+            overrideLockInput,
+            el("span", { text: `Override lock (unlock ${numberLabel(lockedFiles)} classification lock${lockedFiles === 1 ? "" : "s"} for this pack)` })
+          ) : null,
+          manualFiles > 0 ? el("p", {
+            class: "v6-panel__note",
+            text: `${numberLabel(manualFiles)} manually edited title${manualFiles === 1 ? "" : "s"} remain protected; resolve them in the library first.`,
+          }) : null,
           el("div", { class: "v6-inline" }, saveButton, resetButton, splitButton)
         );
       });
