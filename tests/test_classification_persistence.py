@@ -138,6 +138,56 @@ class CategoryChangePolicyTests(unittest.TestCase):
             "Explicit Indonesian identity must correct an english_adult row",
         )
 
+    # ── G-1 regression: adult provider evidence blocks demotion ──────────
+
+    def test_adult_provider_row_is_not_demoted_by_thinner_reclassification(self):
+        """An english_adult row backed by an adult provider keeps its category
+        even when the classifier returns a non-adult verdict from the thinner
+        stored fields (e.g. empty studio)."""
+        for source in ("adult_scene_parser", "roxxy", "theporndb", "adult_nzb",
+                       "drunkenslug", "stashdb"):
+            with self.subTest(metadata_source=source):
+                item = {"content_category": "english_adult",
+                        "metadata_source": source}
+                # classifier returns general_movie because stored studio is empty
+                result = {"classification_status": "classified",
+                          "detected_category": "general_movie",
+                          "classification_method": "title_plus_year"}
+                guarded = app_module._guard_adult_reclassification(item, result)
+                self.assertEqual(guarded["classification_status"], "classified",
+                                 f"{source} row must stay classified, got {guarded}")
+                self.assertEqual(guarded["detected_category"], "general_movie",
+                                 f"{source} row keeps classifier verdict")
+
+    def test_non_evidence_backed_adult_row_still_demoted(self):
+        """An english_adult row with no provider evidence (metadata_source='none'
+        or 'filename_parser') is still demoted to needs_review when the
+        classifier disagrees."""
+        for source in ("none", "filename_parser", "", "uncategorized"):
+            with self.subTest(metadata_source=source):
+                item = {"content_category": "english_adult",
+                        "metadata_source": source}
+                result = {"classification_status": "classified",
+                          "detected_category": "general_movie",
+                          "classification_method": "title_plus_year"}
+                guarded = app_module._guard_adult_reclassification(item, result)
+                self.assertEqual(guarded["classification_status"], "needs_review",
+                                 f"{source!r} row must stay needs_review, got {guarded}")
+                self.assertIsNone(guarded["detected_category"])
+
+    def test_non_adult_evidence_backed_row_not_affected(self):
+        """A general_movie with tmdb source is unrelated — the guard only
+        changes behaviour for adult categories.  Non-adult provider rows
+        keep their existing preservation path."""
+        item = {"content_category": "general_movie", "metadata_source": "tmdb"}
+        # classifier returns tv_show — the guard does NOT fire because
+        # old_category is not adult
+        result = {"classification_status": "classified",
+                  "detected_category": "tv_show"}
+        guarded = app_module._guard_adult_reclassification(item, result)
+        self.assertEqual(guarded["classification_status"], "classified")
+        self.assertEqual(guarded["detected_category"], "tv_show")
+
 
 class EvidenceBackedCategoryTests(unittest.TestCase):
     """A provider category survives a thinner second read."""
