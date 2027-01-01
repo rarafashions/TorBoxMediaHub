@@ -487,7 +487,17 @@ def _guard_adult_reclassification(
     if result.get("classification_status") != "classified":
         return result
     demoted_indo = old_category == "indo" and new_category != "indo"
-    demoted_adult = old_category in _ADULT_CATEGORIES and new_category in _NON_ADULT_CATEGORIES
+    # An adult row whose stored category came from a provider keeps it:
+    # the classifier only sees media_items fields, which are thinner than
+    # the original provider response (e.g. studio lives in the provider
+    # record but not in media_items.studio).  Without this check every
+    # reclassification would demote correctly-classified adult rows into
+    # Needs Review just because the stored fields lack adult keywords.
+    demoted_adult = (
+        old_category in _ADULT_CATEGORIES
+        and new_category in _NON_ADULT_CATEGORIES
+        and not _row_category_is_evidence_backed(item)
+    )
     # Download categories defined by a Roxxy manifest are authoritative: a
     # Donghua episode must not turn into a plain TV show just because the file
     # name looks episodic.
