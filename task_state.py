@@ -334,6 +334,16 @@ class BackgroundTaskManager:
     def bind_thread(self, task_id: str) -> None:
         self._thread.task_id = str(task_id)
 
+    def bound_task_id(self) -> Optional[str]:
+        """Return the task bound to the calling thread, if any.
+
+        Pool workers use this to bind their own thread to the task they serve,
+        so cancellation checks and progress updates target that task instead of
+        whichever task happens to be the globally newest active one.
+        """
+        task_id = getattr(self._thread, "task_id", None)
+        return str(task_id) if task_id else None
+
     def unbind_thread(self, task_id: Optional[str] = None) -> None:
         current = getattr(self._thread, "task_id", None)
         if task_id is None or current == str(task_id):

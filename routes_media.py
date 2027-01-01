@@ -498,9 +498,11 @@ def api_media_http_subtitle(media_id: int):
     item = db.get_media_item(media_id)
     if not item:
         return ("Media not found", 404)
-    sp = item.get("subtitle_path") or ""
-    sp = dual_subs.resolve_external_path(sp, db.CACHE_DIR)
-    if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
+    sp = dual_subs.resolve_servable_subtitle_path(
+        item.get("subtitle_path") or "", db.CACHE_DIR,
+        media_file_path=item.get("file_path") or "",
+    )
+    if not sp:
         return ("Subtitle file not available", 404)
     return send_file(sp, mimetype="text/plain; charset=utf-8", as_attachment=False)
 
@@ -525,9 +527,11 @@ def api_media_http_subtitle_language(media_id: int, language: str):
                   and (not requested_kind or dual_subs.track_kind(row) == requested_kind)), None)
     if not track:
         return ("Subtitle language not available", 404)
-    sp = track.get("subtitle_path") or ""
-    sp = dual_subs.resolve_external_path(sp, db.CACHE_DIR)
-    if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
+    sp = dual_subs.resolve_servable_subtitle_path(
+        track.get("subtitle_path") or "", db.CACHE_DIR,
+        media_file_path=item.get("file_path") or "",
+    )
+    if not sp:
         return ("External subtitle file not available", 404)
     return send_file(sp, mimetype="text/plain; charset=utf-8", as_attachment=False)
 
@@ -554,8 +558,11 @@ def api_media_http_subtitle_vtt(media_id: int, language: str):
     )
     if not track:
         return ("Subtitle language not available", 404)
-    sp = dual_subs.resolve_external_path(track.get("subtitle_path") or "", db.CACHE_DIR)
-    if not sp or sp.startswith("embedded://") or not os.path.isfile(sp):
+    sp = dual_subs.resolve_servable_subtitle_path(
+        track.get("subtitle_path") or "", db.CACHE_DIR,
+        media_file_path=item.get("file_path") or "",
+    )
+    if not sp:
         return ("External subtitle file not available", 404)
     for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
@@ -629,8 +636,11 @@ def api_media_web_stream_url(media_id: int):
     subtitles = []
     for row in db.get_media_subtitles(media_id):
         lang = row.get("language")
-        sp = dual_subs.resolve_external_path(row.get("subtitle_path") or "", db.CACHE_DIR)
-        if lang in ("en", "id") and row.get("verified") and sp and not sp.startswith("embedded://") and os.path.isfile(sp):
+        sp = dual_subs.resolve_servable_subtitle_path(
+            row.get("subtitle_path") or "", db.CACHE_DIR,
+            media_file_path=item.get("file_path") or "",
+        )
+        if lang in ("en", "id") and row.get("verified") and sp:
             version = int(os.path.getmtime(sp))
             kind = dual_subs.track_kind(row)
             label = "Indonesia" if lang == "id" else "English"
@@ -1142,6 +1152,7 @@ def api_media_subtitle_language(media_id: int, language: str):
         return jsonify({
             "ok": False,
             "error": f"Subtitle search failed. {_subtitle_sources_hint(item)}",
+            "providers": sub_eng.subtitle_provider_states(),
             "retryable": True,
         }), 500
 
