@@ -729,6 +729,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
     deferred_providers: List[str] = []
     deferred_retry_after = 0
     rate_limit_logged = False
+    enriched_sources: Dict[str, int] = {}
 
     def _note_deferral(provider: str, retry_after: int) -> Optional[str]:
         nonlocal deferred_count, deferred_retry_after, rate_limit_logged
@@ -833,6 +834,10 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                         only_if_missing=True,
                     )
                 enriched_count += 1
+                source_name = str(
+                    enriched.get("metadata_source") or lookup.get("provider") or "unknown"
+                )
+                enriched_sources[source_name] = enriched_sources.get(source_name, 0) + 1
                 report_lookup = (
                     lookup.get("status") not in ("metadata_found",)
                     or enriched.get("poster_status") != "found"
@@ -841,17 +846,17 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                     diagnostic_summary = ",".join(
                         ":".join(
                             str(d.get(key) or "")
-                            for key in ("endpoint", "status", "http_status")
+                            for key in ("provider", "endpoint", "status", "http_status")
                             if d.get(key) not in (None, "")
                         )
                         for d in (lookup.get("diagnostics") or [])
-                        if d.get("provider") in ("theporndb", "theporndb_jav")
+                        if d.get("provider") in ("theporndb", "theporndb_jav", "stashdb")
                     )
                     # Keep persistent backend diagnostics useful without logging
                     # media titles, search text, or secret key values.
                     logger.info(
                         "Metadata lookup result: media_id=%s category=%s provider=%s "
-                        "status=%s poster=%s theporndb_attempts=%s",
+                        "status=%s poster=%s provider_attempts=%s",
                         it.get("id"),
                         enriched.get("content_category") or "",
                         lookup.get("provider") or "",
@@ -863,7 +868,20 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                 throttled_enriched = [d for d in attempts if d.get("status") == "rate_limited"]
                 if throttled_enriched:
                     retry_after = max(int(d.get("retry_after_seconds") or 0) for d in throttled_enriched)
-                    log_line = f"ThePornDB rate limit reached; retry affected items after {retry_after} seconds."
+                    throttled_provider = str(
+                        throttled_enriched[0].get("provider")
+                        or lookup.get("provider")
+                        or ""
+                    )
+                    throttled_label = {
+                        "theporndb": "ThePornDB",
+                        "theporndb_jav": "ThePornDB",
+                        "stashdb": "StashDB",
+                        "tmdb": "TMDb",
+                        "anilist": "AniList",
+                        "tvmaze": "TVMaze",
+                    }.get(throttled_provider, throttled_provider or "Metadata provider")
+                    log_line = f"{throttled_label} rate limit reached; retry affected items after {retry_after} seconds."
                 elif report_lookup:
                     log_line = (f"Metadata lookup {lookup.get('status')} via {lookup.get('provider')}; "
                                 f"poster={lookup.get('poster_status') or enriched.get('poster_status') or '-'}")
@@ -899,6 +917,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
         "deferred": deferred_count,
         "providers": tuple(deferred_providers),
         "retry_after_seconds": deferred_retry_after,
+        "sources": dict(enriched_sources),
     })
 
 
@@ -987,16 +1006,25 @@ def _gradual_reenrich_worker(
             # many still-pending ids so a later round in this run retries them.
             still_pending = [mid for mid in chunk if _media_still_needs_enrichment(mid)]
             queue.extend(still_pending[:deferred])
+        source_counts = stats.get("sources") or {}
+        round_detail = [
+            f"{name}={count}"
+            for name, count in sorted(
+                source_counts.items(), key=lambda kv: (-kv[1], kv[0])
+            )
+        ]
+        if deferred:
+            round_detail.append(f"{deferred} deferred")
+        round_log = f"Round {rounds}: chunk of {len(chunk)} finished"
+        if round_detail:
+            round_log += f" ({'; '.join(round_detail)})"
         TASK_MGR.update(
             current=min(attempted, total),
             message=(
                 f"Gradual re-enrichment: {attempted}/{total} attempted, "
                 f"{enriched_total} enriched, {deferred_total} deferred."
             ),
-            log_line=(
-                f"Round {rounds}: chunk of {len(chunk)} finished "
-                f"({deferred} deferred)" if deferred else f"Round {rounds}: chunk of {len(chunk)} finished"
-            ),
+            log_line=round_log,
         )
         if not queue:
             break
@@ -1079,6 +1107,13 @@ def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = N
     deferred = int(stats.get("deferred") or 0)
     retry_after = int(stats.get("retry_after_seconds") or 0)
     providers = [str(p) for p in (stats.get("providers") or []) if p]
+    source_summary = ", ".join(
+        f"{name}={count}"
+        for name, count in sorted(
+            (stats.get("sources") or {}).items(), key=lambda kv: (-kv[1], kv[0])
+        )
+    )
+    source_suffix = f" ({source_summary})" if source_summary else ""
     cancelled = bool(TASK_MGR.cancellation_requested())
     if cancelled:
         message = f"Metadata enrichment stopped: {count}/{len(ids)} selected items processed. Saved changes remain in the library."
@@ -1086,11 +1121,11 @@ def _batch_enrich_worker(force: bool = False, media_ids: Optional[List[int]] = N
         provider_label = ", ".join(providers) or "Metadata provider"
         wait = f" Retry the remaining items after {retry_after} seconds." if retry_after > 0 else ""
         message = (
-            f"Metadata enrichment finished: {count}/{len(ids)} selected items processed; "
+            f"Metadata enrichment finished: {count}/{len(ids)} selected items processed{source_suffix}; "
             f"{deferred} deferred because {provider_label} is rate limiting requests.{wait}"
         )
     else:
-        message = f"Metadata enrichment finished: {count}/{len(ids)} selected items processed. Some may have no match; review the task log."
+        message = f"Metadata enrichment finished: {count}/{len(ids)} selected items processed{source_suffix}. Some may have no match; review the task log."
     TASK_MGR.finish(message)
     result = {
         "task": "batch_enrich",

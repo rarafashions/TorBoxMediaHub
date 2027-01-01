@@ -52,6 +52,7 @@ class StashdbQueryShapeTests(unittest.TestCase):
     """
 
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -83,6 +84,7 @@ class StashdbQueryShapeTests(unittest.TestCase):
 
 class StashdbProviderTests(unittest.TestCase):
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -110,6 +112,49 @@ class StashdbProviderTests(unittest.TestCase):
         self.assertEqual(result["metadata_source"], "stashdb")
         self.assertEqual(result["content_category"], "english_adult")
         self.assertTrue(any(d.get("provider") == "stashdb" and d.get("status") == "matched" for d in diag))
+
+    def test_identical_search_uses_local_response_cache(self):
+        first_diag, second_diag = [], []
+        with patch.object(meta.HTTP_SESSION, "post", return_value=_ok([_scene()])) as post:
+            first = meta._fetch_stashdb_metadata("College Rules S4E3", "key", diagnostics=first_diag)
+            second = meta._fetch_stashdb_metadata("College Rules S4E3", "key", diagnostics=second_diag)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(post.call_count, 1)
+        match = next(row for row in second_diag if row.get("status") == "matched")
+        self.assertTrue(match["cache_hit"])
+
+    def test_no_results_are_cached_briefly(self):
+        diag = []
+        with patch.object(meta.HTTP_SESSION, "post", return_value=_ok([])) as post:
+            self.assertIsNone(meta._fetch_stashdb_metadata("No Such Scene", "key", diagnostics=diag))
+            cached_diag = []
+            self.assertIsNone(meta._fetch_stashdb_metadata("No Such Scene", "key", diagnostics=cached_diag))
+        self.assertEqual(post.call_count, 1)
+        no_result = next(row for row in cached_diag if row.get("status") == "no_results")
+        self.assertTrue(no_result["cache_hit"])
+
+    def test_provider_errors_are_not_cached(self):
+        with patch.object(meta.HTTP_SESSION, "post", side_effect=[
+                _Resp(200, {"errors": [{"message": "temporary error"}]}),
+                _ok([_scene()]),
+        ]) as post:
+            self.assertIsNone(meta._fetch_stashdb_metadata("College Rules S4E3", "key"))
+            result = meta._fetch_stashdb_metadata("College Rules S4E3", "key")
+        self.assertIsNotNone(result)
+        self.assertEqual(post.call_count, 2)
+
+    def test_stashdb_requests_are_spaced_by_configured_interval(self):
+        gate = meta._TpdbRateGate(min_interval_seconds=1.5)
+        clock_values = iter((100.0, 100.0, 100.4, 100.4, 101.5))
+        with patch.object(meta.time, "monotonic", side_effect=lambda: next(clock_values)), \
+                patch.object(meta.time, "sleep") as sleep, \
+                patch.object(meta.HTTP_SESSION, "post", return_value=_Resp()) as post:
+            gate.post("https://stashdb.org/graphql", [], "stashdb")
+            gate.post("https://stashdb.org/graphql", [], "stashdb")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args.args[0], 1.1)
 
     def test_missing_key_skips_without_http(self):
         diag = []
@@ -156,6 +201,7 @@ class StashdbProviderTests(unittest.TestCase):
 
 class StashdbEnrichmentOrderTests(unittest.TestCase):
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -212,6 +258,40 @@ class StashdbEnrichmentOrderTests(unittest.TestCase):
                     "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
             result = meta.enrich_media_item(self._item(), {"tpdb_api_key": "k", "stashdb_api_key": "sd-key"})
         self.assertEqual(result["_lookup"]["status"], "provider_unavailable")
+        self.assertEqual(result["_lookup"]["provider"], "theporndb+stashdb")
+        self.assertIn("ThePornDB and StashDB", result["_lookup"]["message"])
+
+    def test_no_match_attribution_lists_both_providers(self):
+        def fake_tpdb(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "theporndb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        def fake_sd(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "stashdb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        with patch.object(meta, "_fetch_tpdb_metadata", side_effect=fake_tpdb), \
+                patch.object(meta, "_fetch_stashdb_metadata", side_effect=fake_sd), \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
+            result = meta.enrich_media_item(self._item(), {"tpdb_api_key": "k", "stashdb_api_key": "sd-key"})
+        lookup = result["_lookup"]
+        self.assertEqual(lookup["status"], "not_found")
+        self.assertEqual(lookup["provider"], "theporndb+stashdb")
+        self.assertIn("ThePornDB and StashDB", lookup["message"])
+
+    def test_no_match_with_only_stashdb_key_names_stashdb(self):
+        with patch.object(meta, "_fetch_tpdb_metadata", return_value=None), \
+                patch.object(meta, "_fetch_stashdb_metadata", return_value=None), \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}):
+            result = meta.enrich_media_item(self._item(), {"stashdb_api_key": "sd-key"})
+        lookup = result["_lookup"]
+        self.assertEqual(lookup["status"], "not_found")
+        self.assertEqual(lookup["provider"], "stashdb")
+        self.assertEqual(lookup["message"], "StashDB found no matching metadata.")
 
     def test_cover_resolution_falls_back_to_stashdb(self):
         item = {"title": "College Rules S4E3", "category": "english_adult", "site": "College Rules"}
@@ -296,6 +376,7 @@ class StashdbCooldownPassthroughTests(unittest.TestCase):
     """TPDB cooling must not pre-defer when the StashDB fallback is ready."""
 
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -332,6 +413,7 @@ class StashdbPassthroughEnrichmentTests(_TempDbMixin, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -370,9 +452,41 @@ class StashdbPassthroughEnrichmentTests(_TempDbMixin, unittest.TestCase):
         g.assert_not_called()  # ThePornDB short-circuited by its own gate
         self.assertEqual(int(count), 1)
         self.assertEqual(count.stats["deferred"], 0)
+        self.assertEqual(count.stats["sources"], {"stashdb": 1})
         item = db.get_media_item(mid)
         self.assertEqual(item["metadata_source"], "stashdb")
         self.assertEqual(item["has_metadata"], 1)
+
+    def test_no_match_task_log_surfaces_stashdb_attempt(self):
+        mid = self._insert_adult("local:tasklog-nomatch", "College Rules Season 4 Episode 3")
+        task = _FakeTaskManager()
+        def fake_tpdb(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "theporndb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        def fake_sd(*a, **k):
+            k["diagnostics"].extend([
+                {"provider": "stashdb", "endpoint": "graphql", "status": "no_results"}
+            ])
+            return None
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers.db, "get_settings",
+                             return_value={"tpdb_api_key": "k", "stashdb_api_key": "sd"}), \
+                patch.object(meta, "_fetch_tpdb_metadata", side_effect=fake_tpdb), \
+                patch.object(meta, "_fetch_stashdb_metadata", side_effect=fake_sd), \
+                patch.object(meta, "download_poster_image_result", return_value={
+                    "local_poster_path": None, "poster_status": "missing", "poster_error": None}), \
+                self.assertLogs(library_workers.logger.name, level="INFO") as logs:
+            count = library_workers._enrich_ids_internal([mid])
+        self.assertEqual(int(count), 1)
+        self.assertEqual(count.stats["sources"], {"adult_scene_parser": 1})
+        task_logs = [str(u.get("log_line") or "") for u in task.updates]
+        self.assertTrue(
+            any("not_found via theporndb+stashdb" in line for line in task_logs),
+            task_logs,
+        )
+        self.assertIn("stashdb:graphql:no_results", "\n".join(logs.output))
 
     def test_tpdb_cooling_stashdb_no_match_defers_without_failed_event(self):
         mid = self._insert_adult("local:passthrough-2", "College Rules Season 4 Episode 3")
@@ -411,6 +525,7 @@ class StashdbPassthroughEnrichmentTests(_TempDbMixin, unittest.TestCase):
 class GradualReenrichPassthroughTests(_TempDbMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)

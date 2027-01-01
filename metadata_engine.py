@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import ipaddress
@@ -59,15 +60,18 @@ class _TpdbRateGate:
     MAX_COOLDOWN_SECONDS = 900
     MAX_BACKOFF_STEPS = 8
 
-    def __init__(self):
+    def __init__(self, min_interval_seconds: float = 0.0):
         self.lock = threading.Lock()
         self.until = 0.0
         self._consecutive_429 = 0
+        self.min_interval_seconds = max(0.0, float(min_interval_seconds or 0.0))
+        self.last_request_at: Optional[float] = None
 
     def reset(self):
         with self.lock:
             self.until = 0.0
             self._consecutive_429 = 0
+            self.last_request_at = None
 
     def remaining_seconds(self) -> int:
         """Seconds left in the shared cooldown (0 when requests may proceed)."""
@@ -87,6 +91,11 @@ class _TpdbRateGate:
                 diagnostics.append({"provider": provider, "status": "rate_limited", "http_status": 429,
                                     "retry_after_seconds": max(1, int(remaining + 0.999))})
                 return None
+            if self.min_interval_seconds and self.last_request_at is not None:
+                wait_seconds = self.min_interval_seconds - (time.monotonic() - self.last_request_at)
+                if wait_seconds > 0:
+                    time.sleep(wait_seconds)
+            self.last_request_at = time.monotonic()
             response = getattr(HTTP_SESSION, method)(url, **kwargs)
             if response.status_code == 429:
                 raw = str((getattr(response, "headers", {}) or {}).get("Retry-After", "")).strip()
@@ -122,7 +131,15 @@ class _TpdbRateGate:
 _tpdb_rate_gate = _TpdbRateGate()
 # Slice B (2027-01-01): StashDB is a separate stash-box instance with its own
 # quota, so it gets its own circuit instead of sharing ThePornDB's.
-_stashdb_rate_gate = _TpdbRateGate()
+STASHDB_MIN_REQUEST_INTERVAL_SECONDS = 1.5
+_stashdb_rate_gate = _TpdbRateGate(STASHDB_MIN_REQUEST_INTERVAL_SECONDS)
+# Process-local cache for identical StashDB searchScenes terms. Positive and
+# negative responses have different TTLs; provider errors are never cached.
+_STASHDB_CACHE_MAX_ENTRIES = 256
+_STASHDB_CACHE_TTL_SECONDS = 6 * 60 * 60
+_STASHDB_NEGATIVE_CACHE_TTL_SECONDS = 15 * 60
+_STASHDB_RESPONSE_CACHE: "OrderedDict[str, Tuple[float, List[Dict[str, Any]]]]" = OrderedDict()
+_STASHDB_RESPONSE_CACHE_LOCK = threading.Lock()
 # EM-04: TMDb shares the same provider circuit semantics as ThePornDB so a 429
 # stops further TMDb calls across workers instead of hammering the endpoint.
 _tmdb_rate_gate = _TpdbRateGate()
@@ -164,6 +181,37 @@ def adult_fallback_available(settings: Optional[Dict[str, Any]] = None) -> bool:
 def stashdb_cooldown_remaining_seconds() -> int:
     """Seconds until the StashDB circuit accepts requests again (0 = ready)."""
     return _stashdb_rate_gate.remaining_seconds()
+
+
+def _stashdb_cached_scenes(clean_query: str) -> Optional[List[Dict[str, Any]]]:
+    cache_key = hashlib.sha256(clean_query.casefold().encode("utf-8")).hexdigest()
+    now = time.monotonic()
+    with _STASHDB_RESPONSE_CACHE_LOCK:
+        entry = _STASHDB_RESPONSE_CACHE.get(cache_key)
+        if not entry:
+            return None
+        expires_at, rows = entry
+        if expires_at <= now:
+            _STASHDB_RESPONSE_CACHE.pop(cache_key, None)
+            return None
+        _STASHDB_RESPONSE_CACHE.move_to_end(cache_key)
+        return [dict(row) for row in rows]
+
+
+def _cache_stashdb_scenes(clean_query: str, rows: List[Dict[str, Any]]) -> None:
+    cache_key = hashlib.sha256(clean_query.casefold().encode("utf-8")).hexdigest()
+    ttl = _STASHDB_CACHE_TTL_SECONDS if rows else _STASHDB_NEGATIVE_CACHE_TTL_SECONDS
+    with _STASHDB_RESPONSE_CACHE_LOCK:
+        _STASHDB_RESPONSE_CACHE[cache_key] = (time.monotonic() + ttl, [dict(row) for row in rows])
+        _STASHDB_RESPONSE_CACHE.move_to_end(cache_key)
+        while len(_STASHDB_RESPONSE_CACHE) > _STASHDB_CACHE_MAX_ENTRIES:
+            _STASHDB_RESPONSE_CACHE.popitem(last=False)
+
+
+def _clear_stashdb_response_cache() -> None:
+    """Clear process-local StashDB response cache (tests and maintenance)."""
+    with _STASHDB_RESPONSE_CACHE_LOCK:
+        _STASHDB_RESPONSE_CACHE.clear()
 
 
 def tpdb_cooldown_remaining_seconds() -> int:
@@ -1622,30 +1670,37 @@ def _fetch_stashdb_metadata(
         "variables": {"term": clean_q},
     }
     try:
-        resp = _stashdb_rate_gate.post(
-            "https://stashdb.org/graphql", diag, "stashdb",
-            json=body, headers=headers, timeout=12,
-        )
-        if resp is None:
-            return None
-        if resp.status_code != 200:
-            diag.append({
-                "provider": "stashdb", "endpoint": "graphql",
-                "status": "http_error", "http_status": int(resp.status_code),
-            })
-            return None
-        payload = resp.json() if hasattr(resp, "json") else json.loads(resp.text)
-        if isinstance(payload, dict) and payload.get("errors"):
-            diag.append({
-                "provider": "stashdb", "endpoint": "graphql",
-                "status": "graphql_error",
-                "error": str(payload["errors"][0].get("message") or "")[:120],
-            })
-            return None
-        result = ((payload or {}).get("data") or {}).get("searchScenes") or {}
-        rows = [row for row in (result.get("scenes") or []) if isinstance(row, dict)]
+        rows = _stashdb_cached_scenes(clean_q)
+        cache_hit = rows is not None
+        if not cache_hit:
+            resp = _stashdb_rate_gate.post(
+                "https://stashdb.org/graphql", diag, "stashdb",
+                json=body, headers=headers, timeout=12,
+            )
+            if resp is None:
+                return None
+            if resp.status_code != 200:
+                diag.append({
+                    "provider": "stashdb", "endpoint": "graphql",
+                    "status": "http_error", "http_status": int(resp.status_code),
+                })
+                return None
+            payload = resp.json() if hasattr(resp, "json") else json.loads(resp.text)
+            if isinstance(payload, dict) and payload.get("errors"):
+                diag.append({
+                    "provider": "stashdb", "endpoint": "graphql",
+                    "status": "graphql_error",
+                    "error": str(payload["errors"][0].get("message") or "")[:120],
+                })
+                return None
+            result = ((payload or {}).get("data") or {}).get("searchScenes") or {}
+            rows = [row for row in (result.get("scenes") or []) if isinstance(row, dict)]
+            _cache_stashdb_scenes(clean_q, rows)
         if not rows:
-            diag.append({"provider": "stashdb", "endpoint": "graphql", "status": "no_results"})
+            diag.append({
+                "provider": "stashdb", "endpoint": "graphql", "status": "no_results",
+                "cache_hit": cache_hit,
+            })
             return None
 
         def _row_score(row: Dict[str, Any]) -> float:
@@ -1666,6 +1721,7 @@ def _fetch_stashdb_metadata(
             diag.append({
                 "provider": "stashdb", "endpoint": "graphql",
                 "status": "low_confidence", "match_score": round(match_score, 3),
+                "cache_hit": cache_hit,
             })
             return None
         studio_obj = best.get("studio") if isinstance(best.get("studio"), dict) else {}
@@ -1686,6 +1742,7 @@ def _fetch_stashdb_metadata(
         diag.append({
             "provider": "stashdb", "endpoint": "graphql",
             "status": "matched", "match_score": round(match_score, 3),
+            "cache_hit": cache_hit,
         })
         return {
             "title": t_val,
@@ -3336,15 +3393,32 @@ def enrich_media_item(
                 if d.get("provider") in ("theporndb", "stashdb")
                 and d.get("status") in ("http_error", "request_error", "rate_limited")
             ]
+            attempted_providers = []
+            if tpdb_key:
+                attempted_providers.append("theporndb")
+            if stashdb_key:
+                attempted_providers.append("stashdb")
+            provider_label = {
+                ("stashdb",): "StashDB",
+                ("theporndb", "stashdb"): "ThePornDB and StashDB",
+            }.get(tuple(attempted_providers), "ThePornDB")
             if not tpdb_key and not stashdb_key:
                 lookup_status = "provider_unavailable"
                 lookup_message = "ThePornDB API key is not set."
             elif failed_attempts:
                 lookup_status = "provider_unavailable"
-                lookup_message = "ThePornDB could not complete the search; check the provider status in the log."
+                failed_labels = []
+                for failed in failed_attempts:
+                    failed_label = "StashDB" if failed.get("provider") == "stashdb" else "ThePornDB"
+                    if failed_label not in failed_labels:
+                        failed_labels.append(failed_label)
+                lookup_message = (
+                    f"{' and '.join(failed_labels)} could not complete the search; "
+                    "check the provider status in the log."
+                )
             else:
                 lookup_status = "not_found"
-                lookup_message = "ThePornDB found no matching metadata."
+                lookup_message = f"{provider_label} found no matching metadata."
             meta = {
                 "title": adult_info["title"],
                 "series_title": adult_info["title"],
@@ -3356,7 +3430,7 @@ def enrich_media_item(
                 "has_metadata": 0,
                 "metadata_source": "adult_scene_parser",
                 "_lookup": {
-                    "provider": "theporndb",
+                    "provider": "+".join(attempted_providers) or "theporndb",
                     "status": lookup_status,
                     "message": lookup_message,
                     "diagnostics": provider_diagnostics,
