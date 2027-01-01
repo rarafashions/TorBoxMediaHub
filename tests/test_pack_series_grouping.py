@@ -310,7 +310,7 @@ class PackGroupingTests(unittest.TestCase):
         rows = self._rows()
         self.assertIsNone(rows[1]["episode_num"])
 
-    def test_general_movie_pack_is_upgraded_to_tv_show(self):
+    def test_general_movie_pack_keeps_its_category_instead_of_becoming_tv_show(self):
         self._insert([
             {"id": 1, "file_name": "001.mp4", "content_category": "general_movie"},
             {"id": 2, "file_name": "002.mp4", "content_category": "general_movie"},
@@ -321,7 +321,9 @@ class PackGroupingTests(unittest.TestCase):
         )
         db.consolidate_series_groups(self.conn)
         rows = self._rows()
-        self.assertEqual(rows[1]["content_category"], "tv_show")
+        # Pack episode numbers are curation evidence, not a TV-show verdict.
+        # Only an explicit classifier/manual decision may change the category.
+        self.assertEqual(rows[1]["content_category"], "general_movie")
         self.assertEqual(rows[1]["series_title"], "Czech Wife Swapping")
         # A second pass must not report or change anything: the whole point of
         # running this at every start is that it converges.

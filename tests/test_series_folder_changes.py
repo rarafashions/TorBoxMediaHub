@@ -64,7 +64,9 @@ class FolderSeriesTests(unittest.TestCase):
             ).fetchall()
         self.assertEqual({row["series_title"] for row in rows}, {"Movie Pack"})
         self.assertEqual({row["title"] for row in rows}, {"Movie Pack"})
-        self.assertEqual({row["content_category"] for row in rows}, {"tv_show"})
+        # Pack numbering is not a TV-show classification. The explicit
+        # general_movie category must survive the grouping pass.
+        self.assertEqual({row["content_category"] for row in rows}, {"general_movie"})
         self.assertEqual([row["episode_num"] for row in rows], [1, 2, 3])
 
     def test_same_named_local_folder_in_separate_paths_is_not_combined_during_numbering(self):

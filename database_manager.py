@@ -239,6 +239,22 @@ def _pack_is_split_scenes(raw_parent: str) -> bool:
     return bool(_PACK_SPLIT_SCENES_RE.search(_pack_normalize_name(raw_parent)))
 
 
+def _is_protected_adult_pack_item(item: Dict[str, Any], pack_ids: set) -> bool:
+    """True for grouped packs and clearly-adult site-rip parent rows.
+
+    Pack numbering must not be read as TV episode evidence, and a sibling
+    master must not propagate ``tv_show`` back onto an adult site-rip pack.
+    """
+    if int(item.get("id") or 0) in pack_ids:
+        return True
+    parent = str(item.get("parent_name") or "")
+    if not _pack_is_site_rip(parent):
+        return False
+    import metadata_engine as meta_eng
+
+    return bool(meta_eng._known_adult_site_rip_parent(parent))
+
+
 def _pack_series_title(raw_parent: str) -> str:
     """Turn a TorBox parent name into a usable base series title (rule 5.3).
 
@@ -263,6 +279,7 @@ def _pack_series_title(raw_parent: str) -> str:
         " ", normalized,
     )
     precleaned = re.sub(r"(?i)\b\d+\s+(?:movies?|films?|videos?)\b", " ", precleaned)
+    precleaned = re.sub(r"(?i)\bcurrent\s+as\s+of\b.*$", " ", precleaned)
     precleaned = re.sub(r"\s+", " ", precleaned).strip()
     trailing_year = re.search(r"(?:^|\s)((?:19|20)\d{2})$", precleaned)
     title = title_policy.clean_title(precleaned, keep_brackets=False)
@@ -799,6 +816,163 @@ def _apply_pack_series_grouping(
     return updated, touched
 
 
+def _adult_site_rip_tv_pack_groups(
+    conn: sqlite3.Connection,
+) -> List[Dict[str, Any]]:
+    """Return tv_show packs whose parent is a known adult site rip.
+
+    A group is eligible only when it has at least the normal pack minimum of
+    video files and no row carries a manual title/classification lock. Rows
+    outside the eligible group are never touched.
+    """
+    import metadata_engine as meta_eng
+
+    rows = conn.execute(
+        """SELECT id, torbox_kind, torbox_item_id, parent_name, file_name,
+                  content_category, classification_method, classification_status,
+                  classification_locked, title_is_manual
+             FROM media_items
+            WHERE content_category = 'tv_show'"""
+    ).fetchall()
+    grouped: Dict[tuple, List[Dict[str, Any]]] = {}
+    for raw in rows:
+        row = dict(raw)
+        parent = str(row.get("parent_name") or "").strip()
+        kind = str(row.get("torbox_kind") or "").strip().lower()
+        item_id = str(row.get("torbox_item_id") or "").strip()
+        if not parent or not kind or not item_id:
+            continue
+        if os.path.splitext(str(row.get("file_name") or ""))[1].lower() not in _PACK_VIDEO_EXTENSIONS:
+            continue
+        if not _pack_is_site_rip(parent):
+            continue
+        if not meta_eng._known_adult_site_rip_parent(parent):
+            continue
+        grouped.setdefault((kind, item_id, parent), []).append(row)
+
+    candidates: List[Dict[str, Any]] = []
+    for (kind, item_id, parent), group in grouped.items():
+        if len(group) < _PACK_MIN_FILES:
+            continue
+        blocked = any(
+            int(row.get("classification_locked") or 0)
+            or int(row.get("title_is_manual") or 0)
+            or str(row.get("classification_status") or "").lower() == "manually_classified"
+            or str(row.get("classification_method") or "").lower() == "manual"
+            for row in group
+        )
+        if blocked:
+            continue
+        candidates.append(
+            {
+                "pack_key": pack_key(kind, item_id),
+                "torbox_kind": kind,
+                "torbox_item_id": item_id,
+                "parent_name": parent,
+                "video_files": len(group),
+                "ids": [int(row["id"]) for row in group],
+                "rows": group,
+            }
+        )
+    candidates.sort(key=lambda entry: (entry["pack_key"], entry["parent_name"]))
+    return candidates
+
+
+def repair_adult_site_rip_pack_series(
+    *,
+    apply: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    """Dry-run or repair tv_show rows belonging to known adult site-rip packs.
+
+    The repair re-runs the canonical classifier for every row, requires an
+    ``english_adult`` verdict, persists the classification through the normal
+    history/audit path, then reconsolidates series/pack numbering. It never
+    overrides a manual title, manual classification, or classification lock.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    try:
+        groups = _adult_site_rip_tv_pack_groups(conn)
+        report: Dict[str, Any] = {
+            "ok": True,
+            "dry_run": not apply,
+            "groups": [
+                {
+                    "pack_key": group["pack_key"],
+                    "parent_name": group["parent_name"],
+                    "video_files": group["video_files"],
+                    "candidate_ids": group["ids"],
+                }
+                for group in groups
+            ],
+            "candidate_rows": sum(group["video_files"] for group in groups),
+            "reclassified": 0,
+            "consolidated_rows": 0,
+            "classification_methods": sorted(
+                {
+                    str(row.get("classification_method") or "")
+                    for group in groups
+                    for row in group["rows"]
+                }
+            ),
+            "classifier_skipped": [],
+        }
+        if not apply:
+            return report
+
+        import classification_engine as class_eng
+
+        applied_ids: List[int] = []
+        for group in groups:
+            results = []
+            group_skipped = []
+            for row in group["rows"]:
+                result = class_eng.classify_media(
+                    str(row.get("file_name") or ""),
+                    parent_name=str(row.get("parent_name") or ""),
+                )
+                if result.get("detected_category") != "english_adult":
+                    group_skipped.append(
+                        {
+                            "id": int(row["id"]),
+                            "category": result.get("detected_category"),
+                            "method": result.get("classification_method"),
+                        }
+                    )
+                results.append((row, result))
+            if group_skipped:
+                # Never partially repair a pack whose canonical verdict no
+                # longer supports English Adult; leave the whole group intact.
+                report["classifier_skipped"].extend(group_skipped)
+                continue
+            for row, result in results:
+                saved = save_classification_result(
+                    int(row["id"]),
+                    result,
+                    changed_by="repair_adult_site_rip_pack",
+                    note="Reclassify misclassified adult site-rip pack as English Adult",
+                    apply_title=False,
+                    conn=conn,
+                )
+                if saved:
+                    applied_ids.append(int(row["id"]))
+            report["reclassified"] = len(applied_ids)
+        if applied_ids:
+            report["consolidated_rows"] = int(consolidate_series_groups(conn) or 0)
+        if own_conn:
+            conn.commit()
+        return report
+    except Exception:
+        if own_conn:
+            conn.rollback()
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
 def pack_audit_rows(limit: int = 300) -> List[Dict[str, Any]]:
     """Last consolidation decision per candidate TorBox pack."""
     with get_connection() as conn:
@@ -1255,7 +1429,11 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
                 clean_st = derive_series_title(cur_st or it.get("title") or it.get("file_name") or "")
 
             new_cat = it.get("content_category")
-            if (new_s is not None or new_e is not None) and new_cat in ("general_movie", "uncategorized"):
+            if (
+                not _is_protected_adult_pack_item(it, pack_ids)
+                and (new_s is not None or new_e is not None)
+                and new_cat in ("general_movie", "uncategorized")
+            ):
                 if meta_eng._is_strong_donghua_signal(raw_name):
                     new_cat = "donghua"
                 elif meta_eng._is_strong_anime_signal(raw_name):
@@ -1335,6 +1513,15 @@ def consolidate_series_groups(conn: Optional[sqlite3.Connection] = None) -> int:
                     if st_low.startswith(c_low + " ") or st_low.startswith(c_low + "-"):
                         master = cand
                         break
+
+            if (
+                master
+                and _is_protected_adult_pack_item(it, pack_ids)
+                and master["content_category"] != it.get("content_category")
+            ):
+                # Do not let a same-titled TV master pull an adult site-rip
+                # pack out of its category during consolidation.
+                master = None
 
             if master:
                 target_st = master["series_title"]

@@ -640,14 +640,32 @@ def _has_explicit_english_adult_series(combined_text: str) -> Optional[str]:
     return None
 
 
+def _compound_brand_evidence_text(value: str) -> str:
+    """Separate glued brand tokens such as ``ShoplyfterMYLF`` for brand lookup."""
+    text = str(value or "")
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
+    text = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", text)
+    return re.sub(r"[^A-Za-z0-9]+", " ", text)
+
+
 def _known_adult_site_rip_parent(parent_name: str) -> Optional[str]:
-    """User-confirmed adult sources; a name alone is not a category verdict."""
+    """Known adult studio/series inside a site-rip/video-pack parent.
+
+    The pack marker is required. Besides the explicit user-confirmed sources,
+    known adult brands are also checked after separating glued CamelCase tokens
+    (for example ``ShoplyfterMYLF`` -> ``Shoplyfter MYLF``); a bare adult word
+    in an unrelated parent remains insufficient.
+    """
     normalized = re.sub(r"[^a-z0-9]+", " ", str(parent_name or "").lower()).strip()
     if not re.search(r"(?:^|\s)(?:sites?\s*rip|videos?\s*pack)(?:$|\s)", normalized):
         return None
     for title in ("college rules", "hazeher haze", "massage czech"):
         if re.search(rf"^{re.escape(title)}(?:$|\s)", normalized):
             return title.title()
+    brand_text = _compound_brand_evidence_text(parent_name)
+    known_brand = _has_explicit_english_adult_studio(brand_text)
+    if known_brand:
+        return known_brand
     return None
 
 
