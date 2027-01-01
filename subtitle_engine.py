@@ -52,6 +52,8 @@ SUBTITLE_FAILURE_DIAGNOSTICS = frozenset({
     "subdl_rate_limited",
     "subdl_auth_failed",
 })
+SUBTITLECAT_ALLOWED_HOSTS = ("subtitlecat.com",)
+SUBDL_ALLOWED_HOSTS = ("subdl.com",)
 
 HEADERS = {
     "User-Agent": (
@@ -255,8 +257,14 @@ def _save_subtitle_bytes(raw: bytes, dest_base_name: str, ext: str = ".srt") -> 
 
 
 def _extract_subtitle_from_zip(raw_zip: bytes, dest_base_name: str, target_language: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    limit = int(PROVIDED_SUBTITLE_MAX_BYTES)
     try:
+        if len(raw_zip) > limit:
+            return None
         with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+            infos = zf.infolist()
+            if len(infos) > 1000:
+                return None
             candidates = [
                 n for n in zf.namelist()
                 if not n.endswith("/") and os.path.splitext(n)[1].lower() in SUBTITLE_EXTS
@@ -280,8 +288,14 @@ def _extract_subtitle_from_zip(raw_zip: bytes, dest_base_name: str, target_langu
                 )
             )
             chosen = candidates[0]
+            chosen_info = zf.getinfo(chosen)
+            if chosen_info.file_size > limit:
+                return None
             ext = os.path.splitext(chosen)[1].lower()
-            sub_bytes = zf.read(chosen)
+            with zf.open(chosen_info) as member:
+                sub_bytes = member.read(limit + 1)
+            if len(sub_bytes) > limit:
+                return None
             saved = _save_subtitle_bytes(sub_bytes, dest_base_name, ext=ext)
             if saved:
                 detected = _detect_lang_from_name(chosen)
@@ -470,6 +484,7 @@ def build_torbox_subtitle_index(torbox_api_key: str) -> Dict[Tuple[str, str], Li
     endpoints = [
         ("torrent", f"{TORBOX_API_BASE}/torrents/mylist"),
         ("usenet", f"{TORBOX_API_BASE}/usenet/mylist"),
+        ("webdl", f"{TORBOX_API_BASE}/webdl/mylist"),
     ]
     for kind, url in endpoints:
         try:
@@ -539,40 +554,57 @@ def download_torbox_cloud_subtitle_from_index(
     if not scored:
         return None
     scored.sort(key=lambda row: row[0])
-    chosen = scored[0][1]
-    chosen_lang = _detect_lang_from_name(chosen.get("file_name", ""))
-    if chosen_lang not in ("en", "id") or (target_language and chosen_lang != target_language):
-        return None
 
     headers = {"Authorization": f"Bearer {torbox_api_key.strip()}"}
     endpoint, id_parameter = {"torrent": ("torrents", "torrent_id"),
                               "usenet": ("usenet", "usenet_id"),
                               "webdl": ("webdl", "web_id")}.get(kind, ("torrents", "torrent_id"))
     req_url = f"{TORBOX_API_BASE}/{endpoint}/requestdl"
-    try:
-        r = HTTP_SESSION.get(
-            req_url,
-            headers=headers,
-            params={
-                "token": torbox_api_key.strip(),
-                id_parameter: pid,
-                "file_id": chosen["file_id"],
-                "zip_link": "false",
-            },
-            timeout=12,
-        )
-        if r.status_code == 200:
+    for _priority, chosen in scored:
+        chosen_lang = _detect_lang_from_name(chosen.get("file_name", ""))
+        if chosen_lang not in ("en", "id") or (target_language and chosen_lang != target_language):
+            continue
+        try:
+            r = HTTP_SESSION.get(
+                req_url,
+                headers=headers,
+                params={
+                    "token": torbox_api_key.strip(),
+                    id_parameter: pid,
+                    "file_id": chosen["file_id"],
+                    "zip_link": "false",
+                },
+                timeout=12,
+            )
+            if r.status_code != 200:
+                continue
             dl_url = r.json().get("data")
-            if dl_url and isinstance(dl_url, str) and dl_url.startswith("http"):
-                sub_resp = HTTP_SESSION.get(dl_url, timeout=12)
-                if sub_resp.status_code == 200:
-                    ext = os.path.splitext(chosen["file_name"])[1].lower() or ".srt"
-                    digest = hashlib.sha256((item.get("unique_key") or str(item.get("id"))).encode()).hexdigest()[:20]
-                    saved = _save_subtitle_bytes(sub_resp.content, f"tb_{digest}_{chosen_lang}", ext=ext)
-                    if saved:
-                        return saved, chosen_lang
-    except Exception:
-        pass
+            if not dl_url or not isinstance(dl_url, str) or not dl_url.startswith("http"):
+                continue
+            sub_resp = HTTP_SESSION.get(dl_url, timeout=12)
+            try:
+                if sub_resp.status_code != 200:
+                    continue
+                raw = _read_subtitle_response(sub_resp, PROVIDED_SUBTITLE_MAX_BYTES)
+            finally:
+                try:
+                    sub_resp.close()
+                except Exception:
+                    pass
+            if not raw:
+                continue
+            ext = os.path.splitext(chosen["file_name"])[1].lower() or ".srt"
+            digest = hashlib.sha256((item.get("unique_key") or str(item.get("id"))).encode()).hexdigest()[:20]
+            saved = _save_subtitle_bytes(raw, f"tb_{digest}_{chosen_lang}", ext=ext)
+            if saved and _downloaded_subtitle_passes_audit(saved, chosen_lang):
+                return saved, chosen_lang
+            if saved and os.path.isfile(saved):
+                try:
+                    os.remove(saved)
+                except OSError:
+                    pass
+        except Exception:
+            continue
     return None
 
 
@@ -622,7 +654,9 @@ def _search_subtitlecat(
                     target_href = anchor.get("href")
         if not target_href:
             return None
-        detail_url = target_href if target_href.startswith("http") else f"https://www.subtitlecat.com/{target_href.lstrip('/')}"
+        detail_url = urljoin("https://www.subtitlecat.com/", target_href)
+        if not _subtitle_provider_url_is_allowed(detail_url, SUBTITLECAT_ALLOWED_HOSTS):
+            return None
         detail_resp = HTTP_SESSION.get(detail_url, timeout=10)
         if detail_resp.status_code != 200:
             return None
@@ -637,11 +671,15 @@ def _search_subtitlecat(
                 break
         if not chosen_dl:
             return None
-        full_dl = chosen_dl if chosen_dl.startswith("http") else f"https://www.subtitlecat.com/{chosen_dl.lstrip('/')}"
-        sub_resp = HTTP_SESSION.get(full_dl, timeout=10)
-        if sub_resp.status_code != 200:
+        full_dl = urljoin("https://www.subtitlecat.com/", chosen_dl)
+        if not _subtitle_provider_url_is_allowed(full_dl, SUBTITLECAT_ALLOWED_HOSTS):
             return None
-        saved = _save_subtitle_bytes(sub_resp.content, f"{dest_base_name}_{target_language}", ext=".srt")
+        saved = _download_provider_subtitle(
+            full_dl,
+            f"{dest_base_name}_{target_language}",
+            allowed_hosts=SUBTITLECAT_ALLOWED_HOSTS,
+            timeout=10,
+        )
         if saved and _downloaded_subtitle_passes_audit(saved, target_language):
             return (saved, target_language)
         return None
@@ -1184,16 +1222,16 @@ def _search_subdl_api(
             if not sub_url:
                 continue
             full_dl = sub_url if sub_url.startswith("http") else urljoin(SUBDL_DL_BASE, sub_url)
-            dl_resp = HTTP_SESSION.get(full_dl, timeout=15)
-            if dl_resp.status_code != 200 or not dl_resp.content:
+            if not _subtitle_provider_url_is_allowed(full_dl, SUBDL_ALLOWED_HOSTS):
                 continue
-            saved_path = None
-            if dl_resp.content[:2] == b"PK":
-                extracted = _extract_subtitle_from_zip(dl_resp.content, f"{dest_base_name}_{target_language}", target_language=target_language)
-                if extracted and extracted[1] == target_language:
-                    saved_path = extracted[0]
-            else:
-                saved_path = _save_subtitle_bytes(dl_resp.content, f"{dest_base_name}_{target_language}", ext=".srt")
+            saved_path = _download_provider_subtitle(
+                full_dl,
+                f"{dest_base_name}_{target_language}",
+                allowed_hosts=SUBDL_ALLOWED_HOSTS,
+                target_language=target_language,
+                extract_zip=True,
+                timeout=15,
+            )
             if saved_path and _downloaded_subtitle_passes_audit(saved_path, target_language):
                 return saved_path, target_language
             if saved_path and os.path.isfile(saved_path):
@@ -1302,10 +1340,13 @@ def fetch_subtitle_for_language(
     if language not in ("en", "id"):
         raise ValueError("Language must be 'en' or 'id'.")
 
-    from dual_subtitle_engine import scan_item_subtitles, track_kind_from_names
-    tracks = available_tracks if available_tracks is not None else scan_item_subtitles(
-        item, torbox_api_key=torbox_api_key
-    )
+    from dual_subtitle_engine import filter_usable_subtitle_tracks, scan_item_subtitles, track_kind_from_names
+    if available_tracks is not None:
+        tracks = available_tracks
+    else:
+        tracks = filter_usable_subtitle_tracks(
+            scan_item_subtitles(item, torbox_api_key=torbox_api_key), db.CACHE_DIR
+        )
     forced_fallback: Optional[Dict[str, Any]] = None
     for row in tracks:
         if row.get("language") != language:
@@ -1492,6 +1533,82 @@ def _download_provided_subtitle(url: str, dest_base: str, max_bytes: int) -> Opt
         if ext not in SUBTITLE_EXTS:
             ext = _SUBTITLE_CONTENT_TYPE_EXTS.get(content_type, ".srt")
         return _save_subtitle_bytes(raw, dest_base, ext)
+    return None
+
+
+def _subtitle_provider_url_is_allowed(url: str, allowed_hosts: Tuple[str, ...]) -> bool:
+    """Validate provider-controlled URLs with a host allowlist and public-address guard."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        if parsed.username or parsed.password:
+            return False
+        host = (parsed.hostname or "").strip().lower().rstrip(".")
+        if not host:
+            return False
+        if not any(host == allowed or host.endswith("." + allowed) for allowed in allowed_hosts):
+            return False
+        return _provided_subtitle_url_is_public(url)
+    except Exception:
+        return False
+
+
+def _download_provider_subtitle(
+    url: str,
+    dest_base: str,
+    *,
+    allowed_hosts: Tuple[str, ...],
+    target_language: Optional[str] = None,
+    extract_zip: bool = False,
+    ext: str = ".srt",
+    timeout: Any = 10,
+    max_bytes: int = PROVIDED_SUBTITLE_MAX_BYTES,
+) -> Optional[str]:
+    """Bounded, SSRF-guarded download for provider-controlled subtitle links."""
+    current = str(url or "").strip()
+    for _hop in range(PROVIDED_SUBTITLE_MAX_REDIRECTS + 1):
+        if not current or not _subtitle_provider_url_is_allowed(current, allowed_hosts):
+            return None
+        try:
+            response = HTTP_SESSION.get(
+                current, stream=True, allow_redirects=False, timeout=timeout
+            )
+        except requests.RequestException:
+            return None
+        try:
+            status = int(getattr(response, "status_code", 0) or 0)
+            if status in (301, 302, 303, 307, 308):
+                location = (getattr(response, "headers", {}) or {}).get("Location") or ""
+                if not location:
+                    return None
+                current = urljoin(current, location)
+                continue
+            if status != 200:
+                return None
+            raw = _read_subtitle_response(response, max_bytes)
+        finally:
+            try:
+                response.close()
+            except Exception:
+                pass
+        if not raw:
+            return None
+        if extract_zip and raw[:2] == b"PK":
+            extracted = _extract_subtitle_from_zip(
+                raw, dest_base, target_language=target_language
+            )
+            if not extracted:
+                return None
+            saved_path, detected = extracted
+            if target_language in ("en", "id") and detected != target_language:
+                try:
+                    os.remove(saved_path)
+                except OSError:
+                    pass
+                return None
+            return saved_path
+        return _save_subtitle_bytes(raw, dest_base, ext=ext)
     return None
 
 

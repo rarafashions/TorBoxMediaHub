@@ -87,6 +87,26 @@ def _sidecar_language(filename: str) -> Optional[str]:
     return None
 
 
+def _sidecar_content_usable(path: str, ext: str) -> bool:
+    """Reject corrupt, HTML, or non-subtitle sidecar files before marking verified."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(4096)
+    except OSError:
+        return False
+    if len(head) < 20:
+        return False
+    try:
+        from subtitle_engine import _is_valid_subtitle_bytes
+        if _is_valid_subtitle_bytes(head):
+            return True
+    except Exception:
+        return False
+    # MicroDVD-style .sub files use {start}{end} markers instead of --> timestamps.
+    text = head.decode("utf-8", errors="ignore")
+    return bool(re.search(r"\{\d+\}\{\d+\}", text))
+
+
 def scan_local_sidecars(video_path: str) -> List[Dict[str, Any]]:
     if not video_path or not os.path.isfile(video_path):
         return []
@@ -104,6 +124,8 @@ def scan_local_sidecars(video_path: str) -> List[Dict[str, Any]]:
                 continue
             lang = _sidecar_language(name)
             if lang not in TARGET_LANGUAGES:
+                continue
+            if not _sidecar_content_usable(path, ext):
                 continue
             side_stem = os.path.splitext(name)[0].lower()
             score, _reasons = release_name_match_score(video_stem, side_stem)
@@ -188,6 +210,7 @@ def filter_usable_subtitle_tracks(tracks: List[Dict[str, Any]], cache_dir: str) 
     """Keep only verified ENG/IND tracks whose embedded reference or file is usable."""
     usable: List[Dict[str, Any]] = []
     for row in tracks or []:
+        row = dict(row)
         if row.get("verified", True) is False or row.get("language") not in TARGET_LANGUAGES:
             continue
         path = str(row.get("subtitle_path") or "")
