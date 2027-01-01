@@ -2498,6 +2498,30 @@ def record_media_process_event(
             conn.close()
 
 
+def get_latest_subtitle_failure(media_id: int, language: str) -> Optional[Dict[str, Any]]:
+    """Latest persisted subtitle search failure/missing event for one language.
+
+    Used by the batch worker for retry backoff (SUB-02). Returns ``None`` when
+    no such event exists or the timeline table is unavailable.
+    """
+    lang = str(language or "").strip().lower()
+    if lang not in ("en", "id"):
+        return None
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                """SELECT stage,status,message,source,language,created_at
+                   FROM media_process_events
+                   WHERE media_id=? AND stage='subtitle' AND language=?
+                     AND status IN ('missing','failed','deferred')
+                   ORDER BY id DESC LIMIT 1""",
+                (int(media_id), lang),
+            ).fetchone()
+        return dict(row) if row else None
+    except (sqlite3.OperationalError, sqlite3.DatabaseError):
+        return None
+
+
 def get_media_process_history(media_id: int) -> List[Dict[str, Any]]:
     """Return persisted processing events, with current-state fallback for older items."""
     with get_connection() as conn:
