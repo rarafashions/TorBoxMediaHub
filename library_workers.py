@@ -818,7 +818,9 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                 enriched["_force_meta"] = True
                 # The metadata write must not replace a previously supplied or
                 # manually selected image. Save a new image only through the
-                # transactional poster guard, after the metadata update.
+                # transactional poster guard, after the metadata update; a stale
+                # or broken auto poster may be replaced when a valid new local
+                # cover was downloaded.
                 poster_url = enriched.pop("poster_url", None)
                 poster_path = enriched.pop("local_poster_path", None)
                 media_id = db.upsert_media_item(enriched)
@@ -832,6 +834,7 @@ def _enrich_ids_internal(media_ids: List[int], force: bool = False) -> int:
                         error=enriched.get("poster_error"),
                         source=enriched.get("poster_source") or enriched.get("metadata_source"),
                         only_if_missing=True,
+                        replace_unusable=True,
                     )
                 enriched_count += 1
                 source_name = str(

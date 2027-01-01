@@ -148,6 +148,102 @@ class PosterDatabaseFixture(unittest.TestCase):
         with db.get_connection() as conn:
             self.assertEqual(conn.execute("SELECT poster_status FROM media_items WHERE id=1").fetchone()[0],"not_checked")
 
+    def test_enrichment_replaces_broken_auto_poster_with_valid_local_cover(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET poster_url=?, local_poster_path=?, poster_status='found', poster_source='tmdb' WHERE id=1",
+                ("https://example.test/old-broken.jpg", os.path.join(self.temp_dir.name, "missing-old.jpg")),
+            )
+        self.assertTrue(db.update_media_poster_state(
+            1,
+            poster_url="https://example.test/new.jpg",
+            local_poster_path=self.valid_poster_path,
+            status="found",
+            source="tmdb",
+            only_if_missing=True,
+            replace_unusable=True,
+        ))
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT poster_url, local_poster_path, poster_status, poster_source FROM media_items WHERE id=1"
+            ).fetchone()
+        self.assertEqual(row["poster_url"], "https://example.test/new.jpg")
+        self.assertEqual(row["local_poster_path"], self.valid_poster_path)
+        self.assertEqual(row["poster_status"], "found")
+        self.assertEqual(row["poster_source"], "tmdb")
+
+    def test_enrichment_replaces_legacy_poster_url_without_local_file(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET poster_url=?, local_poster_path=NULL, poster_status='found' WHERE id=1",
+                ("https://example.test/legacy.jpg",),
+            )
+        self.assertTrue(db.update_media_poster_state(
+            1,
+            poster_url="https://example.test/new.jpg",
+            local_poster_path=self.valid_poster_path,
+            status="found",
+            source="tmdb",
+            only_if_missing=True,
+            replace_unusable=True,
+        ))
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT poster_url, local_poster_path, poster_status FROM media_items WHERE id=1"
+            ).fetchone()
+        self.assertEqual(row["poster_url"], "https://example.test/new.jpg")
+        self.assertEqual(row["local_poster_path"], self.valid_poster_path)
+        self.assertEqual(row["poster_status"], "found")
+
+    def test_enrichment_keeps_manual_and_valid_local_poster(self):
+        db.update_media_poster_state(
+            1, poster_url="https://example.test/chosen.jpg",
+            local_poster_path=self.valid_poster_path, status="found", source="provider",
+        )
+        self.assertFalse(db.update_media_poster_state(
+            1, poster_url="https://example.test/new.jpg", local_poster_path="different.jpg",
+            status="found", source="tmdb", only_if_missing=True, replace_unusable=True,
+        ))
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT poster_url, local_poster_path FROM media_items WHERE id=1"
+            ).fetchone()
+        self.assertEqual(row["poster_url"], "https://example.test/chosen.jpg")
+        self.assertEqual(row["local_poster_path"], self.valid_poster_path)
+
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET poster_is_manual=1, poster_url=?, local_poster_path=?, poster_status='manual' WHERE id=1",
+                ("https://example.test/manual.jpg", "missing-manual.jpg"),
+            )
+        self.assertFalse(db.update_media_poster_state(
+            1, poster_url="https://example.test/new.jpg", local_poster_path=self.valid_poster_path,
+            status="found", source="tmdb", only_if_missing=True, replace_unusable=True,
+        ))
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT poster_url, local_poster_path FROM media_items WHERE id=1"
+            ).fetchone()
+        self.assertEqual(row["poster_url"], "https://example.test/manual.jpg")
+        self.assertEqual(row["local_poster_path"], "missing-manual.jpg")
+
+    def test_enrichment_does_not_clear_poster_for_unusable_incoming_cover(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET poster_url=?, local_poster_path=?, poster_status='found' WHERE id=1",
+                ("https://example.test/old.jpg", "missing-old.jpg"),
+            )
+        self.assertFalse(db.update_media_poster_state(
+            1, poster_url=None, local_poster_path="missing-new.jpg",
+            status="missing", source="tmdb", only_if_missing=True, replace_unusable=True,
+        ))
+        with db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT poster_url, local_poster_path FROM media_items WHERE id=1"
+            ).fetchone()
+        self.assertEqual(row["poster_url"], "https://example.test/old.jpg")
+        self.assertEqual(row["local_poster_path"], "missing-old.jpg")
+
     def test_invalid_poster_status_is_rejected(self):
         with self.assertRaises(ValueError):
             db.update_media_poster_state(1, status="made_up")
