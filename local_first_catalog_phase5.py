@@ -148,6 +148,30 @@ def _normalized_jav_code(value: Any) -> str | None:
     return normalized if normalized and normalized == source_code.upper() else None
 
 
+def _rejected_jav_code_shape(value: Any) -> str:
+    """Return a coarse, non-identifying shape label for parser-rejected source values."""
+    source_code = str(value or "").strip()
+    if not source_code:
+        return "blank"
+    if len(source_code) > 32:
+        return "over_32_chars"
+    if re.fullmatch(r"[A-Za-z]{1,16}[-_ ]?[0-9]{1,12}", source_code):
+        return "production_like_parser_rejected"
+    if re.search(r"\s", source_code):
+        return "contains_whitespace"
+    if "_" in source_code:
+        return "contains_underscore"
+    if not re.search(r"[0-9]", source_code):
+        return "no_digits"
+    if not re.search(r"[A-Za-z]", source_code):
+        return "no_letters"
+    if source_code.count("-") > 1:
+        return "multiple_hyphens"
+    if re.search(r"[^A-Za-z0-9-]", source_code):
+        return "other_punctuation"
+    return "other_alphanumeric_shape"
+
+
 def _catalog_jav_identifiers(conn: sqlite3.Connection) -> dict[str, int]:
     identifiers = {}
     for row in conn.execute(
@@ -198,6 +222,12 @@ def run_jav_local_catalog_dry_run(database_path: str | None = None) -> Dict[str,
             "matched_items": 0,
             "unmatched_codes": [],
             "invalid_codes": 0,
+            "invalid_code_reasons": {
+                "no_strict_production_code": 0,
+                "noncanonical_storage": 0,
+                "duplicate_normalized_code": 0,
+            },
+            "rejected_code_shapes": {},
             "invalid_source_timestamps": 0,
             "field_counts": {
                 field: {"valid": 0, "missing": 0, "invalid": 0}
@@ -212,11 +242,23 @@ def run_jav_local_catalog_dry_run(database_path: str | None = None) -> Dict[str,
         seen_codes = set()
         for row in source_rows:
             normalized = _normalized_jav_code(row["code_id"])
+            source_code = str(row["code_id"] or "").strip()
             if not normalized:
                 result["invalid_codes"] += 1
+                strict_result = metadata_engine.extract_jav_code(
+                    source_code, allow_generic_fallback=False
+                )
+                reason = "noncanonical_storage" if strict_result else "no_strict_production_code"
+                result["invalid_code_reasons"][reason] += 1
+                if not strict_result:
+                    shape = _rejected_jav_code_shape(source_code)
+                    result["rejected_code_shapes"][shape] = (
+                        result["rejected_code_shapes"].get(shape, 0) + 1
+                    )
                 continue
             if normalized in seen_codes:
                 result["invalid_codes"] += 1
+                result["invalid_code_reasons"]["duplicate_normalized_code"] += 1
                 continue
             seen_codes.add(normalized)
             result["valid_jav_codes"] += 1

@@ -236,13 +236,28 @@ class LocalFirstCatalogPhase5Tests(unittest.TestCase):
                 "VALUES (?, ?, '', 0, 0, '', '', '[]', '[]', '', '[]', '[]', 0, 0, '', ?)",
                 ("SSIS-928", "Unmatched title", now),
             )
+            for code_id in ("ABP_124", "not a code", "abp-123"):
+                conn.execute(
+                    "INSERT INTO jav_local_catalog (code_id, title, fetched_at) VALUES (?, ?, ?)",
+                    (code_id, "Diagnostic fixture", now),
+                )
             before = self._fingerprint(conn)
 
         result = run_jav_local_catalog_dry_run(db.DB_PATH)
         self.assertTrue(result["ok"])
-        self.assertEqual(result["source_rows"], 2)
+        self.assertEqual(result["source_rows"], 5)
         self.assertEqual(result["matched_items"], 1)
         self.assertEqual(result["unmatched_codes"], ["SSIS-928"])
+        self.assertEqual(result["invalid_codes"], 3)
+        self.assertEqual(
+            result["invalid_code_reasons"],
+            {
+                "no_strict_production_code": 1,
+                "noncanonical_storage": 1,
+                "duplicate_normalized_code": 1,
+            },
+        )
+        self.assertEqual(result["rejected_code_shapes"], {"contains_whitespace": 1})
         self.assertEqual(result["cover_candidate_count"], 1)
         self.assertEqual(result["field_counts"]["title"]["valid"], 1)
         self.assertNotIn("poster_url", str(result))
