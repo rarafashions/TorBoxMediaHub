@@ -84,6 +84,7 @@ class EnrichmentSafetyTests(unittest.TestCase):
         self.assertNotIn('poster_url', save.call_args.args[0])
         self.assertNotIn('local_poster_path', save.call_args.args[0])
         self.assertTrue(poster.call_args.kwargs['only_if_missing'])
+        self.assertTrue(poster.call_args.kwargs['replace_unusable'])
         self.assertEqual(poster.call_args.kwargs['poster_url'],'https://example.org/new.jpg')
 
 if __name__ == '__main__': unittest.main()
