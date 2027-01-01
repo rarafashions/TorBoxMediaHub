@@ -167,6 +167,34 @@ class GradualReenrichWorkerTests(_TempDbMixin, unittest.TestCase):
         self.assertIn("stopped", result["summary"].lower())
         self.assertLessEqual(result["processed"], 40)
 
+    def test_round_summary_reports_enrichment_sources(self):
+        for index in range(10):
+            self._insert_pending(f"grad:{index}")
+        task = _FakeTask()
+
+        def fake_enrich(ids, force=False):
+            with db.get_connection() as conn:
+                for mid in ids:
+                    conn.execute(
+                        "UPDATE media_items SET has_metadata=1, poster_status='found', "
+                        "local_poster_path=?, runtime=90 WHERE id=?",
+                        (str(Path(self.tmp.name) / "p.jpg"), mid),
+                    )
+                conn.commit()
+            return library_workers._EnrichCount(
+                len(ids), {"sources": {"stashdb": 7, "theporndb": 3}}
+            )
+
+        self._run(task, chunk_size=10, pause_seconds=0, enrich=fake_enrich)
+        round_logs = [
+            str(u.get("log_line") or "")
+            for u in task.updates
+            if str(u.get("log_line") or "").startswith("Round ")
+        ]
+        self.assertEqual(len(round_logs), 1)
+        self.assertIn("stashdb=7", round_logs[0])
+        self.assertIn("theporndb=3", round_logs[0])
+
     def test_round_cap_prevents_unbounded_retry(self):
         for index in range(100):
             self._insert_pending(f"grad:{index}")
