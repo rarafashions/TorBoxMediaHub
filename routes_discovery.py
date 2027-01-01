@@ -1294,6 +1294,7 @@ def _series_pack_rows(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         for row in (db.pack_settings_list() or [])
         if row.get("pack_key")
     }
+    lock_summaries = db.pack_lock_summaries() or {}
     seen = set()
 
     def _matching_setting(pack_key: str) -> Dict[str, Any]:
@@ -1311,6 +1312,8 @@ def _series_pack_rows(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not _matches(pack_key):
             continue
         setting = _matching_setting(pack_key)
+        parent_key = db.pack_key(row.get("torbox_kind"), row.get("torbox_item_id"))
+        lock_info = lock_summaries.get(parent_key) or {}
         rows.append({
             "pack_key": pack_key,
             "kind": row.get("torbox_kind") or "",
@@ -1323,6 +1326,8 @@ def _series_pack_rows(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "mode": setting.get("numbering_mode") or "auto",
             "episode_start": int(setting.get("episode_start") or 1),
             "overridden": bool(setting),
+            "classification_locked_files": int(lock_info.get("classification_locked_files") or 0),
+            "manual_title_files": int(lock_info.get("manual_title_files") or 0),
             "updated_at": row.get("updated_at") or "",
         })
         seen.add(pack_key)
@@ -1336,6 +1341,7 @@ def _series_pack_rows(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             pack_key,
         )
         kind, _, item_id = parent_key.partition(":")
+        lock_info = lock_summaries.get(parent_key) or {}
         rows.append({
             "pack_key": pack_key,
             "kind": kind,
@@ -1348,6 +1354,8 @@ def _series_pack_rows(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "mode": setting.get("numbering_mode") or "auto",
             "episode_start": int(setting.get("episode_start") or 1),
             "overridden": True,
+            "classification_locked_files": int(lock_info.get("classification_locked_files") or 0),
+            "manual_title_files": int(lock_info.get("manual_title_files") or 0),
             "updated_at": "",
         })
 

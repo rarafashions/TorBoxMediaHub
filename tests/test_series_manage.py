@@ -177,6 +177,17 @@ class EpisodesStatusPayloadTests(SeriesRouteTestCase):
         }
         with patch.object(routes_discovery.db, "pack_audit_rows", return_value=[audit]), \
                 patch.object(routes_discovery.db, "pack_settings_list", return_value=[setting]), \
+                patch.object(
+                    routes_discovery.db,
+                    "pack_lock_summaries",
+                    return_value={
+                        "torrent:777": {
+                            "video_files": 12,
+                            "classification_locked_files": 4,
+                            "manual_title_files": 1,
+                        }
+                    },
+                ), \
                 patch.object(routes_discovery, "_attach_subtitle_track_summaries"):
             response = self.client.get(
                 "/api/series/episodes-status?series_title=Packed&category=tv_show&season=1"
@@ -187,6 +198,8 @@ class EpisodesStatusPayloadTests(SeriesRouteTestCase):
         self.assertEqual(packs[0]["mode"], "manual")
         self.assertEqual(packs[0]["series_title"], "Packed Override")
         self.assertTrue(packs[0]["overridden"])
+        self.assertEqual(packs[0]["classification_locked_files"], 4)
+        self.assertEqual(packs[0]["manual_title_files"], 1)
 
 
 class SeriesManageRouteTests(SeriesRouteTestCase):
