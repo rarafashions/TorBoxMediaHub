@@ -92,7 +92,7 @@ class SmartDbBackupTests(unittest.TestCase):
         self.assertEqual(self._count("SELECT COUNT(*) FROM smart_news_articles WHERE article_key = 'keep-article'"), 1)
         self.assertEqual(self._count("SELECT COUNT(*) FROM smart_curated_picks WHERE pick_key = 'editorial_keep'"), 1)
 
-    def test_legacy_backup_without_smart_sidecar_still_restores_main_db(self):
+    def test_main_only_backup_fails_closed_when_smart_db_exists(self):
         self._seed_private_data()
         backup = db.create_db_backup()
         sidecar = os.path.join(db.BACKUP_DIR, backup["backup_file"][:-3] + ".smart.db")
@@ -101,7 +101,10 @@ class SmartDbBackupTests(unittest.TestCase):
         self.assertFalse(listed[0]["has_smart"])
         smart_db.record_behavior_event("general", "ai_prompt", "second")
         self.assertEqual(self._count("SELECT COUNT(*) FROM user_behavior_events"), 2)
-        self.assertTrue(db.restore_db_backup(backup["backup_file"]))
+        report = db.restore_db_backup_with_report(backup["backup_file"])
+        self.assertFalse(report["ok"])
+        self.assertTrue(report["smart_untouched"])
+        self.assertIn("Smart App sidecar", report["error"])
         self.assertEqual(self._count("SELECT COUNT(*) FROM user_behavior_events"), 2)
 
     def test_erase_all_media_data_clears_private_smart_data(self):

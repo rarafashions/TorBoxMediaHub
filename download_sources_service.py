@@ -331,6 +331,7 @@ def upsert_download_sources(
         own = conn is None
         ctx = smart_db.get_connection() if own else contextlib.nullcontext(conn)
         with ctx as active:
+            active_scope = smart_db.get_or_create_torbox_cache_scope(active)
             for row in rows:
                 active.execute(
                     """INSERT INTO download_sources (
@@ -339,8 +340,8 @@ def upsert_download_sources(
                          historical_only, first_observed_at, last_observed_at,
                          availability_state, availability_checked_at, availability_message,
                          last_check_outcome, last_check_at, last_check_message,
-                         created_at, updated_at
-                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         availability_scope_id, created_at, updated_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(source_id) DO UPDATE SET
                          category=excluded.category,
                          provider_key=excluded.provider_key,
@@ -378,6 +379,7 @@ def upsert_download_sources(
                         row["last_check_outcome"],
                         row["last_check_at"],
                         row["last_check_message"],
+                        active_scope,
                         row["created_at"],
                         row["updated_at"],
                     ),
@@ -569,7 +571,26 @@ def _is_stale(row: Dict[str, Any], now: datetime) -> bool:
     return (now - checked).total_seconds() > FRESH_SUCCESS_SECONDS
 
 
-def _public_row(row: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+def _public_row(
+    row: Dict[str, Any], now: datetime, active_scope: str = ""
+) -> Dict[str, Any]:
+    state = str(row.get("availability_state") or "unknown")
+    checked_at = row.get("availability_checked_at") or ""
+    checked_message = row.get("availability_message") or ""
+    last_check_outcome = row.get("last_check_outcome") or ""
+    last_check_at = row.get("last_check_at") or ""
+    last_check_message = row.get("last_check_message") or ""
+    if state in ("cached", "uncached") and (
+        not active_scope
+        or str(row.get("availability_scope_id") or "") != active_scope
+    ):
+        # Legacy or previous-credential verdicts are never current cache facts.
+        state = "unknown"
+        checked_at = ""
+        checked_message = ""
+        last_check_outcome = ""
+        last_check_at = ""
+        last_check_message = ""
     return {
         "source_id": row["source_id"],
         "category": row["category"],
@@ -583,13 +604,15 @@ def _public_row(row: Dict[str, Any], now: datetime) -> Dict[str, Any]:
         "historical_only": bool(row["historical_only"]),
         "first_observed_at": row["first_observed_at"],
         "last_observed_at": row["last_observed_at"],
-        "availability_state": row["availability_state"],
-        "availability_checked_at": row["availability_checked_at"],
-        "availability_message": row["availability_message"],
-        "last_check_outcome": row["last_check_outcome"],
-        "last_check_at": row["last_check_at"],
-        "last_check_message": row["last_check_message"],
-        "stale": _is_stale(row, now),
+        "availability_state": state,
+        "availability_checked_at": checked_at,
+        "availability_message": checked_message,
+        "last_check_outcome": last_check_outcome,
+        "last_check_at": last_check_at,
+        "last_check_message": last_check_message,
+        "stale": _is_stale(
+            {"availability_checked_at": checked_at}, now
+        ),
     }
 
 
@@ -695,6 +718,7 @@ def lookup_download_sources(
         }
         if "download_sources" not in tables:
             return []
+        active_scope = smart_db.read_torbox_cache_scope(conn)
         if scope and "download_source_links" not in tables:
             return []
         sql = ["SELECT ds.* FROM download_sources ds"]
@@ -725,7 +749,9 @@ def lookup_download_sources(
         ) from exc
     finally:
         conn.close()
-    return [_public_row(dict(row), reference_now) for row in rows]
+    return [
+        _public_row(dict(row), reference_now, active_scope) for row in rows
+    ]
 
 
 def prune_download_sources(
@@ -984,6 +1010,7 @@ def refresh_download_sources(
     clean_ids = normalize_source_ids(source_ids, limit=MAX_REFRESH_BATCH)
 
     smart_db.init_smart_db()
+    active_scope = smart_db.get_or_create_torbox_cache_scope()
     reference_now = _now(now)
     now_iso = _iso(reference_now)
     placeholders = ",".join("?" for _ in clean_ids)
@@ -1058,6 +1085,7 @@ def refresh_download_sources(
             )
             continue
         if row["source_kind"] == "torrent" and row["identity_kind"] == "infohash":
+            row_scope = str(row.get("availability_scope_id") or "")
             if check_ok:
                 state = "cached" if str(row["release_identity"]) in cached_hashes else "uncached"
                 row.update(
@@ -1069,11 +1097,23 @@ def refresh_download_sources(
                         "last_check_at": now_iso,
                         "last_check_message": "",
                         "updated_at": now_iso,
+                        "availability_scope_id": active_scope,
                     }
                 )
             else:
                 # Failure keeps the last successful state and records only the
                 # latest check outcome; never report a failed check as uncached.
+                if row_scope != active_scope:
+                    # A verdict from an earlier credential generation is not a
+                    # last success for the current account and must not return.
+                    row.update(
+                        {
+                            "availability_state": "unknown",
+                            "availability_checked_at": "",
+                            "availability_message": "",
+                            "availability_scope_id": active_scope,
+                        }
+                    )
                 row.update(
                     {
                         "last_check_outcome": "error",
@@ -1093,6 +1133,7 @@ def refresh_download_sources(
                         "NZB availability is not re-resolved automatically; "
                         "run a new search to confirm presence."
                     ),
+                    "availability_scope_id": active_scope,
                     "updated_at": now_iso,
                 }
             )
@@ -1125,6 +1166,7 @@ def refresh_download_sources(
                          last_check_outcome = ?,
                          last_check_at = ?,
                          last_check_message = ?,
+                         availability_scope_id = ?,
                          updated_at = ?
                        WHERE source_id = ? AND category = ?""",
                     (
@@ -1134,6 +1176,7 @@ def refresh_download_sources(
                         row["last_check_outcome"],
                         row["last_check_at"],
                         row["last_check_message"],
+                        row["availability_scope_id"],
                         row["updated_at"],
                         row["source_id"],
                         clean_category,
@@ -1178,3 +1221,241 @@ def run_refresh_task(category: str, source_ids: List[str]) -> Dict[str, Any]:
         message="Saved source refresh finished.",
     )
     return summary
+
+
+def _safe_cache_message(value: Any) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:200]
+
+
+def _unknown_cache(check_outcome: str = "", message: str = "") -> Dict[str, Any]:
+    return {
+        "state": "unknown",
+        "checked_at": "",
+        "stale": True,
+        "check_outcome": check_outcome,
+        "message": _safe_cache_message(message),
+    }
+
+
+def lookup_catalog_cache_states(
+    identities: Any,
+    *,
+    now: Optional[datetime] = None,
+) -> Dict[tuple, Dict[str, Any]]:
+    """Return current account-scoped cache verdicts for durable catalog sources.
+
+    ``identities`` is an iterable of dicts with ``source_kind``, ``identity_kind``,
+    ``identity_scope``, and ``release_identity``. The result is keyed by that
+    four-tuple. This is read-only: it never initializes/migrates Smart DB and
+    never calls a provider. Missing, legacy, previous-generation, or NZB rows
+    resolve to ``unknown``; old cached/uncached values are never returned.
+    """
+    keys: List[tuple] = []
+    for raw in identities or []:
+        if isinstance(raw, dict):
+            key = (
+                str(raw.get("source_kind") or ""),
+                str(raw.get("identity_kind") or ""),
+                str(raw.get("identity_scope") or ""),
+                str(raw.get("release_identity") or ""),
+            )
+        elif isinstance(raw, (tuple, list)) and len(raw) == 4:
+            key = (str(raw[0] or ""), str(raw[1] or ""), str(raw[2] or ""), str(raw[3] or ""))
+        else:
+            continue
+        if key not in keys:
+            keys.append(key)
+    result = {key: _unknown_cache() for key in keys}
+    torrent_hashes: Dict[str, set] = {}
+    for key in keys:
+        source_kind, identity_kind, identity_scope, raw_identity = key
+        if (
+            source_kind == "torrent"
+            and identity_kind == "infohash"
+            and identity_scope == "global"
+        ):
+            infohash = normalize_infohash(raw_identity)
+            if infohash:
+                torrent_hashes.setdefault(infohash, set()).add(key)
+        elif source_kind == "nzb":
+            result[key] = _unknown_cache(
+                "unsupported", "NZB availability is not a TorBox cache verdict."
+            )
+    if not torrent_hashes:
+        return result
+
+    reference_now = _now(now)
+    conn = _open_readonly_connection()
+    if conn is None:
+        return result
+    try:
+        tables = {
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' "
+                "AND name IN ('download_sources', 'operational_account_scopes')"
+            ).fetchall()
+        }
+        if not {"download_sources", "operational_account_scopes"}.issubset(tables):
+            return result
+        columns = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(download_sources)").fetchall()
+        }
+        if "availability_scope_id" not in columns:
+            return result
+        active_scope = smart_db.read_torbox_cache_scope(conn)
+        if not active_scope:
+            return result
+        hashes = list(torrent_hashes)
+        best: Dict[str, Dict[str, Any]] = {}
+        conflicts = set()
+        for offset in range(0, len(hashes), 500):
+            chunk = hashes[offset:offset + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""SELECT source_id, release_identity, availability_state,
+                           availability_checked_at, availability_message,
+                           last_check_outcome, last_check_at, last_check_message
+                      FROM download_sources
+                     WHERE identity_kind = 'infohash'
+                       AND release_identity IN ({placeholders})
+                       AND availability_scope_id = ?
+                       AND availability_state IN ('cached', 'uncached')""",
+                [*chunk, active_scope],
+            ).fetchall()
+            for raw_row in rows:
+                row = dict(raw_row)
+                identity = str(row["release_identity"])
+                checked_at = str(row["availability_checked_at"] or "")
+                state = str(row["availability_state"])
+                current = best.get(identity)
+                if current is None or checked_at > str(current["availability_checked_at"] or ""):
+                    best[identity] = row
+                    conflicts.discard(identity)
+                elif checked_at == str(current["availability_checked_at"] or ""):
+                    if state != str(current["availability_state"]):
+                        conflicts.add(identity)
+        for infohash, row in best.items():
+            if infohash in conflicts:
+                for key in torrent_hashes.get(infohash, set()):
+                    result[key] = _unknown_cache(
+                        "error", "Conflicting current cache checks; re-check before using cached-only send."
+                    )
+                continue
+            cache = {
+                "state": row["availability_state"],
+                "checked_at": row["availability_checked_at"] or "",
+                "stale": _is_stale(row, reference_now),
+                "check_outcome": row["last_check_outcome"] or "",
+                "message": _safe_cache_message(
+                    row["last_check_message"] or row["availability_message"] or ""
+                ),
+            }
+            for key in torrent_hashes.get(infohash, set()):
+                result[key] = cache
+        return result
+    except sqlite3.Error:
+        return result
+    finally:
+        conn.close()
+
+
+def check_local_magnet_cache(
+    category: Any,
+    code: Any,
+    items: Any,
+    *,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Explicit POST action: observe JAV Local magnets and check TorBox cache.
+
+    Operational observations only. No durable catalog row/link is created and no
+    raw magnet is persisted or returned. Provider failures stay ``unknown``.
+    """
+    clean_category = normalize_category(category)
+    if clean_category != "jav":
+        raise DownloadSourceError("JAV Local cache checks require category 'jav'.")
+    if not isinstance(items, list) or not items:
+        raise DownloadSourceError("items must be a non-empty list.")
+    if len(items) > MAX_REFRESH_BATCH:
+        raise DownloadSourceError(
+            f"At most {MAX_REFRESH_BATCH} JAV Local magnet sources per check."
+        )
+    clean_code = str(code or "").strip()
+    if clean_code and not _ASSOCIATION_KEY_RE.fullmatch(clean_code):
+        raise DownloadSourceError("Invalid JAV release code for local source association.")
+
+    records: List[Dict[str, Any]] = []
+    for raw in items:
+        if not isinstance(raw, dict):
+            raise DownloadSourceError("Each cache-check item must be an object.")
+        record = dict(raw)
+        record["provider_key"] = "javword_local"
+        record["source_kind"] = "torrent"
+        record.setdefault(
+            "display_title",
+            str(raw.get("title") or clean_code or "JAV Local release").strip(),
+        )
+        if clean_code:
+            record["association_scope"] = "jav_local_code"
+            record["association_key"] = clean_code
+        records.append(record)
+
+    observed_at = _now(now)
+    observed = upsert_download_sources(
+        clean_category, records, observed_at=observed_at
+    )
+    by_index = {
+        int(item["index"]): item for item in (observed.get("results") or [])
+    }
+    source_ids: List[str] = []
+    for index in range(len(records)):
+        entry = by_index.get(index) or {}
+        source_id = str(entry.get("source_id") or "")
+        if entry.get("status") == "saved" and source_id and source_id not in source_ids:
+            source_ids.append(source_id)
+    refreshed = (
+        refresh_download_sources(clean_category, source_ids, now=now)
+        if source_ids
+        else {"results": []}
+    )
+    refresh_by_id = {
+        str(row["source_id"]): row for row in (refreshed.get("results") or [])
+    }
+    results: List[Dict[str, Any]] = []
+    counts = {"cached": 0, "uncached": 0, "unknown": 0}
+    for index in range(len(records)):
+        entry = by_index.get(index) or {}
+        source_id = str(entry.get("source_id") or "")
+        row = refresh_by_id.get(source_id) if entry.get("status") == "saved" else None
+        if row and row.get("found"):
+            state = str(row.get("availability_state") or "unknown")
+            if state not in ("cached", "uncached"):
+                state = "unknown"
+            safe = {
+                "state": state,
+                "checked_at": row.get("availability_checked_at") or "",
+                "stale": bool(row.get("stale", True)),
+                "check_outcome": row.get("last_check_outcome") or "",
+                "message": _safe_cache_message(
+                    row.get("last_check_message")
+                    or row.get("availability_message")
+                    or entry.get("error")
+                    or ""
+                ),
+            }
+        else:
+            safe = _unknown_cache(
+                "error", entry.get("error") or "Source cache was not checked."
+            )
+        counts[safe["state"]] = counts.get(safe["state"], 0) + 1
+        results.append({"index": index, **safe})
+    return {
+        "ok": True,
+        "category": clean_category,
+        "checked": len(source_ids),
+        "cache_counts": counts,
+        "results": results,
+    }

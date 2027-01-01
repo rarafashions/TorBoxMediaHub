@@ -44,14 +44,26 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
             page.on("pageerror", lambda error: errors.append(str(error)))
 
             artist = {"id": 55123, "name": "Fixture Performer", "category": "adult", "sub_type": "jav", "works_count": 1}
-            local_magnet = {
-                "quality": "FHD", "release_name": "SDMM-120 Local Release", "size": "2.1 GB",
-                "seeds": 20, "source": "JAV Local", "has_sub": True,
-                "magnet": "magnet:?xt=urn:btih:" + "a" * 40,
-            }
+            local_magnets = [
+                {
+                    "quality": "FHD", "release_name": "SDMM-120 Local Release", "size": "2.1 GB",
+                    "seeds": 20, "source": "JAV Local", "has_sub": True,
+                    "magnet": "magnet:?xt=urn:btih:" + "a" * 40,
+                },
+                {
+                    "quality": "HD", "release_name": "SDMM-120 Uncached Release", "size": "1.4 GB",
+                    "seeds": 10, "source": "JAV Local", "has_sub": False,
+                    "magnet": "magnet:?xt=urn:btih:" + "b" * 40,
+                },
+                {
+                    "quality": "SD", "release_name": "SDMM-120 Stale Cached Release", "size": "700 MB",
+                    "seeds": 4, "source": "JAV Local", "has_sub": False,
+                    "magnet": "magnet:?xt=urn:btih:" + "c" * 40,
+                },
+            ]
             detail = {"ok": True, "artist": artist, "works": [{
                 "release_code": "SDMM-120", "title": "Fixture Local Release", "year": 2025,
-                "poster_url": "", "media_id": None, "has_sub": 1, "magnets": [local_magnet],
+                "poster_url": "", "media_id": None, "has_sub": 1, "magnets": local_magnets,
             }]}
             provider_rows = {
                 "local": {"ok": True, "torrents": {"cached": [], "uncached": [], "unknown": []}, "nzb": [{
@@ -85,6 +97,36 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
                 elif path == "/api/adult/availability/search":
                     stage = (body or {}).get("stage")
                     route.fulfill(json=provider_rows[stage])
+                elif path == "/api/download/cache-check":
+                    items = (body or {}).get("items") or []
+                    def cache_state(item):
+                        if item.get("hash") == "b" * 40:
+                            return "uncached", False
+                        if item.get("hash") == "c" * 40:
+                            return "cached", True
+                        return "cached", False
+
+                    route.fulfill(json={
+                        "ok": True,
+                        "category": "jav",
+                        "checked": len(items),
+                        "cache_counts": {
+                            "cached": sum(1 for item in items if cache_state(item)[0] == "cached"),
+                            "uncached": sum(1 for item in items if cache_state(item)[0] == "uncached"),
+                            "unknown": 0,
+                        },
+                        "results": [
+                            {
+                                "index": index,
+                                "state": cache_state(item)[0],
+                                "checked_at": "2027-01-01T19:00:00",
+                                "stale": cache_state(item)[1],
+                                "check_outcome": "ok",
+                                "message": "",
+                            }
+                            for index, item in enumerate(items)
+                        ],
+                    })
                 elif path == "/api/download/submit":
                     route.fulfill(json={"ok": True, "queued": True})
                 elif path.startswith("/api/news/"):
@@ -122,9 +164,26 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
             page.get_by_role("heading", name="Fixture Performer").wait_for()
 
             # Local magnet is present and rendered from the detail response without Get Magnets.
-            page.get_by_role("button", name="Magnets (1)").wait_for()
+            page.get_by_role("button", name="Magnets (3)").wait_for()
+            page.get_by_role("button", name="Magnets (3)").click()
             page.get_by_text("JAV Local", exact=True).wait_for()
+            page.get_by_role("button", name="Send cached").wait_for()
+            page.get_by_role("button", name="Send uncached").first.wait_for()
+            page.get_by_text("CACHED", exact=True).first.wait_for()
+            page.get_by_text("UNCACHED", exact=True).wait_for()
+            page.locator("span.tmh-news-badge:not([hidden])", has_text="STALE").wait_for()
+            assert page.get_by_role("button", name="Send cached").count() == 1
+            page.get_by_role("button", name="Send cached").click()
+            page.get_by_text("Sent SDMM-120 (FHD) to TorBox from cache.", exact=True).wait_for()
+            page.get_by_role("button", name="Send uncached").first.click()
+            page.get_by_text("Sent SDMM-120 (FHD) to TorBox as uncached.", exact=True).wait_for()
             assert not [c for c in calls if c[1] == "/api/artists/work-magnets"]
+            cache_checks = [c[2] for c in calls if c[1] == "/api/download/cache-check"]
+            assert len(cache_checks) == 1, cache_checks
+            assert cache_checks[0]["category"] == "jav", cache_checks
+            assert cache_checks[0]["code"] == "SDMM-120", cache_checks
+            assert len(cache_checks[0]["items"]) == 3, cache_checks
+            assert cache_checks[0]["items"][0]["hash"] == "a" * 40, cache_checks
             page.get_by_role("button", name="Follow artist").click()
             page.get_by_role("button", name="Following ✓").wait_for(timeout=10000)
             follow_calls = [call[2] for call in calls if call[1] == "/api/news/agent/watches" and call[0] == "POST"]
@@ -156,9 +215,11 @@ with tempfile.TemporaryDirectory(prefix="performer_sources_qa_") as data:
             assert [call[2].get("stage") for call in searches] == ["local", "configured", "local", "configured"]
 
             submits = [call[2] for call in calls if call[1] == "/api/download/submit"]
-            assert len(submits) == 2, submits
-            assert submits[0].get("kind") == "torrent" and submits[0].get("category") == "jav", submits[0]
-            assert submits[1].get("kind") == "usenet" and submits[1].get("nzb_indexer") == "drunkenslug", submits[1]
+            assert len(submits) == 4, submits
+            assert submits[0].get("cacheMode") == "cached", submits[0]
+            assert submits[1].get("cacheMode") == "uncached", submits[1]
+            assert submits[2].get("kind") == "torrent" and submits[2].get("category") == "jav", submits[2]
+            assert submits[3].get("kind") == "usenet" and submits[3].get("nzb_indexer") == "drunkenslug", submits[3]
 
             general_page = browser.new_page(viewport={"width": 1280, "height": 800})
             general_page.on("pageerror", lambda error: errors.append(str(error)))

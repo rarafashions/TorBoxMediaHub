@@ -391,10 +391,14 @@ def _restore_backup_guarded(file_name):
     backup = db.create_db_backup()
     if not backup or not backup.get("backup_file"):
         raise RuntimeError("Pre-restore backup failed; restore aborted.")
-    ok = db.restore_db_backup(file_name)
-    if not ok:
-        raise RuntimeError("Failed to restore database backup.")
-    return {"stats": db.get_telemetry_stats(), "pre_restore_backup": backup}
+    report = db.restore_db_backup_with_report(file_name)
+    if not report.get("ok"):
+        raise RuntimeError(str(report.get("error") or "Failed to restore database backup."))
+    return {
+        "stats": db.get_telemetry_stats(),
+        "pre_restore_backup": backup,
+        "restore": report,
+    }
 
 
 @bp.route("/api/library-maintenance", methods=["GET"])

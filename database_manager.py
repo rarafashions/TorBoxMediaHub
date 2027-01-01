@@ -86,6 +86,7 @@ SELECTED_CATALOG_MIGRATION_ID = "tbh_v1_9_selected_keywords_catalog"
 DS_BROWSE_MIGRATION_ID = "tbh_v1_11_drunkenslug_browse"
 SERIES_META_MIGRATION_ID = "tbh_v1_13_series_meta"
 SERIES_IDENTITY_MIGRATION_ID = "tbh_v2_1_series_meta_title_keys"
+LOCAL_FIRST_CATALOG_MIGRATION_ID = "tbh_v2_2_local_first_catalog_phase3"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -1623,6 +1624,30 @@ def _series_meta_migration_already_applied() -> bool:
         probe.close()
 
 
+def _local_first_catalog_migration_already_applied() -> bool:
+    """Return True when the schema-only local catalog migration is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        media_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_items'"
+        ).fetchone()
+        migration_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        if not media_table and not migration_table:
+            return True
+        if not migration_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (LOCAL_FIRST_CATALOG_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def _cloud_relative_path_migration_already_applied() -> bool:
     if not os.path.isfile(DB_PATH):
         return True
@@ -1659,6 +1684,7 @@ def init_db() -> None:
         and _selected_catalog_migration_already_applied()
         and _cloud_relative_path_migration_already_applied()
         and _series_meta_migration_already_applied()
+        and _local_first_catalog_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -2001,6 +2027,7 @@ def init_db() -> None:
         migrate_ds_browse_schema(conn)
         migrate_series_meta_schema(conn)
         migrate_series_meta_identity_keys(conn)
+        migrate_local_first_catalog_schema(conn)
         migrate_promo_ad_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
@@ -3722,6 +3749,11 @@ def clear_inventory_followup_pending_ids() -> None:
 
 def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     with get_connection() as conn:
+        old_key_row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'torbox_api_key'"
+        ).fetchone()
+        old_torbox_key = str(old_key_row[0] or "") if old_key_row else ""
+        rotate_cache_scope = False
         for k, v in payload.items():
             if k not in DEFAULT_SETTINGS:
                 continue
@@ -3730,10 +3762,21 @@ def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
                 cleaned = val_str.strip()
                 if not cleaned or "•" in cleaned:
                     continue
+            if k == "torbox_api_key" and cleaned != old_torbox_key:
+                rotate_cache_scope = True
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (k, val_str),
             )
+        if rotate_cache_scope:
+            smart_path = os.path.join(DB_DIR, "smart_app.db")
+            if os.path.isfile(smart_path):
+                import smart_news_db as smart_db
+
+                # Rotation runs before the settings commit. If the Smart DB
+                # cannot rotate, the credential change is rolled back (fail
+                # closed) rather than leaving old account cache current.
+                smart_db.rotate_torbox_cache_scope("torbox_api_key_changed")
         conn.commit()
     return get_masked_settings()
 
@@ -5482,6 +5525,131 @@ def migrate_series_meta_schema(conn: Optional[sqlite3.Connection] = None) -> Non
             conn.close()
 
 
+def migrate_local_first_catalog_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the approved five-table local catalog foundation, without backfill."""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_local_first_catalog_phase3"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS schema_migrations (
+                migration_id TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                domain TEXT NOT NULL CHECK (domain IN ('general', 'jav', 'english_adult')),
+                media_type TEXT NOT NULL CHECK (media_type IN ('release')),
+                canonical_title TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_items_domain "
+            "ON catalog_items(domain, media_type, id)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_identifiers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                catalog_item_id INTEGER NOT NULL
+                    REFERENCES catalog_items(id) ON DELETE CASCADE,
+                namespace TEXT NOT NULL,
+                value TEXT NOT NULL CHECK (value <> ''),
+                is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+                created_at TEXT NOT NULL,
+                UNIQUE (namespace, value)
+            )"""
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_identifiers_primary "
+            "ON catalog_identifiers(catalog_item_id) WHERE is_primary = 1"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_identifiers_item "
+            "ON catalog_identifiers(catalog_item_id)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_kind TEXT NOT NULL CHECK (source_kind IN ('torrent', 'nzb')),
+                identity_kind TEXT NOT NULL CHECK (identity_kind IN ('infohash', 'nzb_guid')),
+                identity_scope TEXT NOT NULL CHECK (identity_scope <> ''),
+                release_identity TEXT NOT NULL CHECK (release_identity <> ''),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (source_kind, identity_kind, identity_scope, release_identity),
+                CHECK (
+                    (source_kind = 'torrent' AND identity_kind = 'infohash' AND identity_scope = 'global')
+                    OR
+                    (source_kind = 'nzb' AND identity_kind = 'nzb_guid' AND identity_scope = 'drunkenslug')
+                )
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_sources_identity "
+            "ON catalog_sources(identity_kind, identity_scope, release_identity)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_source_observations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id INTEGER NOT NULL REFERENCES catalog_sources(id),
+                provider_key TEXT NOT NULL CHECK (provider_key <> ''),
+                category TEXT NOT NULL CHECK (category IN (
+                    'general_movie', 'tv_show', 'anime', 'donghua', 'jav', 'english_adult'
+                )),
+                association_scope TEXT NOT NULL,
+                association_key TEXT NOT NULL,
+                first_observed_at TEXT NOT NULL,
+                last_observed_at TEXT NOT NULL,
+                UNIQUE (source_id, provider_key, category, association_scope, association_key)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_source_observations_lookup "
+            "ON catalog_source_observations(association_scope, association_key, category)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_source_links (
+                catalog_item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+                source_id INTEGER NOT NULL REFERENCES catalog_sources(id),
+                category TEXT NOT NULL CHECK (category IN (
+                    'general_movie', 'tv_show', 'anime', 'donghua', 'jav', 'english_adult'
+                )),
+                link_method TEXT NOT NULL CHECK (link_method <> ''),
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (catalog_item_id, source_id, category)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_source_links_source "
+            "ON catalog_source_links(source_id)"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
+            (LOCAL_FIRST_CATALOG_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except Exception:
+            pass
+        if own_conn:
+            conn.rollback()
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
 def _merge_series_meta_rows(first: Dict[str, Any], second: Dict[str, Any]) -> Dict[str, Any]:
     """Merge two display rows that collapse into one N8 title key.
 
@@ -6630,6 +6798,24 @@ def create_db_backup() -> Dict[str, Any]:
         bconn = sqlite3.connect(dest)
         conn.backup(bconn)
         bconn.close()
+    main_check = None
+    try:
+        main_check = sqlite3.connect(dest, timeout=30)
+        integrity = main_check.execute("PRAGMA integrity_check;").fetchone()
+        if not integrity or str(integrity[0]).lower() != "ok":
+            raise RuntimeError("Main database backup failed integrity verification.")
+    except Exception:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        raise
+    finally:
+        if main_check is not None:
+            try:
+                main_check.close()
+            except Exception:
+                pass
     smart_sidecar = ""
     smart_db_path = os.path.join(DB_DIR, "smart_app.db")
     if os.path.isfile(smart_db_path):
@@ -6637,10 +6823,26 @@ def create_db_backup() -> Dict[str, Any]:
             import smart_news_db as smart_db
 
             candidate = dest[:-3] + ".smart.db" if dest.endswith(".db") else dest + ".smart.db"
-            if smart_db.backup_to(candidate):
-                smart_sidecar = candidate
-        except Exception:
-            smart_sidecar = ""
+            if not smart_db.backup_to(candidate):
+                raise RuntimeError("Smart App database backup failed.")
+            smart_check = sqlite3.connect(candidate, timeout=30)
+            try:
+                integrity = smart_check.execute("PRAGMA integrity_check;").fetchone()
+                if not integrity or str(integrity[0]).lower() != "ok":
+                    raise RuntimeError("Smart App database backup failed integrity verification.")
+            finally:
+                smart_check.close()
+            smart_sidecar = candidate
+        except Exception as exc:
+            for leftover in (dest, dest[:-3] + ".smart.db"):
+                try:
+                    if os.path.isfile(leftover):
+                        os.remove(leftover)
+                except OSError:
+                    pass
+            raise RuntimeError(
+                "Backup aborted: the Smart App database sidecar could not be verified."
+            ) from exc
     result = {
         "backup_file": fname,
         "size_kb": round(os.path.getsize(dest) / 1024, 1),
@@ -6673,23 +6875,49 @@ def list_db_backups() -> List[Dict[str, Any]]:
 
 
 def restore_db_backup(file_name: str) -> bool:
+    return bool(restore_db_backup_with_report(file_name).get("ok"))
+
+
+def restore_db_backup_with_report(file_name: str) -> Dict[str, Any]:
+    """Restore a backup and report whether its Smart sidecar was present/restored."""
     safe_name = os.path.basename(file_name or "").strip()
+    report: Dict[str, Any] = {
+        "ok": False,
+        "has_smart": False,
+        "smart_restored": False,
+        "smart_untouched": False,
+        "error": "",
+    }
     if not safe_name or not safe_name.endswith(".db") or safe_name.endswith(".smart.db"):
-        return False
+        report["error"] = "Invalid backup file name."
+        return report
     src = os.path.join(BACKUP_DIR, safe_name)
     if not os.path.isfile(src):
-        return False
+        report["error"] = "Backup file was not found."
+        return report
     smart_sidecar = os.path.join(BACKUP_DIR, safe_name[:-3] + ".smart.db")
     has_smart = os.path.isfile(smart_sidecar)
+    report["has_smart"] = has_smart
+    smart_exists = os.path.isfile(os.path.join(DB_DIR, "smart_app.db"))
+    if not has_smart and smart_exists:
+        # Phase 4 fail-closed rule: never restore a main-only snapshot over a
+        # live Smart DB when its paired sidecar is absent.
+        report["smart_untouched"] = True
+        report["error"] = (
+            "Backup has no Smart App sidecar; restore aborted to avoid a mismatched pair."
+        )
+        return report
     if has_smart:
         smart_check = None
         try:
             smart_check = sqlite3.connect(smart_sidecar, timeout=30)
             integrity = smart_check.execute("PRAGMA integrity_check;").fetchone()
             if not integrity or str(integrity[0]).lower() != "ok":
-                return False
+                report["error"] = "Smart App sidecar failed integrity verification."
+                return report
         except Exception:
-            return False
+            report["error"] = "Smart App sidecar could not be verified."
+            return report
         finally:
             if smart_check is not None:
                 try:
@@ -6701,21 +6929,29 @@ def restore_db_backup(file_name: str) -> bool:
         src_conn = sqlite3.connect(src, timeout=30)
         integrity = src_conn.execute("PRAGMA integrity_check;").fetchone()
         if not integrity or str(integrity[0]).lower() != "ok":
-            return False
+            report["error"] = "Main backup failed integrity verification."
+            return report
         if os.path.exists(DB_PATH):
             backup = create_db_backup()
             if not backup or not backup.get("backup_file"):
-                return False
+                report["error"] = "Pre-restore backup failed; restore aborted."
+                return report
         with get_connection() as dst_conn:
             src_conn.backup(dst_conn)
         if has_smart:
             import smart_news_db as smart_db
 
             if not smart_db.restore_from(smart_sidecar):
-                return False
-        return True
+                report["error"] = "Smart App sidecar restore failed."
+                return report
+            report["smart_restored"] = True
+        else:
+            report["smart_untouched"] = True
+        report["ok"] = True
+        return report
     except Exception:
-        return False
+        report["error"] = "Database restore failed."
+        return report
     finally:
         if src_conn is not None:
             try:

@@ -2646,6 +2646,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
 
     const renderMagnetItems = (drawer, work, magnets, emptyMsg = "") => {
       drawer.replaceChildren();
+      drawer._tmhCheckCache = null;
       if (!magnets || !magnets.length) {
         drawer.append(el("div", {
           class: "tmh-news-magnet-empty",
@@ -2653,6 +2654,127 @@ async function openArtistDetailModal(ctx, artistSeed) {
         }));
         return;
       }
+      const magnetHash = (magnet) => {
+        const match = /urn:btih:([a-fA-F0-9]{40}|[a-zA-Z2-7]{32})/.exec(String(magnet || ""));
+        return match ? match[1].toLowerCase() : "";
+      };
+      const fullTitle = work.release_code && !String(work.title || "").toUpperCase().includes(work.release_code.toUpperCase())
+        ? `${work.release_code} ${work.title}`
+        : (work.title || work.release_code || "JAV Release");
+      const cacheBadges = new Map();
+      const staleBadges = new Map();
+      const cachedButtons = new Map();
+      const uncachedButtons = new Map();
+
+      const applyCacheState = (magnet, result) => {
+        const state = ["cached", "uncached"].includes(result && result.state) ? result.state : "unknown";
+        const stale = Boolean(result && result.stale);
+        const message = String((result && result.message) || "");
+        const badge = cacheBadges.get(magnet);
+        if (badge) {
+          badge.textContent = state === "cached" ? "CACHED" : (state === "uncached" ? "UNCACHED" : "CACHE UNKNOWN");
+          badge.className = `tmh-news-badge${state === "cached" ? " tmh-news-badge--ok" : ""}`;
+          badge.title = message || (state === "unknown" ? "TorBox cache status could not be confirmed." : "");
+        }
+        const staleBadge = staleBadges.get(magnet);
+        if (staleBadge) staleBadge.hidden = !(stale && state !== "unknown");
+        const cachedButton = cachedButtons.get(magnet);
+        const confirmed = state === "cached" && !stale;
+        if (cachedButton) {
+          cachedButton.hidden = !confirmed;
+          cachedButton.disabled = !confirmed;
+          cachedButton.title = confirmed
+            ? "Send this magnet using TorBox cached-only mode."
+            : (state === "cached"
+              ? "Cache result is stale; check again before using cached-only send."
+              : "Only available when TorBox confirms the release is cached.");
+        }
+        const uncachedButton = uncachedButtons.get(magnet);
+        if (uncachedButton) uncachedButton.classList.toggle("v6-btn--primary", !confirmed);
+      };
+
+      const sendMagnet = async (magnet, mode) => {
+        const res = await api("/api/download/submit", ctx.jsonBody({
+          kind: "torrent",
+          magnet: magnet.magnet,
+          title: fullTitle,
+          category: "jav",
+          cacheMode: mode,
+          poster_url: work.poster_url || artist.avatar_url || "",
+          metadata: {
+            code_id: work.release_code || "",
+            title: fullTitle,
+            actresses: artist.name ? [artist.name] : [],
+            _metadataSource: "javword",
+          },
+        }));
+        if (res && res.ok !== false) {
+          ctx.toast(`Sent ${work.release_code || fullTitle} (${magnet.quality || "magnet"}) to TorBox ${mode === "cached" ? "from cache" : "as uncached"}.`);
+        } else {
+          ctx.toast((res && res.error) || "Failed to send magnet to TorBox.");
+        }
+      };
+
+      let checkRunning = false;
+      let cacheChecked = false;
+      const checkButton = el("button", {
+        type: "button",
+        class: "v6-btn v6-btn--sm",
+        text: "Check cache",
+        onclick: () => runCacheCheck(true),
+      });
+      const cacheNote = el("p", {
+        class: "v6-panel__note",
+        text: "Cache status has not been checked yet. Open this drawer to check it before submit.",
+      });
+      drawer.append(el("div", { class: "v6-inline" }, checkButton, cacheNote));
+
+      const runCacheCheck = async (force = false) => {
+        if (checkRunning || (cacheChecked && !force)) return;
+        checkRunning = true;
+        cacheChecked = true;
+        checkButton.disabled = true;
+        checkButton.textContent = "Checking cache...";
+        cacheNote.textContent = "Checking TorBox cache for these local magnets...";
+        for (const magnet of magnets) {
+          const badge = cacheBadges.get(magnet);
+          if (badge) badge.textContent = "CHECKING...";
+        }
+        try {
+          const res = await api("/api/download/cache-check", ctx.jsonBody({
+            category: "jav",
+            code: work.release_code || "",
+            items: magnets.map((magnet) => ({
+              title: magnet.release_name || work.release_code || work.title || "JAV Local release",
+              hash: magnetHash(magnet.magnet),
+            })),
+          }));
+          const results = Array.isArray(res && res.results) ? res.results : [];
+          magnets.forEach((magnet, index) => {
+            const result = results.find((entry) => Number(entry && entry.index) === index) || {
+              state: "unknown", stale: true, message: "No cache result was returned.",
+            };
+            applyCacheState(magnet, result);
+          });
+          const counts = (res && res.cache_counts) || {};
+          cacheNote.textContent = `TorBox cache: ${Number(counts.cached || 0)} cached, ${Number(counts.uncached || 0)} uncached, ${Number(counts.unknown || 0)} unknown.`;
+        } catch (err) {
+          for (const magnet of magnets) {
+            applyCacheState(magnet, {
+              state: "unknown",
+              stale: true,
+              message: (err && err.message) || "Cache check failed.",
+            });
+          }
+          cacheNote.textContent = "Cache status could not be checked; normal Send uncached remains available.";
+        } finally {
+          checkRunning = false;
+          checkButton.disabled = false;
+          checkButton.textContent = "Check cache";
+        }
+      };
+      drawer._tmhCheckCache = () => runCacheCheck(false);
+
       const sources = new Map();
       for (const magnet of magnets) {
         const sourceName = String(magnet.source || "JavWord").trim() || "JavWord";
@@ -2690,10 +2812,43 @@ async function openArtistDetailModal(ctx, artistSeed) {
                 m.bitrate ? `≈ ${m.bitrate}` : "",
                 m.seeds != null ? `▲ ${m.seeds} seeds` : "",
               ].filter(Boolean).join(" · ");
+              const cacheBadge = el("span", {
+                class: "tmh-news-badge",
+                text: "CACHE UNKNOWN",
+              });
+              const staleBadge = el("span", {
+                class: "tmh-news-badge",
+                text: "STALE",
+                hidden: true,
+                title: "The current cache result is older than the freshness window; check again before using cached-only send.",
+              });
+              const cachedButton = el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm v6-btn--primary",
+                text: "Send cached",
+                hidden: true,
+                onclick: (e) => ctx.runAsyncAction(e.currentTarget, async () => {
+                  await sendMagnet(m, "cached");
+                }, { busyText: "Sending..." }),
+              });
+              cachedButton.disabled = true;
+              const uncachedButton = el("button", {
+                type: "button",
+                class: "v6-btn v6-btn--sm v6-btn--primary",
+                text: "Send uncached",
+                onclick: (e) => ctx.runAsyncAction(e.currentTarget, async () => {
+                  await sendMagnet(m, "uncached");
+                }, { busyText: "Sending..." }),
+              });
+              cacheBadges.set(m, cacheBadge);
+              staleBadges.set(m, staleBadge);
+              cachedButtons.set(m, cachedButton);
+              uncachedButtons.set(m, uncachedButton);
               return el("div", { class: "tmh-news-magnet-item" },
                 el("div", { class: "tmh-news-magnet-item__info" },
                   el("div", { class: "tmh-news-magnet-item__name", text: m.release_name || work.release_code || work.title }),
-                  metaLine ? el("div", { class: "tmh-news-magnet-item__meta", text: metaLine }) : null
+                  metaLine ? el("div", { class: "tmh-news-magnet-item__meta", text: metaLine }) : null,
+                  el("div", { class: "v6-inline" }, cacheBadge, staleBadge)
                 ),
                 el("div", { class: "v6-inline" },
                   el("button", {
@@ -2709,34 +2864,8 @@ async function openArtistDetailModal(ctx, artistSeed) {
                       }
                     },
                   }),
-                  el("button", {
-                    type: "button",
-                    class: "v6-btn v6-btn--sm v6-btn--primary",
-                    text: "Send to TorBox",
-                    onclick: (e) => ctx.runAsyncAction(e.currentTarget, async () => {
-                      const fullTitle = work.release_code && !String(work.title || "").toUpperCase().includes(work.release_code.toUpperCase())
-                        ? `${work.release_code} ${work.title}`
-                        : (work.title || work.release_code || "JAV Release");
-                      const res = await api("/api/download/submit", ctx.jsonBody({
-                        kind: "torrent",
-                        magnet: m.magnet,
-                        title: fullTitle,
-                        category: "jav",
-                        poster_url: work.poster_url || artist.avatar_url || "",
-                        metadata: {
-                          code_id: work.release_code || "",
-                          title: fullTitle,
-                          actresses: artist.name ? [artist.name] : [],
-                          _metadataSource: "javword",
-                        },
-                      }));
-                      if (res && res.ok !== false) {
-                        ctx.toast(`Sent ${work.release_code || fullTitle} (${m.quality || "magnet"}) to TorBox.`);
-                      } else {
-                        ctx.toast((res && res.error) || "Failed to send magnet to TorBox.");
-                      }
-                    }, { busyText: "Sending..." }),
-                  })
+                  cachedButton,
+                  uncachedButton
                 )
               );
             })
@@ -2746,6 +2875,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
     };
 
     const renderIndexerResults = (drawer, work, rows, notices = []) => {
+      drawer._tmhCheckCache = null;
       const groups = new Map([["Prowlarr", []], ["DrunkenSlug", []]]);
       for (const row of rows || []) {
         const identity = `${row.source || ""} ${row.source_name || ""} ${row.indexer || ""} ${row.indexer_label || ""} ${row.nzb_indexer || ""}`.toLowerCase();
@@ -2808,7 +2938,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
           const inLib = Boolean(w.media_id);
           const searchTerm = w.release_code || w.title;
           const initialMagnets = Array.isArray(w.magnets) ? w.magnets : [];
-          const magnetDrawer = el("div", { class: "tmh-news-magnet-drawer", hidden: !initialMagnets.length });
+          const magnetDrawer = el("div", { class: "tmh-news-magnet-drawer", hidden: true });
           if (initialMagnets.length) renderMagnetItems(magnetDrawer, w, initialMagnets);
           const createWorkCover = () => {
             const coverUrl = safeHref(w.poster_url);
@@ -2843,6 +2973,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
                 }
                 if (Array.isArray(w.magnets) && w.magnets.length) {
                   magnetDrawer.hidden = false;
+                  if (typeof magnetDrawer._tmhCheckCache === "function") magnetDrawer._tmhCheckCache();
                   return;
                 }
                 let nextLabel = "";
@@ -2861,6 +2992,7 @@ async function openArtistDetailModal(ctx, artistSeed) {
                     }
                     renderMagnetItems(magnetDrawer, w, mags, res.message || "");
                     magnetDrawer.hidden = false;
+                    if (typeof magnetDrawer._tmhCheckCache === "function") magnetDrawer._tmhCheckCache();
                     nextLabel = `Magnets (${mags.length})`;
                   } catch (err) {
                     renderMagnetItems(magnetDrawer, w, [], (err && err.message) || "Failed to fetch magnets from JavWord.");
