@@ -281,7 +281,7 @@ class MetadataEnrichmentPosterIntegrationTests(unittest.TestCase):
             "code_id": "081326-001", "content_category": "jav", "poster_is_manual": 0,
         }
         result = meta.enrich_media_item(item, {})
-        _jav.assert_called_once_with("081326-001", "", item={"unique_key": "jav-manual-1", "file_name": "081326-001.mp4", "normalized_title": "Corrected Human Title", "title_is_manual": 1, "code_id": "081326-001", "content_category": "jav", "poster_is_manual": 0}, diagnostics=[])
+        _jav.assert_called_once_with("081326-001", "", item={"unique_key": "jav-manual-1", "file_name": "081326-001.mp4", "normalized_title": "Corrected Human Title", "title_is_manual": 1, "code_id": "081326-001", "content_category": "jav", "poster_is_manual": 0}, diagnostics=[], stashdb_api_key="")
         self.assertEqual(result["series_title"], "Corrected Human Title")
 
     @patch.object(meta, "download_poster_image_result")

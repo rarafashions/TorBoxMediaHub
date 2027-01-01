@@ -2,6 +2,8 @@
 
 from flask import Blueprint, jsonify, request
 from library_workers import (
+    GRADUAL_REENRICH_DEFAULT_CHUNK,
+    GRADUAL_REENRICH_DEFAULT_PAUSE,
     _batch_enrich_worker,
     _batch_subtitle_worker,
     _gradual_reenrich_worker,
@@ -271,8 +273,8 @@ def api_task_gradual_reenrich():
     if not isinstance(payload, dict):
         return jsonify({"ok": False, "error": "A JSON object body is required."}), 400
     try:
-        chunk_size = int(payload.get("chunk_size", 20))
-        pause_seconds = int(payload.get("pause_seconds", 90))
+        chunk_size = int(payload.get("chunk_size", GRADUAL_REENRICH_DEFAULT_CHUNK))
+        pause_seconds = int(payload.get("pause_seconds", GRADUAL_REENRICH_DEFAULT_PAUSE))
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "chunk_size and pause_seconds must be integers."}), 400
     if not 1 <= chunk_size <= 100:

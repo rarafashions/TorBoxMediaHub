@@ -207,6 +207,28 @@ class GradualReenrichWorkerTests(_TempDbMixin, unittest.TestCase):
         self.assertGreater(result["remaining"], 0)
         self.assertIn("still pending", result["summary"])
 
+    def test_no_trailing_wait_after_round_cap(self):
+        for index in range(100):
+            self._insert_pending(f"grad:{index}")
+        sleeps = []
+
+        result = self._run(
+            _FakeTask(),
+            chunk_size=5,
+            pause_seconds=30,
+            enrich=lambda ids, force=False: library_workers._EnrichCount(len(ids)),
+            sleeps=sleeps,
+        )
+        self.assertEqual(result["rounds"], library_workers.GRADUAL_REENRICH_MAX_ROUNDS)
+        self.assertEqual(
+            sleeps,
+            [30] * (library_workers.GRADUAL_REENRICH_MAX_ROUNDS - 1),
+        )
+
+    def test_default_chunk_size_is_50(self):
+        self.assertEqual(library_workers.GRADUAL_REENRICH_DEFAULT_CHUNK, 50)
+        self.assertEqual(library_workers.GRADUAL_REENRICH_DEFAULT_PAUSE, 90)
+
 
 if __name__ == "__main__":
     unittest.main()

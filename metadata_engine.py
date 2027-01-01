@@ -148,14 +148,14 @@ _tmdb_rate_gate = _TpdbRateGate()
 def provider_cooldown_for_item(item: Dict[str, Any], settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Active provider cooldown that would block this item's lookup, if any.
 
-    Only English Adult is pre-deferred. ThePornDB is its primary provider, but
-    when the optional StashDB fallback is configured and its own circuit is
-    ready, the item is NOT pre-deferred: the lookup proceeds, ThePornDB calls
-    short-circuit on their gate, and StashDB can still answer. Items StashDB
-    cannot match stay pending through the normal rate-limit deferral, so a
-    cooldown never becomes a false no-match. JAV also uses the local JavWord
-    catalog and JavDatabase before ThePornDB, and mainstream categories may
-    fall back to TVMaze/AniList, so those are deferred only after an actual
+    Only English Adult is pre-deferred. StashDB is its primary provider and
+    ThePornDB is the fallback (Product Owner decision 2027-01-01). When one
+    circuit is cooling but the other configured provider is ready, the lookup
+    proceeds so the ready provider can answer; items neither configured provider
+    can serve stay pending through the normal rate-limit deferral, so a cooldown
+    never becomes a false no-match. JAV also uses the local JavWord catalog,
+    JavDatabase and StashDB before ThePornDB JAV, and mainstream categories may
+    fall back to TVmaze/AniList, so those are deferred only after an actual
     rate-limited lookup result.
     """
     if not isinstance(item, dict):
@@ -164,18 +164,72 @@ def provider_cooldown_for_item(item: Dict[str, Any], settings: Optional[Dict[str
     source = str(item.get("metadata_source") or "").strip().lower()
     if category != "english_adult" or source == "unmatched_adult_fallback":
         return {}
-    remaining = _tpdb_rate_gate.remaining_seconds()
-    if remaining <= 0:
+    stash_key = bool(str((settings or {}).get("stashdb_api_key") or "").strip())
+    tpdb_key = bool(str((settings or {}).get("tpdb_api_key") or "").strip())
+    if not stash_key and not tpdb_key:
+        # Legacy pacing: with no English Adult key configured, honor the
+        # ThePornDB circuit cooldown as before.
+        with_tpdb = _tpdb_rate_gate.remaining_seconds()
+        if with_tpdb > 0:
+            return {"provider": "theporndb", "retry_after_seconds": max(1, int(with_tpdb))}
         return {}
-    if adult_fallback_available(settings):
+    stash_remaining = _stashdb_rate_gate.remaining_seconds() if stash_key else 0
+    tpdb_remaining = _tpdb_rate_gate.remaining_seconds() if tpdb_key else 0
+    if stash_key and stash_remaining <= 0:
         return {}
-    return {"provider": "theporndb", "retry_after_seconds": max(1, int(remaining))}
+    if tpdb_key and tpdb_remaining <= 0:
+        return {}
+    cooling = []
+    if stash_key:
+        cooling.append(("stashdb", stash_remaining))
+    if tpdb_key:
+        cooling.append(("theporndb", tpdb_remaining))
+    provider, remaining = min(cooling, key=lambda pair: pair[1])
+    return {"provider": provider, "retry_after_seconds": max(1, int(remaining))}
+
+
+def adult_stashdb_available(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """True when StashDB can currently serve English Adult/JAV lookups (key + ready circuit)."""
+    key = str((settings or {}).get("stashdb_api_key") or "").strip()
+    return bool(key) and _stashdb_rate_gate.remaining_seconds() <= 0
+
+
+def adult_tpdb_available(settings: Optional[Dict[str, Any]] = None) -> bool:
+    """True when ThePornDB can currently serve the English Adult fallback (key + ready circuit)."""
+    key = str((settings or {}).get("tpdb_api_key") or "").strip()
+    return bool(key) and _tpdb_rate_gate.remaining_seconds() <= 0
 
 
 def adult_fallback_available(settings: Optional[Dict[str, Any]] = None) -> bool:
-    """True when StashDB can currently serve English Adult lookups (key + ready circuit)."""
-    key = str((settings or {}).get("stashdb_api_key") or "").strip()
-    return bool(key) and _stashdb_rate_gate.remaining_seconds() <= 0
+    """True when any English Adult provider can serve lookups right now.
+
+    English Adult uses StashDB first and ThePornDB as fallback; either ready
+    configured provider can absorb the backlog while the other circuit cools.
+    """
+    return adult_stashdb_available(settings) or adult_tpdb_available(settings)
+
+
+def adult_provider_ready_wait_seconds(settings: Optional[Dict[str, Any]] = None) -> int:
+    """Seconds until a configured English Adult provider can answer again.
+
+    Returns 0 when any configured provider is ready now. When every configured
+    provider is cooling, returns the shortest remaining cooldown so gradual
+    re-enrichment waits only until the next provider can serve. With no
+    English Adult key configured, ThePornDB's cooldown is used to preserve the
+    legacy pacing.
+    """
+    if adult_fallback_available(settings):
+        return 0
+    stash_key = bool(str((settings or {}).get("stashdb_api_key") or "").strip())
+    tpdb_key = bool(str((settings or {}).get("tpdb_api_key") or "").strip())
+    waits: List[int] = []
+    if stash_key:
+        waits.append(stashdb_cooldown_remaining_seconds())
+    if tpdb_key:
+        waits.append(tpdb_cooldown_remaining_seconds())
+    if waits:
+        return max(0, min(int(value) for value in waits))
+    return max(0, int(tpdb_cooldown_remaining_seconds()))
 
 
 def stashdb_cooldown_remaining_seconds() -> int:
@@ -1066,11 +1120,13 @@ def resolve_cover_url(
 ) -> Dict[str, Any]:
     """Resolve and cache a cover for a Discovery item.
 
-    Order: URLs already on the item (documented key order), then one provider
-    lookup chosen from ``category`` (JAV/TPDB, English Adult/TPDB, else TMDb).
-    Every candidate is validated and downloaded through the same SSRF guard and
-    poster cache as Library posters, so the result reports `found` only when a
-    real image was stored. Returns ``{url, source, status, error, attempts}``.
+    Order: URLs already on the item (documented key order), then a provider
+    lookup chosen from ``category``. English Adult tries StashDB first and falls
+    back to ThePornDB; JAV tries StashDB's exact-code fallback first and falls
+    back to ThePornDB JAV; otherwise TMDb. Every candidate is validated and
+    downloaded through the same SSRF guard and poster cache as Library posters,
+    so the result reports `found` only when a real image was stored. Returns
+    ``{url, source, status, error, attempts}``.
     """
     item = item or {}
     settings = settings or {}
@@ -1114,25 +1170,35 @@ def resolve_cover_url(
     meta: Dict[str, Any] = {}
     try:
         jav_code = str(item.get("jav_code") or item.get("code") or item.get("external_id") or "").strip()
+        stashdb_key = (settings.get("stashdb_api_key") or "").strip()
         if category == "jav" or jav_code:
             if jav_code:
-                meta = _fetch_tpdb_jav_metadata(
-                    jav_code, settings.get("tpdb_api_key", ""), item=item, diagnostics=diagnostics
-                ) or {}
+                if stashdb_key:
+                    # StashDB is the JAV fallback after the local JavWord/JavDatabase
+                    # ladder; cover resolution has no local step, so try it before TPDB.
+                    meta = _fetch_stashdb_jav_metadata(
+                        jav_code, stashdb_key, diagnostics=diagnostics
+                    ) or {}
+                if not meta.get("poster_url"):
+                    tpdb_meta = _fetch_tpdb_jav_metadata(
+                        jav_code, settings.get("tpdb_api_key", ""), item=item, diagnostics=diagnostics
+                    ) or {}
+                    if tpdb_meta.get("poster_url") or not meta:
+                        meta = tpdb_meta
         elif category in ("english_adult", "adult") or int(item.get("is_adult") or 0):
             studio = str(item.get("site") or item.get("provider") or item.get("network") or "").strip()
-            meta = _fetch_tpdb_metadata(
-                title, settings.get("tpdb_api_key", ""), studio_hint=studio or None,
-                diagnostics=diagnostics,
-            ) or {}
-            if not meta.get("poster_url") and (settings.get("stashdb_api_key") or "").strip():
-                # StashDB fallback only when ThePornDB gave no usable cover.
-                stash_meta = _fetch_stashdb_metadata(
-                    title, settings.get("stashdb_api_key", ""), studio_hint=studio or None,
+            if stashdb_key:
+                # StashDB is the primary English Adult provider.
+                meta = _fetch_stashdb_metadata(
+                    title, stashdb_key, studio_hint=studio or None, diagnostics=diagnostics,
+                ) or {}
+            if not meta.get("poster_url"):
+                tpdb_meta = _fetch_tpdb_metadata(
+                    title, settings.get("tpdb_api_key", ""), studio_hint=studio or None,
                     diagnostics=diagnostics,
-                )
-                if stash_meta:
-                    meta = stash_meta
+                ) or {}
+                if tpdb_meta.get("poster_url") or not meta:
+                    meta = tpdb_meta
         elif title and allow_tmdb:
             year = item.get("year")
             try:
@@ -1350,7 +1416,13 @@ def _fetch_tpdb_jav_metadata(
     return None
 
 
-def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dict[str, Any]] = None, diagnostics: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+def _fetch_jav_metadata(
+    code_id: str,
+    tpdb_api_key: str = "",
+    item: Optional[Dict[str, Any]] = None,
+    diagnostics: Optional[List[Dict[str, Any]]] = None,
+    stashdb_api_key: str = "",
+) -> Dict[str, Any]:
     diagnostics = diagnostics if diagnostics is not None else []
     code_upper = code_id.upper().strip()
     code_slug = code_upper.lower()
@@ -1469,18 +1541,43 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
                 return jdb_meta
             if diagnostics is not None:
                 diagnostics.append({"provider": "javdatabase", "status": "matched_no_poster", "matched_title": title})
-            # JavDatabase page exists but has no cover; try ThePornDB before falling back.
+            # JavDatabase page exists but has no cover; try the StashDB exact-code
+            # fallback, then ThePornDB, before accepting the poster-less record.
+            stash_meta = (
+                _fetch_stashdb_jav_metadata(code_upper, stashdb_api_key, diagnostics=diagnostics)
+                if stashdb_api_key else None
+            )
+            if stash_meta and stash_meta.get("poster_url"):
+                return stash_meta
             tpdb_meta = _fetch_tpdb_jav_metadata(code_upper, tpdb_api_key, item=item, diagnostics=diagnostics)
-            return tpdb_meta or jdb_meta
+            if tpdb_meta and tpdb_meta.get("poster_url"):
+                return tpdb_meta
+            return stash_meta or tpdb_meta or jdb_meta
     except Exception as exc:
         if diagnostics is not None:
             diagnostics.append({"provider": "javdatabase", "status": "request_error", "error": type(exc).__name__})
 
+    stash_meta = (
+        _fetch_stashdb_jav_metadata(code_upper, stashdb_api_key, diagnostics=diagnostics)
+        if stashdb_api_key else None
+    )
+    if stash_meta and stash_meta.get("poster_url"):
+        return stash_meta
     tpdb_meta = _fetch_tpdb_jav_metadata(code_upper, tpdb_api_key, item=item, diagnostics=diagnostics)
     if tpdb_meta:
         return tpdb_meta
-    unavailable = any(d.get("provider") == "theporndb_jav" and d.get("status") in
-                      ("rate_limited", "http_error", "request_error") for d in diagnostics)
+    if stash_meta:
+        return stash_meta
+    unavailable = any(
+        d.get("provider") in ("theporndb_jav", "stashdb")
+        and d.get("status") in ("rate_limited", "http_error", "request_error")
+        for d in diagnostics
+    )
+    attempted_providers = ["javdatabase"]
+    if stashdb_api_key:
+        attempted_providers.append("stashdb")
+    if tpdb_api_key:
+        attempted_providers.append("theporndb_jav")
     return {
         "code_id": code_upper,
         "title": code_upper,
@@ -1490,7 +1587,7 @@ def _fetch_jav_metadata(code_id: str, tpdb_api_key: str = "", item: Optional[Dic
         "has_metadata": 0,
         "metadata_source": "jav_code_parser",
         "genres": ["JAV"],
-        "_lookup": {"provider": "javdatabase+theporndb_jav",
+        "_lookup": {"provider": "+".join(attempted_providers),
                     "status": "provider_unavailable" if unavailable else "not_found",
                     "message": "A JAV metadata provider could not complete the search." if unavailable else
                                "No matching JAV metadata record was returned by configured providers."},
@@ -1636,10 +1733,11 @@ def _fetch_stashdb_metadata(
 ) -> Optional[Dict[str, Any]]:
     """Query StashDB (canonical stash-box GraphQL) for an English Adult scene.
 
-    Adult-specific fallback tried after ThePornDB REST/GraphQL, never a public
-    mainstream provider (AGENTS.md §1.2.3). Uses ``queryScenes`` with a
-    studio-qualified title; the shared ``_stashdb_rate_gate`` circuit keeps a
-    429 here from turning into a false no-match.
+    Primary English Adult provider since the Product Owner decision 2027-01-01,
+    with ThePornDB as fallback; never a public mainstream provider
+    (AGENTS.md §1.2.3). Uses ``searchScenes`` with the cleaned search title and
+    the studio hint as a scoring signal; the shared ``_stashdb_rate_gate``
+    circuit keeps a 429 here from turning into a false no-match.
     """
     diag = diagnostics if diagnostics is not None else []
     clean_q = clean_search_title(query_text)
@@ -1761,6 +1859,160 @@ def _fetch_stashdb_metadata(
             "poster_url": images[0] if images else None,
             "actresses": performers,
             "genres": tags[:15] or ["Adult"],
+            "_lookup": {
+                "provider": "stashdb",
+                "status": "metadata_found",
+                "diagnostics": diag,
+            },
+        }
+    except Exception as exc:
+        diag.append({
+            "provider": "stashdb", "endpoint": "graphql",
+            "status": "request_error", "error": type(exc).__name__,
+        })
+        return None
+
+
+def _jav_code_in_title(code_id: str, title: str) -> bool:
+    """True only when the full JAV code appears as a token in a scene title.
+
+    StashDB full-text search returns scenes sharing only the numeric suffix
+    (MIMK-267 -> MIRD-267), so a similarity score alone would file the wrong
+    scene. Require every code part in order with optional separators.
+    """
+    code = str(code_id or "").strip().upper()
+    if not code or not title:
+        return False
+    parts = [re.escape(part) for part in re.split(r"[^A-Z0-9]+", code) if part]
+    if not parts:
+        return False
+    pattern = r"(?<![A-Z0-9])" + r"[\s._-]*".join(parts) + r"(?![A-Z0-9])"
+    return re.search(pattern, _ascii_fold(str(title)).upper()) is not None
+
+
+def _fetch_stashdb_jav_metadata(
+    code_id: str,
+    stashdb_api_key: str,
+    diagnostics: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Query StashDB for a JAV scene whose title contains the exact code.
+
+    JAV fallback after the local JavWord/JavDatabase ladder (Product Owner
+    decision 2027-01-01), never a public mainstream provider. StashDB has no JAV
+    code field, so only candidates whose title carries the exact code token are
+    accepted; fuzzy number-only neighbours stay ``low_confidence`` instead of
+    filing the wrong scene. The shared ``_stashdb_rate_gate`` circuit keeps a
+    429 here from turning into a false no-match.
+    """
+    diag = diagnostics if diagnostics is not None else []
+    code_upper = str(code_id or "").strip().upper()
+    if not stashdb_api_key:
+        diag.append({"provider": "stashdb", "status": "skipped", "reason": "api_key_missing"})
+        return None
+    if not code_upper:
+        diag.append({"provider": "stashdb", "status": "skipped", "reason": "empty_query"})
+        return None
+    headers = {
+        "ApiKey": stashdb_api_key.strip(),
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+    body = {
+        "query": (
+            "query($term: String!) { searchScenes(term: $term, page: 1, per_page: 8) { count scenes { "
+            "id title details date release_date duration "
+            "studio { name } tags { name } images { url } "
+            "performers { performer { name } } } } }"
+        ),
+        "variables": {"term": code_upper},
+    }
+    try:
+        resp = _stashdb_rate_gate.post(
+            "https://stashdb.org/graphql", diag, "stashdb",
+            json=body, headers=headers, timeout=12,
+        )
+        if resp is None:
+            return None
+        if resp.status_code != 200:
+            diag.append({
+                "provider": "stashdb", "endpoint": "graphql",
+                "status": "http_error", "http_status": int(resp.status_code),
+            })
+            return None
+        payload = resp.json() if hasattr(resp, "json") else json.loads(resp.text)
+        if isinstance(payload, dict) and payload.get("errors"):
+            diag.append({
+                "provider": "stashdb", "endpoint": "graphql",
+                "status": "graphql_error",
+                "error": str(payload["errors"][0].get("message") or "")[:120],
+            })
+            return None
+        result = ((payload or {}).get("data") or {}).get("searchScenes") or {}
+        rows = [row for row in (result.get("scenes") or []) if isinstance(row, dict)]
+        if not rows:
+            diag.append({"provider": "stashdb", "endpoint": "graphql", "status": "no_results"})
+            return None
+
+        exact = [
+            row for row in rows
+            if _jav_code_in_title(code_upper, str(row.get("title") or ""))
+        ]
+        if not exact:
+            best_score = max(
+                _title_similarity(code_upper, str(row.get("title") or ""))
+                for row in rows
+            )
+            diag.append({
+                "provider": "stashdb", "endpoint": "graphql", "scope": "jav",
+                "status": "low_confidence", "match_score": round(best_score, 3),
+            })
+            return None
+
+        def _row_score(row: Dict[str, Any]) -> float:
+            score = _title_similarity(code_upper, str(row.get("title") or ""))
+            if any(isinstance(img, dict) and img.get("url") for img in (row.get("images") or [])):
+                score += 0.05
+            return score
+
+        best = max(exact, key=_row_score)
+        studio_obj = best.get("studio") if isinstance(best.get("studio"), dict) else {}
+        raw_title = str(best.get("title") or "").strip() or code_upper
+        title = _strip_jav_code_prefix(raw_title, code_upper) or code_upper
+        original_title = raw_title if raw_title.strip().casefold() != title.strip().casefold() else ""
+        performers = [
+            (p.get("performer") or {}).get("name")
+            for p in (best.get("performers") or [])
+            if isinstance(p, dict) and (p.get("performer") or {}).get("name")
+        ]
+        tags = [t.get("name") for t in (best.get("tags") or []) if isinstance(t, dict) and t.get("name")]
+        images = [
+            img.get("url") for img in (best.get("images") or [])
+            if isinstance(img, dict) and img.get("url")
+        ]
+        rel_date = best.get("release_date") or best.get("date")
+        duration_sec = int(best.get("duration") or 0)
+        match_score = _row_score(best)
+        diag.append({
+            "provider": "stashdb", "endpoint": "graphql", "scope": "jav",
+            "status": "matched", "match_score": round(match_score, 3),
+        })
+        return {
+            "code_id": code_upper,
+            "title": title,
+            "series_title": title,
+            "original_title": original_title,
+            "year": _extract_year(rel_date or ""),
+            "release_date": rel_date,
+            "runtime": max(0, round(duration_sec / 60)) if duration_sec else 0,
+            "studio": studio_obj.get("name"),
+            "plot": best.get("details") or "",
+            "content_category": "jav",
+            "is_adult": 1,
+            "has_metadata": 1,
+            "metadata_source": "stashdb",
+            "poster_url": images[0] if images else None,
+            "actresses": performers,
+            "genres": tags[:15] or ["JAV"],
             "_lookup": {
                 "provider": "stashdb",
                 "status": "metadata_found",
@@ -3062,6 +3314,7 @@ def enrich_media_item(
     tmdb_key = settings.get("tmdb_api_key", "")
     tmdb_language = str(settings.get("tmdb_language") or "en-US").strip() or "en-US"
     tpdb_key = settings.get("tpdb_api_key", "")
+    stashdb_key = (settings.get("stashdb_api_key") or "").strip()
 
     parsed = parse_release_structure(fname, parent_name)
     # normalized_title is the explicit search title saved by classification/manual edit.
@@ -3341,19 +3594,34 @@ def enrich_media_item(
     if pre_cat == "jav":
         jav_code = parsed.get("jav_code")
         if jav_code:
-            jav_meta = _fetch_jav_metadata(jav_code, tpdb_key, item=item, diagnostics=provider_diagnostics)
+            jav_meta = _fetch_jav_metadata(
+                jav_code, tpdb_key, item=item, diagnostics=provider_diagnostics,
+                stashdb_api_key=stashdb_key,
+            )
             finalized_jav = _finalize(jav_meta)
             # If JavDatabase supplied a poster URL but the image host is broken,
-            # make one alternate-provider attempt before accepting the failure.
+            # make one alternate-provider attempt (StashDB exact-code fallback,
+            # then ThePornDB JAV) before accepting the failure.
             if (
-                tpdb_key
+                (stashdb_key or tpdb_key)
                 and not int(item.get("poster_is_manual") or 0)
                 and jav_meta.get("metadata_source") == "javdatabase"
                 and finalized_jav.get("poster_status") != "found"
             ):
-                tpdb_meta = _fetch_tpdb_jav_metadata(jav_code, tpdb_key, item=item, diagnostics=provider_diagnostics)
-                if tpdb_meta and tpdb_meta.get("poster_url"):
-                    return _finalize(tpdb_meta)
+                if stashdb_key:
+                    stash_meta = _fetch_stashdb_jav_metadata(
+                        jav_code, stashdb_key, diagnostics=provider_diagnostics
+                    )
+                    if stash_meta and stash_meta.get("poster_url"):
+                        rescued = _finalize(stash_meta)
+                        if rescued.get("poster_status") == "found":
+                            return rescued
+                if tpdb_key:
+                    tpdb_meta = _fetch_tpdb_jav_metadata(
+                        jav_code, tpdb_key, item=item, diagnostics=provider_diagnostics
+                    )
+                    if tpdb_meta and tpdb_meta.get("poster_url"):
+                        return _finalize(tpdb_meta)
             return finalized_jav
         return _finalize({
             "title": clean_title,
@@ -3371,19 +3639,21 @@ def enrich_media_item(
     # 2. English Adult
     if pre_cat == "english_adult":
         adult_info = parsed["adult_info"]
-        meta = _fetch_tpdb_metadata(
-            adult_info["title"],
-            tpdb_key,
-            studio_hint=adult_info.get("studio"),
-            diagnostics=provider_diagnostics,
-        )
-        stashdb_key = (settings.get("stashdb_api_key") or "").strip()
-        if not meta and stashdb_key:
-            # Slice B: StashDB is the adult-specific stash-box fallback, tried
-            # only after ThePornDB GraphQL/REST produced no confident match.
+        meta = None
+        if stashdb_key:
+            # StashDB is the primary English Adult provider (Product Owner
+            # decision 2027-01-01), tried before ThePornDB GraphQL/REST.
             meta = _fetch_stashdb_metadata(
                 adult_info["title"],
                 stashdb_key,
+                studio_hint=adult_info.get("studio"),
+                diagnostics=provider_diagnostics,
+            )
+        if not meta and tpdb_key:
+            # ThePornDB GraphQL/REST is the fallback when StashDB has no match.
+            meta = _fetch_tpdb_metadata(
+                adult_info["title"],
+                tpdb_key,
                 studio_hint=adult_info.get("studio"),
                 diagnostics=provider_diagnostics,
             )
@@ -3394,17 +3664,19 @@ def enrich_media_item(
                 and d.get("status") in ("http_error", "request_error", "rate_limited")
             ]
             attempted_providers = []
-            if tpdb_key:
-                attempted_providers.append("theporndb")
             if stashdb_key:
                 attempted_providers.append("stashdb")
+            if tpdb_key:
+                attempted_providers.append("theporndb")
             provider_label = {
                 ("stashdb",): "StashDB",
+                ("theporndb",): "ThePornDB",
+                ("stashdb", "theporndb"): "StashDB and ThePornDB",
                 ("theporndb", "stashdb"): "ThePornDB and StashDB",
             }.get(tuple(attempted_providers), "ThePornDB")
             if not tpdb_key and not stashdb_key:
                 lookup_status = "provider_unavailable"
-                lookup_message = "ThePornDB API key is not set."
+                lookup_message = "No English Adult metadata provider API key is set (StashDB or ThePornDB)."
             elif failed_attempts:
                 lookup_status = "provider_unavailable"
                 failed_labels = []

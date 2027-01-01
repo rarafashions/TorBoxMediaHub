@@ -127,8 +127,9 @@ DEFAULT_SETTINGS: Dict[str, str] = {
     # TMDb metadata language (opt-in localized titles); default preserves en-US.
     "tmdb_language": "en-US",
     "tpdb_api_key": "",
-    # StashDB (stash-box GraphQL) is the adult-specific metadata fallback tried
-    # after ThePornDB; optional, empty default keeps installs provider-free.
+    # StashDB (stash-box GraphQL) is the primary English Adult metadata provider
+    # with ThePornDB as fallback (and a JAV fallback); optional, empty default
+    # keeps installs provider-free.
     "stashdb_api_key": "",
     "drunkenslug_api_key": "",
     "nzbgeek_api_key": "",
