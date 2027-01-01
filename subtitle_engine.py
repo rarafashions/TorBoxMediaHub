@@ -48,9 +48,13 @@ SUBTITLE_FAILURE_DIAGNOSTICS = frozenset({
     "subtitledb_cooling_down",
     "subtitledb_error",
     "subtitledb_rate_limited",
+    "subdl_cooling_down",
     "subdl_error",
     "subdl_rate_limited",
     "subdl_auth_failed",
+    "subtitlecat_cooling_down",
+    "subtitlecat_error",
+    "subtitlecat_rate_limited",
 })
 SUBTITLECAT_ALLOWED_HOSTS = ("subtitlecat.com",)
 SUBDL_ALLOWED_HOSTS = ("subdl.com",)
@@ -88,7 +92,12 @@ LOGGER = logging.getLogger(__name__)
 _PROVIDER_STATE_LOCK = threading.Lock()
 _PROVIDER_STATE: Dict[str, Dict[str, Any]] = {}
 _PROVIDER_DEFAULT_COOLDOWN = 900
-SUBTITLE_PROVIDER_LABELS = {"SubtitleDB": "SubtitleDB", "OpenSubtitles": "OpenSubtitles"}
+SUBTITLE_PROVIDER_LABELS = {
+    "SubtitleDB": "SubtitleDB",
+    "OpenSubtitles": "OpenSubtitles",
+    "SubDL": "SubDL",
+    "SubtitleCat": "SubtitleCat",
+}
 
 
 def _provider_state(name: str) -> Dict[str, Any]:
@@ -623,15 +632,36 @@ def _search_subtitlecat(
     target_language: str,
     *,
     require_exact_code: bool = True,
+    diagnostics: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str]]:
     """Search SubtitleCat by JAV code or adult scene title and download matching language."""
     if not query or target_language not in ("en", "id"):
         return None
+    if _provider_cooldown_remaining("SubtitleCat"):
+        if diagnostics is not None:
+            diagnostics.append("subtitlecat_cooling_down")
+        return None
     try:
         url = f"https://www.subtitlecat.com/index.php?search={quote_plus(query)}"
         resp = HTTP_SESSION.get(url, timeout=10)
-        if resp.status_code != 200:
+        if resp.status_code == 429:
+            retry_after = _retry_after_seconds(resp)
+            record_subtitle_provider_failure(
+                "SubtitleCat", status=429, message="Rate limited", retry_after=retry_after,
+            )
+            if diagnostics is not None:
+                diagnostics.append("subtitlecat_rate_limited")
             return None
+        if resp.status_code != 200:
+            LOGGER.warning("SubtitleCat search returned HTTP %s", resp.status_code)
+            record_subtitle_provider_failure(
+                "SubtitleCat", status=resp.status_code,
+                message=f"HTTP {resp.status_code} while searching.",
+            )
+            if diagnostics is not None:
+                diagnostics.append("subtitlecat_error")
+            return None
+        record_subtitle_provider_ok("SubtitleCat")
         soup = BeautifulSoup(resp.text, "html.parser")
         target_href = None
         if require_exact_code:
@@ -658,7 +688,22 @@ def _search_subtitlecat(
         if not _subtitle_provider_url_is_allowed(detail_url, SUBTITLECAT_ALLOWED_HOSTS):
             return None
         detail_resp = HTTP_SESSION.get(detail_url, timeout=10)
+        if detail_resp.status_code == 429:
+            retry_after = _retry_after_seconds(detail_resp)
+            record_subtitle_provider_failure(
+                "SubtitleCat", status=429, message="Rate limited", retry_after=retry_after,
+            )
+            if diagnostics is not None:
+                diagnostics.append("subtitlecat_rate_limited")
+            return None
         if detail_resp.status_code != 200:
+            LOGGER.warning("SubtitleCat detail returned HTTP %s", detail_resp.status_code)
+            record_subtitle_provider_failure(
+                "SubtitleCat", status=detail_resp.status_code,
+                message=f"HTTP {detail_resp.status_code} while loading subtitle detail.",
+            )
+            if diagnostics is not None:
+                diagnostics.append("subtitlecat_error")
             return None
         detail_soup = BeautifulSoup(detail_resp.text, "html.parser")
         chosen_dl = None
@@ -683,15 +728,23 @@ def _search_subtitlecat(
         if saved and _downloaded_subtitle_passes_audit(saved, target_language):
             return (saved, target_language)
         return None
-    except Exception:
+    except Exception as exc:
+        LOGGER.warning("SubtitleCat provider failed (%s)", type(exc).__name__)
+        record_subtitle_provider_failure("SubtitleCat", message=type(exc).__name__)
+        if diagnostics is not None:
+            diagnostics.append("subtitlecat_error")
         return None
 
 
 def _search_subtitlecat_jav(
-    code_id: str, dest_base_name: str, target_language: str
+    code_id: str, dest_base_name: str, target_language: str,
+    *, diagnostics: Optional[List[str]] = None,
 ) -> Optional[Tuple[str, str]]:
     """Search SubtitleCat by JAV code and download only an explicitly tagged language."""
-    return _search_subtitlecat(code_id, dest_base_name, target_language, require_exact_code=True)
+    return _search_subtitlecat(
+        code_id, dest_base_name, target_language,
+        require_exact_code=True, diagnostics=diagnostics,
+    )
 
 
 def _downloaded_subtitle_passes_audit(path: str, expected_language: str) -> bool:
@@ -1167,7 +1220,11 @@ def _search_subdl_api(
 ) -> Optional[Tuple[str, str]]:
     """Search SubDL REST API for EN/ID subtitles (including adult and non-English releases)."""
     api_key = str(subdl_api_key or "").strip()
-    if not api_key or _provider_cooldown_remaining("SubDL"):
+    if not api_key:
+        return None
+    if _provider_cooldown_remaining("SubDL"):
+        if diagnostics is not None:
+            diagnostics.append("subdl_cooling_down")
         return None
     lang_code = "EN" if target_language == "en" else "ID"
     media = dict(item or {})
@@ -1201,6 +1258,11 @@ def _search_subdl_api(
                 diagnostics.append("subdl_error")
             return None
         if resp.status_code != 200:
+            LOGGER.warning("SubDL lookup returned HTTP %s", resp.status_code)
+            record_subtitle_provider_failure(
+                "SubDL", status=resp.status_code,
+                message=f"HTTP {resp.status_code} while searching.",
+            )
             if diagnostics is not None:
                 diagnostics.append("subdl_error")
             return None
@@ -1242,6 +1304,7 @@ def _search_subdl_api(
         return None
     except Exception as exc:
         LOGGER.warning("SubDL provider failed (%s)", type(exc).__name__)
+        record_subtitle_provider_failure("SubDL", message=type(exc).__name__)
         if diagnostics is not None:
             diagnostics.append("subdl_error")
         return None
@@ -1286,11 +1349,15 @@ def _search_external_subtitle(
 
     category = str((item or {}).get("content_category") or "").lower()
     if category == "english_adult":
+        sc_diag_before = len(diag)
         sc_result = _search_subtitlecat(
-            query_title, dest_base_name, target_language=target_language, require_exact_code=False,
+            query_title, dest_base_name, target_language=target_language,
+            require_exact_code=False, diagnostics=diag,
         )
         if sc_result and sc_result[1] == target_language:
             return sc_result[0], sc_result[1], "subtitlecat"
+        if not any(d in SUBTITLE_FAILURE_DIAGNOSTICS for d in diag[sc_diag_before:]):
+            diag.append("subtitlecat_no_match")
 
     if str(subdl_api_key or "").strip():
         subdl_result = _search_subdl_api(
@@ -1390,18 +1457,27 @@ def fetch_subtitle_for_language(
 
     season = item.get("season_num")
     episode = item.get("episode_num")
+    sc_failure = False
     if category == "english_adult":
         title_q, item = _english_adult_query(item)
         season = episode = None
     elif category == "jav":
         code_id = (item.get("code_id") or "").strip()
         if code_id:
-            sc_result = _search_subtitlecat_jav(code_id, dest_base, target_language=language)
+            sc_diagnostics = diagnostics if diagnostics is not None else []
+            sc_diag_before = len(sc_diagnostics)
+            sc_result = _search_subtitlecat_jav(
+                code_id, dest_base, target_language=language, diagnostics=sc_diagnostics
+            )
+            sc_failure = any(
+                d in SUBTITLE_FAILURE_DIAGNOSTICS
+                for d in sc_diagnostics[sc_diag_before:]
+            )
             if sc_result and sc_result[1] == language:
                 return {"subtitle_path": sc_result[0], "subtitle_lang": language,
                         "subtitle_source": "subtitlecat", "is_embedded": False,
                         "track_kind": track_kind_from_names(sc_result[0])}
-            if diagnostics is not None:
+            if diagnostics is not None and not sc_failure:
                 diagnostics.append("subtitlecat_no_match")
             # Prefer the stable catalog code to a potentially noisy JAV display title.
             title_q = code_id
@@ -1430,6 +1506,10 @@ def fetch_subtitle_for_language(
         return {"subtitle_path": external_result[0], "subtitle_lang": language,
                 "subtitle_source": external_result[2], "is_embedded": False,
                 "track_kind": track_kind_from_names(external_result[0])}
+    if sc_failure:
+        if diagnostics is not None:
+            diagnostics.append("provider_error")
+        raise SubtitleProviderError("A subtitle provider is temporarily unavailable; try again later.")
     if diagnostics is not None:
         diagnostics.append(
             "opensubtitles_api_key_missing"
@@ -1701,6 +1781,7 @@ def fetch_subtitle_for_item(
     episode = item.get("episode_num")
 
     # Public providers use the individual release for English adult, not a pack or TMDb ID.
+    sc_failure = False
     if category == "english_adult":
         title_q, item = _english_adult_query(item)
         season = episode = None
@@ -1708,13 +1789,23 @@ def fetch_subtitle_for_item(
     elif category == "jav":
         code_id = item.get("code_id") or ""
         if code_id:
-            sc_res = _search_subtitlecat_jav(code_id, dest_base, target_language="en")
+            sc_diagnostics = diagnostics if diagnostics is not None else []
+            sc_diag_before = len(sc_diagnostics)
+            sc_res = _search_subtitlecat_jav(
+                code_id, dest_base, target_language="en", diagnostics=sc_diagnostics
+            )
             if not sc_res:
-                sc_res = _search_subtitlecat_jav(code_id, dest_base, target_language="id")
+                sc_res = _search_subtitlecat_jav(
+                    code_id, dest_base, target_language="id", diagnostics=sc_diagnostics
+                )
+            sc_failure = any(
+                d in SUBTITLE_FAILURE_DIAGNOSTICS
+                for d in sc_diagnostics[sc_diag_before:]
+            )
             if sc_res:
                 return {"subtitle_path": sc_res[0], "subtitle_lang": sc_res[1], "subtitle_source": "subtitlecat",
                         "track_kind": track_kind_from_names(sc_res[0])}
-            if diagnostics is not None:
+            if diagnostics is not None and not sc_failure:
                 diagnostics.append("subtitlecat_no_match")
             title_q = code_id
         else:
@@ -1745,6 +1836,10 @@ def fetch_subtitle_for_item(
         return {"subtitle_path": external[0], "subtitle_lang": external[1], "subtitle_source": external[2],
                 "track_kind": track_kind_from_names(external[0])}
 
+    if sc_failure:
+        if diagnostics is not None:
+            diagnostics.append("provider_error")
+        raise SubtitleProviderError("A subtitle provider is temporarily unavailable; try again later.")
     if diagnostics is not None:
         diagnostics.append(
             "opensubtitles_api_key_missing"

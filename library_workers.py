@@ -1077,11 +1077,13 @@ def _gradual_reenrich_worker(
 
 
 def _batch_target_eligible(item: Dict[str, Any]) -> bool:
-    """Default batch targets skip needs_review/uncategorized rows.
+    """Batch targets skip needs_review/uncategorized rows.
 
-    Explicit ``media_ids`` selections bypass this gate because the caller chose
-    those items. Rows with a concrete category from an import path (status
-    ``pending``) remain eligible for backward compatibility.
+    Metadata enrichment may bypass this gate for explicit ``media_ids`` chosen
+    by the caller. The subtitle batch applies this gate to both default and
+    explicit scoped targets (TMH_TASK_STANDARDS 5.8). Rows with a concrete
+    category from an import path (status ``pending``) remain eligible for
+    backward compatibility.
     """
     status = str(item.get("classification_status") or "").strip().lower()
     if status in ("needs_review", "uncategorized"):
@@ -1215,17 +1217,28 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
         "total": 0, "indo_skipped": 0, "cancelled": False,
         "deferred": 0, "deferred_media_ids": [],
         "retry_after_seconds": 0, "skipped_recent_failures": 0,
+        "ineligible_skipped": 0,
     }
     settings = db.get_settings()
     prefs = db.get_subtitle_preferences()
     indonesian_enabled = prefs["indonesian_enabled"]
+    ineligible_skipped = 0
     if media_ids is None:
         all_targets = db.query_media_items(missing_subtitle_only=False)
         all_targets = [item for item in all_targets if _batch_target_eligible(item)]
     else:
-        all_targets = db.get_media_items_by_ids([int(mid) for mid in media_ids])
+        requested_targets = db.get_media_items_by_ids([int(mid) for mid in media_ids])
+        all_targets = [item for item in requested_targets if _batch_target_eligible(item)]
+        ineligible_skipped = max(0, len(requested_targets) - len(all_targets))
+    result["ineligible_skipped"] = ineligible_skipped
     if not all_targets:
-        result["summary"] = "No media items available for subtitle processing."
+        if ineligible_skipped:
+            result["summary"] = (
+                f"Subtitle processing skipped: {ineligible_skipped} selected item(s) are "
+                "needs_review/uncategorized or have no confirmed category."
+            )
+        else:
+            result["summary"] = "No media items available for subtitle processing."
         return result
 
     # Indo videos intentionally do not enter any subtitle workflow: no subtitle
@@ -1271,6 +1284,11 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
     cloud_targets = any(item.get("source_type") == "cloud" for item in targets)
     torbox_sub_index = sub_eng.build_torbox_subtitle_index(torbox_key) if torbox_key and cloud_targets else None
     progress_lock = threading.Lock()
+    batch_task_id = (
+        TASK_MGR.bound_task_id()
+        if callable(getattr(TASK_MGR, "bound_task_id", None))
+        else None
+    )
 
     def _process_subtitle_target(item: Dict[str, Any]) -> None:
         nonlocal processed, found_count, downloaded_count
@@ -1304,7 +1322,12 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
                 # Scan embedded/sidecar inventory only when at least one required
                 # language is missing. This preserves the Phase 6B.8 discovery path
                 # without repeatedly probing already-complete items.
-                for local_track in dual_subs.scan_item_subtitles(item, torbox_api_key=torbox_key):
+                local_tracks = dual_subs.scan_item_subtitles(item, torbox_api_key=torbox_key)
+                if TASK_MGR.cancellation_requested():
+                    return
+                for local_track in local_tracks:
+                    if TASK_MGR.cancellation_requested():
+                        return
                     if not any(row.get("language") == local_track["language"] and row.get("subtitle_path") == local_track["subtitle_path"] and dual_subs.track_kind(row) == dual_subs.track_kind(local_track) for row in known):
                         db.upsert_media_subtitle(media_id, local_track["language"], local_track["subtitle_path"],
                             local_track.get("subtitle_source", "local"),
@@ -1349,6 +1372,8 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
                         # SUB-01: provider outage/cooldown is not a genuine
                         # no-match. Keep the item retryable and record a
                         # distinct failed event instead of "missing".
+                        if TASK_MGR.cancellation_requested():
+                            break
                         local_deferred = True
                         failure_reasons.append("provider_unavailable")
                         retry_after = max(
@@ -1364,6 +1389,8 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
                             f"Subtitle provider unavailable for {language.upper()}. Reason: provider_unavailable.",
                             language=language,
                         )
+                        break
+                    if TASK_MGR.cancellation_requested():
                         break
                     if result and result.get("subtitle_path") and result.get("subtitle_lang") == language:
                         db.upsert_media_subtitle(media_id, language, result["subtitle_path"],
@@ -1396,6 +1423,8 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
                     )
                 )
         except Exception as exc:
+            if TASK_MGR.cancellation_requested():
+                return
             db.record_media_process_event(
                 media_id, "subtitle", "failed",
                 f"Subtitle check failed ({type(exc).__name__}).",
@@ -1403,7 +1432,11 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
             msg = f"Subtitle error: {item['file_name']}"
             log_msg = f"ERROR: {item['file_name']}: {exc}"
 
+        if TASK_MGR.cancellation_requested():
+            return
         with progress_lock:
+            if TASK_MGR.cancellation_requested():
+                return
             processed += 1
             found_count += local_found
             downloaded_count += local_downloaded
@@ -1420,8 +1453,20 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
                 log_line=log_msg,
             )
 
+    def _run_subtitle_target(item: Dict[str, Any]) -> None:
+        # Pool threads are not bound by job_registry. Without this, cancellation
+        # checks and TASK_MGR.update resolve to whichever task is newest in the
+        # global registry instead of this batch task.
+        if batch_task_id and callable(getattr(TASK_MGR, "bind_thread", None)):
+            TASK_MGR.bind_thread(batch_task_id)
+        try:
+            _process_subtitle_target(item)
+        finally:
+            if batch_task_id and callable(getattr(TASK_MGR, "unbind_thread", None)):
+                TASK_MGR.unbind_thread(batch_task_id)
+
     executor = ThreadPoolExecutor(max_workers=4)
-    futures = [executor.submit(_process_subtitle_target, item) for item in targets]
+    futures = [executor.submit(_run_subtitle_target, item) for item in targets]
     cancelled_in_loop = False
     try:
         for future in as_completed(futures):
@@ -1434,22 +1479,27 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
     except BaseException:
         for pending in futures:
             pending.cancel()
-        executor.shutdown(wait=False, cancel_futures=True)
+        executor.shutdown(wait=True, cancel_futures=True)
         raise
     else:
         if cancelled_in_loop:
-            executor.shutdown(wait=False, cancel_futures=True)
+            executor.shutdown(wait=True, cancel_futures=True)
         else:
             executor.shutdown(wait=True)
 
-    stats = db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
+    cancelled_now = TASK_MGR.cancellation_requested()
+    stats = (
+        {"ready": 0, "complete": 0}
+        if cancelled_now
+        else db.get_subtitle_language_stats(indonesian_enabled=indonesian_enabled)
+    )
     result["processed"] = processed
     result["downloaded"] = downloaded_count
     result["deferred"] = deferred_count
     result["deferred_media_ids"] = sorted(set(deferred_media_ids))
     result["retry_after_seconds"] = deferred_retry_after
     result["skipped_recent_failures"] = skipped_recent_failures
-    if TASK_MGR.cancellation_requested():
+    if cancelled_now or TASK_MGR.cancellation_requested():
         result["cancelled"] = True
         result["summary"] = (
             f"Subtitle search stopped: {processed}/{total} selected items checked; "
@@ -1461,6 +1511,8 @@ def _execute_subtitle_batch(media_ids: Optional[List[int]] = None) -> Dict[str, 
         f"Complete: {stats['complete']}; downloaded this run: {downloaded_count}; "
         f"Indo skipped: {indo_skipped}."
     )
+    if ineligible_skipped:
+        summary += f" Ineligible skipped: {ineligible_skipped}."
     if deferred_count:
         summary += (
             f" {deferred_count} item(s) deferred because a subtitle provider was unavailable"

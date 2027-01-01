@@ -29,6 +29,7 @@ SUBTITLE_SOURCE_LABELS = {
     "opensubtitles": "OpenSubtitles",
     "subtitledb": "SubtitleDB",
     "subtitlecat": "SubtitleCat",
+    "subdl": "SubDL",
     "auto": "Search result",
     "legacy": "Legacy data",
     "unknown": "Unknown",
@@ -294,6 +295,64 @@ def resolve_external_path(path_value: str, cache_dir: str) -> str:
         if os.path.isfile(candidate):
             return os.path.abspath(candidate)
     return raw
+
+
+def _path_is_within(path: str, root: str) -> bool:
+    if not path or not root:
+        return False
+    try:
+        path_real = os.path.normcase(os.path.realpath(path))
+        root_real = os.path.normcase(os.path.realpath(root))
+        return os.path.commonpath([path_real, root_real]) == root_real
+    except (OSError, ValueError):
+        return False
+
+
+def _is_legacy_subtitle_cache_path(path: str) -> bool:
+    """Recognize subtitle cache files left under a previous runtime data root.
+
+    When the app data directory moves, old absolute rows may still point at a
+    ``cache/subtitles/<sub_|tb_...>`` file that exists on disk. Keep serving
+    those app-generated cache files without allowing arbitrary paths.
+    """
+    try:
+        real = os.path.realpath(path)
+    except OSError:
+        return False
+    parts = [part.lower() for part in re.split(r"[\\/]+", real) if part]
+    if len(parts) < 3:
+        return False
+    if parts[-2] not in ("subtitles", "subtitle") or "cache" not in parts[:-2]:
+        return False
+    filename = parts[-1]
+    return filename.startswith(("sub_", "tb_")) and os.path.splitext(filename)[1] in SUBTITLE_EXTENSIONS
+
+
+def resolve_servable_subtitle_path(
+    path_value: str, cache_dir: str, *, media_file_path: str = ""
+) -> str:
+    """Resolve a stored subtitle path that is safe to serve over HTTP.
+
+    Requires a real, non-embedded subtitle file with a supported extension that
+    stays inside the active subtitle cache, the local media sidecar folder, or
+    an app subtitle cache from a previous data root. Unsafe references return an
+    empty string so routes answer 404 instead of reading an unintended file.
+    """
+    raw = str(path_value or "").strip()
+    if not raw or raw.startswith("embedded://"):
+        return ""
+    resolved = resolve_external_path(raw, cache_dir)
+    if not resolved or resolved.startswith("embedded://") or not os.path.isfile(resolved):
+        return ""
+    if os.path.splitext(resolved)[1].lower() not in SUBTITLE_EXTENSIONS:
+        return ""
+    if _path_is_within(resolved, cache_dir):
+        return resolved
+    if media_file_path and _path_is_within(resolved, os.path.dirname(os.path.abspath(media_file_path))):
+        return resolved
+    if _is_legacy_subtitle_cache_path(resolved):
+        return resolved
+    return ""
 
 
 def _is_embedded_track(row: Dict[str, Any]) -> bool:

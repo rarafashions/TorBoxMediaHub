@@ -86,6 +86,76 @@ class BatchTargetingTests(unittest.TestCase):
         self.assertEqual(sorted(fetched), [1, 2, 5])
         self.assertEqual(result["processed"], 3)
 
+    def test_scoped_subtitle_batch_skips_needs_review_and_uncategorized(self):
+        task = _FakeTaskManager()
+        fetched = []
+
+        def fake_fetch(item, language, **kwargs):
+            fetched.append(int(item["id"]))
+            return None
+
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers.db, "get_settings", return_value={}), \
+                patch.object(
+                    library_workers.db,
+                    "get_subtitle_preferences",
+                    return_value={"indonesian_enabled": False},
+                ), \
+                patch.object(library_workers.db, "query_media_items") as query, \
+                patch.object(
+                    library_workers.db,
+                    "get_media_items_by_ids",
+                    return_value=list(ITEMS),
+                ) as lookup, \
+                patch.object(library_workers.db, "verify_subtitle_files"), \
+                patch.object(library_workers.db, "get_media_subtitles", return_value=[]), \
+                patch.object(library_workers.db, "get_subtitle_language_stats",
+                             return_value={"ready": 0, "complete": 0}), \
+                patch.object(library_workers.db, "record_media_process_event"), \
+                patch.object(library_workers.dual_subs, "filter_usable_subtitle_tracks",
+                             return_value=[]), \
+                patch.object(library_workers.dual_subs, "plan_missing_languages",
+                             return_value=["en"]), \
+                patch.object(library_workers.dual_subs, "subtitle_status",
+                             return_value="Missing English"), \
+                patch.object(library_workers.dual_subs, "scan_item_subtitles",
+                             return_value=[]), \
+                patch.object(library_workers.sub_eng, "fetch_subtitle_for_language",
+                             side_effect=fake_fetch):
+            result = library_workers._execute_subtitle_batch(media_ids=[1, 2, 3, 4, 5])
+
+        query.assert_not_called()
+        lookup.assert_called_once_with([1, 2, 3, 4, 5])
+        self.assertEqual(sorted(fetched), [1, 2, 5])
+        self.assertEqual(result["processed"], 3)
+        self.assertEqual(result["ineligible_skipped"], 2)
+
+    def test_scoped_subtitle_batch_only_ineligible_ids_starts_no_work(self):
+        task = _FakeTaskManager()
+        no_fetch = []
+        with patch.object(library_workers, "TASK_MGR", task), \
+                patch.object(library_workers.db, "get_settings", return_value={}), \
+                patch.object(
+                    library_workers.db,
+                    "get_subtitle_preferences",
+                    return_value={"indonesian_enabled": False},
+                ), \
+                patch.object(
+                    library_workers.db,
+                    "get_media_items_by_ids",
+                    return_value=[ITEMS[2], ITEMS[3]],
+                ) as lookup, \
+                patch.object(library_workers.db, "verify_subtitle_files") as verify, \
+                patch.object(library_workers.sub_eng, "fetch_subtitle_for_language",
+                             side_effect=lambda *a, **k: no_fetch.append(True)):
+            result = library_workers._execute_subtitle_batch(media_ids=[3, 4])
+        lookup.assert_called_once_with([3, 4])
+        verify.assert_not_called()
+        self.assertEqual(no_fetch, [])
+        self.assertEqual(result["processed"], 0)
+        self.assertEqual(result["ineligible_skipped"], 2)
+        self.assertIn("needs_review/uncategorized", result["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()
