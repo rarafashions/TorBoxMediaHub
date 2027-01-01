@@ -2286,9 +2286,16 @@ def update_media_poster_state(
     allow_manual_overwrite: bool = False,
     replace_url: bool = False,
     only_if_missing: bool = False,
+    replace_unusable: bool = False,
     conn: Optional[sqlite3.Connection] = None,
 ) -> bool:
-    """Persist poster-only state. Manual selections are protected from automated updates."""
+    """Persist poster-only state. Manual selections are protected from automated updates.
+
+    When ``only_if_missing`` is set, an existing manual poster or valid local
+    cover is preserved. ``replace_unusable`` additionally lets automatic
+    enrichment replace a stale/broken auto poster URL or missing local file
+    when the incoming result carries a valid local cover image.
+    """
     status = str(status or "not_checked").strip().lower()
     if status not in VALID_POSTER_STATUSES:
         raise ValueError(f"Invalid poster status: {status}")
@@ -2304,17 +2311,31 @@ def update_media_poster_state(
         if not row:
             return False
         currently_manual = bool(row["poster_is_manual"])
-        if only_if_missing and (currently_manual or row["local_poster_path"] or row["poster_url"]):
-            # Consolidation may have just shared a cached cover before this
-            # guarded write. Reflect only a valid local image, without changing
-            # the chosen path, URL, manual choice, or a prior load error.
-            if (not currently_manual and row["poster_status"] in ("not_checked", "missing")
-                    and _is_valid_poster_file(row["local_poster_path"])):
-                active_conn.execute("UPDATE media_items SET poster_status='found', poster_error=NULL, "
-                             "poster_source=COALESCE(poster_source,'existing_cache') WHERE id=?", (media_id,))
-            if own_conn:
-                active_conn.commit()
-            return False
+        if only_if_missing:
+            existing_usable = currently_manual or _is_valid_poster_file(row["local_poster_path"])
+            incoming_usable = (
+                status in ("found", "manual")
+                and _is_valid_poster_file(local_poster_path)
+            )
+            replace_broken = bool(
+                replace_unusable
+                and not existing_usable
+                and incoming_usable
+            )
+            has_existing_choice = bool(
+                row["local_poster_path"] or row["poster_url"] or currently_manual
+            )
+            if has_existing_choice and not replace_broken:
+                # Consolidation may have just shared a cached cover before this
+                # guarded write. Reflect only a valid local image, without changing
+                # the chosen path, URL, manual choice, or a prior load error.
+                if (not currently_manual and row["poster_status"] in ("not_checked", "missing")
+                        and _is_valid_poster_file(row["local_poster_path"])):
+                    active_conn.execute("UPDATE media_items SET poster_status='found', poster_error=NULL, "
+                                 "poster_source=COALESCE(poster_source,'existing_cache') WHERE id=?", (media_id,))
+                if own_conn:
+                    active_conn.commit()
+                return False
         if currently_manual and not allow_manual_overwrite and is_manual is not True:
             # A client-side load error may be recorded without changing the chosen image/source.
             if status == "load_error":
