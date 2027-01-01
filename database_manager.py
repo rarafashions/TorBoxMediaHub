@@ -87,6 +87,7 @@ DS_BROWSE_MIGRATION_ID = "tbh_v1_11_drunkenslug_browse"
 SERIES_META_MIGRATION_ID = "tbh_v1_13_series_meta"
 SERIES_IDENTITY_MIGRATION_ID = "tbh_v2_1_series_meta_title_keys"
 LOCAL_FIRST_CATALOG_MIGRATION_ID = "tbh_v2_2_local_first_catalog_phase3"
+LOCAL_FIRST_CATALOG_PHASE5_MIGRATION_ID = "tbh_v2_3_local_first_catalog_phase5_metadata_assets"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -1835,6 +1836,30 @@ def _local_first_catalog_migration_already_applied() -> bool:
         probe.close()
 
 
+def _local_first_catalog_phase5_migration_already_applied() -> bool:
+    """Return True when the additive Phase 5 catalog metadata/assets DDL is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        catalog_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_items'"
+        ).fetchone()
+        migration_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        if not catalog_table and not migration_table:
+            return True
+        if not migration_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (LOCAL_FIRST_CATALOG_PHASE5_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def _cloud_relative_path_migration_already_applied() -> bool:
     if not os.path.isfile(DB_PATH):
         return True
@@ -1872,6 +1897,7 @@ def init_db() -> None:
         and _cloud_relative_path_migration_already_applied()
         and _series_meta_migration_already_applied()
         and _local_first_catalog_migration_already_applied()
+        and _local_first_catalog_phase5_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -2215,6 +2241,7 @@ def init_db() -> None:
         migrate_series_meta_schema(conn)
         migrate_series_meta_identity_keys(conn)
         migrate_local_first_catalog_schema(conn)
+        migrate_local_first_catalog_phase5_schema(conn)
         migrate_promo_ad_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
@@ -5843,6 +5870,116 @@ def migrate_local_first_catalog_schema(conn: Optional[sqlite3.Connection] = None
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
             (LOCAL_FIRST_CATALOG_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except Exception:
+            pass
+        if own_conn:
+            conn.rollback()
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_local_first_catalog_phase5_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create Phase 5 field-observation and safe cover-candidate tables only.
+
+    This migration deliberately performs no population/backfill and stores no source URL.
+    """
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_local_first_catalog_phase5"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS schema_migrations (
+                migration_id TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_metadata_observations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                catalog_item_id INTEGER NOT NULL
+                    REFERENCES catalog_items(id) ON DELETE CASCADE,
+                field_key TEXT NOT NULL CHECK (field_key IN (
+                    'title', 'release_date', 'year', 'runtime', 'studio',
+                    'director', 'actresses', 'genres', 'rating'
+                )),
+                provider_key TEXT NOT NULL CHECK (provider_key = 'javword_local'),
+                normalized_value TEXT NOT NULL
+                    CHECK (normalized_value <> '' AND length(normalized_value) <= 8000),
+                value_hash TEXT NOT NULL
+                    CHECK (length(value_hash) = 64 AND value_hash NOT GLOB '*[^0-9a-f]*'),
+                first_observed_at TEXT NOT NULL,
+                last_observed_at TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                UNIQUE (catalog_item_id, field_key, provider_key, value_hash)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_metadata_resolver "
+            "ON catalog_metadata_observations(catalog_item_id, field_key, provider_key, last_observed_at)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_assets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                catalog_item_id INTEGER NOT NULL
+                    REFERENCES catalog_items(id) ON DELETE CASCADE,
+                asset_kind TEXT NOT NULL CHECK (asset_kind = 'cover'),
+                provider_key TEXT NOT NULL CHECK (provider_key = 'javword_local'),
+                reference_kind TEXT NOT NULL CHECK (reference_kind = 'local_catalog_code'),
+                reference_value TEXT NOT NULL CHECK (reference_value <> ''),
+                state TEXT NOT NULL CHECK (state IN (
+                    'candidate', 'found', 'missing', 'invalid_url', 'invalid_image',
+                    'unreachable', 'load_error', 'unsupported'
+                )),
+                relative_path TEXT,
+                content_sha256 TEXT,
+                mime_type TEXT,
+                byte_size INTEGER,
+                verified_at TEXT,
+                last_accessed_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (catalog_item_id, asset_kind, provider_key, reference_kind, reference_value),
+                CHECK (
+                    relative_path IS NULL OR (
+                        relative_path <> '' AND relative_path NOT LIKE '/%' AND
+                        relative_path NOT LIKE '%..%' AND instr(relative_path, char(92)) = 0 AND
+                        instr(relative_path, ':') = 0 AND instr(relative_path, '//') = 0
+                    )
+                ),
+                CHECK (
+                    content_sha256 IS NULL OR (
+                        length(content_sha256) = 64 AND content_sha256 NOT GLOB '*[^0-9a-f]*'
+                    )
+                ),
+                CHECK (byte_size IS NULL OR byte_size > 0),
+                CHECK (
+                    state <> 'found' OR (
+                        relative_path IS NOT NULL AND content_sha256 IS NOT NULL AND
+                        mime_type IN ('image/jpeg', 'image/png', 'image/webp') AND
+                        byte_size IS NOT NULL AND verified_at IS NOT NULL
+                    )
+                )
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_assets_item_state "
+            "ON catalog_assets(catalog_item_id, state, asset_kind)"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
+            (LOCAL_FIRST_CATALOG_PHASE5_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         if own_conn:

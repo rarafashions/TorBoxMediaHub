@@ -16,12 +16,21 @@ import smart_news_db
 
 
 MIGRATION_ID = "tbh_v2_2_local_first_catalog_phase3"
+PHASE5_MIGRATION_ID = "tbh_v2_3_local_first_catalog_phase5_metadata_assets"
 CATALOG_TABLES = {
     "catalog_items",
     "catalog_identifiers",
     "catalog_sources",
     "catalog_source_observations",
     "catalog_source_links",
+}
+PHASE3_INDEXES = {
+    "idx_catalog_items_domain",
+    "idx_catalog_identifiers_primary",
+    "idx_catalog_identifiers_item",
+    "idx_catalog_sources_identity",
+    "idx_catalog_source_observations_lookup",
+    "idx_catalog_source_links_source",
 }
 PRESERVED_TABLES = (
     "media_items",
@@ -57,6 +66,8 @@ class LocalFirstCatalogMigrationTests(unittest.TestCase):
     def _remove_phase3_schema(self):
         with db.get_connection() as conn:
             for name in (
+                "catalog_assets",
+                "catalog_metadata_observations",
                 "catalog_source_links",
                 "catalog_source_observations",
                 "catalog_sources",
@@ -65,6 +76,7 @@ class LocalFirstCatalogMigrationTests(unittest.TestCase):
             ):
                 conn.execute(f"DROP TABLE IF EXISTS {name}")
             conn.execute("DELETE FROM schema_migrations WHERE migration_id = ?", (MIGRATION_ID,))
+            conn.execute("DELETE FROM schema_migrations WHERE migration_id = ?", (PHASE5_MIGRATION_ID,))
             conn.commit()
 
     @staticmethod
@@ -75,12 +87,14 @@ class LocalFirstCatalogMigrationTests(unittest.TestCase):
 
     @staticmethod
     def _catalog_objects(conn):
+        expected_names = CATALOG_TABLES | PHASE3_INDEXES
+        placeholders = ",".join("?" for _ in expected_names)
         return {
             (row["type"], row["name"], row["sql"])
             for row in conn.execute(
                 "SELECT type, name, sql FROM sqlite_master "
-                "WHERE name LIKE 'catalog_%' OR name = 'idx_catalog_items_domain' "
-                "ORDER BY type, name"
+                f"WHERE name IN ({placeholders}) ORDER BY type, name",
+                tuple(sorted(expected_names)),
             )
         }
 
@@ -111,24 +125,17 @@ class LocalFirstCatalogMigrationTests(unittest.TestCase):
                 for row in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'catalog_%'"
                 )
-            }
+            } & CATALOG_TABLES
             self.assertEqual(names, CATALOG_TABLES)
             indexes = {
                 row[0]
                 for row in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_catalog_%'"
                 )
-            }
+            } & PHASE3_INDEXES
             self.assertEqual(
                 indexes,
-                {
-                    "idx_catalog_items_domain",
-                    "idx_catalog_identifiers_primary",
-                    "idx_catalog_identifiers_item",
-                    "idx_catalog_sources_identity",
-                    "idx_catalog_source_observations_lookup",
-                    "idx_catalog_source_links_source",
-                },
+                PHASE3_INDEXES,
             )
             self.assertEqual(
                 conn.execute(
@@ -231,7 +238,7 @@ class LocalFirstCatalogMigrationTests(unittest.TestCase):
                 for row in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'catalog_%'"
                 )
-            }
+            } & (CATALOG_TABLES | {"catalog_metadata_observations", "catalog_assets"})
             self.assertEqual(names, set())
             self.assertEqual(
                 conn.execute(
