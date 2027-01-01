@@ -1,5 +1,5 @@
-# 🎬 TorBox Media Hub `v1.7`
-### Self-Hosted Stremio & Plex Alternative for TorBox — Discover, Check Instant Cache, Auto-Subtitles & Stream Directly to VLC, MPV & Android
+# 🎬 TorBox Media Hub
+### Self-hosted media management, discovery, acquisition and playback
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue?logo=python&logoColor=white)](https://www.python.org/)
 [![TorBox](https://img.shields.io/badge/TorBox-API%20Ready-00d4ff?logo=icloud&logoColor=white)](https://torbox.app/subscription?referral=d8962fcc-d39e-43f6-9a8a-f565bab5f809)
@@ -8,9 +8,9 @@
 [![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/rarafashions)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](#license)
 
-**TorBox Media Hub** is a fast, lightweight, privacy-first **visual media catalog, multi-indexer cache finder, and direct `.m3u` streaming hub** for **TorBox Cloud** (`Torrents` & `Usenet`) and **local hard drives**—**without downloading a single video file to your device**.
+**TorBox Media Hub** is a self-hosted media manager that brings supported TorBox Cloud inventory and local media into a searchable Library. It provides discovery, source selection, download/import workflows, metadata and subtitle tools, playlists, and browser or external-player playback.
 
-Instead of consuming terabytes of local storage or wrestling with heavy server stacks, TorBox Media Hub lets you browse trending Movies, TV Shows, Anime, Donghua, and specialized catalogs, verify instant TorBox cache availability across 7+ indexers, automatically attach 4-tier subtitles, track missing episodes, and **stream directly from TorBox's high-speed CDN** into **VLC, MPV, IINA, or Android** in one click.
+Cloud inventory sync records references rather than downloading every cloud video to the computer. Supported local-download workflows can download files to the configured Local Download Folder. Provider results, subtitle availability and playback depend on configuration, network access and the media itself.
 
 > 🎁 **New to TorBox?** Get **7 bonus days free** when you sign up with our **[Official TorBox Referral Link](https://torbox.app/subscription?referral=d8962fcc-d39e-43f6-9a8a-f565bab5f809)** — works with Essential, Standard, and Pro (Usenet) plans while supporting the continued development of this open-source project!
 
@@ -28,13 +28,13 @@ Instead of consuming terabytes of local storage or wrestling with heavy server s
 
 Managing dozens of cached torrents, Usenet downloads, and local video files from plain text lists is tedious. **TorBox Media Hub** solves the biggest daily pain points for TorBox users without requiring heavy media server stacks like Plex, Jellyfin, Rclone, or FUSE mounts:
 
-* **Zero Local Disk Downloads for Cloud Media:** Your cloud videos stay 100% in the TorBox Cloud while appearing locally as a rich, Netflix-style poster catalog—saving massive amounts of disk space.
-* **Instant Buffering-Free Streaming — Never Expires:** Streams videos directly from TorBox's high-speed CDN via on-demand API stream links (`requestdl`) generated right when you click Play or build a playlist—eliminating dead links from expired URLs.
-* **4-Category Discovery & Instant Cache Verification:** Browse trending/popular releases or search across **General Movies**, **TV Shows**, **Anime**, and **Donghua**, check TorBox instant-cache availability across 7+ indexers, and queue magnets/NZBs directly to TorBox Cloud. The Discovery interface in this repository focuses on the four categories listed above.
-* **Automated Download Monitor & Quality Upgrades:** Tracks newly queued TorBox downloads in the background, automatically imports and enriches them upon completion, and supports one-click **Quality Upgrades** (automatically cleaning up the older low-resolution file after the upgrade completes).
+* **Cloud Inventory Without Bulk Downloads:** Catalog supported cloud items without copying every video to local disk. Separate local-download workflows can save files when selected.
+* **On-Demand Cloud Streaming:** Requests TorBox stream links for supported cloud items when needed; playback depends on network, provider availability and player compatibility.
+* **Discovery & Cache Checks:** Explore general, adult and other supported channels, inspect configured sources and check TorBox cache availability where supported. Available providers and results vary with configuration.
+* **Download Monitor & Quality Upgrades:** Tracks supported queued downloads and imports completed files with available source metadata. Auto-add checks subtitles supplied by the download source; it does not run provider metadata enrichment or a provider subtitle search.
 * **Series & Episode Completeness Tracking:** Groups TV Shows, Anime, and Donghua by season, compares your library against official episode counts, and flags missing episodes so you can find and add cached replacements immediately.
-* **Zero-Hassle Subtitles for Direct Streams:** Automatically inspects embedded tracks (`ffprobe`), extracts sidecar `.srt`/`.ass` files bundled inside your TorBox torrents/Usenet archives, or downloads matching subtitles from OpenSubtitles & SubtitleCat—then injects them directly into your media player.
-* **100% Local & Privacy-First:** Runs entirely on your own device using SQLite (`WAL` mode). Only lightweight posters, `.srt` subtitles, and `.m3u` playlist text files are cached locally. Your API keys are write-only masked (`••••••••xxxx`) on the server and never exposed in plain text to the browser.
+* **Subtitle Tools:** Inspect supported embedded or supplied tracks and search eligible subtitle providers according to category, language and configuration.
+* **Self-Hosted Storage:** Uses local SQLite and configured folders while contacting TorBox and other configured providers for supported workflows. Settings mask API keys in the interface; do not assume that local storage is encrypted.
 
 ---
 
@@ -43,8 +43,8 @@ Managing dozens of cached torrents, Usenet downloads, and local video files from
 | Feature | **TorBox Media Hub** | Plex / Jellyfin + Rclone/Zurg | Standard Stremio Setup |
 | :--- | :---: | :---: | :---: |
 | **Setup Time** | **2 Minutes** (Pure Python, no FUSE/mounts) | Complex (Docker, WebDAV, Rclone config) | Fast, but relies on external addons |
-| **Local Disk Usage** | **Zero** for cloud videos (posters/`.srt` only) | Zero (requires virtual mount stability) | Zero |
-| **Built-In Discovery & Cache Check** | **4 Categories** + 7 Torrent/NZB Indexers | Requires Radarr/Sonarr/Prowlarr | Addon-dependent |
+| **Local Disk Usage** | Cloud inventory uses references; optional local downloads use disk space | Depends on configuration | Depends on setup |
+| **Built-In Discovery & Cache Check** | Multiple channels and configured providers | Requires additional services | Addon-dependent |
 | **Isolated Niche Metadata** | **Yes** (TMDb, AniList, JAVDb, TPDB separated) | Often pollutes main movie library | Limited |
 | **4-Tier Auto-Subtitle Injection** | **Local + Cloud Archive + `ffprobe` + OpenSubtitles** | Basic / manual plugin setup | External player subtitles often break |
 | **Native Android + Desktop Players** | **VLC, MPV, IINA, PotPlayer, Android Intents** | Dedicated client apps required | Built-in player |
@@ -66,31 +66,31 @@ TorBox Media Hub is built to adapt automatically to the operating system and net
 ## 🚀 Core Features
 
 ### 1. Multi-Category Discovery & Instant Cache Search (`v1.1`)
-* **4 Dedicated Discovery Feeds:** Explore Trending, Popular, Top Rated, or Search across **Movies** (TMDb), **TV Shows** (TMDb), **Anime** (AniList JP), and **Donghua** (AniList CN). The Discovery modal exposes these four categories: Movies, TV Shows, Anime, and Donghua.
+* **Discovery Feeds:** Explore supported Movies, TV Shows, Anime and Donghua feeds, alongside separate adult and other Discovery channels.
 * **Multi-Indexer Cache Checker:** Queries **Torrentio**, **EZTV**, **ThePirateBay**, **Nyaa**, and **NZBIndex** (for **TorBox Pro** Usenet users — [unlock Usenet caching with 7 bonus days free](https://torbox.app/subscription?referral=d8962fcc-d39e-43f6-9a8a-f565bab5f809)) and verifies torrent cache status via TorBox's `/checkcached` API. YTS is disabled where the configured network cannot reach its endpoint.
-* **Background Auto-Import (`TorboxDownloadMonitor`):** Monitors queued downloads every few seconds, imports finished videos into SQLite using Discovery/Roxxy metadata hints where available, checks EN/ID subtitles for new imports, and handles physical cleanup during **Quality Upgrades**. Bulk metadata enrichment and subtitle fetching remain manual actions.
+* **Background Auto-Import (`TorboxDownloadMonitor`):** Monitors supported queued downloads, imports finished videos using available Discovery/Roxxy source hints, and checks download-source subtitle information. Provider metadata enrichment and provider subtitle searches do not run as part of auto-add.
 * **Task Monitor & Cancel:** Every long-running job (sync, scan, enrich, subtitles, reclassify, News refresh, AI agent, promo scan) reports stage and progress in the Downloads **Background tasks** panel, with a working **Cancel** button that stops the worker at the next boundary and keeps work already saved. Light News tasks can run beside heavy Library tasks.
 * **English Adult NZB & Torrent Search:** Use separate **NZB Gratis** and **Torrent Gratis** sources. Search NZBIndex RSS and Binsearch by title, sort NZB results by newest or largest file, then send NZB files to TorBox Usenet. The standalone torrent source searches SolidTorrents, APIBay, and Sukebei; results are sorted by seed count and seeds/leechers ratio, show swarm counts and reported file size, and can be sent uncached to TorBox. Matched ThePornDB posters are shown when the optional API key is configured. NZB results also retain the torrent alternative search in their detail view. Both download routes use the existing automatic Library import flow.
 * **Library Intelligence:** Browse genre-tag counts and filter the Library by clicking a tag, review the top 50 accumulated search keywords across Library, Discovery, and Roxxy, and see related Library titles with the shared genre, performer, or studio that matched.
 
-### 2. Zero-Download Cloud Catalog & Local Disk Scanner
-* **Instant TorBox Cloud Metadata Sync (`Sync Cloud`):** Queries `torrents/mylist` and `usenet/mylist` via the TorBox API to catalog all your cloud videos in a single atomic SQLite transaction—**zero video files are downloaded to your disk**.
-* **Recursive Local Disk Scanner (`Scan Local`):** Indexes local folders for `.mp4`, `.mkv`, `.avi`, `.mov`, `.wmv`, `.flv`, `.webm`, `.m4v`, `.ts`, and `.m2ts`, probes real duration via `ffprobe`, and links local sidecar subtitles.
+### 2. Cloud Inventory & Local Disk Scanner
+* **Cloud Inventory (`Sync Cloud`):** Inventories supported torrent, Usenet and WebDL items without downloading every cloud video. Missing cloud entries are archived only after a complete successful inventory of the relevant kind.
+* **Local Inventory (`Scan Local`):** Indexes supported videos in configured Library Local Folders, reconciles missing items, and inspects new or changed files for available runtime and sidecars. The Local Download Folder serves a separate purpose.
 * **Safe Physical Deletion (`/api/media/<id>/delete-physical`):** Delete unwanted media from local disk and/or TorBox Cloud with multi-file pack protection so shared season packs are never accidentally wiped.
 
 ### 3. Multi-Source Metadata, Poster & Runtime Engine (`metadata_engine.py`)
-Clicking **Enrich Meta** classifies your library using a strict priority pipeline:
-1. **JAV (`jav`):** Detects studio production codes (`FC2-PPV`, `HEYZO`, `CARIB`, and standard studio prefixes) with anti-false-positive filtering against codec/audio tags, fetching posters, actresses, studios, and runtimes from **JAVDatabase**.
-2. **English Adult (`english_adult`):** Studio and scene detection powered by **ThePornDB (TPDB) API** (`/scenes` & `/movies`), isolated from mainstream APIs.
-3. **Anime & Donghua (`anime` / `donghua`):** Identifies fansub groups (`[SubsPlease]`, `[Erai-raws]`, etc.), CJK characters, and origin country (`JP` vs `CN`/`TW`) via **AniList GraphQL API** and **TMDb**.
-4. **Movies & TV Shows (`general_movie` / `tv_show`):** Accurate title, year, and season/episode (`S01E01`) matching via **TMDb API** (with **TVMaze API** fallback).
-5. **Automatic `ffprobe` Runtime Detection:** Probes container headers on local files and live TorBox streams to display exact duration badges (`1h 58m`).
+**Naming & Classification** prepares deterministic titles and categories. **Enrich Metadata** then matches metadata and artwork for eligible classified items; it does not reclassify them. A successful inventory runs the automatic first-run/new-external follow-on described below, and manual enrichment remains available. Provider selection depends on category:
+1. **JAV:** Uses validated production codes and supported JAV metadata providers.
+2. **English Adult:** Uses ThePornDB for eligible scenes and movies.
+3. **Anime & Donghua:** Uses AniList and TMDb where applicable.
+4. **Movies & TV Shows:** Uses TMDb, with TVMaze as a supported TV fallback.
+5. **Runtime inspection:** Uses supported local or cloud inspection paths; availability depends on the item and configuration.
 
 ### 4. 4-Tier Automated Subtitle Engine (`subtitle_engine.py`)
 1. **Local Sidecar Detection:** Finds matching `.srt`, `.ass`, `.ssa`, `.vtt`, or `.sub` files alongside local videos.
 2. **TorBox Cloud Archive Indexing:** Scans inside your TorBox torrent/Usenet file trees for bundled subtitle files and caches only the tiny subtitle text file in `cache/subtitles/`.
 3. **Embedded Track Inspection (`ffprobe`):** Inspects `.mkv`/`.mp4` container headers on both local files and live TorBox Cloud streams.
-4. **Public Subtitle Providers:** Searches **SubtitleCat** (for JAV) and **OpenSubtitles REST API** with season/episode matching *(automatically skipped for `english_adult`)*.
+4. **Public Subtitle Providers:** Searches eligible providers such as SubtitleDB, SubtitleCat or OpenSubtitles according to category, language and configured keys; a missing or unavailable result does not prove subtitles do not exist.
 
 ### 5. Curated `.m3u` Playlists & Direct Streaming
 * **Workspace Scope Tabs:** Switch between **Unassigned**, **In Playlists**, and **All Media**.
@@ -114,7 +114,7 @@ TorBoxMediaHub/
 ├── docs/
 │   └── assets/             # Screenshots & demo previews for documentation
 ├── database/               # Local SQLite catalog database (torbox_media_hub.db) [git-ignored]
-├── cache/                  # Cached cover posters & .srt/.ass subtitles only (no video downloads) [git-ignored]
+├── cache/                  # Application cache, including posters and subtitles [git-ignored]
 ├── playlists/              # Generated .m3u direct-stream playlist files [git-ignored]
 └── backups/                # Database backup archives [git-ignored]
 ```
@@ -371,7 +371,7 @@ You can customize how TorBox Media Hub runs by setting environment variables bef
 
 1. Open the **Settings & DB** tab in the web interface.
 2. Enter your **TorBox API Key** from [TorBox Settings](https://torbox.app/settings) *(Don't have an account yet? [Sign up via our referral link](https://torbox.app/subscription?referral=d8962fcc-d39e-43f6-9a8a-f565bab5f809) to get **7 free bonus days**!)*.
-3. Enter your free **TMDb API Key**.
+3. Enter your **TMDb** and **ThePornDB** API keys as needed for the configured workflows. Other providers have their own optional settings.
 4. Click **Auto-Detect Players** (or browse/enter your player executable path) and optionally add **Local Scan Folders**.
 
 ---
@@ -379,9 +379,9 @@ You can customize how TorBox Media Hub runs by setting environment variables bef
 ## 🔄 Typical Workflow
 
 1. **Discover & Queue New Media (Optional):** Open the **Discover** tab to browse trending Movies, TV Shows, Anime, or Donghua titles, verify instant TorBox cache status, and add magnets/NZBs directly to TorBox Cloud with automatic background import. Use the available Discovery categories for supported catalog searches.
-2. **Sync Cloud Catalog:** Click **Sync Cloud** to index your TorBox torrents/Usenet library into your visual catalog without downloading video files (and optionally click **Scan Local** for existing local folders).
-3. **Enrich Metadata & Runtimes:** Click **Enrich Meta** to classify titles, group series/seasons, probe video durations, and cache cover posters.
-4. **Fetch Subtitles:** Click **Find Subtitles** to detect embedded tracks, extract TorBox archive subtitles, or download matching `.srt` files.
+2. **Inventory:** Run **Sync Cloud** for TorBox inventory and/or **Scan Local** for local folders. These inventory references without downloading every cloud video.
+3. **Automatic follow-on:** After a successful inventory, Naming & Classification runs; the first-run chain then enriches and searches subtitles for confirmed items in the initial Library. Later successful inventories run those provider stages only for newly discovered outside-app videos, subject to the first-run marker and eligibility rules. Cancelled or failed inventories do not run the follow-on.
+4. **Manual enrichment and subtitles:** Use **Enrich Metadata** and **Search Subtitles** for supported manual runs when needed. They are distinct from classification and from auto-add.
 5. **Curate & Direct Stream:** Hit **Play** on any movie/episode/season—or group items into `.m3u` playlists—to stream directly from TorBox into your configured player.
 
 ---
@@ -389,7 +389,7 @@ You can customize how TorBox Media Hub runs by setting environment variables bef
 ## ❓ Frequently Asked Questions (FAQ)
 
 **Does TorBox Media Hub download video files to my hard drive or phone?**
-No. Cloud videos remain 100% on TorBox servers and stream directly to your media player via on-demand API links. Only tiny poster thumbnails and `.srt` subtitle files are cached locally.
+Cloud inventory sync itself does not download every video. Streaming uses supported playback paths; local-download workflows can save videos to the configured Local Download Folder, and the Library may also index existing local media.
 
 **Can I use TorBox Media Hub on Android without a PC?**
 Yes. You can run TorBox Media Hub natively on any Android phone or tablet using **Termux** and launch streams directly into **VLC for Android** or **mpv-android** with subtitles attached—or host it on a home PC/NAS (`TBH_HOST=0.0.0.0`) and stream over Wi-Fi.
@@ -404,7 +404,7 @@ When viewing an existing movie or episode in your library, you can search for a 
 
 ## 🗺️ Roadmap
 
-* [x] **Zero-Download Rich Catalog & Direct API Streaming (`v1.0`):** Visual poster catalog with on-demand `requestdl` stream URLs and zero local video storage overhead.
+* [x] **Cloud Catalog & Direct API Streaming (`v1.0`):** Visual catalog with on-demand stream links; local downloads are a separate workflow.
 * [x] **Multi-Platform Player Support (`v1.1`):** Auto-detection for Windows, Linux, macOS, and Android Intents, plus LAN HTTP streaming and remote `.m3u` downloads.
 * [x] **Multi-Category Discovery & Instant Cache Checker (`v1.1`):** TMDb/AniList feeds for Movies, TV Shows, Anime, and Donghua, multi-indexer torrent/NZB cache verification, one-click cloud addition, background auto-import, and Quality Upgrades.
 * [x] **Series & Season Completeness Tracking (`v1.1`):** Automatic season grouping with missing-episode detection.
