@@ -215,8 +215,23 @@ def run_jav_local_catalog_dry_run(database_path: str | None = None) -> Dict[str,
 
         identifiers = _catalog_jav_identifiers(conn)
         source_rows = _source_rows(conn)
+        catalog_items_total = conn.execute("SELECT COUNT(*) FROM catalog_items").fetchone()[0]
+        catalog_identifiers_total = conn.execute(
+            "SELECT COUNT(*) FROM catalog_identifiers"
+        ).fetchone()[0]
+        jav_catalog_item_count = conn.execute(
+            "SELECT COUNT(*) FROM catalog_items WHERE domain='jav' AND media_type='release'"
+        ).fetchone()[0]
+        jav_code_identifier_count = conn.execute(
+            "SELECT COUNT(*) FROM catalog_identifiers WHERE namespace='jav_code'"
+        ).fetchone()[0]
         result = {
             "ok": True,
+            "catalog_items_total": catalog_items_total,
+            "catalog_identifiers_total": catalog_identifiers_total,
+            "jav_catalog_item_count": jav_catalog_item_count,
+            "jav_code_identifier_count": jav_code_identifier_count,
+            "identity_seeded": bool(jav_catalog_item_count or jav_code_identifier_count),
             "source_rows": len(source_rows),
             "valid_jav_codes": 0,
             "matched_items": 0,

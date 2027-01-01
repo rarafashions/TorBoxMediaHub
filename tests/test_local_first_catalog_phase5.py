@@ -245,6 +245,11 @@ class LocalFirstCatalogPhase5Tests(unittest.TestCase):
 
         result = run_jav_local_catalog_dry_run(db.DB_PATH)
         self.assertTrue(result["ok"])
+        self.assertEqual(result["catalog_items_total"], 1)
+        self.assertEqual(result["catalog_identifiers_total"], 1)
+        self.assertEqual(result["jav_catalog_item_count"], 1)
+        self.assertEqual(result["jav_code_identifier_count"], 1)
+        self.assertTrue(result["identity_seeded"])
         self.assertEqual(result["source_rows"], 5)
         self.assertEqual(result["matched_items"], 1)
         self.assertEqual(result["unmatched_codes"], ["SSIS-928"])
