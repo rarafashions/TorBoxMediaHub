@@ -3728,6 +3728,11 @@ def clear_inventory_followup_pending_ids() -> None:
 
 def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
     with get_connection() as conn:
+        old_key_row = conn.execute(
+            "SELECT value FROM settings WHERE key = 'torbox_api_key'"
+        ).fetchone()
+        old_torbox_key = str(old_key_row[0] or "") if old_key_row else ""
+        rotate_cache_scope = False
         for k, v in payload.items():
             if k not in DEFAULT_SETTINGS:
                 continue
@@ -3736,10 +3741,21 @@ def save_settings(payload: Dict[str, Any]) -> Dict[str, Any]:
                 cleaned = val_str.strip()
                 if not cleaned or "•" in cleaned:
                     continue
+            if k == "torbox_api_key" and cleaned != old_torbox_key:
+                rotate_cache_scope = True
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (k, val_str),
             )
+        if rotate_cache_scope:
+            smart_path = os.path.join(DB_DIR, "smart_app.db")
+            if os.path.isfile(smart_path):
+                import smart_news_db as smart_db
+
+                # Rotation runs before the settings commit. If the Smart DB
+                # cannot rotate, the credential change is rolled back (fail
+                # closed) rather than leaving old account cache current.
+                smart_db.rotate_torbox_cache_scope("torbox_api_key_changed")
         conn.commit()
     return get_masked_settings()
 
@@ -6761,6 +6777,24 @@ def create_db_backup() -> Dict[str, Any]:
         bconn = sqlite3.connect(dest)
         conn.backup(bconn)
         bconn.close()
+    main_check = None
+    try:
+        main_check = sqlite3.connect(dest, timeout=30)
+        integrity = main_check.execute("PRAGMA integrity_check;").fetchone()
+        if not integrity or str(integrity[0]).lower() != "ok":
+            raise RuntimeError("Main database backup failed integrity verification.")
+    except Exception:
+        try:
+            os.remove(dest)
+        except OSError:
+            pass
+        raise
+    finally:
+        if main_check is not None:
+            try:
+                main_check.close()
+            except Exception:
+                pass
     smart_sidecar = ""
     smart_db_path = os.path.join(DB_DIR, "smart_app.db")
     if os.path.isfile(smart_db_path):
@@ -6768,10 +6802,26 @@ def create_db_backup() -> Dict[str, Any]:
             import smart_news_db as smart_db
 
             candidate = dest[:-3] + ".smart.db" if dest.endswith(".db") else dest + ".smart.db"
-            if smart_db.backup_to(candidate):
-                smart_sidecar = candidate
-        except Exception:
-            smart_sidecar = ""
+            if not smart_db.backup_to(candidate):
+                raise RuntimeError("Smart App database backup failed.")
+            smart_check = sqlite3.connect(candidate, timeout=30)
+            try:
+                integrity = smart_check.execute("PRAGMA integrity_check;").fetchone()
+                if not integrity or str(integrity[0]).lower() != "ok":
+                    raise RuntimeError("Smart App database backup failed integrity verification.")
+            finally:
+                smart_check.close()
+            smart_sidecar = candidate
+        except Exception as exc:
+            for leftover in (dest, dest[:-3] + ".smart.db"):
+                try:
+                    if os.path.isfile(leftover):
+                        os.remove(leftover)
+                except OSError:
+                    pass
+            raise RuntimeError(
+                "Backup aborted: the Smart App database sidecar could not be verified."
+            ) from exc
     result = {
         "backup_file": fname,
         "size_kb": round(os.path.getsize(dest) / 1024, 1),
@@ -6804,23 +6854,49 @@ def list_db_backups() -> List[Dict[str, Any]]:
 
 
 def restore_db_backup(file_name: str) -> bool:
+    return bool(restore_db_backup_with_report(file_name).get("ok"))
+
+
+def restore_db_backup_with_report(file_name: str) -> Dict[str, Any]:
+    """Restore a backup and report whether its Smart sidecar was present/restored."""
     safe_name = os.path.basename(file_name or "").strip()
+    report: Dict[str, Any] = {
+        "ok": False,
+        "has_smart": False,
+        "smart_restored": False,
+        "smart_untouched": False,
+        "error": "",
+    }
     if not safe_name or not safe_name.endswith(".db") or safe_name.endswith(".smart.db"):
-        return False
+        report["error"] = "Invalid backup file name."
+        return report
     src = os.path.join(BACKUP_DIR, safe_name)
     if not os.path.isfile(src):
-        return False
+        report["error"] = "Backup file was not found."
+        return report
     smart_sidecar = os.path.join(BACKUP_DIR, safe_name[:-3] + ".smart.db")
     has_smart = os.path.isfile(smart_sidecar)
+    report["has_smart"] = has_smart
+    smart_exists = os.path.isfile(os.path.join(DB_DIR, "smart_app.db"))
+    if not has_smart and smart_exists:
+        # Phase 4 fail-closed rule: never restore a main-only snapshot over a
+        # live Smart DB when its paired sidecar is absent.
+        report["smart_untouched"] = True
+        report["error"] = (
+            "Backup has no Smart App sidecar; restore aborted to avoid a mismatched pair."
+        )
+        return report
     if has_smart:
         smart_check = None
         try:
             smart_check = sqlite3.connect(smart_sidecar, timeout=30)
             integrity = smart_check.execute("PRAGMA integrity_check;").fetchone()
             if not integrity or str(integrity[0]).lower() != "ok":
-                return False
+                report["error"] = "Smart App sidecar failed integrity verification."
+                return report
         except Exception:
-            return False
+            report["error"] = "Smart App sidecar could not be verified."
+            return report
         finally:
             if smart_check is not None:
                 try:
@@ -6832,21 +6908,29 @@ def restore_db_backup(file_name: str) -> bool:
         src_conn = sqlite3.connect(src, timeout=30)
         integrity = src_conn.execute("PRAGMA integrity_check;").fetchone()
         if not integrity or str(integrity[0]).lower() != "ok":
-            return False
+            report["error"] = "Main backup failed integrity verification."
+            return report
         if os.path.exists(DB_PATH):
             backup = create_db_backup()
             if not backup or not backup.get("backup_file"):
-                return False
+                report["error"] = "Pre-restore backup failed; restore aborted."
+                return report
         with get_connection() as dst_conn:
             src_conn.backup(dst_conn)
         if has_smart:
             import smart_news_db as smart_db
 
             if not smart_db.restore_from(smart_sidecar):
-                return False
-        return True
+                report["error"] = "Smart App sidecar restore failed."
+                return report
+            report["smart_restored"] = True
+        else:
+            report["smart_untouched"] = True
+        report["ok"] = True
+        return report
     except Exception:
-        return False
+        report["error"] = "Database restore failed."
+        return report
     finally:
         if src_conn is not None:
             try:

@@ -713,6 +713,7 @@ import routes_trakt
 import routes_curated
 import routes_news
 import routes_downloads
+import routes_catalog
 
 _ROUTE_DEPENDENCIES = (
     (routes_pages, (
@@ -809,6 +810,7 @@ for _route_blueprint in (
     routes_curated.bp,
     routes_news.bp,
     routes_downloads.bp,
+    routes_catalog.bp,
 ):
     app.register_blueprint(_route_blueprint)
 

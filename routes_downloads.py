@@ -10,6 +10,7 @@ from flask import Blueprint, jsonify, request
 
 import discovery_sources
 import download_service
+import download_sources_service
 
 bp = Blueprint("downloads", __name__)
 
@@ -97,3 +98,22 @@ def api_download_submit():
     if not isinstance(payload, dict):
         return jsonify({"ok": False, "error": "Download payload must be an object."}), 400
     return dispatch_submit(payload)
+
+
+@bp.route("/api/download/cache-check", methods=["POST"])
+def api_download_cache_check():
+    """Explicit JAV Local magnet cache check; never a GET side effect."""
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "Cache-check payload must be an object."}), 400
+    try:
+        result = download_sources_service.check_local_magnet_cache(
+            payload.get("category"),
+            payload.get("code"),
+            payload.get("items"),
+        )
+    except download_sources_service.DownloadSourceError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), int(exc.status or 400)
+    except Exception:
+        return jsonify({"ok": False, "error": "Cache check is unavailable."}), 500
+    return jsonify(result)

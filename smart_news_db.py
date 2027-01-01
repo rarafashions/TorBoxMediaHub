@@ -5,11 +5,20 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import secrets
 import sqlite3
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional
 
 import database_manager as db
+
+PHASE4_SMART_MIGRATION_VERSION = 6
+TORBOX_CACHE_SCOPE_NAME = "torbox"
+TORBOX_CACHE_SCOPE_PREFIX = "torbox_"
+
+
+class SmartDbMigrationError(RuntimeError):
+    """A Smart DB migration could not obtain its required verified backup."""
 
 
 def get_smart_db_path() -> str:
@@ -78,6 +87,7 @@ def set_meta(key: str, value: str, *, conn: Optional[sqlite3.Connection] = None)
 
 def init_smart_db() -> None:
     """Create Smart App tables if they do not exist."""
+    _ensure_phase4_migration_backup()
     with get_connection() as conn:
         conn.executescript(
             """
@@ -269,6 +279,7 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
         (3, "smart_topic_watches_new_titles"),
         (4, "download_sources"),
         (5, "smart_news_feeder_results"),
+        (PHASE4_SMART_MIGRATION_VERSION, "operational_account_cache_scope"),
     ]
     applied = {
         int(row[0])
@@ -354,6 +365,51 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE smart_sync_runs ADD COLUMN "
                 "feeder_results_json TEXT NOT NULL DEFAULT '[]'"
             )
+    if PHASE4_SMART_MIGRATION_VERSION not in applied:
+        # A new opaque generation, never derived from the TorBox credential.
+        scope_id = _new_cache_scope_id()
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS operational_account_scopes (
+                 scope_name TEXT PRIMARY KEY,
+                 scope_id TEXT NOT NULL UNIQUE,
+                 created_at TEXT NOT NULL,
+                 rotated_at TEXT NOT NULL DEFAULT '',
+                 rotation_reason TEXT NOT NULL DEFAULT ''
+               )"""
+        )
+        conn.execute(
+            """INSERT OR IGNORE INTO operational_account_scopes
+                 (scope_name, scope_id, created_at, rotated_at, rotation_reason)
+               VALUES (?, ?, ?, '', '')""",
+            (TORBOX_CACHE_SCOPE_NAME, scope_id, now),
+        )
+        active_scope = read_torbox_cache_scope(conn) or scope_id
+        source_columns = {
+            str(row[1])
+            for row in conn.execute("PRAGMA table_info(download_sources)").fetchall()
+        }
+        if "availability_scope_id" not in source_columns:
+            conn.execute(
+                "ALTER TABLE download_sources ADD COLUMN "
+                "availability_scope_id TEXT NOT NULL DEFAULT ''"
+            )
+        # Previous-generation and legacy verdicts are not current. Indexer
+        # presence (present) is not a TorBox cache verdict and is preserved.
+        conn.execute(
+            """UPDATE download_sources SET
+                 availability_scope_id = ?,
+                 availability_state = CASE
+                   WHEN availability_state IN ('cached', 'uncached') THEN 'unknown'
+                   ELSE availability_state END,
+                 availability_checked_at = CASE
+                   WHEN availability_state IN ('cached', 'uncached') THEN ''
+                   ELSE availability_checked_at END,
+                 availability_message = CASE
+                   WHEN availability_state IN ('cached', 'uncached') THEN ''
+                   ELSE availability_message END
+               WHERE availability_scope_id = '' OR availability_scope_id <> ?""",
+            (active_scope, active_scope),
+        )
     for version, name in migrations:
         if version in applied:
             continue
@@ -365,6 +421,243 @@ def _apply_smart_migrations(conn: sqlite3.Connection) -> None:
     target = max(current, migrations[-1][0])
     if target != current:
         conn.execute(f"PRAGMA user_version = {int(target)}")
+
+
+def _new_cache_scope_id() -> str:
+    return TORBOX_CACHE_SCOPE_PREFIX + secrets.token_hex(16)
+
+
+def read_torbox_cache_scope(conn: sqlite3.Connection) -> str:
+    """Read the active opaque TorBox cache generation without migrating."""
+    try:
+        row = conn.execute(
+            "SELECT scope_id FROM operational_account_scopes WHERE scope_name = ?",
+            (TORBOX_CACHE_SCOPE_NAME,),
+        ).fetchone()
+    except sqlite3.Error:
+        return ""
+    if not row:
+        return ""
+    return str(row[0] if isinstance(row, (tuple, list)) else row["scope_id"] or "")
+
+
+def get_or_create_torbox_cache_scope(conn: Optional[sqlite3.Connection] = None) -> str:
+    """Return the active scope, creating a fresh generation only at a write boundary."""
+    if conn is None:
+        init_smart_db()
+        with get_connection() as active:
+            scope_id = get_or_create_torbox_cache_scope(active)
+            active.commit()
+            return scope_id
+    now = datetime.now().isoformat(timespec="seconds")
+    current = read_torbox_cache_scope(conn)
+    if current:
+        return current
+    existing = conn.execute(
+        "SELECT 1 FROM operational_account_scopes WHERE scope_name = ?",
+        (TORBOX_CACHE_SCOPE_NAME,),
+    ).fetchone()
+    scope_id = _new_cache_scope_id()
+    if existing:
+        conn.execute(
+            "UPDATE operational_account_scopes SET scope_id = ?, rotated_at = ?, "
+            "rotation_reason = ? WHERE scope_name = ?",
+            (scope_id, now, "scope_missing", TORBOX_CACHE_SCOPE_NAME),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO operational_account_scopes "
+            "(scope_name, scope_id, created_at, rotated_at, rotation_reason) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (TORBOX_CACHE_SCOPE_NAME, scope_id, now, now, "scope_missing"),
+        )
+    return scope_id
+
+
+def rotate_torbox_cache_scope(
+    reason: str = "torbox_credential_changed",
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> str:
+    """Install a new opaque generation and invalidate every old cache verdict.
+
+    Callers must run this when the TorBox credential changes. No key material,
+    digest, or reversible value is stored; the new id is random.
+    """
+    if conn is None:
+        init_smart_db()
+        with get_connection() as active:
+            scope_id = rotate_torbox_cache_scope(reason, conn=active)
+            active.commit()
+            return scope_id
+    current = read_torbox_cache_scope(conn)
+    new_scope = _new_cache_scope_id()
+    while new_scope == current:
+        new_scope = _new_cache_scope_id()
+    now = datetime.now().isoformat(timespec="seconds")
+    if current:
+        conn.execute(
+            "UPDATE operational_account_scopes SET scope_id = ?, rotated_at = ?, "
+            "rotation_reason = ? WHERE scope_name = ?",
+            (new_scope, now, str(reason or "")[:120], TORBOX_CACHE_SCOPE_NAME),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO operational_account_scopes "
+            "(scope_name, scope_id, created_at, rotated_at, rotation_reason) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(scope_name) DO UPDATE SET scope_id = excluded.scope_id, "
+            "rotated_at = excluded.rotated_at, rotation_reason = excluded.rotation_reason",
+            (TORBOX_CACHE_SCOPE_NAME, new_scope, now, now, str(reason or "")[:120]),
+        )
+    # Cache verdicts and their check diagnostics belong to the old credential
+    # generation. Presence (NZB/indexer) is not a credential-scoped verdict.
+    conn.execute(
+        """UPDATE download_sources SET
+             availability_scope_id = ?,
+             availability_state = CASE
+               WHEN availability_state IN ('cached', 'uncached') THEN 'unknown'
+               ELSE availability_state END,
+             availability_checked_at = CASE
+               WHEN availability_state IN ('cached', 'uncached') THEN ''
+               ELSE availability_checked_at END,
+             availability_message = CASE
+               WHEN availability_state IN ('cached', 'uncached') THEN ''
+               ELSE availability_message END,
+             last_check_outcome = CASE
+               WHEN availability_state IN ('cached', 'uncached') THEN ''
+               ELSE last_check_outcome END,
+             last_check_at = CASE
+               WHEN availability_state IN ('cached', 'uncached') THEN ''
+               ELSE last_check_at END,
+             last_check_message = CASE
+               WHEN availability_state IN ('cached', 'uncached') THEN ''
+               ELSE last_check_message END
+           WHERE availability_scope_id = '' OR availability_scope_id <> ?""",
+        (new_scope, new_scope),
+    )
+    return new_scope
+
+
+def _table_row_count(conn: sqlite3.Connection, table: str) -> int:
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone()
+    if not exists:
+        return 0
+    return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] or 0)
+
+
+def _phase4_migration_backup_needed() -> bool:
+    path = get_smart_db_path()
+    if not os.path.isfile(path):
+        return False
+    probe = None
+    try:
+        probe = sqlite3.connect(path, timeout=30)
+        tables = {
+            str(row[0])
+            for row in probe.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        if "download_sources" not in tables:
+            return False
+        if "schema_migrations" not in tables:
+            return True
+        row = probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE version = ?",
+            (PHASE4_SMART_MIGRATION_VERSION,),
+        ).fetchone()
+        return row is None
+    except sqlite3.Error as exc:
+        raise SmartDbMigrationError(
+            "Smart DB could not be inspected before its Phase 4 migration."
+        ) from exc
+    finally:
+        if probe is not None:
+            probe.close()
+
+
+def _write_verified_phase4_backup() -> str:
+    """Write and verify a consistent pre-migration snapshot; raise on failure."""
+    path = get_smart_db_path()
+    os.makedirs(db.BACKUP_DIR, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    target = os.path.join(
+        db.BACKUP_DIR, f"smart_app_backup_pre_phase4_catalog_{stamp}.db"
+    )
+    counter = 2
+    while os.path.exists(target):
+        target = os.path.join(
+            db.BACKUP_DIR, f"smart_app_backup_pre_phase4_catalog_{stamp}_{counter}.db"
+        )
+        counter += 1
+    source = None
+    dest = None
+    check = None
+    succeeded = False
+    try:
+        source = sqlite3.connect(path, timeout=30)
+        dest = sqlite3.connect(target, timeout=30)
+        source.backup(dest)
+        source_tables = [
+            "download_sources",
+            "download_source_links",
+            "smart_curated_picks",
+        ]
+        expected = {table: _table_row_count(source, table) for table in source_tables}
+        dest.commit()
+        dest.close()
+        dest = None
+        check = sqlite3.connect(target, timeout=30)
+        integrity = check.execute("PRAGMA integrity_check;").fetchone()
+        if not integrity or str(integrity[0]).lower() != "ok":
+            raise SmartDbMigrationError(
+                "Smart DB pre-migration backup failed integrity verification."
+            )
+        actual = {table: _table_row_count(check, table) for table in source_tables}
+        if actual != expected:
+            raise SmartDbMigrationError(
+                "Smart DB pre-migration backup row counts do not match the source."
+            )
+        check.close()
+        check = None
+        succeeded = True
+        return target
+    except SmartDbMigrationError:
+        raise
+    except Exception as exc:
+        raise SmartDbMigrationError(
+            "Smart DB pre-migration backup failed; the Phase 4 migration was not applied."
+        ) from exc
+    finally:
+        for conn in (check, dest, source):
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        if not succeeded:
+            try:
+                if os.path.isfile(target):
+                    os.remove(target)
+            except OSError:
+                pass
+
+
+def _ensure_phase4_migration_backup() -> None:
+    """Fail closed if a pre-existing Smart DB needs version 6 but cannot be backed up."""
+    if not _phase4_migration_backup_needed():
+        return
+    try:
+        _write_verified_phase4_backup()
+    except SmartDbMigrationError:
+        raise
+    except Exception as exc:
+        raise SmartDbMigrationError(
+            "Smart DB pre-migration backup failed; the Phase 4 migration was not applied."
+        ) from exc
 
 
 def backup_to(path: str) -> bool:
