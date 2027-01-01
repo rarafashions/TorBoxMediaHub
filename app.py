@@ -827,6 +827,8 @@ if __name__ == "__main__":
     log_path = setup_server_logging(app, BASE_DIR)
     print(f"[INFO] Log file: {log_path}", flush=True)
     db.init_db()
+    from prowlarr_runtime import ensure_local_prowlarr_running
+    ensure_local_prowlarr_running(db.get_settings(), app.logger)
     adult_disc.load_user_disabled_keys()
     # One-time local reclassification after a classifier revision change.
     library_workers.maybe_start_classifier_upgrade_reclassification()

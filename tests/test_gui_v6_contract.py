@@ -4305,6 +4305,14 @@ class PagePrimitiveTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.settings)
 
+    def test_tpdb_requirement_is_consistent_in_settings_summary_and_copy(self):
+        self.assertIn('required: ["torbox_api_key", "tpdb_api_key"].includes(field.setting)', self.settings)
+        self.assertIn('hint: field.setting === "tpdb_api_key" ? "Required for adult/JAV metadata lookup."', self.settings)
+        self.assertIn("ThePornDB is required for adult/JAV metadata lookup, but not for other workflows.", self.settings)
+        self.assertIn('["ThePornDB", cfg.has_tpdb_api_key]', self.settings)
+        self.assertIn('`${requiredCount} / ${requiredProviderKeys.length} saved`', self.settings)
+        self.assertNotIn("ThePornDB is optional for adult/JAV metadata", self.settings)
+
 
     def test_phone_layout_is_three_toolbar_rows_of_40px_targets(self):
         # D-05/D-20b: on a phone the type/order band scrolls sideways, so the

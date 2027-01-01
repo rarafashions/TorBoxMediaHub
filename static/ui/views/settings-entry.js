@@ -395,8 +395,16 @@ function indexerHealthText(ctx, rowItem) {
     if (rowItem.success_rate != null && rowItem.samples) parts.push(`success ${numberLabel(rowItem.success_rate)}%`);
     if (rowItem.last_latency_ms) parts.push(`${numberLabel(rowItem.last_latency_ms)} ms`);
     if (rowItem.limit_note) parts.push(`quota ${rowItem.limit_note}`);
-    if (rowItem.cooldown_seconds) parts.push(`cooldown ${numberLabel(rowItem.cooldown_seconds)}s`);
-    if (rowItem.cooldown_seconds && rowItem.paused_until) {
+    const retryAfter = Number(rowItem.retry_after_seconds || rowItem.cooldown_seconds || 0);
+    if (retryAfter > 0) {
+      const wait = retryAfter >= 3600
+        ? `${Math.ceil(retryAfter / 3600)}h`
+        : retryAfter >= 60
+          ? `${Math.ceil(retryAfter / 60)}m`
+          : `${numberLabel(retryAfter)}s`;
+      parts.push(`retry in ${wait}`);
+    }
+    if (retryAfter > 0 && rowItem.paused_until) {
       const until = new Date(rowItem.paused_until);
       if (!Number.isNaN(until.getTime())) {
         parts.push(`until ${until.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`);
@@ -433,11 +441,38 @@ async function refreshIndexerHealth(ctx) {
   if (h.busy) return;
   h.busy = true;
   h.error = "";
+  h.enrichmentError = "";
   render();
   try {
     const data = await api("/api/discover/providers");
     h.rows = Array.isArray(data.providers) ? data.providers : [];
     h.checkedAt = Date.now();
+    try {
+      const taskData = await api("/api/tasks");
+      const tasks = [
+        ...(Array.isArray(taskData.tasks) ? taskData.tasks : []),
+        ...(Array.isArray(taskData.recent) ? taskData.recent : []),
+      ];
+      const latest = tasks
+        .filter((task) => task && task.result && (
+          task.task_type === "batch_enrich"
+          || Object.prototype.hasOwnProperty.call(task.result, "enrich_deferred")
+        ))
+        .sort((a, b) => String(b.finished_at || b.updated_at || "").localeCompare(String(a.finished_at || a.updated_at || "")))[0];
+      if (latest) {
+        const result = latest.result || {};
+        h.enrichment = {
+          deferred: Math.max(0, Number(result.deferred || result.enrich_deferred) || 0),
+          retryAfter: Math.max(0, Number(result.retry_after_seconds || result.enrich_retry_after_seconds) || 0),
+          updatedAt: latest.finished_at || latest.updated_at || "",
+          status: latest.status || "unknown",
+        };
+      } else {
+        h.enrichment = null;
+      }
+    } catch (err) {
+      h.enrichmentError = err.message || "Could not read recent enrichment task status.";
+    }
   } catch (err) {
     h.error = err.message;
   } finally {
@@ -990,21 +1025,36 @@ function indexerHealthPanel(ctx) {
   const h = state.settings.indexerHealth;
   const rows = Array.isArray(h.rows) ? h.rows : [];
   const issues = rows.filter((r) => ["auth_error", "blocked", "rate_limited", "error", "degraded", "cooldown"].includes(r.status)).length;
+  const refreshedAt = h.checkedAt
+    ? new Date(h.checkedAt).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
+    : "";
   const note = h.error
     ? h.error
     : rows.length
-      ? `${numberLabel(rows.length)} indexers checked · ${numberLabel(issues)} need attention.`
+      ? `${numberLabel(rows.length)} indexers · ${numberLabel(issues)} need attention${refreshedAt ? ` · panel refreshed ${refreshedAt}` : ""}.`
       : "No indexer data loaded yet.";
+  const enrichment = h.enrichment;
+  const retry = Number(enrichment && enrichment.retryAfter) || 0;
+  const enrichmentText = h.enrichmentError
+    ? `Recent metadata deferral status unavailable: ${h.enrichmentError}`
+    : enrichment
+      ? Number(enrichment.deferred) > 0
+        ? `Latest metadata task deferred ${numberLabel(enrichment.deferred)} item(s)${retry > 0 ? `; retry in about ${retry >= 3600 ? `${Math.ceil(retry / 3600)}h` : retry >= 60 ? `${Math.ceil(retry / 60)}m` : `${numberLabel(retry)}s`}` : ""}.`
+        : `Latest metadata task recorded no provider-deferred items (${enrichment.status}).`
+      : "No recent metadata deferral result is recorded.";
   const body = rows.length
-    ? el("div", { class: "v6-rowlist" }, ...rows.map((r) => indexerHealthRowNode(ctx, r)))
+    ? el("div", { class: "v6-rowlist" },
+      ...rows.map((r) => indexerHealthRowNode(ctx, r)),
+      el("p", { class: "v6-panel__note", role: "status", "aria-live": "polite", text: enrichmentText })
+    )
     : el("p", { class: "v6-panel__note", text: h.busy ? "Checking indexers..." : "Click Check to read indexer health." });
   return settingsPanel(
     ctx,
-    "Indexer health",
-    `${note} Status is computed from real searches; indexers never used show \"Not tested yet\".`,
+    "Provider health",
+    `${note} Discovery indexer status comes from recorded searches. Refresh reads status only; it does not send provider requests.`,
     [body],
     [el("button", {
-      class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Checking..." : "Check",
+      class: "v6-btn v6-btn--sm", type: "button", text: h.busy ? "Refreshing..." : "Refresh status",
       disabled: h.busy, onclick: () => refreshIndexerHealth(ctx),
     })]
   );
@@ -1241,7 +1291,7 @@ export function renderSettingsView(host, ctx) {
         field.urlDraft ? () => s.indexerDrafts[field.urlDraft] : null
       ),
       config: { cfg, setting: field.setting, flag: field.flag },
-      hint: field.setting === "tpdb_api_key" ? "Required for adult and JAV metadata." : field.hint,
+      hint: field.setting === "tpdb_api_key" ? "Required for adult/JAV metadata lookup." : field.hint,
       docsUrl: field.docs,
       docsLabel: field.docsLabel,
     });
@@ -1393,7 +1443,7 @@ export function renderSettingsView(host, ctx) {
   const apiPanel = settingsPanel(
     ctx,
     "Core & metadata connections",
-    "TorBox powers cloud sync; TMDb can supply library posters and metadata. ThePornDB is optional for adult/JAV metadata. Saved keys remain hidden; leave a field empty to keep its current value.",
+    "TorBox powers cloud sync; TMDb supports Movies/TV discovery and metadata. ThePornDB is required for adult/JAV metadata lookup, but not for other workflows. Other listed providers are optional. Saved keys stay hidden; leave a field empty to keep its current value.",
     requiredKeys
   );
 
@@ -1748,14 +1798,22 @@ export function renderSettingsView(host, ctx) {
     content.append(section);
   });
 
-  const requiredCount = [cfg.has_torbox_api_key, cfg.has_tmdb_api_key].filter(Boolean).length;
+  const requiredProviderKeys = [
+    ["TorBox", cfg.has_torbox_api_key],
+    ["TMDb", cfg.has_tmdb_api_key],
+    ["ThePornDB", cfg.has_tpdb_api_key],
+  ];
+  const requiredCount = requiredProviderKeys.filter(([, configured]) => configured).length;
+  const missingRequired = requiredProviderKeys.filter(([, configured]) => !configured).map(([label]) => label);
   const overviewCards = [
     {
       section: "connections",
-      label: "Core API keys",
-      value: `${requiredCount} / 2 saved`,
-      tone: requiredCount === 2 ? "ok" : requiredCount > 0 ? "warn" : "muted",
-      note: requiredCount === 2 ? "TorBox & TMDb ready" : "Add TorBox & TMDb keys for sync & library metadata",
+      label: "Required workflow keys",
+      value: `${requiredCount} / ${requiredProviderKeys.length} saved`,
+      tone: requiredCount === requiredProviderKeys.length ? "ok" : requiredCount > 0 ? "warn" : "muted",
+      note: requiredCount === requiredProviderKeys.length
+        ? "TorBox, TMDb & ThePornDB ready"
+        : `Add ${missingRequired.join(", ")} for their listed workflows`,
     },
     {
       section: "folders",
