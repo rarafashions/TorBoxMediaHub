@@ -687,6 +687,17 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
 
   const candKey = (pickTitle, cand, idx) => `${pickTitle}::${cand.kind || "torrent"}::${cand.hash || cand.info_hash || cand.magnet || cand.source_token || cand.nzb_item_id || cand.nzb_url || cand.title || idx}`;
   const sourceName = (cand) => cand.source_name || cand.source || cand.indexer_label || cand.indexer || cand.provider || "";
+  const sourceGroupFor = (cand) => {
+    const identity = [
+      ...(Array.isArray(cand._sourceNames) ? cand._sourceNames : []),
+      cand.source_name, cand.source, cand.indexer_label, cand.indexer, cand.provider, cand.nzb_indexer,
+    ].filter(Boolean).join(" ").toLowerCase();
+    if (/javword|jav[\s_-]*local|local[\s_-]*magnet/.test(identity)) return "magnet";
+    if (/drunken[\s_-]*slug|dslug/.test(identity)) return "drunkenslug";
+    if (/prowlarr|jackett|newznab|nzbgeek|nzbfinder/.test(identity)) return "prowlarr";
+    if (!identity && cand.magnet && cand.kind !== "usenet") return "magnet";
+    return "other";
+  };
 
   // Evidence only: a similar release name is not proof that it is the same video.
   const sourceMatch = (pick, cand) => {
@@ -916,17 +927,32 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
           ? el("div", { class: "tmh-news-source-group__notice" }, ...notices.map((notice) => el("p", { text: notice })))
           : null,
         cands.length
-          ? el("div", { class: "tmh-news-source-list" },
-            ...cands.map((cand, idx) => {
+          ? (() => {
+            const sourceGroups = new Map([
+              ["magnet", { label: "Magnet · JAV Local", rows: [] }],
+              ["prowlarr", { label: "Prowlarr", rows: [] }],
+              ["drunkenslug", { label: "DrunkenSlug", rows: [] }],
+              ["other", { label: "Other indexers", rows: [] }],
+            ]);
+            cands.forEach((cand, idx) => sourceGroups.get(sourceGroupFor(cand)).rows.push({ cand, idx }));
+            let firstGroup = true;
+            return el("div", { class: "tmh-news-source-groups" },
+              ...Array.from(sourceGroups.entries()).filter(([, group]) => group.rows.length).map(([groupKey, group]) => {
+                const isOpen = firstGroup;
+                firstGroup = false;
+                const rows = group.rows.map(({ cand, idx }) => {
               const key = candKey(entry.pick.title, cand, idx);
               const checked = selectedCandidateKeys.has(key);
               const sizeStr = formatSizeMb(cand.size_bytes || cand.size);
               const cacheLabel = cand.kind === "usenet" ? "NZB" : cand.cached === true ? "Cached" : cand.cached === false ? "Uncached" : "Cache unknown";
               const match = sourceMatch(entry.pick, cand);
+              const quality = cand.quality || cand.resolution || (Array.isArray(cand.tags) && cand.tags.length ? cand.tags.join(" · ") : "");
+              const subtitleLabel = cand.has_sub || cand.subtitles || cand.subtitled ? "Subtitled" : "Subtitle not listed";
               const metaParts = [
-                cacheLabel,
                 (cand.kind || "torrent").toUpperCase(),
                 (cand._sourceNames || [sourceName(cand)]).filter(Boolean).join(" / "),
+                quality,
+                subtitleLabel,
                 sizeStr,
                 cand.seeders ? `${cand.seeders} seeders` : "",
                 cand.source_id ? `Saved · ${cand.stale ? "status stale" : "status current"}` : "",
@@ -984,8 +1010,20 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
                   },
                 })
               );
-            })
-          )
+                });
+                return el("details", {
+                  class: `tmh-news-source-origin tmh-news-source-origin--${groupKey}`,
+                  open: isOpen,
+                },
+                  el("summary", { class: "tmh-news-source-origin__summary" },
+                    el("strong", { text: group.label }),
+                    el("span", { class: "tmh-news-source-origin__count", text: `${group.rows.length} ${group.rows.length === 1 ? "release" : "releases"}` })
+                  ),
+                  el("div", { class: "tmh-news-source-list" }, ...rows)
+                );
+              })
+            );
+          })()
           : null
       );
     });
