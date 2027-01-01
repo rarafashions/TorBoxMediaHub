@@ -86,6 +86,7 @@ SELECTED_CATALOG_MIGRATION_ID = "tbh_v1_9_selected_keywords_catalog"
 DS_BROWSE_MIGRATION_ID = "tbh_v1_11_drunkenslug_browse"
 SERIES_META_MIGRATION_ID = "tbh_v1_13_series_meta"
 SERIES_IDENTITY_MIGRATION_ID = "tbh_v2_1_series_meta_title_keys"
+LOCAL_FIRST_CATALOG_MIGRATION_ID = "tbh_v2_2_local_first_catalog_phase3"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
 
@@ -1623,6 +1624,30 @@ def _series_meta_migration_already_applied() -> bool:
         probe.close()
 
 
+def _local_first_catalog_migration_already_applied() -> bool:
+    """Return True when the schema-only local catalog migration is recorded."""
+    if not os.path.isfile(DB_PATH):
+        return True
+    probe = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        media_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_items'"
+        ).fetchone()
+        migration_table = probe.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+        ).fetchone()
+        if not media_table and not migration_table:
+            return True
+        if not migration_table:
+            return False
+        return probe.execute(
+            "SELECT 1 FROM schema_migrations WHERE migration_id = ?",
+            (LOCAL_FIRST_CATALOG_MIGRATION_ID,),
+        ).fetchone() is not None
+    finally:
+        probe.close()
+
+
 def _cloud_relative_path_migration_already_applied() -> bool:
     if not os.path.isfile(DB_PATH):
         return True
@@ -1659,6 +1684,7 @@ def init_db() -> None:
         and _selected_catalog_migration_already_applied()
         and _cloud_relative_path_migration_already_applied()
         and _series_meta_migration_already_applied()
+        and _local_first_catalog_migration_already_applied()
     ):
         backup_result = create_db_backup()
         if not backup_result or not backup_result.get("backup_file"):
@@ -2001,6 +2027,7 @@ def init_db() -> None:
         migrate_ds_browse_schema(conn)
         migrate_series_meta_schema(conn)
         migrate_series_meta_identity_keys(conn)
+        migrate_local_first_catalog_schema(conn)
         migrate_promo_ad_schema(conn)
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_media_series_title ON media_items(series_title);")
@@ -5443,6 +5470,131 @@ def migrate_series_meta_schema(conn: Optional[sqlite3.Connection] = None) -> Non
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
             (SERIES_META_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
+        )
+        conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        if own_conn:
+            conn.commit()
+    except Exception:
+        try:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except Exception:
+            pass
+        if own_conn:
+            conn.rollback()
+        raise
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def migrate_local_first_catalog_schema(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Create the approved five-table local catalog foundation, without backfill."""
+    own_conn = conn is None
+    if own_conn:
+        conn = get_connection()
+    savepoint = "tbh_local_first_catalog_phase3"
+    try:
+        conn.execute(f"SAVEPOINT {savepoint}")
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS schema_migrations (
+                migration_id TEXT PRIMARY KEY,
+                applied_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                domain TEXT NOT NULL CHECK (domain IN ('general', 'jav', 'english_adult')),
+                media_type TEXT NOT NULL CHECK (media_type IN ('release')),
+                canonical_title TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_items_domain "
+            "ON catalog_items(domain, media_type, id)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_identifiers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                catalog_item_id INTEGER NOT NULL
+                    REFERENCES catalog_items(id) ON DELETE CASCADE,
+                namespace TEXT NOT NULL,
+                value TEXT NOT NULL CHECK (value <> ''),
+                is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+                created_at TEXT NOT NULL,
+                UNIQUE (namespace, value)
+            )"""
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_catalog_identifiers_primary "
+            "ON catalog_identifiers(catalog_item_id) WHERE is_primary = 1"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_identifiers_item "
+            "ON catalog_identifiers(catalog_item_id)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_sources (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_kind TEXT NOT NULL CHECK (source_kind IN ('torrent', 'nzb')),
+                identity_kind TEXT NOT NULL CHECK (identity_kind IN ('infohash', 'nzb_guid')),
+                identity_scope TEXT NOT NULL CHECK (identity_scope <> ''),
+                release_identity TEXT NOT NULL CHECK (release_identity <> ''),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (source_kind, identity_kind, identity_scope, release_identity),
+                CHECK (
+                    (source_kind = 'torrent' AND identity_kind = 'infohash' AND identity_scope = 'global')
+                    OR
+                    (source_kind = 'nzb' AND identity_kind = 'nzb_guid' AND identity_scope = 'drunkenslug')
+                )
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_sources_identity "
+            "ON catalog_sources(identity_kind, identity_scope, release_identity)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_source_observations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id INTEGER NOT NULL REFERENCES catalog_sources(id),
+                provider_key TEXT NOT NULL CHECK (provider_key <> ''),
+                category TEXT NOT NULL CHECK (category IN (
+                    'general_movie', 'tv_show', 'anime', 'donghua', 'jav', 'english_adult'
+                )),
+                association_scope TEXT NOT NULL,
+                association_key TEXT NOT NULL,
+                first_observed_at TEXT NOT NULL,
+                last_observed_at TEXT NOT NULL,
+                UNIQUE (source_id, provider_key, category, association_scope, association_key)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_source_observations_lookup "
+            "ON catalog_source_observations(association_scope, association_key, category)"
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS catalog_source_links (
+                catalog_item_id INTEGER NOT NULL REFERENCES catalog_items(id) ON DELETE CASCADE,
+                source_id INTEGER NOT NULL REFERENCES catalog_sources(id),
+                category TEXT NOT NULL CHECK (category IN (
+                    'general_movie', 'tv_show', 'anime', 'donghua', 'jav', 'english_adult'
+                )),
+                link_method TEXT NOT NULL CHECK (link_method <> ''),
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (catalog_item_id, source_id, category)
+            )"""
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_catalog_source_links_source "
+            "ON catalog_source_links(source_id)"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations (migration_id, applied_at) VALUES (?, ?)",
+            (LOCAL_FIRST_CATALOG_MIGRATION_ID, datetime.now().isoformat(timespec="seconds")),
         )
         conn.execute(f"RELEASE SAVEPOINT {savepoint}")
         if own_conn:
