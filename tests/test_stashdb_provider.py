@@ -52,6 +52,7 @@ class StashdbQueryShapeTests(unittest.TestCase):
     """
 
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -83,6 +84,7 @@ class StashdbQueryShapeTests(unittest.TestCase):
 
 class StashdbProviderTests(unittest.TestCase):
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -110,6 +112,49 @@ class StashdbProviderTests(unittest.TestCase):
         self.assertEqual(result["metadata_source"], "stashdb")
         self.assertEqual(result["content_category"], "english_adult")
         self.assertTrue(any(d.get("provider") == "stashdb" and d.get("status") == "matched" for d in diag))
+
+    def test_identical_search_uses_local_response_cache(self):
+        first_diag, second_diag = [], []
+        with patch.object(meta.HTTP_SESSION, "post", return_value=_ok([_scene()])) as post:
+            first = meta._fetch_stashdb_metadata("College Rules S4E3", "key", diagnostics=first_diag)
+            second = meta._fetch_stashdb_metadata("College Rules S4E3", "key", diagnostics=second_diag)
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertEqual(post.call_count, 1)
+        match = next(row for row in second_diag if row.get("status") == "matched")
+        self.assertTrue(match["cache_hit"])
+
+    def test_no_results_are_cached_briefly(self):
+        diag = []
+        with patch.object(meta.HTTP_SESSION, "post", return_value=_ok([])) as post:
+            self.assertIsNone(meta._fetch_stashdb_metadata("No Such Scene", "key", diagnostics=diag))
+            cached_diag = []
+            self.assertIsNone(meta._fetch_stashdb_metadata("No Such Scene", "key", diagnostics=cached_diag))
+        self.assertEqual(post.call_count, 1)
+        no_result = next(row for row in cached_diag if row.get("status") == "no_results")
+        self.assertTrue(no_result["cache_hit"])
+
+    def test_provider_errors_are_not_cached(self):
+        with patch.object(meta.HTTP_SESSION, "post", side_effect=[
+                _Resp(200, {"errors": [{"message": "temporary error"}]}),
+                _ok([_scene()]),
+        ]) as post:
+            self.assertIsNone(meta._fetch_stashdb_metadata("College Rules S4E3", "key"))
+            result = meta._fetch_stashdb_metadata("College Rules S4E3", "key")
+        self.assertIsNotNone(result)
+        self.assertEqual(post.call_count, 2)
+
+    def test_stashdb_requests_are_spaced_by_configured_interval(self):
+        gate = meta._TpdbRateGate(min_interval_seconds=1.5)
+        clock_values = iter((100.0, 100.0, 100.4, 100.4, 101.5))
+        with patch.object(meta.time, "monotonic", side_effect=lambda: next(clock_values)), \
+                patch.object(meta.time, "sleep") as sleep, \
+                patch.object(meta.HTTP_SESSION, "post", return_value=_Resp()) as post:
+            gate.post("https://stashdb.org/graphql", [], "stashdb")
+            gate.post("https://stashdb.org/graphql", [], "stashdb")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args.args[0], 1.1)
 
     def test_missing_key_skips_without_http(self):
         diag = []
@@ -156,6 +201,7 @@ class StashdbProviderTests(unittest.TestCase):
 
 class StashdbEnrichmentOrderTests(unittest.TestCase):
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -296,6 +342,7 @@ class StashdbCooldownPassthroughTests(unittest.TestCase):
     """TPDB cooling must not pre-defer when the StashDB fallback is ready."""
 
     def setUp(self):
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -332,6 +379,7 @@ class StashdbPassthroughEnrichmentTests(_TempDbMixin, unittest.TestCase):
 
     def setUp(self):
         super().setUp()
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
@@ -411,6 +459,7 @@ class StashdbPassthroughEnrichmentTests(_TempDbMixin, unittest.TestCase):
 class GradualReenrichPassthroughTests(_TempDbMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()
+        meta._clear_stashdb_response_cache()
         meta._tpdb_rate_gate.reset()
         meta._stashdb_rate_gate.reset()
         self.addCleanup(meta._tpdb_rate_gate.reset)
