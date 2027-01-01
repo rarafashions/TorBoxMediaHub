@@ -12,7 +12,10 @@ from unittest.mock import patch
 
 import database_manager as db
 import javword_catalog_service as javword_catalog
-from local_first_catalog_phase5 import run_jav_local_catalog_dry_run
+from local_first_catalog_phase5 import (
+    populate_jav_local_catalog_observations,
+    run_jav_local_catalog_dry_run,
+)
 
 
 MIGRATION_ID = "tbh_v2_3_local_first_catalog_phase5_metadata_assets"
@@ -247,6 +250,168 @@ class LocalFirstCatalogPhase5Tests(unittest.TestCase):
         self.assertNotIn("Source title", str(result))
         with db.get_connection() as conn:
             self.assertEqual(self._fingerprint(conn), before)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_metadata_observations").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_assets").fetchone()[0], 0)
+
+    def test_writer_appends_exact_match_claims_and_only_candidate_reference(self):
+        now = "2027-01-01T12:00:00"
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO catalog_items (domain, media_type, canonical_title, created_at, updated_at) "
+                "VALUES ('jav', 'release', 'Canonical identity', ?, ?)",
+                (now, now),
+            )
+            item_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO catalog_identifiers (catalog_item_id, namespace, value, is_primary, created_at) "
+                "VALUES (?, 'jav_code', 'ABP-123', 1, ?)",
+                (item_id, now),
+            )
+            conn.execute(
+                "INSERT INTO media_items (unique_key, file_name, title, created_at, updated_at) "
+                "VALUES ('fixture-media', 'Fixture.mkv', 'Manual library title', ?, ?)",
+                (now, now),
+            )
+            conn.execute(
+                "INSERT INTO jav_local_catalog "
+                "(code_id, title, release_date, year, runtime, studio, director, actresses_json, genres_json, "
+                "poster_url, samples_json, magnets_json, rating, has_sub, source_url, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "ABP-123", "Source title", "2020-01-02", 2020, 120, "Studio", "Director",
+                    '["Performer","Performer"]', '["Drama"]', "https://example.invalid/poster.jpg",
+                    '["sample-url"]', '["magnet:?xt=urn:btih:secret"]', 4.2, 1,
+                    "https://example.invalid/source", now,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO jav_local_catalog (code_id, title, fetched_at) VALUES (?, ?, ?)",
+                ("SSIS-928", "Unmatched", now),
+            )
+
+            first = populate_jav_local_catalog_observations(conn, recorded_at=now)
+            self.assertEqual(first["matched_items"], 1)
+            self.assertEqual(first["unmatched_codes"], ["SSIS-928"])
+            self.assertEqual(first["observations_inserted"], 9)
+            self.assertEqual(first["cover_candidates_inserted"], 1)
+            self.assertEqual(conn.execute("SELECT canonical_title FROM catalog_items WHERE id = ?", (item_id,)).fetchone()[0], "Canonical identity")
+            self.assertEqual(conn.execute("SELECT title FROM media_items WHERE unique_key = 'fixture-media'").fetchone()[0], "Manual library title")
+            self.assertEqual(conn.execute("SELECT has_sub FROM jav_local_catalog WHERE code_id = 'ABP-123'").fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_metadata_observations").fetchone()[0], 9)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_assets").fetchone()[0], 1)
+            asset_columns = {row[1] for row in conn.execute("PRAGMA table_info(catalog_assets)")}
+            self.assertFalse(any("url" in column for column in asset_columns))
+            self.assertEqual(
+                tuple(conn.execute("SELECT reference_value, state FROM catalog_assets").fetchone()),
+                ("ABP-123", "candidate"),
+            )
+            conn.commit()
+
+    def test_writer_rerun_is_idempotent_and_never_downgrades_found_asset(self):
+        now = "2027-01-01T12:00:00"
+        later = "2027-01-01T13:00:00"
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO catalog_items (domain, media_type, canonical_title, created_at, updated_at) "
+                "VALUES ('jav', 'release', '', ?, ?)",
+                (now, now),
+            )
+            item_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO catalog_identifiers (catalog_item_id, namespace, value, is_primary, created_at) "
+                "VALUES (?, 'jav_code', 'ABP-123', 1, ?)",
+                (item_id, now),
+            )
+            conn.execute(
+                "INSERT INTO jav_local_catalog (code_id, title, poster_url, fetched_at) VALUES (?, ?, ?, ?)",
+                ("ABP-123", "Source title", "https://example.invalid/poster.jpg", now),
+            )
+
+            first = populate_jav_local_catalog_observations(conn, recorded_at=now)
+            self.assertEqual(first["observations_inserted"], 1)
+            second = populate_jav_local_catalog_observations(conn, recorded_at=later)
+            self.assertEqual(second["observations_unchanged"], 1)
+            self.assertEqual(second["cover_candidates_existing"], 1)
+            observation = conn.execute(
+                "SELECT first_observed_at, last_observed_at, recorded_at FROM catalog_metadata_observations"
+            ).fetchone()
+            self.assertEqual(tuple(observation), (now, now, now))
+
+            conn.execute("UPDATE jav_local_catalog SET fetched_at = ? WHERE code_id = 'ABP-123'", (later,))
+            refreshed = populate_jav_local_catalog_observations(conn, recorded_at="2027-01-01T14:00:00")
+            self.assertEqual(refreshed["observations_refreshed"], 1)
+            conn.execute(
+                "UPDATE catalog_assets SET state='found', relative_path='covers/abc.webp', "
+                "content_sha256=?, mime_type='image/webp', byte_size=2048, verified_at=?",
+                ("a" * 64, later),
+            )
+            conn.commit()
+
+            conn.execute("UPDATE jav_local_catalog SET fetched_at = ? WHERE code_id = 'ABP-123'", ("2027-01-01T11:00:00",))
+            older = populate_jav_local_catalog_observations(conn, recorded_at="2027-01-01T15:00:00")
+            self.assertEqual(older["observations_unchanged"], 1)
+            asset = conn.execute("SELECT state, relative_path FROM catalog_assets").fetchone()
+            self.assertEqual(tuple(asset), ("found", "covers/abc.webp"))
+            observation = conn.execute(
+                "SELECT first_observed_at, last_observed_at, recorded_at FROM catalog_metadata_observations"
+            ).fetchone()
+            self.assertEqual(tuple(observation), (now, later, now))
+
+            conn.execute("UPDATE jav_local_catalog SET title = 'Changed title', fetched_at = ? WHERE code_id = 'ABP-123'", ("2027-01-01T16:00:00",))
+            changed = populate_jav_local_catalog_observations(conn, recorded_at="2027-01-01T16:00:00")
+            self.assertEqual(changed["observations_inserted"], 1)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM catalog_metadata_observations WHERE field_key='title'").fetchone()[0],
+                2,
+            )
+            self.assertEqual(conn.execute("SELECT state FROM catalog_assets").fetchone()[0], "found")
+
+    def test_writer_skips_bad_fields_and_invalid_source_time_without_partial_claims(self):
+        now = "2027-01-01T12:00:00"
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO catalog_items (domain, media_type, canonical_title, created_at, updated_at) "
+                "VALUES ('jav', 'release', '', ?, ?)",
+                (now, now),
+            )
+            item_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO catalog_identifiers (catalog_item_id, namespace, value, is_primary, created_at) "
+                "VALUES (?, 'jav_code', 'ABP-123', 1, ?)",
+                (item_id, now),
+            )
+            conn.execute(
+                "INSERT INTO catalog_items (domain, media_type, canonical_title, created_at, updated_at) "
+                "VALUES ('jav', 'release', '', ?, ?)",
+                (now, now),
+            )
+            invalid_time_item_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO catalog_identifiers (catalog_item_id, namespace, value, is_primary, created_at) "
+                "VALUES (?, 'jav_code', 'ABP-124', 1, ?)",
+                (invalid_time_item_id, now),
+            )
+            conn.execute(
+                "INSERT INTO jav_local_catalog (code_id, title, release_date, year, runtime, fetched_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                ("ABP-123", "x" * 501, "2020-02-30", 0, -3, now),
+            )
+            conn.execute(
+                "INSERT INTO jav_local_catalog (code_id, title, poster_url, fetched_at) VALUES (?, ?, ?, ?)",
+                ("ABP-124", "Valid but unmatched", "https://example.invalid/cover.jpg", "bad-time"),
+            )
+            result = populate_jav_local_catalog_observations(conn, recorded_at=now)
+            self.assertEqual(result["invalid_fields"], 4)
+            self.assertEqual(result["invalid_source_timestamps"], 1)
+            self.assertEqual(result["observations_inserted"], 0)
+            self.assertEqual(result["cover_candidates_inserted"], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_metadata_observations").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_assets").fetchone()[0], 0)
+
+    def test_writer_rejects_invalid_recorded_timestamp_without_writes(self):
+        with db.get_connection() as conn:
+            with self.assertRaisesRegex(ValueError, "recorded_at must be a valid ISO timestamp"):
+                populate_jav_local_catalog_observations(conn, recorded_at="bad-time")
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_metadata_observations").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM catalog_assets").fetchone()[0], 0)
 
