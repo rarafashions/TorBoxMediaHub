@@ -306,6 +306,7 @@ class SubtitleFixTests(unittest.TestCase):
             _FakeResp(status_code=200, content=b"1\n00:00:01,000 --> 00:00:02,000\nHello\n"),
         ]
         with patch.object(sub_eng.HTTP_SESSION, "get", side_effect=responses), \
+                patch.object(sub_eng, "_provided_subtitle_url_is_public", return_value=True), \
                 patch.object(sub_eng, "_detect_lang_from_name", side_effect=lambda t: "en" if "en" in t.lower() else ""), \
                 patch.object(sub_eng, "_save_subtitle_bytes", return_value="/tmp/fixture_en.srt"), \
                 patch.object(sub_eng, "_downloaded_subtitle_passes_audit", return_value=False):
@@ -316,6 +317,7 @@ class SubtitleFixTests(unittest.TestCase):
             _FakeResp(status_code=200, content=b"1\n00:00:01,000 --> 00:00:02,000\nHello\n"),
         ]
         with patch.object(sub_eng.HTTP_SESSION, "get", side_effect=responses), \
+                patch.object(sub_eng, "_provided_subtitle_url_is_public", return_value=True), \
                 patch.object(sub_eng, "_detect_lang_from_name", side_effect=lambda t: "en" if "en" in t.lower() else ""), \
                 patch.object(sub_eng, "_save_subtitle_bytes", return_value="/tmp/fixture_en.srt"), \
                 patch.object(sub_eng, "_downloaded_subtitle_passes_audit", return_value=True):

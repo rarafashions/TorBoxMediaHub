@@ -1077,17 +1077,17 @@ def _subtitle_sources_hint(item: Dict[str, Any]) -> str:
     cat = str(item.get("content_category") or "").strip().lower()
     if cat == "english_adult":
         return (
-            "Sources tried: local sidecars and TorBox Cloud. "
-            "Public movie subtitle providers are skipped for English Adult."
+            "Sources tried: local sidecars, TorBox Cloud, embedded subtitles, "
+            "SubtitleDB, SubtitleCat, SubDL, and OpenSubtitles when an API key is set."
         )
     if cat == "jav":
         return (
-            "Sources tried: local sidecars, TorBox Cloud, SubtitleCat, "
-            "SubtitleDB, and OpenSubtitles when an API key is set."
+            "Sources tried: local sidecars, TorBox Cloud, embedded subtitles, "
+            "SubtitleCat, SubtitleDB, SubDL, and OpenSubtitles when an API key is set."
         )
     return (
         "Sources tried: local sidecars, TorBox Cloud, embedded subtitles, "
-        "SubtitleDB, and OpenSubtitles when an API key is set."
+        "SubtitleDB, SubDL, and OpenSubtitles when an API key is set."
     )
 
 
