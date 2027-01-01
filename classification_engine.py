@@ -28,6 +28,8 @@ NEEDS_REVIEW = "needs_review"
 CLASSIFIED = "classified"
 REVIEW_THRESHOLD = 70
 # Bump when an engine rule or keyword set changes the expected outcome.
+# d2-multicat-10: strict JAV production-code registry extended from trusted local
+# JavWord catalog evidence (170 additional maker prefixes, hyphen-required).
 # d2-multicat-9: purely numeric bracket tokens (e.g. [249]) are no longer
 # learned-rule release-group candidates, so index/episode numbers can neither
 # be learned as nor match release-group rules.
@@ -38,7 +40,7 @@ REVIEW_THRESHOLD = 70
 # (ngentod, cantik, cewe, pasutri, ...) are scored as regional evidence.
 # d2-multicat-6: Indo uses explicit Indonesian adult vocabulary, field-weighted
 # scoring, nested-phrase dedupe, and direct-field evidence for weak clues.
-CLASSIFIER_VERSION = "d2-multicat-9"
+CLASSIFIER_VERSION = "d2-multicat-10"
 
 
 def _plain_tokens(value: str) -> str:

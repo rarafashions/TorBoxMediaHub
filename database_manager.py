@@ -1462,7 +1462,7 @@ def _classifier_version() -> str:
 
         return CLASSIFIER_VERSION
     except Exception:
-        return "d2-multicat-9"
+        return "d2-multicat-10"
 
 
 def _run_vacuum_standalone() -> None:

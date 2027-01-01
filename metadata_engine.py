@@ -320,6 +320,31 @@ JAV_MAKER_PREFIXES = {
     }
 }
 
+# Extended production-code prefixes evidenced by the trusted local JavWord catalog
+# (jav_local_catalog, Agent 1 registry review 2027-01-02). These prefixes are honored
+# only when an explicit hyphen separates prefix and digits, so generic word/year tokens
+# (for example "<word> 2020" or "<word> 1080p") cannot be misread as JAV codes.
+# Legacy JAV_MAKER_PREFIXES behavior is intentionally unchanged.
+JAV_EXTENDED_MAKER_PREFIXES = {
+    "AARM", "ABFK", "ACHJ", "AGAV", "AGKC", "AGMX", "AIAS", "APGH", "AQUFRO", "AQULA",
+    "AQUMA", "ARTV", "ASTR", "ATYA", "AVSW", "BARE", "BBTU", "BHG", "BITU", "BMW",
+    "BNST", "BOMNVD", "BONY", "CAWB", "CJOB", "CRVR", "DEAB", "DMKON", "DSD", "DSDF",
+    "DSOD", "DVEH", "DVMM", "DVRT", "EBWH", "ERDX", "FJIN", "FKOU", "FNS", "FPRE",
+    "GARA", "GGG", "GMA", "GQE", "HALE", "HMIX", "HMN", "HNAMH", "HQIS", "IDPC",
+    "IPVR", "JBD", "JERA", "JIMMY", "JJDA", "JQJ", "JUFE", "JUR", "JUYU", "JYMA",
+    "KAM", "KANZ", "KAVR", "KDMI", "KIWVR", "KMDS", "KOJA", "KPP", "KRBV", "KUSE",
+    "LUCY", "LULU", "LZBS", "MAAN", "MADM", "MADV", "MANX", "MDBM", "MDHR", "MDVR",
+    "MFYD", "MGHT", "MIAB", "MIAE", "MIDA", "MIDD", "MIFD", "MIGD", "MIHD", "MIKR",
+    "MISM", "MIZD", "MKCK", "MKMP", "MMPB", "MMPV", "MNGS", "MOGI", "MQNC", "MREC",
+    "MUCD", "MUKD", "MVG", "MXGS", "MYBA", "MYBAB", "NACT", "NACX", "NAMH", "NASK",
+    "NHDTC", "NIMA", "NSODN", "NSPS", "OFES", "ONCG", "OOMNVD", "PFES", "PKPD", "PMFT",
+    "PPBD", "PTS", "PYM", "RAF", "RBK", "REBD", "RKI", "RLMP", "SAME", "SAN",
+    "SAVR", "SBP", "SCSS", "SDAM", "SIVR", "SNIS", "SNOS", "SODAH", "SODS", "SOE",
+    "SORA", "SPJQJ", "SPONE", "SQTE", "SSPD", "START", "STCV", "STCVS", "STZY", "SUJI",
+    "SUPD", "SVDVD", "SVFLA", "SYKH", "TEK", "TIKB", "TKD", "TKSK", "TOMNVD", "UMAN",
+    "URKK", "USBA", "VEC", "VOD", "VRKM", "VTMN", "WREBSV", "WSA", "YMDS", "YUJ",
+}
+
 JAV_NOISE_PREFIXES = {
     "H264", "H265", "X264", "X265", "AVC", "HEVC", "AAC", "AC3", "DTS", "FLAC", "MP3", "MP4",
     "MKV", "AVI", "WMV", "FHD", "UHD", "HD", "SD", "4K", "8K", "1080P", "720P", "2160P", "480P",
@@ -599,6 +624,9 @@ def extract_jav_code(text: str, allow_generic_fallback: bool = True) -> Optional
         if prefix in JAV_MAKER_PREFIXES:
             return f"{prefix}-{digits}"
 
+        if prefix in JAV_EXTENDED_MAKER_PREFIXES and "-" in full_span:
+            return f"{prefix}-{digits}"
+
         if allow_generic_fallback and has_hyphen and len(prefix) >= 3 and not prefix.isdigit():
             if not re.match(r"^(?:S\d+|E\d+|EP\d+|CD\d+|PT\d+|VOL\d+|PART\d+|DISC\d+)$", prefix):
                 return f"{prefix}-{digits}"
@@ -808,6 +836,7 @@ def parse_release_structure(filename: str, parent_name: str = "") -> Dict[str, A
     jav_code = extract_jav_code(combined, allow_generic_fallback=(explicit_western_studio is None))
     jav_code_validated = bool(jav_code) and (
         jav_code.split("-")[0] in JAV_MAKER_PREFIXES
+        or jav_code.split("-")[0] in JAV_EXTENDED_MAKER_PREFIXES
         or jav_code.startswith(("FC2-PPV-", "HEYZO-"))
         or bool(re.match(r"^\d{6}-\d{3}$", jav_code))
     )

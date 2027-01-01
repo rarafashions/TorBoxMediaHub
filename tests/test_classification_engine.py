@@ -40,9 +40,12 @@ class ClassificationGoldenTests(unittest.TestCase):
         self.assert_classified("Example Series Chinese Anime 01.mkv", "donghua")
 
     def test_japanese_release_parent_with_unknown_code_is_not_anime(self):
+        # d2-multicat-10: SNOS is now a validated registry prefix (trusted local
+        # JavWord catalog evidence), so this fixture uses NGHJ, which stays
+        # unlisted and therefore unverified.
         result = classify_media(
-            "hhd800.com@SNOS-038.mp4",
-            "+++ [FHD] SNOS-038 AVデビュー1周年記念作品 最強ヒロインとSEXできるファン感謝祭",
+            "hhd800.com@NGHJ-038.mp4",
+            "+++ [FHD] NGHJ-038 AVデビュー1周年記念作品 最強ヒロインとSEXできるファン感謝祭",
         )
         self.assertEqual(result["classification_status"], "needs_review")
         self.assertEqual(result["classification_method"], "unverified_code")
@@ -195,7 +198,8 @@ class IndoKeywordPriorityTests(unittest.TestCase):
         )
         self.assertEqual(result["classification_status"], "classified", result)
         self.assertEqual(result["detected_category"], "indo")
-        self.assertEqual(result["classifier_version"], "d2-multicat-9")
+        # d2-multicat-10: JAV registry extension (hyphen-required prefixes, 2027-01-02).
+        self.assertEqual(result["classifier_version"], "d2-multicat-10")
 
     def test_numeric_bracket_tags_never_become_or_match_release_group_rules(self):
         numeric_rule = [{
