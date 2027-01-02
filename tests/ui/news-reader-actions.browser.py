@@ -101,7 +101,10 @@ with tempfile.TemporaryDirectory(prefix="news_reader_qa_") as data:
             body = dialog.locator(".tmh-news-brief__body--full")
             assert body.locator("p").count() == 2
             assert body.evaluate("node => getComputedStyle(node).textAlign") == "justify"
-            assert dialog.locator(".tmh-news-brief__cover").count() == 0
+            cover = dialog.locator(".tmh-news-brief__cover")
+            assert cover.count() == 1
+            assert cover.locator("img").count() == 0
+            assert cover.locator(".tmh-news-pick__fallback").count() == 1
             assert dialog.get_by_role("link", name="Visit Fixture Publisher").get_attribute("href") == article["source_url"]
             with page.expect_popup() as source_popup_info:
                 dialog.get_by_role("link", name="Visit Fixture Publisher").click()

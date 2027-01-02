@@ -12,6 +12,40 @@ import smart_news_service as smart_svc
 from task_test_helpers import wait_task_result
 
 
+class TestNewsArticleBodyCompleteness(unittest.TestCase):
+    def test_tmhs_featured_pick_block_cannot_push_short_rss_body_over_full_floor(self):
+        body = f"{'a' * 190}\n\n{'b' * 190}\n\nFeatured in this guide: {'pick · ' * 24}"
+        chars, paragraphs = smart_svc._news_article_body_completeness(body)
+
+        self.assertLess(chars, 400)
+        self.assertEqual(paragraphs, 2)
+        self.assertEqual(smart_svc._classify_news_article_content("rss_avn_1", body)["content_status"], "short_update")
+
+    def test_genuine_two_paragraph_full_article_remains_full_with_pick_block(self):
+        body = f"{'a' * 205}\n\n{'b' * 205}\n\nFeatured in this guide: {'pick · ' * 24}"
+
+        self.assertEqual(smart_svc._news_article_body_completeness(body), (411, 2))
+        self.assertEqual(smart_svc._classify_news_article_content("rss_avn_2", body)["content_status"], "full_article")
+
+    def test_marker_absent_and_short_paragraphs_keep_existing_thresholds(self):
+        full_body = f"{'a' * 200}\n\n{'b' * 200}"
+        one_paragraph = "a" * 500
+        short_body = f"{'a' * 150}\n\n{'b' * 150}"
+
+        self.assertEqual(smart_svc._news_article_body_completeness(full_body), (401, 2))
+        self.assertEqual(smart_svc._classify_news_article_content("rss_rt_1", full_body)["content_status"], "full_article")
+        self.assertEqual(smart_svc._news_article_body_completeness(one_paragraph), (500, 1))
+        self.assertEqual(smart_svc._classify_news_article_content("rss_rt_2", one_paragraph)["content_status"], "short_update")
+        self.assertEqual(smart_svc._classify_news_article_content("editorial_guide", short_body)["content_status"], "curated_guide")
+
+    def test_all_featured_pick_blocks_are_excluded_but_not_removed_from_body(self):
+        body = f"{'a' * 200}\n\nFeatured in this guide: first pick\n\n{'b' * 200}\n\nFeatured in this guide: second pick"
+
+        self.assertEqual(smart_svc._news_article_body_completeness(body), (401, 2))
+        self.assertIn("Featured in this guide: first pick", body)
+        self.assertIn("Featured in this guide: second pick", body)
+
+
 class TestSmartNewsApp(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -208,6 +242,23 @@ class TestSmartNewsApp(unittest.TestCase):
         self.assertIsNotNone(parasite)
         self.assertTrue(parasite["in_library"])
         self.assertIsNotNone(parasite["media_id"])
+
+    def test_news_payload_labels_rss_short_when_tmhs_pick_block_is_the_only_length_overage(self):
+        body = f"{'a' * 190}\n\n{'b' * 190}\n\nFeatured in this guide: {'pick · ' * 24}"
+        article = {
+            "id": 99, "article_key": "rss_avn_fixture", "category": "adult",
+            "title": "Fixture AVN item", "source_name": "AVN News",
+            "source_url": "https://avn.example.test/item", "published_at": "2027-01-01",
+            "body_text": body, "summary": "Fixture summary", "cover_url": "",
+        }
+        with mock.patch.object(smart_svc, "ensure_seeded"), mock.patch.object(
+            smart_db, "get_news_feed", return_value={"articles": [article], "picks": []}
+        ):
+            payload = smart_svc.get_news_payload("adult")
+
+        self.assertEqual(payload["articles"][0]["content_status"], "short_update")
+        self.assertEqual(payload["articles"][0]["content_label"], "Short feed update")
+        self.assertIn("Featured in this guide:", payload["articles"][0]["body_text"])
 
     def test_news_routes_and_page_shells(self):
         for route in ("/news", "/news/general", "/news/adult"):

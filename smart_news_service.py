@@ -955,6 +955,47 @@ def news_needs_refresh(last_sync: Optional[Dict[str, Any]], *, now: Optional[dat
     return age > NEWS_REFRESH_STALE_SECONDS
 
 
+def _news_article_body_completeness(body_text: Any) -> tuple:
+    """Measure captured prose without the related-pick block appended by TMH."""
+    paragraphs = [
+        paragraph.strip()
+        for paragraph in re.split(r"\n\s*\n", str(body_text or "").strip())
+        if paragraph.strip()
+    ]
+    prose_paragraphs = [
+        paragraph for paragraph in paragraphs
+        if not paragraph.casefold().startswith("featured in this guide:")
+    ]
+    meaningful_body = re.sub(r"\s+", " ", " ".join(prose_paragraphs)).strip()
+    substantive_paragraphs = [
+        paragraph for paragraph in prose_paragraphs
+        if len(re.sub(r"\s+", " ", paragraph).strip()) >= 45
+    ]
+    return len(meaningful_body), len(substantive_paragraphs)
+
+
+def _classify_news_article_content(article_key: Any, body_text: Any) -> Dict[str, str]:
+    """Label full captured text only when TMH-added picks do not satisfy its length floor."""
+    meaningful_chars, substantive_paragraphs = _news_article_body_completeness(body_text)
+    if meaningful_chars >= 400 and substantive_paragraphs >= 2:
+        return {
+            "content_status": "full_article",
+            "content_label": "Full article text captured",
+            "content_notice": "",
+        }
+    if str(article_key or "").startswith("rss_"):
+        return {
+            "content_status": "short_update",
+            "content_label": "Short feed update",
+            "content_notice": "The source text is brief; open the original source for full coverage.",
+        }
+    return {
+        "content_status": "curated_guide",
+        "content_label": "Curated guide",
+        "content_notice": "This is a curated guide, not a captured full article.",
+    }
+
+
 def get_news_payload(category: str, *, article_type: str = "all", query: str = "") -> Dict[str, Any]:
     """Read-only News feed payload; callers start a ``news_refresh`` task when stale."""
     ensure_seeded()
@@ -986,27 +1027,7 @@ def get_news_payload(category: str, *, article_type: str = "all", query: str = "
         art["brief_points"] = saved_brief_points or _build_dynamic_brief_points(art, rel_picks)
         art["brief_points_origin"] = "tmh_editorial" if saved_brief_points else "source_derived"
 
-        body_text = str(art.get("body_text") or "").strip()
-        meaningful_body = re.sub(r"\s+", " ", body_text).strip()
-        body_paragraphs = [
-            paragraph.strip()
-            for paragraph in re.split(r"\n\s*\n", body_text)
-            if len(re.sub(r"\s+", " ", paragraph).strip()) >= 45
-            and not paragraph.strip().lower().startswith("featured in this guide:")
-        ]
-        full_article = len(meaningful_body) >= 400 and len(body_paragraphs) >= 2
-        if full_article:
-            art["content_status"] = "full_article"
-            art["content_label"] = "Full article text captured"
-            art["content_notice"] = ""
-        elif str(key).startswith("rss_"):
-            art["content_status"] = "short_update"
-            art["content_label"] = "Short feed update"
-            art["content_notice"] = "The source text is brief; open the original source for full coverage."
-        else:
-            art["content_status"] = "curated_guide"
-            art["content_label"] = "Curated guide"
-            art["content_notice"] = "This is a curated guide, not a captured full article."
+        art.update(_classify_news_article_content(key, art.get("body_text")))
 
         src_url = _safe_source_url(art.get("source_url"))
         src_name = str(art.get("source_name") or "source").strip()
