@@ -146,6 +146,19 @@ function safeHref(value) {
   }
 }
 
+const XBIZ_GENERIC_COVER_URL = "https://www.xbiz.com/static/images/xbiznews.jpg";
+
+function articleCoverUrl(article) {
+  const coverUrl = safeHref(article && article.cover_url);
+  return coverUrl === XBIZ_GENERIC_COVER_URL ? "" : coverUrl;
+}
+
+function articleVisualCoverUrl(article, relatedPicks = []) {
+  return articleCoverUrl(article)
+    || relatedPicks.map((pick) => safeHref(pick && pick.poster_url)).find(Boolean)
+    || "";
+}
+
 function initialsFor(title) {
   const words = String(title || "").replace(/[^A-Za-z0-9\s]/g, " ").trim().split(/\s+/).filter(Boolean);
   if (!words.length) return "MV";
@@ -2196,21 +2209,27 @@ function openArticleReader(ctx, article, relatedPicks) {
   const bodyText = String(article.body_text || article.summary || "").trim();
   const bodyParagraphs = bodyText.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
   if (!bodyParagraphs.length && bodyText) bodyParagraphs.push(bodyText);
-  const briefCover = safeHref(article.cover_url) || (relatedPicks[0] && safeHref(relatedPicks[0].poster_url)) || "";
+  const briefCover = articleVisualCoverUrl(article, relatedPicks);
+  const briefCoverFallback = () => {
+    const fallback = posterFallbackNode(el, article, true);
+    fallback.style.height = "160px";
+    fallback.style.boxSizing = "border-box";
+    return fallback;
+  };
   const body = el("div", { class: "tmh-news-brief" },
-    briefCover
-      ? el("div", { class: "tmh-news-brief__cover" },
-        el("img", {
+    el("div", { class: "tmh-news-brief__cover" },
+      briefCover
+        ? el("img", {
           src: briefCover,
           alt: article.title || "Brief cover",
           loading: "lazy",
           onerror: (e) => {
-            const box = e.currentTarget && e.currentTarget.parentElement;
-            if (box) box.remove();
+            const img = e.currentTarget;
+            if (img) img.replaceWith(briefCoverFallback());
           },
         })
-      )
-      : null,
+        : briefCoverFallback()
+    ),
     el("div", { class: "tmh-news-hero__meta" },
       article.badge_label ? el("span", { class: "tmh-news-badge", text: article.badge_label }) : null,
       article.content_label ? el("span", { class: "tmh-news-content-label", text: article.content_label }) : null,
@@ -3568,10 +3587,7 @@ function renderNewsResults(container, ctx) {
 
   if (featured) {
     const heroPicks = n.picks.filter((p) => p.article_id === featured.id);
-    const heroBackdrop = featured.cover_url
-      || (heroPicks[0] && heroPicks[0].poster_url)
-      || (visiblePicks[0] && visiblePicks[0].poster_url)
-      || "";
+    const heroBackdrop = articleVisualCoverUrl(featured, heroPicks);
     const eyebrowText = [featured.badge_label || "Featured Brief", featured.source_name || "Editorial"]
       .filter(Boolean)
       .join(" · ");
@@ -3580,7 +3596,7 @@ function renderNewsResults(container, ctx) {
       ? el("div", { class: "tmh-news-side-stories", "aria-label": "Top stories" },
         ...sideArticles.map((art) => {
           const rel = n.picks.filter((p) => p.article_id === art.id);
-          const thumbUrl = art.cover_url || (rel[0] && rel[0].poster_url) || "";
+          const thumbUrl = articleVisualCoverUrl(art, rel);
           const hasInLib = rel.some((p) => p.in_library);
           const statusLabel = rel.length
             ? libraryStatusMeta(hasInLib ? LIBRARY_STATES.IN : LIBRARY_STATES.NOT).label()
@@ -3898,7 +3914,7 @@ function renderNewsResults(container, ctx) {
         el("div", { class: "tmh-news-articles-grid" },
           ...remainingArticles.map((art) => {
             const rel = n.picks.filter((p) => p.article_id === art.id);
-            const cardCover = safeHref(art.cover_url) || (rel[0] && safeHref(rel[0].poster_url)) || "";
+            const cardCover = articleVisualCoverUrl(art, rel);
             return el("article", { class: "tmh-news-card" },
               el("div", {},
                 el("div", { class: "tmh-news-card__cover" },
