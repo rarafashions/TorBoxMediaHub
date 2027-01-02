@@ -100,22 +100,19 @@ export function torboxRequest(spec = {}) {
 /** Provider page -> TorBox WebDL (English Adult detail). */
 export function webdlPageRequest(spec = {}) {
   const body = { kind: "webdl", url: spec.url || "", title: spec.title || "" };
-  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
-  if (spec.metadata) body.metadata = spec.metadata;
-  const poster = downloadablePoster(spec.posterUrl);
-  const resolved = poster || resolvedPosterUrl(spec);
-  if (resolved) body.poster_url = resolved;
+  appendCommon(body, spec);
   return submitRequest(body);
 }
 
 /** Page URL plus an explicit library category (Indo sites). */
 export function webdlLinkRequest(spec = {}) {
   const body = { kind: "webdl_link", url: spec.url || "", title: spec.title || "" };
-  if (spec.category) body.category = spec.category;
-  if (spec.sourceKey) body.source_key = String(spec.sourceKey).toLowerCase();
-  const poster = downloadablePoster(spec.posterUrl);
-  const resolved = poster || resolvedPosterUrl(spec);
-  if (resolved) body.poster_url = resolved;
+  const normalizeIndoMovie = (value) => String(value || "").trim().toLowerCase() === "indo_movie" ? "indo" : value;
+  appendCommon(body, {
+    ...spec,
+    category: normalizeIndoMovie(spec.category),
+    sourceKey: normalizeIndoMovie(spec.sourceKey),
+  });
   return submitRequest(body);
 }
 

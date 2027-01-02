@@ -45,6 +45,35 @@ function numericSeason(value, fallback = 1) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function seriesDownloadHints(group, release) {
+  const item = (Array.isArray(group && group.items) ? group.items : []).find((row) =>
+    row && (row.metadata || row.source_key || row.poster_url || row.poster || row.metadata_source || Array.isArray(row.subtitles))) || {};
+  const itemMetadata = item.metadata && typeof item.metadata === "object"
+    ? item.metadata
+    : Object.fromEntries([
+      ["name", item.title],
+      ["description", item.overview || item.description],
+      ["poster", item.poster_url || item.poster],
+      ["year", item.year],
+      ["tmdb_id", item.tmdb_id],
+      ["anilist_id", item.anilist_id],
+      ["genres", item.genres],
+      ["cast", item.cast],
+      ["_metadataSource", item.metadata_source],
+    ].filter(([, value]) => value != null && value !== ""));
+  const metadata = release && release.metadata && typeof release.metadata === "object"
+    ? release.metadata
+    : (Object.keys(itemMetadata).length ? itemMetadata : undefined);
+  return {
+    sourceKey: (release && (release.source_key || release.sourceKey)) || item.source_key || undefined,
+    metadata,
+    posterUrl: (release && (release.poster_url || release.posterUrl)) || item.poster_url || item.poster || undefined,
+    subtitles: Array.isArray(release && release.subtitles)
+      ? release.subtitles
+      : (Array.isArray(item.subtitles) ? item.subtitles : undefined),
+  };
+}
+
 function seasonCount(ctx, count) {
   const n = Number(count) || 0;
   return `${ctx.numberLabel(n)} ${n === 1 ? "season" : "seasons"}`;
@@ -137,6 +166,7 @@ function renderEpisodeResults(ctx, host, data, group, season, onSent) {
                   title: release.title || "",
                   seriesTitle: group.title,
                   category: group.category || "tv_show",
+                  ...seriesDownloadHints(group, release),
                   cacheMode: release.cached === true ? "cached" : "uncached",
                   season: numericSeason(season),
                   episode: Number(release.episode) || null,
@@ -200,6 +230,7 @@ function renderSeriesCacheResults(ctx, host, data, group, season, onSent) {
                 title: release.title || "",
                 seriesTitle: group.title,
                 category: group.category || "tv_show",
+                ...seriesDownloadHints(group, release),
                 cacheMode: release.cached ? "cached" : "uncached",
                 season: numericSeason(season),
                 episode: Number(release.episode) || null,

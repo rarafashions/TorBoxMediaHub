@@ -770,6 +770,28 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
     if (cand.historical_only) throw new Error("Search again to obtain a current source before queueing.");
     const isUsenet = cand.kind === "usenet" || Boolean(cand.nzb_url || cand.nzb_item_id);
     const catName = categoryForPick(pick);
+    const exactPickMatch = sourceMatch(pick, cand) === 2;
+    const sourceKey = cand.source_key || cand.sourceKey || (exactPickMatch ? (pick.source_key || pick.sourceKey) : undefined);
+    const pickMetadata = pick.metadata && typeof pick.metadata === "object"
+      ? pick.metadata
+      : Object.fromEntries([
+        ["description", pick.overview || pick.description],
+        ["studio", pick.studio],
+        ["year", pick.year],
+        ["runtime", pick.runtime],
+        ["genres", pick.genres],
+        ["cast", pick.cast],
+        ["tmdb_id", pick.tmdb_id],
+        ["anilist_id", pick.anilist_id],
+        ["_metadataSource", pick.metadata_source],
+      ].filter(([, value]) => value != null && value !== ""));
+    const metadata = (cand.metadata && typeof cand.metadata === "object")
+      ? cand.metadata
+      : (exactPickMatch && Object.keys(pickMetadata).length ? pickMetadata : undefined);
+    const subtitles = Array.isArray(cand.subtitles)
+      ? cand.subtitles
+      : (exactPickMatch && Array.isArray(pick.subtitles) ? pick.subtitles : undefined);
+    const posterUrl = exactPickMatch ? (pick.poster_url || "") : "";
     // Only attach the pick's cover when the selected release matches its title
     // or release code. The shared builder unwraps supported poster proxies.
     const { body: payload } = torboxRequest({
@@ -781,11 +803,21 @@ function openNewsShowcase(ctx, { category = "general", eyebrow = "Curated", titl
       nzbItemId: cand.nzb_item_id || "",
       title: cand.title || (pick && pick.title) || "",
       category: catName,
-      posterUrl: sourceMatch(pick, cand) === 2 ? (pick.poster_url || "") : "",
+      sourceKey,
+      metadata,
+      subtitles,
+      seriesTitle: cand.series_title || (exactPickMatch ? pick.series_title : undefined) || undefined,
+      posterUrl,
     });
     if (cand.source_token) {
       return api("/api/news/agent/direct-source/submit", jsonBody({
-        source_token: cand.source_token, category: catName, poster_url: payload.poster_url || "",
+        source_token: cand.source_token,
+        category: catName,
+        source_key: payload.source_key || undefined,
+        metadata: payload.metadata || undefined,
+        subtitles: payload.subtitles || undefined,
+        series_title: payload.series_title || undefined,
+        poster_url: payload.poster_url || "",
       }));
     }
     return api("/api/download/submit", jsonBody(payload));

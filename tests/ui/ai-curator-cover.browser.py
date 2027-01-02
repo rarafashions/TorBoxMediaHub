@@ -38,13 +38,19 @@ with tempfile.TemporaryDirectory(prefix="ai_cover_qa_") as data:
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 cover1 = "https://images.example.invalid/fixture-one.jpg"
                 cover2 = "https://images.example.invalid/fixture-two.jpg"
+                track = {"language": "en", "url": "https://subs.example.invalid/fixture.srt"}
                 picks = [
                     {"title": "TEST-101 Fixture one", "release_code": "TEST-101", "poster_url": cover1,
+                     "source_key": "curated_fixture", "metadata": {"name": "TEST-101 Fixture one", "_metadataSource": "fixture"},
+                     "subtitles": [track], "series_title": "Fixture series",
                      "direct_sources": [{"kind": "torrent", "title": "TEST-101 Fixture one", "hash": "a" * 40,
                                          "magnet": "magnet:?xt=urn:btih:" + "a" * 40}]},
                     {"title": "TEST-102 Fixture two", "release_code": "TEST-102",
                      "poster_url": "/api/poster?url=" + quote(cover2, safe=""),
-                     "direct_sources": [{"kind": "usenet", "title": "TEST-102 Fixture two", "source_token": "fixture-token"}]},
+                     "source_key": "curated_fixture", "metadata": {"name": "TEST-102 Fixture two", "_metadataSource": "fixture"},
+                     "subtitles": [track], "series_title": "Fixture series",
+                     "direct_sources": [{"kind": "usenet", "title": "TEST-102 Fixture two", "source_token": "fixture-token",
+                                         "source_key": "direct_fixture", "metadata": {"studio": "Fixture studio"}, "subtitles": [track]}]},
                     {"title": "TEST-103 Fixture three", "release_code": "TEST-103", "poster_url": cover1,
                      "direct_sources": [{"kind": "torrent", "title": "Unrelated release", "hash": "b" * 40,
                                          "magnet": "magnet:?xt=urn:btih:" + "b" * 40}]},
@@ -88,12 +94,18 @@ with tempfile.TemporaryDirectory(prefix="ai_cover_qa_") as data:
                 direct = next(body for path, body in calls if path == "/api/news/agent/direct-source/submit")
                 mismatch = next(body for path, body in calls if path == "/api/download/submit" and body.get("title") == "Unrelated release")
                 assert normal["poster_url"] == cover1
+                assert normal["source_key"] == "curated_fixture"
+                assert normal["metadata"]["_metadataSource"] == "fixture"
+                assert normal["subtitles"] == [track] and normal["series_title"] == "Fixture series"
                 assert direct["poster_url"] == cover2 and direct["source_token"] == "fixture-token"
+                assert direct["source_key"] == "direct_fixture"
+                assert direct["metadata"]["studio"] == "Fixture studio"
+                assert direct["subtitles"] == [track] and direct["series_title"] == "Fixture series"
                 assert "poster_url" not in mismatch
                 assert not errors, errors
                 page.close()
             browser.close()
-            print("PASS: AI Curator batch normal/token cover, proxy unwrap, mismatch guard, desktop 1440/1280")
+            print("PASS: AI Curator metadata/source/subtitle/series/cover payloads, proxy unwrap, mismatch guard, desktop 1440/1280")
     finally:
         server.shutdown()
         thread.join()

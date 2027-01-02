@@ -8177,7 +8177,10 @@ import {
           const request = downloadRequest("webdl_link", {
             url: p.item.page_url,
             title: p.item.title,
+            category: p.item.category || "indo",
             sourceKey: "indo",
+            metadata: p.item.metadata || undefined,
+            subtitles: Array.isArray(p.item.subtitles) ? p.item.subtitles : undefined,
             posterUrl: p.item.poster_url,
           });
           const data = await api(request.endpoint, jsonBody(request.body));
@@ -8804,11 +8807,14 @@ import {
 
   function adultWebdlRequest(merged, tpdb, page) {
     const metadata = adultMeta(merged, tpdb, page);
+    metadata._metadataSource = "adult_provider";
     return downloadRequest("webdl", {
       url: merged.page_url,
       title: merged.title,
       sourceKey: "adult_feed",
       metadata,
+      subtitles: Array.isArray(merged.subtitles) ? merged.subtitles : (Array.isArray(page.subtitles) ? page.subtitles : undefined),
+      seriesTitle: merged.series_title || undefined,
       posterUrl: metadata.poster,
     });
   }
@@ -10760,6 +10766,7 @@ function selectCuratedSub(subId) {
     button.addEventListener("click", async (event) => {
       const metadata = {
         ...meta,
+        ...(row.metadata && typeof row.metadata === "object" ? row.metadata : {}),
         name: meta.name || row.title || "Release",
       };
       try {
@@ -10770,10 +10777,12 @@ function selectCuratedSub(subId) {
             nzbItemId: row.nzb_item_id,
             cacheMode: kind === "cached" ? "cached" : "uncached",
             title: row.title || meta.name,
-            category: meta.category || "english_adult",
-            sourceKey: "adult_feed",
+            category: row.category || meta.category || "english_adult",
+            sourceKey: row.source_key || meta.source_key || "adult_feed",
             metadata,
-            posterUrl: kind === "usenet" ? "" : meta.poster,
+            subtitles: Array.isArray(row.subtitles) ? row.subtitles : (Array.isArray(meta.subtitles) ? meta.subtitles : undefined),
+            posterUrl: kind === "usenet" ? "" : (row.poster_url || row.poster || meta.poster),
+            seriesTitle: row.series_title || meta.series_title || undefined,
           });
           const result = await api(request.endpoint, jsonBody(request.body));
           toast(result.message || "Sent to TorBox Cloud. Auto-import to the Library is running.");
@@ -10836,7 +10845,12 @@ function selectCuratedSub(subId) {
             const request = downloadRequest("webdl_hoster", {
               url: card.original_url || stream.url,
               title: stream.name || meta.name || "Direct Link",
-              sourceKey: "adult_feed",
+              sourceKey: stream.source_key || meta.source_key || "adult_feed",
+              category: meta.category || "english_adult",
+              metadata: stream.metadata && typeof stream.metadata === "object" ? stream.metadata : meta,
+              subtitles: Array.isArray(stream.subtitles) ? stream.subtitles : (Array.isArray(meta.subtitles) ? meta.subtitles : undefined),
+              posterUrl: stream.poster_url || stream.poster || meta.poster,
+              seriesTitle: stream.series_title || meta.series_title || undefined,
             });
             const result = await api(request.endpoint, jsonBody(request.body));
             sendStatus.textContent = result.message || "Direct Link sent to TorBox. Progress is tracked in the download status.";
