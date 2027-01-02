@@ -141,6 +141,67 @@ class PosterDatabaseFixture(unittest.TestCase):
             row=conn.execute("SELECT local_poster_path,poster_url,poster_status FROM media_items WHERE id=1").fetchone()
         self.assertEqual(tuple(row),(self.valid_poster_path,"https://example.test/old.jpg","found"))
 
+    def test_confirmed_cover_heals_stale_load_error_for_newer_cached_file(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET local_poster_path=?, poster_url=?, poster_status='load_error', "
+                "poster_error='Browser failed to render the cached poster.', poster_source='browser', "
+                "poster_checked_at='2020-01-01T00:00:00' WHERE id=1",
+                (self.valid_poster_path, "https://example.test/cover.webp"),
+            )
+        self.assertFalse(db.update_media_poster_state(
+            1, local_poster_path=self.valid_poster_path, status="found",
+            source="roxxy", only_if_missing=True, replace_unusable=True,
+        ))
+        item = db.get_media_item(1)
+        self.assertEqual(item["poster_status"], "found")
+        self.assertIsNone(item["poster_error"])
+        self.assertEqual(item["poster_source"], "roxxy")
+        self.assertEqual(item["local_poster_path"], self.valid_poster_path)
+        self.assertEqual(item["poster_url"], "https://example.test/cover.webp")
+        self.assertNotEqual(item["poster_checked_at"], "2020-01-01T00:00:00")
+
+    def test_confirmed_cover_keeps_load_error_recorded_after_cached_file(self):
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET local_poster_path=?, poster_url=?, poster_status='load_error', "
+                "poster_error='Browser failed to render the cached poster.', poster_source='browser', "
+                "poster_checked_at='2999-01-01T00:00:00' WHERE id=1",
+                (self.valid_poster_path, "https://example.test/cover.webp"),
+            )
+        self.assertFalse(db.update_media_poster_state(
+            1, local_poster_path=self.valid_poster_path, status="found",
+            source="roxxy", only_if_missing=True, replace_unusable=True,
+        ))
+        item = db.get_media_item(1)
+        self.assertEqual(item["poster_status"], "load_error")
+        self.assertEqual(item["poster_error"], "Browser failed to render the cached poster.")
+        self.assertEqual(item["poster_source"], "browser")
+        self.assertEqual(item["poster_checked_at"], "2999-01-01T00:00:00")
+
+    def test_fresh_incoming_cover_heals_load_error_older_than_download(self):
+        old_path = os.path.join(self.temp_dir.name, "old-cover.jpg")
+        with open(old_path, "wb") as poster_file:
+            poster_file.write(b"\xff\xd8\xff" + (b"x" * 3000))
+        os.utime(old_path, (1577836800, 1577836800))
+        with db.get_connection() as conn:
+            conn.execute(
+                "UPDATE media_items SET local_poster_path=?, poster_url=?, poster_status='load_error', "
+                "poster_error='Browser failed to render the cached poster.', poster_source='browser', "
+                "poster_checked_at='2021-01-01T00:00:00' WHERE id=1",
+                (old_path, "https://example.test/cover.webp"),
+            )
+        self.assertFalse(db.update_media_poster_state(
+            1, local_poster_path=self.valid_poster_path, status="found",
+            source="tmdb", only_if_missing=True, replace_unusable=True,
+        ))
+        item = db.get_media_item(1)
+        self.assertEqual(item["poster_status"], "found")
+        self.assertIsNone(item["poster_error"])
+        self.assertEqual(item["poster_source"], "tmdb")
+        self.assertEqual(item["local_poster_path"], old_path)
+        self.assertEqual(item["poster_url"], "https://example.test/cover.webp")
+
     def test_missing_local_cover_is_not_reported_found(self):
         with db.get_connection() as conn:
             conn.execute("UPDATE media_items SET local_poster_path=?,poster_status='not_checked' WHERE id=1", ("missing-file.jpg",))

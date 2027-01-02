@@ -2664,7 +2664,9 @@ def update_media_poster_state(
     When ``only_if_missing`` is set, an existing manual poster or valid local
     cover is preserved. ``replace_unusable`` additionally lets automatic
     enrichment replace a stale/broken auto poster URL or missing local file
-    when the incoming result carries a valid local cover image.
+    when the incoming result carries a valid local cover image. A stale browser
+    ``load_error`` is cleared only when a confirmed incoming cover arrives and
+    the valid cached file is newer than that error.
     """
     status = str(status or "not_checked").strip().lower()
     if status not in VALID_POSTER_STATUSES:
@@ -2676,13 +2678,15 @@ def update_media_poster_state(
         if only_if_missing and own_conn:
             active_conn.execute("BEGIN IMMEDIATE")
         row = active_conn.execute(
-            "SELECT poster_is_manual, local_poster_path, poster_url, poster_status FROM media_items WHERE id = ?", (media_id,)
+            "SELECT poster_is_manual, local_poster_path, poster_url, poster_status, "
+            "poster_checked_at, poster_source FROM media_items WHERE id = ?", (media_id,)
         ).fetchone()
         if not row:
             return False
         currently_manual = bool(row["poster_is_manual"])
         if only_if_missing:
-            existing_usable = currently_manual or _is_valid_poster_file(row["local_poster_path"])
+            cached_valid = _is_valid_poster_file(row["local_poster_path"])
+            existing_usable = currently_manual or cached_valid
             incoming_usable = (
                 status in ("found", "manual")
                 and _is_valid_poster_file(local_poster_path)
@@ -2698,11 +2702,35 @@ def update_media_poster_state(
             if has_existing_choice and not replace_broken:
                 # Consolidation may have just shared a cached cover before this
                 # guarded write. Reflect only a valid local image, without changing
-                # the chosen path, URL, manual choice, or a prior load error.
-                if (not currently_manual and row["poster_status"] in ("not_checked", "missing")
-                        and _is_valid_poster_file(row["local_poster_path"])):
-                    active_conn.execute("UPDATE media_items SET poster_status='found', poster_error=NULL, "
-                                 "poster_source=COALESCE(poster_source,'existing_cache') WHERE id=?", (media_id,))
+                # the chosen path, URL, or manual choice. A prior browser load error
+                # is kept unless a confirmed incoming cover supersedes it with a
+                # cached file written after that error was recorded.
+                if not currently_manual and cached_valid:
+                    if row["poster_status"] in ("not_checked", "missing"):
+                        active_conn.execute("UPDATE media_items SET poster_status='found', poster_error=NULL, "
+                                     "poster_source=COALESCE(poster_source,'existing_cache') WHERE id=?", (media_id,))
+                    elif (
+                        row["poster_status"] == "load_error"
+                        and incoming_usable
+                        and (
+                            _poster_cache_newer_than_checked_at(
+                                row["local_poster_path"], row["poster_checked_at"]
+                            )
+                            or _poster_cache_newer_than_checked_at(
+                                local_poster_path, row["poster_checked_at"]
+                            )
+                        )
+                    ):
+                        healed_source = (
+                            (source or "").strip()
+                            or row["poster_source"]
+                            or "existing_cache"
+                        )
+                        active_conn.execute(
+                            "UPDATE media_items SET poster_status='found', poster_error=NULL, "
+                            "poster_checked_at=?, poster_source=? WHERE id=?",
+                            (now, healed_source, media_id),
+                        )
                 if own_conn:
                     active_conn.commit()
                 return False
@@ -4179,6 +4207,23 @@ def _is_valid_poster_file(path: Optional[str]) -> bool:
         )
     except OSError:
         return False
+
+
+def _poster_cache_newer_than_checked_at(path: Optional[str], checked_at: Optional[str]) -> bool:
+    """True when a valid cached poster file was written after the last load error."""
+    if not path:
+        return False
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return False
+    if not checked_at:
+        return True
+    try:
+        checked_ts = datetime.fromisoformat(str(checked_at)).timestamp()
+    except (TypeError, ValueError):
+        return True
+    return mtime >= checked_ts
 
 
 def normalize_series_identity_title(value: Any) -> str:
