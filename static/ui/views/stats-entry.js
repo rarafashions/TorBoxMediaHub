@@ -16,7 +16,7 @@ export function renderStatsView(host, ctx) {
     state, el, row, panel, pill, progressBar,
     api, jsonBody, toast, render, refreshBootstrap, runTask, runAsyncAction,
     numberLabel, pct, CAT_LABELS, formatBytes,
-    catalogTotals, catalogCategoryCounts,
+    catalogTotals, catalogCategoryCounts, openLibraryGap,
   } = ctx;
 
   const running = Boolean(state.task && state.task.running);
@@ -42,12 +42,26 @@ export function renderStatsView(host, ctx) {
   const missingPoster = libraryMissingCount(stats, "missing_poster_count", total, poster);
   const provenanceNote = (kind, aggregate) => {
     const split = libraryGapProvenance(stats, kind, aggregate);
+    const filterKey = kind === "metadata" ? "metadata" : "poster";
+    const label = kind === "metadata" ? "metadata" : "cover";
     return el("p", {
       class: "v6-panel__note tmh-gap-provenance",
       "data-gap-provenance": kind,
       title: "Actionable means a confirmed non-Indo gap; it does not guarantee a provider match. Source-only rows come from category sources.",
-      text: libraryGapProvenanceText(split, numberLabel),
-    });
+    },
+      libraryGapProvenanceText(split, numberLabel),
+      split && split.actionable > 0 && typeof openLibraryGap === "function"
+        ? el("span", { class: "tmh-gap-provenance__action" },
+          el("button", {
+            class: "v6-btn v6-btn--sm", type: "button",
+            text: `Review all ${numberLabel(aggregate)} missing ${label} items in Library`,
+            "aria-label": `Review all ${numberLabel(aggregate)} missing ${label} items in Library; includes source-only and unclassified items`,
+            onclick: () => openLibraryGap(filterKey),
+          }),
+          el("span", { class: "v6-panel__note", text: "Opens the full missing list; source-only or unclassified items may be included." })
+        )
+        : null
+    );
   };
 
   const catCounts = catalogCategoryCounts();
