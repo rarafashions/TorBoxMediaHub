@@ -13,6 +13,146 @@ _DOMAINS = {"general", "jav", "english_adult"}
 _CATEGORIES = {"general_movie", "tv_show", "anime", "donghua", "jav", "english_adult"}
 _MAX_PER_PAGE = 100
 
+# Read-contract bounds and closed vocabularies. These mirror the Phase 5 schema
+# CHECK constraints; the endpoint only reads already-stored values.
+_METADATA_FIELD_KEYS = (
+    "title",
+    "release_date",
+    "year",
+    "runtime",
+    "studio",
+    "director",
+    "actresses",
+    "genres",
+    "rating",
+)
+_ASSET_STATES = (
+    "candidate",
+    "found",
+    "missing",
+    "invalid_url",
+    "invalid_image",
+    "unreachable",
+    "load_error",
+    "unsupported",
+)
+_MAX_METADATA_VALUES_PER_FIELD = 25
+_MAX_ASSET_ITEMS = 50
+
+
+def _metadata_block(conn, item_id: int):
+    """Stored metadata observations grouped per field with explicit resolution.
+
+    Resolution vocabulary (per field and item):
+    - ``missing``: no observation row for the item (item level only; absent
+      fields are listed in ``missing_fields``).
+    - ``single_source``: the field has exactly one distinct stored value (the
+      contributing providers are listed in each value's ``provider_keys``).
+    - ``conflict``: the field has two or more distinct stored values, whether
+      they come from one provider over time or several providers.
+    Item status is ``missing`` with no rows, ``conflict`` if any field
+    conflicts, otherwise ``single_source``.
+    """
+    rows = conn.execute(
+        """SELECT field_key, normalized_value,
+                  GROUP_CONCAT(DISTINCT provider_key) AS provider_keys,
+                  COUNT(*) AS observation_count,
+                  MIN(first_observed_at) AS first_observed_at,
+                  MAX(last_observed_at) AS last_observed_at
+             FROM catalog_metadata_observations
+            WHERE catalog_item_id = ?
+            GROUP BY field_key, normalized_value
+            ORDER BY field_key, last_observed_at DESC, normalized_value""",
+        (item_id,),
+    ).fetchall()
+    total_observations = conn.execute(
+        "SELECT COUNT(*) FROM catalog_metadata_observations WHERE catalog_item_id = ?",
+        (item_id,),
+    ).fetchone()[0]
+
+    by_field = {}
+    for row in rows:
+        by_field.setdefault(str(row["field_key"]), []).append(
+            {
+                "value": row["normalized_value"],
+                "provider_keys": sorted(
+                    part for part in str(row["provider_keys"] or "").split(",") if part
+                ),
+                "observation_count": int(row["observation_count"] or 0),
+                "first_observed_at": row["first_observed_at"],
+                "last_observed_at": row["last_observed_at"],
+            }
+        )
+
+    fields = []
+    item_truncated = False
+    item_status = "single_source"
+    for field_key in _METADATA_FIELD_KEYS:
+        values = by_field.get(field_key)
+        if not values:
+            continue
+        status = "single_source" if len(values) == 1 else "conflict"
+        if status == "conflict":
+            item_status = "conflict"
+        truncated = len(values) > _MAX_METADATA_VALUES_PER_FIELD
+        if truncated:
+            item_truncated = True
+            values = values[:_MAX_METADATA_VALUES_PER_FIELD]
+        fields.append(
+            {
+                "field_key": field_key,
+                "status": status,
+                "values": values,
+                "truncated": truncated,
+            }
+        )
+    if not fields:
+        item_status = "missing"
+    return {
+        "status": item_status,
+        "fields": fields,
+        "missing_fields": [key for key in _METADATA_FIELD_KEYS if key not in by_field],
+        "total_observations": int(total_observations or 0),
+        "truncated": item_truncated,
+    }
+
+
+def _assets_block(conn, item_id: int):
+    """Stored cover asset states only; never paths, hashes, or references."""
+    rows = conn.execute(
+        """SELECT asset_kind, provider_key, state, mime_type, byte_size,
+                  verified_at, updated_at,
+                  CASE WHEN relative_path IS NOT NULL THEN 1 ELSE 0 END AS has_local_file
+             FROM catalog_assets
+            WHERE catalog_item_id = ?
+            ORDER BY updated_at DESC, id DESC""",
+        (item_id,),
+    ).fetchall()
+    counts = {state: 0 for state in _ASSET_STATES}
+    for row in rows:
+        state = str(row["state"] or "")
+        if state in counts:
+            counts[state] += 1
+    items = [
+        {
+            "asset_kind": row["asset_kind"],
+            "provider_key": row["provider_key"],
+            "state": row["state"],
+            "mime_type": row["mime_type"],
+            "byte_size": row["byte_size"],
+            "verified_at": row["verified_at"],
+            "updated_at": row["updated_at"],
+            "has_local_file": bool(row["has_local_file"]),
+        }
+        for row in rows[:_MAX_ASSET_ITEMS]
+    ]
+    return {
+        "items": items,
+        "total": len(rows),
+        "counts": counts,
+        "truncated": len(rows) > _MAX_ASSET_ITEMS,
+    }
+
 
 def _error(message: str, status: int):
     return jsonify({"ok": False, "error": message}), status
@@ -150,6 +290,8 @@ def list_catalog_items():
 def get_catalog_item(item_id: int):
     """Return durable identity/provenance with account-scoped cache freshness."""
     sources_by_item = {}
+    metadata = None
+    assets = None
     try:
         with db.get_connection() as conn:
             row = conn.execute(
@@ -185,6 +327,8 @@ def get_catalog_item(item_id: int):
                     source["release_identity"],
                 )
                 sources_by_item.setdefault(item_id, {})[int(source["source_id"])] = identity
+            metadata = _metadata_block(conn, item_id)
+            assets = _assets_block(conn, item_id)
     except Exception:
         return _error("Catalog data is unavailable.", 500)
 
@@ -219,4 +363,6 @@ def get_catalog_item(item_id: int):
     ]
     item["sources"] = source_items
     item["cache_counts"] = _cache_counts_for_item(item_id, sources_by_item, states)
+    item["metadata"] = metadata
+    item["assets"] = assets
     return jsonify({"ok": True, "item": item})
