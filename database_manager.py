@@ -11,7 +11,7 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 LOGGER = logging.getLogger(__name__)
@@ -2792,6 +2792,113 @@ def clear_manual_poster_selection(media_id: int) -> bool:
             (now, now, media_id),
         )
         return cur.rowcount > 0
+
+
+POSTER_AUDIT_LOAD_ERROR = "Cached poster file is missing or invalid."
+
+
+def reconcile_stale_poster_paths(
+    dry_run: bool = True,
+    *,
+    batch_size: int = 200,
+    should_cancel: Optional[Callable[[], Any]] = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
+) -> Dict[str, Any]:
+    """Validate cached poster files for ``found``/``manual`` rows.
+
+    Deterministic, local-only and provider-free. A row whose stored
+    ``local_poster_path`` is missing or is not a valid cached image is moved to
+    ``load_error``. Only ``poster_status``, ``poster_error`` and
+    ``poster_checked_at`` change; ``poster_url``, ``local_poster_path``,
+    ``poster_source``, ``poster_is_manual`` and ``updated_at`` stay untouched
+    so manual selections and retry inputs are preserved. ``dry_run`` validates
+    and counts stale candidates without writing. Rows already in any status
+    other than ``found``/``manual`` (or with an empty path) are skipped.
+    """
+    summary: Dict[str, Any] = {
+        "dry_run": bool(dry_run),
+        "scanned": 0,
+        "valid": 0,
+        "stale": 0,
+        "repaired": 0,
+        "skipped": 0,
+        "stale_found": 0,
+        "stale_manual": 0,
+    }
+    limit = max(1, int(batch_size or 1))
+    with get_connection() as conn:
+        total = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM media_items "
+                "WHERE poster_status IN ('found', 'manual') "
+                "AND COALESCE(local_poster_path, '') <> ''"
+            ).fetchone()[0]
+            or 0
+        )
+        last_id = 0
+        while True:
+            rows = conn.execute(
+                "SELECT id, poster_status, local_poster_path FROM media_items "
+                "WHERE poster_status IN ('found', 'manual') "
+                "AND COALESCE(local_poster_path, '') <> '' AND id > ? "
+                "ORDER BY id ASC LIMIT ?",
+                (last_id, limit),
+            ).fetchall()
+            if not rows:
+                break
+            changed_in_batch = 0
+            try:
+                for row in rows:
+                    if should_cancel is not None:
+                        should_cancel()
+                    media_id = int(row["id"])
+                    last_id = media_id
+                    status = str(row["poster_status"] or "")
+                    path = str(row["local_poster_path"] or "")
+                    summary["scanned"] += 1
+                    if _is_valid_poster_file(path):
+                        summary["valid"] += 1
+                    else:
+                        summary["stale"] += 1
+                        if status == "manual":
+                            summary["stale_manual"] += 1
+                        elif status == "found":
+                            summary["stale_found"] += 1
+                        if not dry_run:
+                            current = conn.execute(
+                                "SELECT poster_status, local_poster_path FROM media_items WHERE id = ?",
+                                (media_id,),
+                            ).fetchone()
+                            if (
+                                current is None
+                                or str(current["poster_status"] or "") != status
+                                or str(current["local_poster_path"] or "") != path
+                                or _is_valid_poster_file(path)
+                            ):
+                                summary["skipped"] += 1
+                            else:
+                                now = datetime.now().isoformat(timespec="seconds")
+                                cur = conn.execute(
+                                    "UPDATE media_items SET poster_status = 'load_error', "
+                                    "poster_error = ?, poster_checked_at = ? "
+                                    "WHERE id = ? AND poster_status = ? AND local_poster_path = ?",
+                                    (POSTER_AUDIT_LOAD_ERROR, now, media_id, status, path),
+                                )
+                                if cur.rowcount > 0:
+                                    summary["repaired"] += 1
+                                    changed_in_batch += 1
+                                else:
+                                    summary["skipped"] += 1
+                    if on_progress is not None:
+                        on_progress(summary["scanned"], total)
+            except BaseException:
+                if not dry_run:
+                    conn.rollback()
+                raise
+            if changed_in_batch:
+                conn.commit()
+    return summary
+
 
 def _classification_json(value: Any) -> str:
     try:

@@ -26,7 +26,7 @@ from import_policy import (
     normalize_media_entry_payload,
 )
 from roxxy_module import invalidate_library_index
-from task_state import TASK_MGR
+from task_state import TASK_MGR, TaskCancelled
 from torbox_api import _attach_cloud_stream_for_probe
 
 logger = logging.getLogger("app")
@@ -1529,6 +1529,55 @@ def _batch_subtitle_worker(media_ids: Optional[List[int]] = None) -> Dict[str, A
     summary = result.get("summary") or "Subtitle search finished."
     TASK_MGR.finish(summary)
     return {"task": "batch_subtitle", **result, "summary": summary}
+
+
+def _poster_audit_worker(dry_run: bool = True) -> Dict[str, Any]:
+    """Validate cached poster files and flag stale ``found``/``manual`` rows.
+
+    Provider-free and idempotent. Dry run is the default; a real repair only
+    runs when the caller explicitly passes ``dry_run=False``. Only
+    ``poster_status``, ``poster_error`` and ``poster_checked_at`` change;
+    chosen URLs, local paths, sources, manual locks and ``updated_at`` stay
+    untouched.
+    """
+    dry_run = True if dry_run is None else bool(dry_run)
+    mode = "dry run" if dry_run else "repair"
+    TASK_MGR.update(total=0, current=0, message=f"Poster audit ({mode})...")
+
+    def _progress(scanned: int, total: int) -> None:
+        TASK_MGR.update(
+            current=scanned,
+            total=total,
+            message=f"Poster audit ({mode}): {scanned}/{total} checked",
+        )
+
+    try:
+        summary = db.reconcile_stale_poster_paths(
+            dry_run=dry_run,
+            should_cancel=TASK_MGR.raise_if_cancelled,
+            on_progress=_progress,
+        )
+        if dry_run:
+            message = (
+                f"Poster audit dry run completed: {summary['stale']} stale of "
+                f"{summary['scanned']} checked; no changes written."
+            )
+        else:
+            message = (
+                f"Poster audit completed: {summary['repaired']} repaired, "
+                f"{summary['skipped']} skipped of {summary['stale']} stale; "
+                f"{summary['scanned']} checked."
+            )
+        result = {"task": "poster_audit", "ok": True, **summary, "summary": message}
+        TASK_MGR.set_result(result)
+        TASK_MGR.finish(message)
+        return result
+    except TaskCancelled:
+        TASK_MGR.finish("Poster audit cancelled by user. Saved changes were kept.")
+        raise
+    except Exception as exc:
+        TASK_MGR.fail(f"Poster audit failed: {exc}")
+        return {"task": "poster_audit", "ok": False, "error": str(exc)}
 
 
 def _auto_enrich_eligible(item: Dict[str, Any]) -> bool:

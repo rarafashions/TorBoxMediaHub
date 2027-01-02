@@ -8,6 +8,7 @@ from library_workers import (
     _batch_subtitle_worker,
     _gradual_reenrich_worker,
     _naming_classification_worker,
+    _poster_audit_worker,
     _scan_local_folders_worker,
 )
 from task_state import TASK_MGR, TaskCancelled, task_label
@@ -421,6 +422,28 @@ def api_task_batch_subtitle():
         result["media_ids"] = media_ids
         result["ignored_media_ids"] = ignored_ids
     return jsonify(result)
+
+
+@bp.route("/api/tasks/poster-audit", methods=["POST"])
+def api_task_poster_audit():
+    """Validate cached poster paths. Safe by default: dry run unless opted out."""
+    payload = request.get_json(silent=True)
+    if payload is None:
+        payload = {}
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "A JSON object body is required."}), 400
+    dry_run = payload.get("dry_run", True)
+    if not isinstance(dry_run, bool):
+        return jsonify({"ok": False, "error": "dry_run must be a boolean."}), 400
+    message = (
+        "Starting poster audit dry run..."
+        if dry_run
+        else "Starting poster audit repair..."
+    )
+    if not TASK_MGR.start("poster_audit", message):
+        return _task_conflict("Another background task is already running.")
+    _spawn_or_fail("poster_audit", _poster_audit_worker, (dry_run,))
+    return jsonify({"ok": True, "task": TASK_MGR.status()})
 
 
 @bp.route("/api/task/status", methods=["GET"])

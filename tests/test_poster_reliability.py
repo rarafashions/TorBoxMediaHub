@@ -622,3 +622,374 @@ class PosterStartupMigrationTests(unittest.TestCase):
         self.assertEqual(row["local_poster_path"], "manual-cache.jpg")
         self.assertEqual(row["poster_is_manual"], 1)
         self.assertEqual(row["poster_status"], "manual")
+
+
+class PosterAuditReconciliationTests(unittest.TestCase):
+    """Poster audit validates cached poster files for found/manual rows."""
+
+    SUMMARY_KEYS = {
+        "dry_run", "scanned", "valid", "stale", "repaired", "skipped",
+        "stale_found", "stale_manual",
+    }
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self._old = (db.DB_DIR, db.DB_PATH, db.CACHE_DIR, db.BACKUP_DIR, db.PLAYLIST_DIR)
+        for name, value in (
+            ("DB_DIR", self.temp_dir.name),
+            ("DB_PATH", os.path.join(self.temp_dir.name, "torbox_media_hub.db")),
+            ("CACHE_DIR", os.path.join(self.temp_dir.name, "cache")),
+            ("BACKUP_DIR", os.path.join(self.temp_dir.name, "backups")),
+            ("PLAYLIST_DIR", os.path.join(self.temp_dir.name, "playlists")),
+        ):
+            setattr(db, name, value)
+        db.init_db()
+        self.valid_poster = self._write_file("valid.jpg", b"\xff\xd8\xff" + (b"x" * 3000))
+        self.truncated_poster = self._write_file("truncated.jpg", b"\xff\xd8\xff" + (b"x" * 10))
+        self.not_image_poster = self._write_file("not-image.jpg", b"<html>" + (b"x" * 3000))
+        self.missing_poster = os.path.join(self.temp_dir.name, "gone.jpg")
+
+    def tearDown(self):
+        (db.DB_DIR, db.DB_PATH, db.CACHE_DIR, db.BACKUP_DIR, db.PLAYLIST_DIR) = self._old
+        self.temp_dir.cleanup()
+
+    def _write_file(self, name, content):
+        path = os.path.join(self.temp_dir.name, name)
+        with open(path, "wb") as handle:
+            handle.write(content)
+        return path
+
+    def _insert(
+        self,
+        unique_key,
+        *,
+        poster_status,
+        local_poster_path,
+        poster_url="https://img.example/cover.jpg",
+        poster_source="tmdb",
+        poster_is_manual=0,
+        poster_error=None,
+        poster_checked_at="2026-11-01T00:00:00",
+        content_category="general_movie",
+        classification_status="classified",
+        has_metadata=1,
+        updated_at="2026-01-01T00:00:00",
+    ):
+        with db.get_connection() as conn:
+            cursor = conn.execute(
+                "INSERT INTO media_items"
+                " (unique_key, file_name, title, content_category, source_type,"
+                "  has_metadata, classification_status, poster_status, poster_url,"
+                "  local_poster_path, poster_source, poster_is_manual, poster_error,"
+                "  poster_checked_at, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, 'cloud', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    unique_key, f"{unique_key}.mkv", unique_key, content_category,
+                    has_metadata, classification_status, poster_status, poster_url,
+                    local_poster_path, poster_source, poster_is_manual, poster_error,
+                    poster_checked_at, "2026-01-01T00:00:00", updated_at,
+                ),
+            )
+            conn.commit()
+            return int(cursor.lastrowid)
+
+    def _row(self, media_id):
+        with db.get_connection() as conn:
+            return dict(
+                conn.execute("SELECT * FROM media_items WHERE id = ?", (media_id,)).fetchone()
+            )
+
+    def test_dry_run_reports_candidates_without_writing(self):
+        valid_id = self._insert("valid", poster_status="found", local_poster_path=self.valid_poster)
+        stale_id = self._insert("stale", poster_status="found", local_poster_path=self.missing_poster)
+        manual_id = self._insert(
+            "manual-stale", poster_status="manual", local_poster_path=self.truncated_poster,
+            poster_source="manual", poster_is_manual=1,
+            poster_url="https://img.example/manual.jpg",
+        )
+        before = {media_id: self._row(media_id) for media_id in (valid_id, stale_id, manual_id)}
+
+        result = db.reconcile_stale_poster_paths(dry_run=True)
+
+        self.assertEqual(result, {
+            "dry_run": True, "scanned": 3, "valid": 1, "stale": 2, "repaired": 0,
+            "skipped": 0, "stale_found": 1, "stale_manual": 1,
+        })
+        self.assertEqual({media_id: self._row(media_id) for media_id in before}, before)
+
+    def test_repair_flags_stale_found_row_and_preserves_choice(self):
+        media_id = self._insert(
+            "stale-found", poster_status="found", local_poster_path=self.missing_poster,
+            poster_url="https://img.example/stale.jpg", poster_source="roxxy",
+            poster_error=None, poster_checked_at="2026-11-01T00:00:00",
+            updated_at="2026-01-01T00:00:00",
+        )
+        self.assertEqual(self._row(media_id)["poster_status"], "found")
+        self.assertEqual(db.get_media_item(media_id)["poster_status"], "load_error")
+
+        result = db.reconcile_stale_poster_paths(dry_run=False)
+
+        self.assertEqual(set(result), self.SUMMARY_KEYS)
+        self.assertEqual(result["scanned"], 1)
+        self.assertEqual(result["stale"], 1)
+        self.assertEqual(result["stale_found"], 1)
+        self.assertEqual(result["repaired"], 1)
+        self.assertEqual(result["skipped"], 0)
+        row = self._row(media_id)
+        self.assertEqual(row["poster_status"], "load_error")
+        self.assertEqual(row["poster_error"], "Cached poster file is missing or invalid.")
+        self.assertNotEqual(row["poster_checked_at"], "2026-11-01T00:00:00")
+        self.assertEqual(row["poster_url"], "https://img.example/stale.jpg")
+        self.assertEqual(row["local_poster_path"], self.missing_poster)
+        self.assertEqual(row["poster_source"], "roxxy")
+        self.assertEqual(row["poster_is_manual"], 0)
+        self.assertEqual(row["updated_at"], "2026-01-01T00:00:00")
+        item = db.get_media_item(media_id)
+        self.assertFalse(item["has_poster"])
+        self.assertEqual(item["poster_status"], "load_error")
+
+    def test_repair_flags_truncated_and_unrecognized_cached_files(self):
+        truncated_id = self._insert(
+            "tiny", poster_status="found", local_poster_path=self.truncated_poster,
+        )
+        invalid_id = self._insert(
+            "html", poster_status="found", local_poster_path=self.not_image_poster,
+        )
+        valid_id = self._insert(
+            "valid", poster_status="found", local_poster_path=self.valid_poster,
+        )
+
+        result = db.reconcile_stale_poster_paths(dry_run=False)
+
+        self.assertEqual(result["scanned"], 3)
+        self.assertEqual(result["valid"], 1)
+        self.assertEqual(result["stale"], 2)
+        self.assertEqual(result["repaired"], 2)
+        self.assertEqual(self._row(truncated_id)["poster_status"], "load_error")
+        self.assertEqual(self._row(invalid_id)["poster_status"], "load_error")
+        self.assertEqual(self._row(valid_id)["poster_status"], "found")
+
+    def test_manual_stale_row_flips_status_and_keeps_manual_choice(self):
+        media_id = self._insert(
+            "manual-stale", poster_status="manual", local_poster_path=self.missing_poster,
+            poster_url="https://img.example/manual.jpg", poster_source="manual",
+            poster_is_manual=1, updated_at="2026-02-02T00:00:00",
+        )
+
+        result = db.reconcile_stale_poster_paths(dry_run=False)
+
+        self.assertEqual(result["stale_manual"], 1)
+        self.assertEqual(result["repaired"], 1)
+        row = self._row(media_id)
+        self.assertEqual(row["poster_status"], "load_error")
+        self.assertEqual(row["poster_error"], "Cached poster file is missing or invalid.")
+        self.assertEqual(row["poster_is_manual"], 1)
+        self.assertEqual(row["poster_url"], "https://img.example/manual.jpg")
+        self.assertEqual(row["local_poster_path"], self.missing_poster)
+        self.assertEqual(row["poster_source"], "manual")
+        self.assertEqual(row["updated_at"], "2026-02-02T00:00:00")
+        self.assertFalse(db.get_media_item(media_id)["has_poster"])
+
+    def test_other_statuses_and_empty_paths_are_not_touched(self):
+        ids = (
+            self._insert("not-checked", poster_status="not_checked",
+                         local_poster_path=self.missing_poster),
+            self._insert("missing", poster_status="missing",
+                         local_poster_path=self.missing_poster),
+            self._insert("load-error", poster_status="load_error",
+                         local_poster_path=self.missing_poster,
+                         poster_error="Browser failed to render the cached poster."),
+            self._insert("invalid-image", poster_status="invalid_image",
+                         local_poster_path=self.missing_poster),
+            self._insert("no-path", poster_status="found", local_poster_path=None),
+            self._insert("empty-path", poster_status="manual", local_poster_path=""),
+        )
+        before = {media_id: self._row(media_id) for media_id in ids}
+
+        for dry_run in (True, False):
+            result = db.reconcile_stale_poster_paths(dry_run=dry_run)
+            self.assertEqual(result["scanned"], 0)
+            self.assertEqual(result["stale"], 0)
+            self.assertEqual(result["repaired"], 0)
+        self.assertEqual({media_id: self._row(media_id) for media_id in ids}, before)
+
+    def test_second_repair_is_idempotent(self):
+        stale_id = self._insert(
+            "stale", poster_status="found", local_poster_path=self.missing_poster,
+        )
+        first = db.reconcile_stale_poster_paths(dry_run=False)
+        checked_at = self._row(stale_id)["poster_checked_at"]
+
+        second = db.reconcile_stale_poster_paths(dry_run=False)
+
+        self.assertEqual(first["repaired"], 1)
+        self.assertEqual(second["scanned"], 0)
+        self.assertEqual(second["stale"], 0)
+        self.assertEqual(second["repaired"], 0)
+        self.assertEqual(second["skipped"], 0)
+        self.assertEqual(self._row(stale_id)["poster_checked_at"], checked_at)
+
+        valid_id = self._insert(
+            "valid", poster_status="found", local_poster_path=self.valid_poster,
+        )
+        third = db.reconcile_stale_poster_paths(dry_run=False)
+        self.assertEqual(third, {
+            "dry_run": False, "scanned": 1, "valid": 1, "stale": 0,
+            "repaired": 0, "skipped": 0, "stale_found": 0, "stale_manual": 0,
+        })
+        self.assertEqual(self._row(valid_id)["poster_status"], "found")
+
+    def test_row_changed_before_write_is_skipped(self):
+        media_id = self._insert(
+            "racing", poster_status="found", local_poster_path=self.missing_poster,
+        )
+        calls = {"n": 0}
+
+        def race():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                with db.get_connection() as conn:
+                    conn.execute(
+                        "UPDATE media_items SET poster_status = 'missing' WHERE id = ?",
+                        (media_id,),
+                    )
+                    conn.commit()
+
+        result = db.reconcile_stale_poster_paths(dry_run=False, should_cancel=race)
+
+        self.assertEqual(result["stale"], 1)
+        self.assertEqual(result["repaired"], 0)
+        self.assertEqual(result["skipped"], 1)
+        row = self._row(media_id)
+        self.assertEqual(row["poster_status"], "missing")
+        self.assertIsNone(row["poster_error"])
+
+    def test_file_valid_at_revalidation_is_not_flagged(self):
+        media_id = self._insert(
+            "healed", poster_status="found", local_poster_path=self.valid_poster,
+        )
+        with patch.object(db, "_is_valid_poster_file", side_effect=[False, True]):
+            result = db.reconcile_stale_poster_paths(dry_run=False, batch_size=1)
+
+        self.assertEqual(result["stale"], 1)
+        self.assertEqual(result["repaired"], 0)
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(self._row(media_id)["poster_status"], "found")
+
+    def test_batches_paginate_and_report_progress(self):
+        ids = [
+            self._insert(
+                f"row-{index}", poster_status="found",
+                local_poster_path=self.missing_poster if index % 2 else self.valid_poster,
+            )
+            for index in range(5)
+        ]
+        events = []
+
+        result = db.reconcile_stale_poster_paths(
+            dry_run=False, batch_size=2,
+            on_progress=lambda done, total: events.append((done, total)),
+        )
+
+        self.assertEqual(events, [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)])
+        self.assertEqual(result["scanned"], 5)
+        self.assertEqual(result["valid"], 3)
+        self.assertEqual(result["stale"], 2)
+        self.assertEqual(result["repaired"], 2)
+        statuses = [self._row(media_id)["poster_status"] for media_id in ids]
+        self.assertEqual(
+            statuses,
+            ["found", "load_error", "found", "load_error", "found"],
+        )
+
+    def test_cancellation_preserves_committed_batches(self):
+        class StopNow(Exception):
+            pass
+
+        ids = [
+            self._insert(
+                f"cancel-{index}", poster_status="found",
+                local_poster_path=self.missing_poster,
+            )
+            for index in range(3)
+        ]
+        calls = {"n": 0}
+
+        def cancel_on_third():
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise StopNow("stop")
+
+        with self.assertRaises(StopNow):
+            db.reconcile_stale_poster_paths(
+                dry_run=False, batch_size=2, should_cancel=cancel_on_third,
+            )
+
+        statuses = [self._row(media_id)["poster_status"] for media_id in ids]
+        self.assertEqual(statuses, ["load_error", "load_error", "found"])
+
+    def test_summary_contains_only_counts(self):
+        self._insert(
+            "secret-title", poster_status="found", local_poster_path=self.missing_poster,
+            poster_url="https://img.example/secret-cover.jpg",
+        )
+
+        result = db.reconcile_stale_poster_paths(dry_run=False)
+
+        self.assertEqual(set(result), self.SUMMARY_KEYS)
+        encoded = str(result)
+        self.assertNotIn("secret-title", encoded)
+        self.assertNotIn("secret-cover", encoded)
+        self.assertNotIn(self.temp_dir.name, encoded)
+
+    def test_telemetry_split_moves_repaired_rows_to_missing(self):
+        stale_indo = self._insert(
+            "stale-indo", poster_status="found", local_poster_path=self.missing_poster,
+            content_category="indo", has_metadata=0,
+        )
+        stale_jav = self._insert(
+            "stale-jav", poster_status="found", local_poster_path=self.missing_poster,
+            content_category="jav", has_metadata=0,
+        )
+        valid_movie = self._insert(
+            "valid-movie", poster_status="found", local_poster_path=self.valid_poster,
+        )
+        stale_manual = self._insert(
+            "stale-manual", poster_status="manual", local_poster_path=self.missing_poster,
+            poster_is_manual=1, poster_source="manual",
+            content_category="english_adult", has_metadata=0,
+        )
+        already_missing = self._insert(
+            "missing-indo", poster_status="missing", local_poster_path=None,
+            content_category="indo", has_metadata=0,
+        )
+
+        before = db.get_telemetry_stats()
+        self.assertEqual(before["has_poster_count"], 4)
+        self.assertEqual(before["missing_poster_count"], 1)
+        self.assertEqual(before["missing_poster_source_only_count"], 1)
+        self.assertEqual(before["missing_poster_actionable_count"], 0)
+
+        result = db.reconcile_stale_poster_paths(dry_run=False)
+
+        self.assertEqual(result["repaired"], 3)
+        self.assertEqual(result["stale_found"], 2)
+        self.assertEqual(result["stale_manual"], 1)
+        after = db.get_telemetry_stats()
+        self.assertEqual(after["has_poster_count"], 1)
+        self.assertEqual(after["missing_poster_count"], 4)
+        self.assertEqual(after["missing_poster_source_only_count"], 2)
+        self.assertEqual(after["missing_poster_actionable_count"], 2)
+        self.assertEqual(after["missing_poster_unclassified_count"], 0)
+        self.assertEqual(
+            after["missing_poster_source_only_count"]
+            + after["missing_poster_actionable_count"]
+            + after["missing_poster_unclassified_count"],
+            after["missing_poster_count"],
+        )
+        self.assertEqual(after["has_poster_count"] + after["missing_poster_count"], after["total"])
+        self.assertTrue(db.get_media_item(valid_movie)["has_poster"])
+        for media_id in (stale_indo, stale_jav, stale_manual, already_missing):
+            item = db.get_media_item(media_id)
+            self.assertFalse(item["has_poster"])
+            self.assertIn(item["poster_status"], ("load_error", "missing"))

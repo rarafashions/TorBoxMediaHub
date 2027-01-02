@@ -173,6 +173,7 @@ class TaskRouteTests(unittest.TestCase):
             ("/api/tasks/gradual-reenrich", {}),
             ("/api/tasks/batch-subtitle", {}),
             ("/api/tasks/retry-cloud-inspection", {}),
+            ("/api/tasks/poster-audit", {}),
         ):
             with patch.object(routes_tasks, "TASK_MGR", self.mgr):
                 response = self.client.post(path, json=payload)
@@ -244,6 +245,7 @@ class TaskRouteTests(unittest.TestCase):
             ("/api/tasks/batch-subtitle", {}),
             ("/api/tasks/sync-drunkenslug-catalog", {}),
             ("/api/tasks/sync-selected-keywords", {}),
+            ("/api/tasks/poster-audit", {}),
         )
         for path, body in cases:
             with self.subTest(path=path):
