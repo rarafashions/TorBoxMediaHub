@@ -29,6 +29,30 @@ assert.deepEqual(page.body, {
   poster_url: poster,
 });
 
+const feedWebdl = downloadRequest("webdl", {
+  sourceKey: "adult_feed",
+  feedId: "best_all_time",
+  itemId: "fixture-item-42",
+  subtitles: tracks,
+  expectedFilename: "Fixture.Video.mkv",
+  seriesTitle: "Fixture series",
+  season: 2,
+  episode: 4,
+});
+assert.deepEqual(feedWebdl.body, {
+  kind: "webdl",
+  feed_id: "best_all_time",
+  item_id: "fixture-item-42",
+  source_key: "adult_feed",
+  subtitles: tracks,
+  expected_filename: "Fixture.Video.mkv",
+  series_title: "Fixture series",
+  season: 2,
+  episode: 4,
+});
+assert.ok(!("url" in feedWebdl.body));
+assert.ok(!("title" in feedWebdl.body));
+
 const link = downloadRequest("webdl_link", {
   url: "https://indo.example.test/movie",
   title: "Indo fixture",

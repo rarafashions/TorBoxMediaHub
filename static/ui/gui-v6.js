@@ -10627,11 +10627,17 @@ function selectCuratedSub(subId) {
     if (webdlButton) {
       webdlButton.addEventListener("click", () => {
         runAsyncAction(webdlButton, async () => {
-          const feedId = encodeURIComponent(data.feed || state.discover.feeds.feedId);
-          const result = await api(
-            `/api/adult/feeds/${feedId}/${encodeURIComponent(data.id)}/webdl`,
-            jsonBody({})
-          );
+          const request = downloadRequest("webdl", {
+            sourceKey: "adult_feed",
+            feedId: data.feed || state.discover.feeds.feedId,
+            itemId: data.id,
+            subtitles: Array.isArray(data.subtitles) ? data.subtitles : undefined,
+            expectedFilename: data.expected_filename || undefined,
+            seriesTitle: data.series_title || undefined,
+            season: data.season,
+            episode: data.episode,
+          });
+          const result = await api(request.endpoint, jsonBody(request.body));
           toast(result.message || "Link sent to TorBox WebDL.");
           modal.close();
         }, { busyText: "Sending..." }).catch((err) => toast(`Failed to send WebDL: ${err.message}`));

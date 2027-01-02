@@ -99,7 +99,11 @@ export function torboxRequest(spec = {}) {
 
 /** Provider page -> TorBox WebDL (English Adult detail). */
 export function webdlPageRequest(spec = {}) {
-  const body = { kind: "webdl", url: spec.url || "", title: spec.title || "" };
+  const body = { kind: "webdl" };
+  if (spec.url) body.url = spec.url;
+  if (spec.title != null) body.title = spec.title;
+  if (spec.feedId != null) body.feed_id = spec.feedId;
+  if (spec.itemId != null) body.item_id = spec.itemId;
   appendCommon(body, spec);
   return submitRequest(body);
 }

@@ -121,12 +121,23 @@ class DownloadRequestShapeTests(unittest.TestCase):
             with self.subTest(needle=needle):
                 self.assertIn(needle, self.source)
 
+    def test_adult_feed_webdl_uses_download_submit_identity_contract(self):
+        gui = GUI_JS.read_text(encoding="utf-8")
+        self.assertIn('downloadRequest("webdl", {', gui)
+        self.assertIn('sourceKey: "adult_feed",\n            feedId: data.feed || state.discover.feeds.feedId,\n            itemId: data.id,', gui)
+        self.assertIn('api(request.endpoint, jsonBody(request.body))', gui)
+        self.assertNotIn('`/api/adult/feeds/${feedId}/${encodeURIComponent(data.id)}/webdl`', gui)
+        builder = self.source
+        for field in ('body.feed_id = spec.feedId;', 'body.item_id = spec.itemId;'):
+            with self.subTest(field=field):
+                self.assertIn(field, builder)
+
     def test_every_builder_sends_its_kind_to_the_dispatcher(self):
         # Explicit `kind` is the E3 contract: the server must never guess which
         # field set a payload uses.
         for needle in (
             'kind: usenet ? "usenet" : "torrent"',
-            'const body = { kind: "webdl", url: spec.url || "", title: spec.title || "" };',
+            'const body = { kind: "webdl" };',
             'const body = { kind: "webdl_link", url: spec.url || "", title: spec.title || "" };',
             'const body = { kind: "webdl_hoster", url: spec.url || "", title: spec.title || "" };',
             "kind: \"local\",",
