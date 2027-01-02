@@ -3,6 +3,11 @@ import {
   tasteActionButton, tasteBarsNode, tasteChipsNode, tasteFactsNode, tasteLibraryLink,
 } from "./taste-panel.js";
 import { runMonitoredTask } from "../core/task-client.js";
+import {
+  libraryGapProvenance,
+  libraryGapProvenanceText,
+  libraryMissingCount,
+} from "./library-gap-provenance.js";
 
 export const INTELLIGENCE_VIEW = Object.freeze({
   name: "intelligence",
@@ -503,6 +508,17 @@ function commandPanel(ctx) {
   const stats = state.stats || null;
   const count = (key) => (stats ? numberLabel(Number(stats[key] || 0)) : "—");
   const uncategorized = Number((stats || {}).uncategorized_count || 0);
+  const missingMetadata = stats
+    ? Number(libraryMissingCount(stats, "missing_metadata_count", Number(stats.total || 0), Number(stats.has_metadata_count || 0)))
+    : null;
+  const metadataProvenance = stats
+    ? libraryGapProvenance(stats, "metadata", missingMetadata)
+    : null;
+  const metadataNote = stats
+    ? metadataProvenance
+      ? `Breakdown · ${libraryGapProvenanceText(metadataProvenance, numberLabel)}`
+      : "Provider-actionable split unavailable; total may include source-only or unclassified items."
+    : "Statistics are not available yet.";
   const taskRunning = Boolean(state.task && state.task.running);
   const openUncategorized = () => {
     state.q = "";
@@ -554,7 +570,7 @@ function commandPanel(ctx) {
         statCell(count("uncategorized_count"), "Uncategorized videos", "skipped by Re-Enrich Pending"),
         statCell(count("needs_reclassify_count"), "Need reclassification", "pending or older classifier"),
         statCell(count("classification_needs_review_count"), "Needs review", "low-confidence suggestions"),
-        statCell(count("missing_metadata_count"), "Missing metadata", "fetched by Re-Enrich Pending")
+        statCell(stats ? numberLabel(missingMetadata) : "—", "Missing metadata", metadataNote)
       ),
       el("div", { class: "tmh-command__steps" },
         step(1, "Reclassify Pending", "Runs Naming & Classification locally — no providers. It re-checks uncategorized, pending and outdated rows; manual titles, locks and covers stay unchanged.", "Reclassify Pending", "classify", "tmh-action-primary"),

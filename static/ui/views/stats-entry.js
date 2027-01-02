@@ -1,4 +1,10 @@
 /* Stats view module (migrated from gui-v6.js with full parity). */
+import {
+  libraryGapProvenance,
+  libraryGapProvenanceText,
+  libraryMissingCount,
+} from "./library-gap-provenance.js";
+
 export const STATS_VIEW = Object.freeze({
   name: "stats",
   fallback: "gui-v6.js",
@@ -32,6 +38,17 @@ export function renderStatsView(host, ctx) {
   const coverShare = share(poster);
   const metadataShare = share(metadata);
   const subtitleShare = share(subtitles);
+  const missingMetadata = libraryMissingCount(stats, "missing_metadata_count", total, metadata);
+  const missingPoster = libraryMissingCount(stats, "missing_poster_count", total, poster);
+  const provenanceNote = (kind, aggregate) => {
+    const split = libraryGapProvenance(stats, kind, aggregate);
+    return el("p", {
+      class: "v6-panel__note tmh-gap-provenance",
+      "data-gap-provenance": kind,
+      title: "Actionable means a confirmed non-Indo gap; it does not guarantee a provider match. Source-only rows come from category sources.",
+      text: libraryGapProvenanceText(split, numberLabel),
+    });
+  };
 
   const catCounts = catalogCategoryCounts();
   const maxCat = Math.max(1, ...Object.values(catCounts));
@@ -133,8 +150,10 @@ export function renderStatsView(host, ctx) {
         // one row; each bar now measures one readiness signal.
         panel("Library coverage", [], el("div", { class: "v6-bar-list tmh-coverage-list" },
           el("p", { class: "v6-panel__note", text: "Details available across your videos" }),
-          coverageRow("Metadata", stats.missing_metadata_count ?? (total - metadata), metadataShare),
-          coverageRow("Cover artwork", total - poster, coverShare),
+          coverageRow("Metadata", missingMetadata, metadataShare),
+          provenanceNote("metadata", missingMetadata),
+          coverageRow("Cover artwork", missingPoster, coverShare),
+          provenanceNote("poster", missingPoster),
           coverageRow("Subtitles", stats.missing_subtitle_count ?? (total - subtitles), subtitleShare),
           el("p", { class: "tmh-coverage-note", text: "A failed check is different from a missing detail. Review unavailable items before trying again." })
         )),
