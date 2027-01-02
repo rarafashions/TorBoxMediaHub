@@ -96,6 +96,38 @@ class NewsRefreshTaskTests(Phase3NewsBase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["note"], "done")
 
+    def test_successful_manual_refresh_records_daily_category_coverage(self):
+        with patch.object(news_svc, "refresh_news_feed", return_value={
+            "ok": True, "status": "completed", "articles_upserted": 0, "picks_upserted": 0, "note": "done",
+        }), patch.object(news_scheduler, "news_scheduler_enabled", return_value=True):
+            response = self.client.post("/api/news/refresh", json={"category": "general"})
+            result = wait_task_result(self.client, response)
+            state = news_scheduler.daily_refresh_status()
+        self.assertTrue(result["ok"])
+        self.assertEqual(state["completed_categories"], ["general"])
+        self.assertEqual(state["categories_due"], ["adult"])
+
+    def test_auto_refresh_route_claims_one_all_category_task(self):
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
+             patch.object(news_scheduler, "_start_refresh_task", return_value="daily-task") as start, \
+             patch.object(news_scheduler.TASK_MGR, "status", return_value={
+                 "task_id": "daily-task", "task_type": "news_refresh", "running": True,
+             }):
+            first = self.client.post("/api/news/refresh", json={
+                "category": "general", "automatic": True,
+            })
+            second = self.client.post("/api/news/refresh", json={
+                "category": "adult", "automatic": True,
+            })
+            state = news_scheduler.daily_refresh_status()
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.get_json()["task"]["task_id"], "daily-task")
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.get_json()["task"]["result"]["status"], "not_due")
+        self.assertTrue(state["automatic_attempted"])
+        self.assertFalse(state["due"])
+        start.assert_called_once_with("all", trigger="automatic")
+
     def test_cancel_mid_refresh_stops_before_next_source(self):
         mgr = BackgroundTaskManager()
         state = {"cancelled": False}
@@ -116,21 +148,131 @@ class NewsRefreshTaskTests(Phase3NewsBase):
                 news_svc.refresh_news_feed("general")
         mgr.finish("cancelled")
 
-    def test_scheduler_starts_one_task_for_stale_categories(self):
-        stale = {"last_sync": None}
-        with patch.object(smart_db, "get_news_feed", return_value=stale), \
+    def test_daily_refresh_starts_once_and_survives_same_day_repeat(self):
+        now = datetime(2027, 1, 2, 9, 30)
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
              patch.object(news_scheduler, "_start_refresh_task", return_value="task-1") as start:
-            tick = news_scheduler.run_news_scheduler_tick()
-        self.assertTrue(tick["started"])
-        self.assertEqual(tick["categories"], ["general", "adult"])
-        start.assert_called_once_with("all")
+            first = news_scheduler.maybe_start_daily_refresh(now)
+            second = news_scheduler.maybe_start_daily_refresh(now)
+            state = news_scheduler.daily_refresh_status(now)
+        self.assertTrue(first["started"])
+        self.assertEqual(first["categories"], ["general", "adult"])
+        self.assertFalse(second["started"])
+        self.assertTrue(state["automatic_attempted"])
+        self.assertFalse(state["due"])
+        start.assert_called_once_with("all", trigger="automatic")
 
-        fresh = {"last_sync": {"status": "completed", "finished_at": datetime.now().isoformat(timespec="seconds")}}
-        with patch.object(smart_db, "get_news_feed", return_value=fresh), \
+    def test_manual_refresh_satisfies_only_completed_category_for_today(self):
+        now = datetime(2027, 1, 2, 10, 0)
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
+             patch.object(news_scheduler, "_start_refresh_task", return_value="task-adult") as start:
+            news_scheduler.record_manual_refresh_result(
+                "general", {"ok": True, "status": "completed"}, now
+            )
+            state = news_scheduler.daily_refresh_status(now)
+            result = news_scheduler.maybe_start_daily_refresh(now)
+        self.assertEqual(state["categories_due"], ["adult"])
+        self.assertTrue(result["started"])
+        self.assertEqual(result["categories"], ["adult"])
+        start.assert_called_once_with("adult", trigger="automatic")
+
+    def test_manual_all_refresh_satisfies_daily_need(self):
+        now = datetime(2027, 1, 2, 10, 0)
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
              patch.object(news_scheduler, "_start_refresh_task") as start:
-            tick = news_scheduler.run_news_scheduler_tick()
-        self.assertFalse(tick["started"])
+            news_scheduler.record_manual_refresh_result(
+                "all", {"ok": True, "status": "completed"}, now
+            )
+            state = news_scheduler.daily_refresh_status(now)
+            result = news_scheduler.maybe_start_daily_refresh(now)
+        self.assertFalse(state["due"])
+        self.assertEqual(state["status"], "satisfied_by_manual")
+        self.assertFalse(result["started"])
         start.assert_not_called()
+
+    def test_cancelled_auto_attempt_is_recorded_and_not_retried_today(self):
+        now = datetime(2027, 1, 2, 10, 0)
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True):
+            news_scheduler._record_refresh_result(
+                "all", {"ok": False, "status": "cancelled"}, "automatic", now
+            )
+            state = news_scheduler.daily_refresh_status(now)
+        self.assertEqual(state["status"], "cancelled")
+        self.assertFalse(state["due"])
+
+    def test_failed_automatic_attempt_does_not_loop_until_next_local_day(self):
+        today = datetime(2027, 1, 2, 10, 0)
+        tomorrow = datetime(2027, 1, 3, 8, 0)
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
+             patch.object(news_scheduler, "_start_refresh_task", return_value="task-1") as start:
+            news_scheduler.maybe_start_daily_refresh(today)
+            news_scheduler._record_refresh_result(
+                "all", {"ok": False, "status": "failed"}, "automatic", today
+            )
+            state_today = news_scheduler.daily_refresh_status(today)
+            state_tomorrow = news_scheduler.daily_refresh_status(tomorrow)
+            next_day = news_scheduler.maybe_start_daily_refresh(tomorrow)
+        self.assertEqual(state_today["status"], "failed")
+        self.assertFalse(state_today["due"])
+        self.assertTrue(state_tomorrow["due"])
+        self.assertTrue(next_day["started"])
+        self.assertEqual(next_day["categories"], ["general", "adult"])
+        self.assertEqual(start.call_count, 2)
+
+    def test_daily_refresh_defers_when_a_manual_refresh_is_active(self):
+        now = datetime(2027, 1, 2, 10, 0)
+        conflict = {"task_id": "manual-1", "task_type": "news_refresh"}
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
+             patch.object(news_scheduler.TASK_MGR, "active_conflict", return_value=conflict), \
+             patch.object(news_scheduler, "_start_refresh_task") as start:
+            result = news_scheduler.maybe_start_daily_refresh(now)
+            state = news_scheduler.daily_refresh_status(now)
+        self.assertTrue(result["conflict"])
+        self.assertFalse(state["automatic_attempted"])
+        self.assertTrue(state["due"])
+        start.assert_not_called()
+
+    def test_daily_refresh_date_rollover_allows_one_new_attempt(self):
+        today = datetime(2027, 1, 2, 23, 59)
+        tomorrow = datetime(2027, 1, 3, 0, 1)
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
+             patch.object(news_scheduler, "_start_refresh_task", return_value="task-1") as start:
+            news_scheduler.maybe_start_daily_refresh(today)
+            before_rollover = news_scheduler.daily_refresh_status(today)
+            after_rollover = news_scheduler.daily_refresh_status(tomorrow)
+            next_day = news_scheduler.maybe_start_daily_refresh(tomorrow)
+        self.assertFalse(before_rollover["due"])
+        self.assertTrue(after_rollover["due"])
+        self.assertTrue(next_day["started"])
+        self.assertEqual(start.call_count, 2)
+
+    def test_refresh_running_across_midnight_satisfies_new_day_without_duplicate(self):
+        today = datetime(2027, 1, 2, 23, 59)
+        tomorrow = datetime(2027, 1, 3, 0, 1)
+        active = {"task_id": "task-1", "task_type": "news_refresh"}
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
+             patch.object(news_scheduler, "_start_refresh_task", return_value="task-1") as start:
+            first = news_scheduler.maybe_start_daily_refresh(today)
+            with patch.object(news_scheduler.TASK_MGR, "active_conflict", return_value=active):
+                rollover_check = news_scheduler.maybe_start_daily_refresh(tomorrow)
+            self.assertTrue(first["started"])
+            self.assertTrue(rollover_check["conflict"])
+            self.assertTrue(news_scheduler.daily_refresh_status(tomorrow)["due"])
+            news_scheduler._record_refresh_result(
+                "all", {"ok": True, "status": "completed"}, "automatic", tomorrow
+            )
+            finished_state = news_scheduler.daily_refresh_status(tomorrow)
+            next_check = news_scheduler.maybe_start_daily_refresh(tomorrow)
+        self.assertTrue(finished_state["automatic_attempted"])
+        self.assertEqual(finished_state["completed_categories"], ["general", "adult"])
+        self.assertFalse(next_check["started"])
+        start.assert_called_once_with("all", trigger="automatic")
+
+    def test_startup_scheduler_checks_once_without_periodic_interval(self):
+        with patch.object(news_scheduler, "news_scheduler_enabled", return_value=True), \
+             patch.object(news_scheduler, "maybe_start_daily_refresh", return_value={"started": False}) as check:
+            self.assertTrue(news_scheduler.start_news_scheduler(interval_seconds=1))
+        check.assert_called_once_with()
 
     def test_scheduler_env_flag_disables_daemon(self):
         with patch.dict(os.environ, {"TBH_NEWS_SCHEDULER": "0"}):

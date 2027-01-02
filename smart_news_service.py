@@ -863,7 +863,7 @@ ARTICLE_BRIEF_POINTS: Dict[str, List[Dict[str, str]]] = {
     "gen_tmdb_weekly_trending": [
         {"heading": "Live weekly momentum", "text": "Pulled directly from the TMDB Trending Movies API to reflect what global audiences are watching this week."},
         {"heading": "Cross-checked with Library", "text": "Matches trending theatrical and streaming titles against your local and cloud Library."},
-        {"heading": "6-hour freshness cycle", "text": "Automatically updates when the feed is older than 6 hours or on manual News refresh."},
+        {"heading": "Daily News check", "text": "Automatically checks News once per local day on first use. Manual News refresh remains available."},
     ],
     "adult_fanza_jav_charts": [
         {"heading": "IPVR-415 (IdeaPocket VR 8K)", "text": "8K VR showcase release tracked with ThePornDB metadata."},

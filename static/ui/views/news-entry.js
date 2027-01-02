@@ -26,6 +26,7 @@ export function resetNewsCategory(state, category) {
   n.feederHealth = [];
   n.lastSync = null;
   n.needsRefresh = false;
+  n.dailyRefresh = null;
   n.curatedExtras = {};
   n.articleFilterCounts = {};
   n.articleFilterCountsKey = "";
@@ -115,6 +116,25 @@ function setNewsRefreshStatus(ctx, message, { active = false, taskId = "" } = {}
   }
 }
 
+function dailyRefreshLabel(status = {}) {
+  if (status.status === "failed" || status.status === "cancelled" || status.status === "blocked") return "AUTO REFRESH FAILED TODAY";
+  if (status.status === "starting") return "AUTO REFRESH STARTING";
+  if (status.status === "completed" || status.status === "partial") return "AUTO CHECKED TODAY";
+  if (status.status === "satisfied_by_manual") return "REFRESHED TODAY";
+  if (status.status === "recovered_by_manual") return "MANUAL REFRESH COMPLETED TODAY";
+  if (status.status === "disabled") return "AUTO REFRESH DISABLED";
+  if (status.status === "state_unavailable") return "AUTO REFRESH STATUS UNAVAILABLE";
+  return status.due ? "AUTO REFRESH DUE" : "";
+}
+
+function updateDailyRefreshLabel(status = {}) {
+  const node = document.querySelector(".tmh-news-daily-refresh-status");
+  if (!node) return;
+  const label = dailyRefreshLabel(status);
+  node.textContent = label;
+  node.hidden = !label;
+}
+
 function safeHref(value) {
   const raw = String(value || "").trim();
   if (!raw || /[\u0000-\u001f\u007f]/.test(raw)) return "";
@@ -124,6 +144,19 @@ function safeHref(value) {
   } catch (_) {
     return "";
   }
+}
+
+const XBIZ_GENERIC_COVER_URL = "https://www.xbiz.com/static/images/xbiznews.jpg";
+
+function articleCoverUrl(article) {
+  const coverUrl = safeHref(article && article.cover_url);
+  return coverUrl === XBIZ_GENERIC_COVER_URL ? "" : coverUrl;
+}
+
+function articleVisualCoverUrl(article, relatedPicks = []) {
+  return articleCoverUrl(article)
+    || relatedPicks.map((pick) => safeHref(pick && pick.poster_url)).find(Boolean)
+    || "";
 }
 
 function initialsFor(title) {
@@ -206,14 +239,16 @@ export async function loadNewsFeed(ctx, force = false) {
     n.curatedExtras = data.curated_extras || {};
     n.lastSync = data.last_sync || null;
     n.needsRefresh = Boolean(data.needs_refresh);
+    n.dailyRefresh = data.daily_refresh || null;
+    updateDailyRefreshLabel(n.dailyRefresh);
     n.loaded = true;
     n.loadedKey = key;
     loadForYouTaste(ctx, false);
     loadWatches(ctx, false);
-    if (data.needs_refresh) {
-      const cat = n.category || "general";
-      if (n.autoRefreshCategory !== cat) {
-        n.autoRefreshCategory = cat;
+    if (data.daily_refresh?.due) {
+      const attemptKey = String(data.daily_refresh.local_date || "today");
+      if (n.autoRefreshAttemptKey !== attemptKey) {
+        n.autoRefreshAttemptKey = attemptKey;
         setTimeout(() => { refreshNewsFeed(ctx, { auto: true }); }, 0);
       }
     }
@@ -516,7 +551,10 @@ export async function refreshNewsFeed(ctx, { auto = false } = {}) {
   n.autoRefreshCategory = n.category || "general";
   setNewsRefreshStatus(ctx, auto ? "Refreshing news feed in the background..." : "Starting news refresh...");
   try {
-    const res = await runNewsTask("/api/news/refresh", { category: n.category || "general" }, {
+    const res = await runNewsTask("/api/news/refresh", {
+      category: auto ? "all" : (n.category || "general"),
+      automatic: auto,
+    }, {
       onUpdate: (task) => {
         n.refreshTaskId = task.task_id || "";
         const progress = task.total ? ` (${task.current}/${task.total})` : "";
@@ -532,9 +570,11 @@ export async function refreshNewsFeed(ctx, { auto = false } = {}) {
   } catch (err) {
     if (err && err.conflict) {
       toast("A news refresh is already running. Track it in the Task Monitor.");
+      if (auto) n.autoRefreshAttemptKey = "";
     } else {
       toast(err.message || "News refresh failed.", "error");
     }
+    if (auto && !(err && err.conflict)) await loadNewsFeed(ctx, true);
   } finally {
     n.refreshing = false;
     n.refreshTaskId = "";
@@ -2169,21 +2209,27 @@ function openArticleReader(ctx, article, relatedPicks) {
   const bodyText = String(article.body_text || article.summary || "").trim();
   const bodyParagraphs = bodyText.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
   if (!bodyParagraphs.length && bodyText) bodyParagraphs.push(bodyText);
-  const briefCover = safeHref(article.cover_url) || (relatedPicks[0] && safeHref(relatedPicks[0].poster_url)) || "";
+  const briefCover = articleVisualCoverUrl(article, relatedPicks);
+  const briefCoverFallback = () => {
+    const fallback = posterFallbackNode(el, article, true);
+    fallback.style.height = "160px";
+    fallback.style.boxSizing = "border-box";
+    return fallback;
+  };
   const body = el("div", { class: "tmh-news-brief" },
-    briefCover
-      ? el("div", { class: "tmh-news-brief__cover" },
-        el("img", {
+    el("div", { class: "tmh-news-brief__cover" },
+      briefCover
+        ? el("img", {
           src: briefCover,
           alt: article.title || "Brief cover",
           loading: "lazy",
           onerror: (e) => {
-            const box = e.currentTarget && e.currentTarget.parentElement;
-            if (box) box.remove();
+            const img = e.currentTarget;
+            if (img) img.replaceWith(briefCoverFallback());
           },
         })
-      )
-      : null,
+        : briefCoverFallback()
+    ),
     el("div", { class: "tmh-news-hero__meta" },
       article.badge_label ? el("span", { class: "tmh-news-badge", text: article.badge_label }) : null,
       article.content_label ? el("span", { class: "tmh-news-content-label", text: article.content_label }) : null,
@@ -3541,10 +3587,7 @@ function renderNewsResults(container, ctx) {
 
   if (featured) {
     const heroPicks = n.picks.filter((p) => p.article_id === featured.id);
-    const heroBackdrop = featured.cover_url
-      || (heroPicks[0] && heroPicks[0].poster_url)
-      || (visiblePicks[0] && visiblePicks[0].poster_url)
-      || "";
+    const heroBackdrop = articleVisualCoverUrl(featured, heroPicks);
     const eyebrowText = [featured.badge_label || "Featured Brief", featured.source_name || "Editorial"]
       .filter(Boolean)
       .join(" · ");
@@ -3553,7 +3596,7 @@ function renderNewsResults(container, ctx) {
       ? el("div", { class: "tmh-news-side-stories", "aria-label": "Top stories" },
         ...sideArticles.map((art) => {
           const rel = n.picks.filter((p) => p.article_id === art.id);
-          const thumbUrl = art.cover_url || (rel[0] && rel[0].poster_url) || "";
+          const thumbUrl = articleVisualCoverUrl(art, rel);
           const hasInLib = rel.some((p) => p.in_library);
           const statusLabel = rel.length
             ? libraryStatusMeta(hasInLib ? LIBRARY_STATES.IN : LIBRARY_STATES.NOT).label()
@@ -3871,7 +3914,7 @@ function renderNewsResults(container, ctx) {
         el("div", { class: "tmh-news-articles-grid" },
           ...remainingArticles.map((art) => {
             const rel = n.picks.filter((p) => p.article_id === art.id);
-            const cardCover = safeHref(art.cover_url) || (rel[0] && safeHref(rel[0].poster_url)) || "";
+            const cardCover = articleVisualCoverUrl(art, rel);
             return el("article", { class: "tmh-news-card" },
               el("div", {},
                 el("div", { class: "tmh-news-card__cover" },
@@ -4022,6 +4065,12 @@ export function renderNewsView(host, ctx) {
     tabBar,
     el("div", { class: "tmh-news-controls" },
       mastheadMeta ? el("span", { class: "tmh-news-masthead__meta", text: mastheadMeta }) : null,
+      el("span", {
+        class: "tmh-news-masthead__meta tmh-news-daily-refresh-status",
+        "aria-live": "polite",
+        text: dailyRefreshLabel(n.dailyRefresh || {}),
+        hidden: !dailyRefreshLabel(n.dailyRefresh || {}),
+      }),
       el("input", {
         type: "search",
         class: "tmh-news-search",

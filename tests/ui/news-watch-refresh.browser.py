@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory(prefix="news_watch_qa_") as data:
             }]
             task_state = {"refresh_cancelled": False}
             cleanup_calls = []
+            daily_state = {"due": True, "automatic_calls": 0}
 
             def handle(route):
                 request = route.request
@@ -52,7 +53,16 @@ with tempfile.TemporaryDirectory(prefix="news_watch_qa_") as data:
                 if path.startswith("/api/"):
                     calls.append((request.method, path, body))
                 if path == "/api/news/feed":
-                    route.fulfill(json={"ok": True, "category": "general", "articles": [], "picks": [], "keywords": [], "sources": [], "needs_refresh": False})
+                    daily = {
+                        "available": True,
+                        "local_date": "2027-01-02",
+                        "due": daily_state["due"],
+                        "categories_due": ["general", "adult"] if daily_state["due"] else [],
+                        "completed_categories": [] if daily_state["due"] else ["general", "adult"],
+                        "automatic_attempted": not daily_state["due"],
+                        "status": "due" if daily_state["due"] else "completed",
+                    }
+                    route.fulfill(json={"ok": True, "category": "general", "articles": [], "picks": [], "keywords": [], "sources": [], "needs_refresh": False, "daily_refresh": daily})
                 elif path == "/api/news/agent/watches" and request.method == "GET":
                     route.fulfill(json={"ok": True, "watches": list(watches)})
                 elif path == "/api/news/agent/watches/check":
@@ -77,7 +87,12 @@ with tempfile.TemporaryDirectory(prefix="news_watch_qa_") as data:
                     cleanup_calls.append(body)
                     route.fulfill(json={"ok": True, "task": {"status": "completed", "result": {"ok": True, "deleted": 3, "remaining": 0}}})
                 elif path == "/api/news/refresh":
-                    route.fulfill(json={"ok": True, "task": {"task_id": "fixture-refresh", "status": "running", "running": True, "cancellable": True, "message": "Mock refresh in progress"}})
+                    if body.get("automatic"):
+                        daily_state["automatic_calls"] += 1
+                        daily_state["due"] = False
+                        route.fulfill(json={"ok": True, "task": {"task_id": "fixture-daily-refresh", "status": "completed", "running": False, "result": {"ok": True, "status": "completed", "note": "Daily refresh complete"}}})
+                    else:
+                        route.fulfill(json={"ok": True, "task": {"task_id": "fixture-refresh", "status": "running", "running": True, "cancellable": True, "message": "Mock refresh in progress"}})
                 elif path == "/api/tasks/fixture-refresh/cancel":
                     task_state["refresh_cancelled"] = True
                     route.fulfill(json={"ok": True})
@@ -97,6 +112,10 @@ with tempfile.TemporaryDirectory(prefix="news_watch_qa_") as data:
             page.route("**/*", handle)
             page.goto(f"http://127.0.0.1:{server.server_port}/news/general", wait_until="domcontentloaded")
             page.get_by_role("heading", name="Watched topics & alerts").wait_for(timeout=15000)
+            page.get_by_text("AUTO CHECKED TODAY", exact=True).wait_for(timeout=15000)
+            automatic_calls = [call for call in calls if call[1] == "/api/news/refresh" and call[2].get("automatic")]
+            assert len(automatic_calls) == 1 and automatic_calls[0][2].get("category") == "all"
+            assert daily_state["automatic_calls"] == 1
 
             page.get_by_role("button", name="Refresh taste").click()
             page.get_by_text("Taste profile updated from your library.", exact=True).wait_for(timeout=15000)
@@ -139,10 +158,10 @@ with tempfile.TemporaryDirectory(prefix="news_watch_qa_") as data:
             cancel.click()
             page.get_by_text("Stopping news refresh; saved changes are kept.", exact=True).wait_for(timeout=5000)
             page.wait_for_function("document.querySelector('.tmh-news-refresh-status').hidden")
-            assert len([call for call in calls if call[1] == "/api/news/refresh"]) == 1
+            assert len([call for call in calls if call[1] == "/api/news/refresh" and not call[2].get("automatic")]) == 1
             assert len([call for call in calls if call[1] == "/api/tasks/fixture-refresh/cancel"]) == 1
             assert not errors, errors
-            print("PASS: taste refresh, watched-topic check/ack/unfollow, confirmed source cleanup, and mocked News refresh cancellation")
+            print("PASS: daily auto refresh, manual refresh cancellation, taste refresh, watched-topic actions, and confirmed source cleanup")
             browser.close()
     finally:
         server.shutdown()
