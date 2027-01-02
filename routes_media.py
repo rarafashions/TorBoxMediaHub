@@ -81,6 +81,27 @@ def _classification_busy_response():
     }), 409
 
 
+def _media_catalog_refs(item: Dict[str, Any]) -> list:
+    """Read-only catalog identity refs for JAV media (exact canonical code only)."""
+    if str(item.get("content_category") or "").strip() != "jav":
+        return []
+    source_code = str(item.get("code_id") or "").strip()
+    if not source_code:
+        return []
+    normalized = meta_eng.extract_jav_code(source_code, allow_generic_fallback=False)
+    if not normalized or normalized != source_code.upper():
+        return []
+    ref = db.get_catalog_identifier_ref("jav_code", normalized)
+    if not ref:
+        return []
+    return [{
+        "catalog_item_id": ref["catalog_item_id"],
+        "namespace": ref["namespace"],
+        "value": ref["value"],
+        "match_method": "exact_canonical_jav_code",
+    }]
+
+
 @bp.route("/api/media/<int:media_id>", methods=["GET"])
 def api_media_detail(media_id: int):
     item = db.get_media_item(media_id)
@@ -93,6 +114,7 @@ def api_media_detail(media_id: int):
         row.get("metadata") for row in inventory.get("metadata_sidecars", [])
         if row.get("status") == "complete" and row.get("metadata")
     ]
+    item["catalog_refs"] = _media_catalog_refs(item)
     return jsonify({"ok": True, "item": _public_item(item)})
 
 

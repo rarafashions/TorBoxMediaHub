@@ -4811,6 +4811,33 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
             conn.close()
 
 
+def get_catalog_identifier_ref(namespace: str, value: str) -> Optional[Dict[str, Any]]:
+    """Read-only exact lookup of a durable catalog identity by namespace and value."""
+    ns = str(namespace or "").strip()
+    val = str(value or "").strip()
+    if not ns or not val:
+        return None
+    try:
+        with get_connection() as conn:
+            row = conn.execute(
+                "SELECT catalog_item_id, namespace, value FROM catalog_identifiers "
+                "WHERE namespace = ? AND value = ? ORDER BY id LIMIT 1",
+                (ns, val),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "catalog_item_id": int(row["catalog_item_id"]),
+                "namespace": str(row["namespace"]),
+                "value": str(row["value"]),
+            }
+    except sqlite3.OperationalError as exc:
+        # Older databases without catalog tables still render media detail.
+        if "no such table" in str(exc).lower():
+            return None
+        raise
+
+
 def get_media_item(media_id: int) -> Optional[Dict[str, Any]]:
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM media_items WHERE id = ?", (media_id,)).fetchone()
