@@ -3142,6 +3142,22 @@ import {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  function openLibraryGap(kind) {
+    const filter = kind === "metadata" ? "meta" : kind === "poster" ? "poster" : "";
+    if (!filter) return;
+    state.q = "";
+    state.library.sort = "newest";
+    state.library.filtersOpen = true;
+    Object.assign(state.library.filters, {
+      scope: "all", source: "all", quality: "all", watched: "all", sub: "all",
+      meta: "all", poster: "all", review: "all", subq: "all",
+      genre: "", director: "", cast: "",
+    });
+    state.library.filters[filter] = filter === "meta" ? "none" : "missing";
+    state.library.selection.clear();
+    goLibrary({ cat: "all" });
+  }
+
   /* ---------------------- Smart Engine (local preferences) ---------------- */
 
   async function loadSmartProfile(force) {
@@ -13044,7 +13060,7 @@ function selectCuratedSub(subId) {
       state, api, el, jsonBody, toast, render, row, panel, pill,
       progressBar, numberLabel, pct, posterUrl, runAsyncAction,
       refreshBootstrap, runTask, SERIES_CATEGORIES, CAT_LABELS, formatBytes,
-      catalogTotals, catalogCategoryCounts,
+      catalogTotals, catalogCategoryCounts, openLibraryGap,
     };
   }
 

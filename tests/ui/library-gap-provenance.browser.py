@@ -110,7 +110,11 @@ with tempfile.TemporaryDirectory(prefix="library_gap_provenance_qa_") as data_di
                 if parsed.path == "/api/bootstrap":
                     stats = stats_payload(scenario["name"])
                     route.fulfill(json={
-                        "ok": True, "items": [], "marks": [], "playlists": [],
+                        "ok": True, "items": [{
+                            "id": 51, "title": "Fixture Missing Detail", "file_name": "Fixture Missing Detail.mp4",
+                            "content_category": "general_movie", "source_type": "local",
+                            "has_metadata": False, "has_poster": False, "has_subtitle": False,
+                        }], "marks": [], "playlists": [],
                         "total": stats["total"], "has_more": False, "stats": stats,
                         "task": {"running": False, "tasks": []},
                     })
@@ -137,12 +141,25 @@ with tempfile.TemporaryDirectory(prefix="library_gap_provenance_qa_") as data_di
             open_stats("valid")
             metadata_line = page.locator('[data-gap-provenance="metadata"]')
             poster_line = page.locator('[data-gap-provenance="poster"]')
-            page.wait_for_function("document.querySelector('[data-gap-provenance=metadata]')?.textContent === 'Actionable 4 · Source-only 3 · Needs classification 1'")
-            assert metadata_line.inner_text() == "Actionable 4 \u00b7 Source-only 3 \u00b7 Needs classification 1"
-            assert poster_line.inner_text() == "Actionable 1 \u00b7 Source-only 2 \u00b7 Needs classification 0"
+            page.wait_for_function("(() => { const text = document.querySelector('[data-gap-provenance=metadata]')?.textContent || ''; return text.startsWith('Actionable 4 ') && text.includes('Source-only 3') && text.includes('Needs classification 1'); })()")
+            assert metadata_line.inner_text().startswith("Actionable 4 \u00b7 Source-only 3 \u00b7 Needs classification 1")
+            assert poster_line.inner_text().startswith("Actionable 1 \u00b7 Source-only 2 \u00b7 Needs classification 0")
+            assert "source-only or unclassified items may be included" in metadata_line.inner_text()
             coverage_values = page.locator(".tmh-coverage-list .v6-bar__value").all_inner_texts()
             assert "20% \u00b7 8 missing" in coverage_values
             assert "70% \u00b7 3 missing" in coverage_values
+
+            page.get_by_role("button", name="Review all 8 missing metadata items in Library", exact=False).click()
+            assert urlparse(page.url).path == "/library"
+            assert page.get_by_label("Filter metadata").input_value() == "none"
+            assert page.get_by_label("Filter cover").input_value() == "all"
+            assert not any(method == "POST" and ("enrich" in path or "task" in path) for method, path in calls), calls
+
+            open_stats("valid")
+            page.get_by_role("button", name="Review all 3 missing cover items in Library", exact=False).click()
+            assert urlparse(page.url).path == "/library"
+            assert page.get_by_label("Filter metadata").input_value() == "all"
+            assert page.get_by_label("Filter cover").input_value() == "missing"
 
             # A valid zero split is displayed as zero, not confused with missing keys.
             open_stats("zero")
