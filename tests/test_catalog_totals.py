@@ -86,6 +86,61 @@ class TelemetryCatalogAggregateTests(unittest.TestCase):
         self.assertEqual(stats["jav_count"], 1)
         self.assertEqual(stats["total"], 2)
 
+    def _insert_gap(self, unique_key, category, *, has_metadata,
+                    classification_status="classified", poster_status="not_checked"):
+        with db.get_connection() as conn:
+            conn.execute(
+                "INSERT INTO media_items"
+                " (unique_key, file_name, title, content_category, source_type,"
+                "  has_metadata, classification_status, poster_status, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, 'cloud', ?, ?, ?, '2026-01-01', '2026-01-01')",
+                (unique_key, f"{unique_key}.mkv", unique_key, category,
+                 has_metadata, classification_status, poster_status),
+            )
+            conn.commit()
+
+    def test_missing_metadata_splits_source_supplied_actionable_and_unclassified(self):
+        self._insert_gap("g:indo", "indo", has_metadata=0)
+        self._insert_gap("g:indo-movie", "indo_movie", has_metadata=0)
+        self._insert_gap("g:jav", "jav", has_metadata=0)
+        self._insert_gap("g:ea", "english_adult", has_metadata=0)
+        self._insert_gap("g:review", "general_movie", has_metadata=0,
+                         classification_status="needs_review")
+        self._insert_gap("g:uncat", "uncategorized", has_metadata=0)
+        self._insert_gap("g:ok", "jav", has_metadata=1)
+        stats = db.get_telemetry_stats()
+        self.assertEqual(stats["missing_metadata_count"], 6)
+        self.assertEqual(stats["missing_metadata_source_only_count"], 2)
+        self.assertEqual(stats["missing_metadata_actionable_count"], 2)
+        self.assertEqual(stats["missing_metadata_unclassified_count"], 2)
+        self.assertEqual(
+            stats["missing_metadata_source_only_count"]
+            + stats["missing_metadata_actionable_count"]
+            + stats["missing_metadata_unclassified_count"],
+            stats["missing_metadata_count"],
+        )
+
+    def test_missing_poster_splits_match_has_poster_count_and_source_supplied(self):
+        self._insert_gap("p:found", "jav", has_metadata=1, poster_status="found")
+        self._insert_gap("p:manual", "english_adult", has_metadata=1, poster_status="manual")
+        self._insert_gap("p:indo", "indo", has_metadata=0, poster_status="missing")
+        self._insert_gap("p:jav", "jav", has_metadata=0, poster_status="load_error")
+        self._insert_gap("p:review", "general_movie", has_metadata=0,
+                         classification_status="needs_review", poster_status="not_checked")
+        stats = db.get_telemetry_stats()
+        self.assertEqual(stats["total"], 5)
+        self.assertEqual(stats["has_poster_count"], 2)
+        self.assertEqual(stats["missing_poster_count"], 3)
+        self.assertEqual(stats["missing_poster_source_only_count"], 1)
+        self.assertEqual(stats["missing_poster_actionable_count"], 1)
+        self.assertEqual(stats["missing_poster_unclassified_count"], 1)
+        self.assertEqual(
+            stats["missing_poster_source_only_count"]
+            + stats["missing_poster_actionable_count"]
+            + stats["missing_poster_unclassified_count"],
+            stats["missing_poster_count"],
+        )
+
 
 class GuiCatalogTotalsContractTests(unittest.TestCase):
     def setUp(self):

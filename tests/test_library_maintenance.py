@@ -31,6 +31,22 @@ class MaintenanceTests(unittest.TestCase):
   with db.get_connection() as c:
    row=c.execute("select status,message from media_process_events where media_id=? and stage='metadata' order by id desc limit 1",(self.ids[0],)).fetchone()
   self.assertEqual(row[0],"failed");self.assertIn("unavailable",row[1])
+ def test_source_supplied_metadata_gap_is_not_recorded_as_provider_no_match(self):
+  db.upsert_media_item({"unique_key":"automatic","file_name":"automatic.mkv","_force_meta":True,"content_category":"indo","metadata_source":"indo_keyword_classifier","has_metadata":0,"_lookup":{"provider":"local_indo_keyword_engine","status":"classified"}})
+  with db.get_connection() as c:
+   row=c.execute("select status,message from media_process_events where media_id=? and stage='metadata' order by id desc limit 1",(self.ids[0],)).fetchone()
+  self.assertEqual(row[0],"missing");self.assertIn("Discovery Hub",row[1]);self.assertIn("video feeds",row[1]);self.assertNotIn("Provider found",row[1])
+ def test_indo_movie_kept_metadata_gap_is_not_recorded_as_provider_no_match(self):
+  db.upsert_media_item({"unique_key":"automatic","file_name":"automatic.mkv","_force_meta":True,"content_category":"indo_movie","metadata_source":"roxxy","has_metadata":0,"_lookup":{"provider":"roxxy","status":"kept"}})
+  with db.get_connection() as c:
+   row=c.execute("select status,message from media_process_events where media_id=? and stage='metadata' order by id desc limit 1",(self.ids[0],)).fetchone()
+  self.assertEqual(row[0],"missing");self.assertIn("Roxxy",row[1]);self.assertNotIn("Provider found",row[1])
+ def test_process_history_fallback_uses_source_supplied_metadata_message(self):
+  with db.get_connection() as c:
+   c.execute("update media_items set content_category='indo',has_metadata=0,metadata_source='indo_keyword_classifier' where id=?",(self.ids[1],));c.commit()
+  events=db.get_media_process_history(self.ids[1])
+  metadata=[e for e in events if e.get("stage")=="metadata"]
+  self.assertEqual(len(metadata),1);self.assertIn("Discovery Hub",metadata[0]["message"])
  def test_backup_failure_fails_closed(self):
   with patch.object(lm,'create_backup',side_effect=OSError('disk full')):
    with self.assertRaises(OSError):lm.reset_metadata()

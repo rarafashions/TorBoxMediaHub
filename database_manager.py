@@ -90,6 +90,22 @@ LOCAL_FIRST_CATALOG_MIGRATION_ID = "tbh_v2_2_local_first_catalog_phase3"
 LOCAL_FIRST_CATALOG_PHASE5_MIGRATION_ID = "tbh_v2_3_local_first_catalog_phase5_metadata_assets"
 VALID_POSTER_STATUSES = {"not_checked", "found", "missing", "invalid_url", "invalid_image", "unreachable", "load_error", "manual"}
 
+# Categories whose metadata and artwork are supplied only by their own Discovery
+# Hub source or video feed, never by an external metadata provider (Product
+# Owner decision 2027-01-02; AGENTS.md §1.2.3). A metadata/cover gap here is a
+# source-only limitation with manual fill, not provider-actionable work.
+SOURCE_SUPPLIED_CATEGORIES = ("indo", "indo_movie")
+
+
+def _source_supplied_metadata_message(category: str) -> str:
+    """Honest event message for a source-supplied category that has no metadata."""
+    if str(category or "").strip().lower() == "indo_movie":
+        return "IndonesiaMovies metadata is kept from Roxxy; missing fields are filled manually."
+    return (
+        "Indo metadata is supplied only by Discovery Hub sources and video feeds; "
+        "missing fields are filled manually."
+    )
+
 
 def detect_runtime_os() -> str:
     """Detects the current runtime OS, including Android/Termux."""
@@ -2853,8 +2869,15 @@ def get_media_process_history(media_id: int) -> List[Dict[str, Any]]:
         events.append({"stage": "auto_add", "status": "completed", "message": "Item recorded in Library.", "source": item.get("source_type"), "created_at": created})
     if not any(e.get("stage") == "metadata" for e in events):
         has_metadata = bool(item.get("has_metadata"))
+        category = str(item.get("content_category") or "").strip().lower()
+        if has_metadata:
+            metadata_message = "Metadata available."
+        elif category in SOURCE_SUPPLIED_CATEGORIES:
+            metadata_message = _source_supplied_metadata_message(category)
+        else:
+            metadata_message = "Metadata not available yet."
         events.append({"stage": "metadata", "status": "completed" if has_metadata else "missing",
-                       "message": "Metadata available." if has_metadata else "Metadata not available yet.",
+                       "message": metadata_message,
                        "source": item.get("metadata_source"), "created_at": ""})
     if not any(e.get("stage") == "cover" for e in events):
         cover_status = item.get("poster_status") or ("found" if item.get("local_poster_path") else "missing")
@@ -4675,9 +4698,20 @@ def upsert_media_item(data: Dict[str, Any], conn: Optional[sqlite3.Connection] =
                 has_metadata = bool(int(data.get("has_metadata") or 0))
                 unavailable = lookup_status in ("provider_unavailable", "rate_limited")
                 event_status = "completed" if has_metadata else ("failed" if unavailable else "missing")
-                event_message = ("Metadata updated successfully." if has_metadata else
-                                 ("Metadata provider was unavailable; retry later." if unavailable else
-                                  "Provider found no metadata."))
+                if has_metadata:
+                    event_message = "Metadata updated successfully."
+                elif unavailable:
+                    event_message = "Metadata provider was unavailable; retry later."
+                elif str(content_category or "").strip().lower() in SOURCE_SUPPLIED_CATEGORIES:
+                    event_message = _source_supplied_metadata_message(
+                        str(content_category or "").strip().lower()
+                    )
+                elif lookup_status in ("classified", "kept"):
+                    # A local classifier verdict or kept source category, not a
+                    # provider query; do not report it as a provider no-match.
+                    event_message = "Metadata not available yet."
+                else:
+                    event_message = "Provider found no metadata."
                 record_media_process_event(
                     int(ex["id"]), "metadata", event_status, event_message,
                     source=(lookup.get("provider") if unavailable else data.get("metadata_source")) or "", conn=conn,
@@ -7125,10 +7159,36 @@ def get_telemetry_stats() -> Dict[str, Any]:
                 SUM(CASE WHEN source_type = 'local' THEN 1 ELSE 0 END) AS local_count,
                 SUM(CASE WHEN has_metadata = 1 THEN 1 ELSE 0 END) AS has_metadata_count,
                 SUM(CASE WHEN has_metadata = 0 THEN 1 ELSE 0 END) AS missing_metadata_count,
+                SUM(CASE WHEN has_metadata = 0
+                          AND COALESCE(content_category, '') IN ('indo', 'indo_movie')
+                    THEN 1 ELSE 0 END) AS missing_metadata_source_only_count,
+                SUM(CASE WHEN has_metadata = 0
+                          AND COALESCE(content_category, '') NOT IN ('indo', 'indo_movie', '', 'needs_review', 'uncategorized')
+                          AND COALESCE(classification_status, '') NOT IN ('needs_review', 'uncategorized')
+                    THEN 1 ELSE 0 END) AS missing_metadata_actionable_count,
+                SUM(CASE WHEN has_metadata = 0
+                          AND COALESCE(content_category, '') NOT IN ('indo', 'indo_movie')
+                          AND (COALESCE(content_category, '') IN ('', 'needs_review', 'uncategorized')
+                               OR COALESCE(classification_status, '') IN ('needs_review', 'uncategorized'))
+                    THEN 1 ELSE 0 END) AS missing_metadata_unclassified_count,
                 SUM(CASE WHEN has_subtitle = 1 THEN 1 ELSE 0 END) AS has_subtitle_count,
                 SUM(CASE WHEN has_subtitle = 0 THEN 1 ELSE 0 END) AS missing_subtitle_count,
                 SUM(CASE WHEN content_category = 'uncategorized' THEN 1 ELSE 0 END) AS uncategorized_count,
                 SUM(CASE WHEN poster_status IN ('found', 'manual') THEN 1 ELSE 0 END) AS has_poster_count,
+                SUM(CASE WHEN COALESCE(poster_status, '') NOT IN ('found', 'manual')
+                    THEN 1 ELSE 0 END) AS missing_poster_count,
+                SUM(CASE WHEN COALESCE(poster_status, '') NOT IN ('found', 'manual')
+                          AND COALESCE(content_category, '') IN ('indo', 'indo_movie')
+                    THEN 1 ELSE 0 END) AS missing_poster_source_only_count,
+                SUM(CASE WHEN COALESCE(poster_status, '') NOT IN ('found', 'manual')
+                          AND COALESCE(content_category, '') NOT IN ('indo', 'indo_movie', '', 'needs_review', 'uncategorized')
+                          AND COALESCE(classification_status, '') NOT IN ('needs_review', 'uncategorized')
+                    THEN 1 ELSE 0 END) AS missing_poster_actionable_count,
+                SUM(CASE WHEN COALESCE(poster_status, '') NOT IN ('found', 'manual')
+                          AND COALESCE(content_category, '') NOT IN ('indo', 'indo_movie')
+                          AND (COALESCE(content_category, '') IN ('', 'needs_review', 'uncategorized')
+                               OR COALESCE(classification_status, '') IN ('needs_review', 'uncategorized'))
+                    THEN 1 ELSE 0 END) AS missing_poster_unclassified_count,
                 SUM(CASE WHEN content_category = 'indo' THEN 1 ELSE 0 END) AS indo_count,
                 SUM(CASE WHEN content_category = 'jav' THEN 1 ELSE 0 END) AS jav_count,
                 SUM(CASE WHEN content_category = 'english_adult' THEN 1 ELSE 0 END) AS english_adult_count,
