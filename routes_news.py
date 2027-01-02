@@ -4,7 +4,7 @@ from flask import Blueprint, jsonify, request
 
 import job_registry
 import smart_news_service as news_svc
-from task_state import TASK_MGR, task_label
+from task_state import TASK_MGR, TaskCancelled, task_label
 
 bp = Blueprint("news", __name__)
 
@@ -135,16 +135,51 @@ def api_news_feed():
     article_type = str(request.args.get("type") or "all").strip().lower()
     query = _clean_text(request.args.get("q"), 200)
     payload = news_svc.get_news_payload(category, article_type=article_type, query=query)
+    import news_scheduler
+    payload["daily_refresh"] = news_scheduler.daily_refresh_status()
     return jsonify({"ok": True, **payload})
 
 
 @bp.route("/api/news/refresh", methods=["POST"])
 def api_news_refresh():
     data = request.get_json(silent=True) or {}
+    automatic = bool(data.get("automatic"))
+    if automatic:
+        import news_scheduler
+        started = news_scheduler.maybe_start_daily_refresh()
+        if started.get("conflict"):
+            return jsonify({
+                "ok": False,
+                "error": "A News refresh is already running.",
+                "active_task": started.get("active_task") or TASK_MGR.active_conflict("news_refresh"),
+            }), 409
+        if started.get("started"):
+            return jsonify({"ok": True, "task": TASK_MGR.status()})
+        return jsonify({
+            "ok": True,
+            "task": {
+                "result": {
+                    "ok": True,
+                    "status": "not_due",
+                    "note": "The daily News refresh is already complete or was attempted today.",
+                }
+            },
+        })
+
     category = _clean_category(data.get("category"), "all", allow_all=True)
 
     def worker():
-        return news_svc.refresh_news_feed(category)
+        import news_scheduler
+        try:
+            result = news_svc.refresh_news_feed(category)
+        except TaskCancelled:
+            news_scheduler.record_manual_refresh_result(category, {"ok": False, "status": "cancelled"})
+            raise
+        except Exception:
+            news_scheduler.record_manual_refresh_result(category, {"ok": False, "status": "failed"})
+            raise
+        news_scheduler.record_manual_refresh_result(category, result)
+        return result
 
     return _start_news_task(
         "news_refresh",

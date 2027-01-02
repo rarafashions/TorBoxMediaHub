@@ -26,6 +26,7 @@ export function resetNewsCategory(state, category) {
   n.feederHealth = [];
   n.lastSync = null;
   n.needsRefresh = false;
+  n.dailyRefresh = null;
   n.curatedExtras = {};
   n.articleFilterCounts = {};
   n.articleFilterCountsKey = "";
@@ -113,6 +114,25 @@ function setNewsRefreshStatus(ctx, message, { active = false, taskId = "" } = {}
     cancel.hidden = !(active && taskId);
     cancel.dataset.taskId = taskId || "";
   }
+}
+
+function dailyRefreshLabel(status = {}) {
+  if (status.status === "failed" || status.status === "cancelled" || status.status === "blocked") return "AUTO REFRESH FAILED TODAY";
+  if (status.status === "starting") return "AUTO REFRESH STARTING";
+  if (status.status === "completed" || status.status === "partial") return "AUTO CHECKED TODAY";
+  if (status.status === "satisfied_by_manual") return "REFRESHED TODAY";
+  if (status.status === "recovered_by_manual") return "MANUAL REFRESH COMPLETED TODAY";
+  if (status.status === "disabled") return "AUTO REFRESH DISABLED";
+  if (status.status === "state_unavailable") return "AUTO REFRESH STATUS UNAVAILABLE";
+  return status.due ? "AUTO REFRESH DUE" : "";
+}
+
+function updateDailyRefreshLabel(status = {}) {
+  const node = document.querySelector(".tmh-news-daily-refresh-status");
+  if (!node) return;
+  const label = dailyRefreshLabel(status);
+  node.textContent = label;
+  node.hidden = !label;
 }
 
 function safeHref(value) {
@@ -206,14 +226,16 @@ export async function loadNewsFeed(ctx, force = false) {
     n.curatedExtras = data.curated_extras || {};
     n.lastSync = data.last_sync || null;
     n.needsRefresh = Boolean(data.needs_refresh);
+    n.dailyRefresh = data.daily_refresh || null;
+    updateDailyRefreshLabel(n.dailyRefresh);
     n.loaded = true;
     n.loadedKey = key;
     loadForYouTaste(ctx, false);
     loadWatches(ctx, false);
-    if (data.needs_refresh) {
-      const cat = n.category || "general";
-      if (n.autoRefreshCategory !== cat) {
-        n.autoRefreshCategory = cat;
+    if (data.daily_refresh?.due) {
+      const attemptKey = String(data.daily_refresh.local_date || "today");
+      if (n.autoRefreshAttemptKey !== attemptKey) {
+        n.autoRefreshAttemptKey = attemptKey;
         setTimeout(() => { refreshNewsFeed(ctx, { auto: true }); }, 0);
       }
     }
@@ -516,7 +538,10 @@ export async function refreshNewsFeed(ctx, { auto = false } = {}) {
   n.autoRefreshCategory = n.category || "general";
   setNewsRefreshStatus(ctx, auto ? "Refreshing news feed in the background..." : "Starting news refresh...");
   try {
-    const res = await runNewsTask("/api/news/refresh", { category: n.category || "general" }, {
+    const res = await runNewsTask("/api/news/refresh", {
+      category: auto ? "all" : (n.category || "general"),
+      automatic: auto,
+    }, {
       onUpdate: (task) => {
         n.refreshTaskId = task.task_id || "";
         const progress = task.total ? ` (${task.current}/${task.total})` : "";
@@ -532,9 +557,11 @@ export async function refreshNewsFeed(ctx, { auto = false } = {}) {
   } catch (err) {
     if (err && err.conflict) {
       toast("A news refresh is already running. Track it in the Task Monitor.");
+      if (auto) n.autoRefreshAttemptKey = "";
     } else {
       toast(err.message || "News refresh failed.", "error");
     }
+    if (auto && !(err && err.conflict)) await loadNewsFeed(ctx, true);
   } finally {
     n.refreshing = false;
     n.refreshTaskId = "";
@@ -4022,6 +4049,12 @@ export function renderNewsView(host, ctx) {
     tabBar,
     el("div", { class: "tmh-news-controls" },
       mastheadMeta ? el("span", { class: "tmh-news-masthead__meta", text: mastheadMeta }) : null,
+      el("span", {
+        class: "tmh-news-masthead__meta tmh-news-daily-refresh-status",
+        "aria-live": "polite",
+        text: dailyRefreshLabel(n.dailyRefresh || {}),
+        hidden: !dailyRefreshLabel(n.dailyRefresh || {}),
+      }),
       el("input", {
         type: "search",
         class: "tmh-news-search",
