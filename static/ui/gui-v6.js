@@ -1,6 +1,11 @@
 import { toast as sharedToast, progressBar as sharedProgressBar, skeletonGrid as sharedSkeletonGrid, skeletonReleaseList as sharedSkeletonReleaseList } from "./core/v6-ui.js";
 import { coverAttrs, coverSrc, coverUrlFrom } from "./core/cover.js";
 import { canSendWebdl } from "./core/media-contract.js";
+import {
+  catalogProvenanceErrorMessage,
+  catalogReferenceDecision,
+  renderCatalogProvenance,
+} from "./core/catalog-provenance.js";
 import { badgeRow, coverImage, fallbackNode, releaseCard, subLine, videoCard } from "./core/video-card.js";
 import { foldableInfo, providerNote, renderCatalog } from "./core/discovery/catalog.js";
 import { coverSearchNode, detailHead, detailInfo, detailPoster, detailSection, detailTagRow, detailTabs, sourceTabs, setDetailCover } from "./core/discovery/detail.js";
@@ -2130,11 +2135,28 @@ import {
   }
 
   async function openMediaDetail(item) {
+    let mediaDetailItem = null;
     try {
       const detail = await api(`/api/media/${item.id}`);
-      if (detail && detail.item) item = { ...item, ...detail.item };
+      if (detail && detail.item) {
+        mediaDetailItem = detail.item;
+        item = { ...item, ...detail.item };
+      }
     } catch (_) {
       // Compact bootstrap record remains usable when detail request fails.
+    }
+    const catalogReference = state.view === "library" && mediaDetailItem
+      ? catalogReferenceDecision(item)
+      : { kind: "none" };
+    let catalogProvenanceHost = null;
+    if (catalogReference.kind === "legacy") {
+      catalogProvenanceHost = el("section", { class: "v6-tool", "data-catalog-provenance": "legacy" },
+        el("h3", { class: "v6-tool__title", text: "Local catalog provenance" }),
+        el("p", { class: "v6-panel__note", text: "Provenance details unavailable from this server version." }));
+    } else if (catalogReference.kind === "lookup") {
+      catalogProvenanceHost = el("section", { class: "v6-tool", "data-catalog-provenance": "loading" },
+        el("h3", { class: "v6-tool__title", text: "Local catalog provenance" }),
+        el("p", { class: "v6-panel__note", text: "Loading local provenance…" }));
     }
     let modal = null;
     const pUrl = posterUrl(item);
@@ -2749,6 +2771,7 @@ import {
       item.plot ? expandableText(String(item.plot),"p","film-story",320,"Read full synopsis") :
         el("p",{class:"film-director",text:state.view==="home"?"No synopsis available.":"No synopsis yet. Open Manage to review the metadata."}),
       item.director ? el("div",{class:"film-director"},"Directed by ",el("button",{class:"credit-link",type:"button",text:item.director,onclick:()=>personTitles(item.director,"director")})) : null,
+      catalogProvenanceHost,
       ...(Array.isArray(item.built_in_metadata) ? item.built_in_metadata : []).map((metadata) =>
         el("section", { class: "v6-tool" },
           el("h3", { class: "v6-tool__title", text: "Supplied metadata" }),
@@ -2782,6 +2805,7 @@ import {
     const guide = (text,node)=>el("div",{},el("p",{class:"film-help",text}),node);
     const tabs=detailTabs([
       {id:"overview",label:"Overview",node:synopsis},
+      ...(catalogProvenanceHost ? [{id:"catalog-provenance",label:"Catalog data",node:catalogProvenanceHost}] : []),
       {id:"players",label:"Players",node:guide("Choose a player for this video. Desktop players need to be installed on the server computer.",playerTabs)},
       {id:"subtitles",label:"Subtitles",node:guide("Check available tracks, find subtitles or adjust timing for this video.",subPanel)},
       {id:"playlists",label:"Playlists",node:guide("Add this video to an existing playlist or start a new one.",playlistTool)},
@@ -2800,6 +2824,25 @@ import {
     const sheet=el("div",{class:"v6-modal__detail film-sheet"+(restricted?" film-protected":"")},
       el("div",{class:"film-feature"},poster,headline),tabs);
     modal=openModal(title,sheet);
+    if (catalogReference.kind === "lookup" && catalogProvenanceHost) {
+      api(`/api/catalog/items/${catalogReference.catalogItemId}`)
+        .then((response) => {
+          const section = response && response.item
+            ? renderCatalogProvenance(el, response.item)
+            : renderCatalogProvenance(el, null);
+          catalogProvenanceHost.replaceWith(section);
+        })
+        .catch((error) => {
+          catalogProvenanceHost.replaceChildren(
+            el("h3", { class: "v6-tool__title", text: "Local catalog provenance" }),
+            el("p", {
+              class: "v6-panel__note",
+              text: catalogProvenanceErrorMessage(error && error.status),
+            })
+          );
+          catalogProvenanceHost.dataset.catalogProvenance = "error";
+        });
+    }
     if(state.view!=="home") refreshHistory();
   }
 
